@@ -50,6 +50,22 @@
 - `UncertaintyScoreSearchResult<D = ()>` gains `checked_indices`, `nearest_error_score`, `score_strata` (the absolute predicted-score range that each check represents), `initial_rng_state` (a `ChaCha8Rng` copy before the first draw for replay, `None` for another generator type), `candidate_count`, `evaluation_budget`, `evaluation_batch_size`, `scoring_policy`, `deficit_weight`, `custom_score_good`, and `custom_score_bad`. `UncertaintyValidationIteration<D = ()>` gains `iteration` (one-based), `performance`, `physical_feasibility`, `response_metadata` (skipped by serialization), and `predicted_deficit`, and keeps `evaluated_measures` (the selected group). Existing values do not change.
 - Add `NeuralNetworkOptions::validation_fraction` (default 0, no change) and `validation_patience` (default 6) for validation early stopping in both connection modes. A positive fraction holds out `max(1, floor(f n + 0.5))` of the `n` accepted rows, drawn from the seeded generator before the Glorot start, and trains on the other rows (the output least-squares start too); standardization still uses every accepted row. The search records the validation loss `0.5 * sum(w_i * r_i^2)` (renormalized validation weights, standardized responses, no penalty) of the start and of each accepted step. A finite loss strictly lower than the best resets the failure count, and every other loss adds one; `validation_patience` failures in a row end training with the new termination `NeuralTrainingTermination::ValidationPatience` (`"validation-patience"`), which counts as converged but claims no stationary point. The fit returns the parameters of the lowest validation loss, whatever ended training. `NeuralFitDiagnostics` gains `validation_rows`, `validation_losses`, `best_validation_iteration`, `best_validation_loss`, and `validation_stopped` (`None` without validation). A fraction outside `[0, 1)`, a zero patience, a division without a training row, and zero weight mass on one side are input errors before training. Tradeoff: the held-out rows do not train the weights, and the result depends on the random division. Seeded default fits do not change.
 
+### Boundary-band refit (P36)
+
+- Add `select_boundary_band(deficits, &BoundaryBandOptions)` with the options record `BoundaryBandOptions` (`band`,
+  default 0.1; `minimum_count`, default 20) and the result record `BoundaryBandSelection`, the native form of the
+  DesignOptPy `select_boundary_band` and `BoundaryBandSelection`. The function selects the evaluated training designs
+  whose absolute deficit (the absolute value of the largest deficit of each row) is at most `band`, an inclusive band.
+  When fewer than `minimum_count` designs lie in the band, it selects the `min(minimum_count, n)` designs nearest to a
+  limit instead, in a stable order, and sets `is_widened`. The record keeps the band, the minimum count, the absolute
+  deficits, the selection mask, the number of selected designs, and the largest selected absolute deficit (`None`
+  without a selected design), so the evidence of a two-stage refit can be inspected. `BoundaryBandOptions::validate`
+  runs first and rejects a band that is not positive and finite and a zero minimum count; then zero requirement
+  columns and NaN or infinite deficits are input errors, with the DesignOptPy texts. A refit on the selection, resumed
+  with `LearningWorkflowInitialization::Model`, is a local fit near the limits; the lesson `tutorial_03_surrogate_model`
+  teaches it. The test `boundary_band.rs` reproduces the DesignOptPy reference vector
+  `G207-boundary-band-selection.json`. No existing result changes.
+
 ### Portable toolchain instructions (documentation)
 
 - The local qualification section of the README no longer refers to a shared build directory, because `PORTING.md`

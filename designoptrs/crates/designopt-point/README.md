@@ -350,7 +350,7 @@ with `summary_gradient` (below). The per-variable figures `design_variable_summa
 `points.view()`, and the bounds. For the scalarized-objective views `scalarized_objectives_svg`, the caller evaluates the raw
 objective rows once on the recorded designs, for example with `MultiObjective::evaluate_rows(trajectory.points.view())`,
 outside the solver counts.
-Lesson `tutorial_06_point_optimization` in `designopt-examples` shows the complete conversion.
+Lesson `steepest_descent` in `designopt-examples` shows the complete conversion.
 
 `summary_gradient(trajectory, policy, region, objective, options)` resolves the schematic gradient arrow of a figure under a
 `GradientPolicy` (`"retained"`, `"reference"` the default, `"none"`; the DesignOptPy `gradient_policy` values, exact):

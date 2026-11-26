@@ -12,7 +12,8 @@ Native seeds reproduce native draws. They do not reproduce NumPy's random sequen
 
 Solution space optimization (SSO) searches for regions of acceptable designs.
 A surrogate approximates physical responses from observed input/output pairs.
-The point lesson uses steepest descent. It moves along the negative gradient, and a line search chooses the step length.
+The point tutorial minimizes a distance and a performance score with the mapped point workflows of `designopt_point::workflow`.
+The binary `steepest_descent` shows steepest descent: it moves along the negative gradient, and a line search chooses the step length.
 
 ## Run the first lesson
 
@@ -81,7 +82,11 @@ These lessons set `Info`, because their DesignOptPy counterparts call `logging.b
 so their SSO progress appears live:
 
 - `tutorial_02_box_solution_space`
+- `tutorial_03_surrogate_model`
+- `tutorial_04_multi_fidelity`
 - `tutorial_05_compensation`
+- `tutorial_06_point_optimization`
+- `tutorial_07_batch_analysis` (the SSO iteration records of every case)
 - `tutorial_08_requirement_spaces`
 - `tutorial_09_component_solution_space`
 - `application_uav_seed_search`
@@ -152,14 +157,19 @@ Unknown command arguments return an input error.
 A lesson reads its command words before it creates the run folder, so an unknown option creates no folder.
 The record does not contain the help text, which prints before a run starts, or the error message of a failed run.
 A run that fails after its folder exists keeps the lines that it recorded. It writes no figure index and opens nothing.
-The point tutorial, constrained recipe, truss application, product-family lessons, and `surrogate_mapping_equivalence` also fail if their known analytic reference check fails.
+The steepest-descent lesson, constrained recipe, truss application, product-family lessons, and `surrogate_mapping_equivalence` also fail if their known analytic reference check fails.
 So do `programming_solver_demos`, `point_gradient_search`, `point_constrained_search`, `point_population_search`
 (box feasibility only), `point_progress_views`, and `population_progress_views`: each lesson names its checks in its
 file header, prints a `Check failed:` line for each failed check, saves its figures, and then returns the error.
 The ten numerical tool demos also fail if one of their analytic or structural self-checks fails, for example a hull area
 other than 2, a Forward Euler energy ratio other than its analytic product, or a truss out of equilibrium
 (see "Numerical tool demos").
-The point tutorial deliberately prints a budget-limited pattern-search result after its converged quadratic solve.
+The point tutorial (tutorial 06) fails when its default `sqp` run without an evaluation budget leaves a returned distance
+more than `1e-4` from its analytical reference (2 for distance minimization, 3.5 for score minimization); other solvers only print their gaps.
+Tutorials 03, 04, and 07 fail when a lesson identity does not hold: the counted model rows must equal the work that each
+method reports, the boundary refit must select `max(band count, min(20, n))` designs, and with both caps no batch case may
+evaluate more designs than its evaluation cap. Such a failure is a defect, not a property of the problem.
+The steepest-descent lesson deliberately prints a budget-limited pattern-search result after its converged quadratic solve.
 
 ## Default runs
 
@@ -171,8 +181,8 @@ Its file header and its start line give a fast first run with small budgets.
 A default run saves a run folder and opens its figure index, so automated runs opt out explicitly.
 The behavior group of the local qualification runs every featureless binary with `--no-save`.
 This package's metadata declares that opt-out as `binary_default_arguments`. The runner passes it first and records it with the step arguments.
-The continuous-area study also receives `--fast-first-run`, as `binary_arguments` in the same metadata declares,
-because its default run is very long in the debug build. It therefore runs with `--no-save --fast-first-run`.
+The continuous-area study and tutorials 03, 04, and 07 also receive `--fast-first-run`, as `binary_arguments` in the same metadata declares,
+because their default runs are long in the debug build. They therefore run with `--no-save --fast-first-run`.
 The UAV product-family study receives `--preview` in the same way, because even its fast first run is far too long
 there. It therefore runs with `--no-save --preview`, which evaluates the stored designs and runs no search.
 Tutorials 05, 08, 09, and 10 receive `--fast-first-run` in the same way, as their DesignOptPy counterparts define a
@@ -197,18 +207,19 @@ The debug build is the build of `cargo run` and of the qualification behavior gr
 In the release build (`cargo run --release`), process start dominates the short lessons: the shortest runs take about 0.01 s.
 The behavior group runs the two UAV binaries with the bundled catalogue; the product-family study runs its `--preview` there.
 The debug multiple of the product-family study with `--fast-first-run` is not timed.
+`steepest_descent` and `surrogate_regression` are the former tutorials 06 and 03; this series timed them under their former names.
 
 | Binary | Debug build | Release build |
 | --- | --- | --- |
-| tutorial_04_multi_fidelity, tutorial_07_batch_analysis, starting_recipes, global_compensation, application_beam_point, application_product_family, application_truss, application_xray, learning_response_boundary, application_bead_descent, truss_movable_nodes, application_crash, data_to_model_to_solution_space, application_uav_product_family `--preview` | below 0.1 | about 0.07 to 0.2 |
+| starting_recipes, global_compensation, application_beam_point, application_product_family, application_truss, application_xray, learning_response_boundary, application_bead_descent, truss_movable_nodes, application_crash, data_to_model_to_solution_space, application_uav_product_family `--preview` | below 0.1 | about 0.07 to 0.2 |
 | tutorial_01_system_mapping | about 0.13 | about 0.08 |
 | application_crash_workbook | about 0.09 | about 0.6 |
 | inspect_optimization_decisions (Bayesian section: 600 acquisition searches in six iterations) | about 0.3 | about 0.7 |
 | application_uav_seed_search | about 0.3 | about 0.5 |
 | tutorial_08_requirement_spaces `--fast-first-run` | about 0.4 | about 1 |
 | tutorial_10_independent_replicates `--fast-first-run` | about 0.5 | about 0.9 |
-| tutorial_03_surrogate_model | about 0.5 | about 0.3 |
-| tutorial_06_point_optimization | about 0.5 | about 0.6 |
+| surrogate_regression | about 0.5 | about 0.3 |
+| steepest_descent | about 0.5 | about 0.6 |
 | application_xray_stored_data | about 0.5 | about 2.5 |
 | tutorial_05_compensation `--fast-first-run` | about 0.6 | about 0.4 |
 | tutorial_09_component_solution_space `--fast-first-run` | about 0.7 | about 1.2 |
@@ -240,18 +251,28 @@ Six binaries were timed in both series: `application_crash_workbook`, `applicati
 fast first run. Their earlier multiples were about 9 to 10 times the values above in the debug build and about 1.5 to 3
 times in the release build.
 The ten numerical tool demos were timed in the debug build only; their release multiples are not timed.
+The rows of the rewritten tutorials 03, 04, 06, and 07 were timed on 2026-11-26 against a new timing of the earlier
+reference, on a computer shared with other work: five runs for tutorial 06, three runs for the other rows, and one run
+for the default runs of tutorials 03, 04, and 07 in the debug build. Their debug and release runs print the same results.
 
 | Binary | Debug build | Release build |
 | --- | --- | --- |
 | product_sampling_comparison, growth_and_measure_alternatives | about 0.2 to 0.3 | not timed |
+| tutorial_07_batch_analysis `--fast-first-run` | about 0.3 | about 1 |
 | trimming_proposals | about 0.4 | not timed |
+| tutorial_06_point_optimization | about 0.4 | about 1 |
 | point_gradient_search, point_constrained_search, point_population_search (two lesson figures with 201 by 201 contour grids) | about 0.5 to 0.9 | about 0.8 to 1 |
 | tutorial_02_box_solution_space with the disk search only (earlier reference) | 1 | 1 |
 | point_progress_views (four views and three frame sequences) | about 1.3 | about 1.9 |
+| tutorial_04_multi_fidelity `--fast-first-run` | about 4 | about 3 |
 | programming_solver_demos (ten solves, five dashboards with 100 by 100 landscapes) | about 5 | about 3.3 |
 | population_progress_views (six views and six frame sequences) | about 7.5 | about 5 |
+| tutorial_07_batch_analysis (61 figures) | about 7.5 | about 1 |
 | candidate_region_growth_and_update (planar trimming of 1000 annulus samples, and 11 region grids of 63,001 nodes) | about 13 | not timed |
 | pareto_search_demo (three searches of up to 100 generations with 40 members) | about 13 | about 2 |
+| tutorial_03_surrogate_model `--fast-first-run` | about 20 | about 5 |
+| tutorial_03_surrogate_model | about 40 | about 8 |
+| tutorial_04_multi_fidelity (one million candidates per acquisition request) | about 390 | about 44 |
 | bounding_box_samples, coefficient_extraction, color_gallery, signal_filtering, application_truss_cases, convex_hull_membership, ellipse_classification (numerical tool demos) | about 0.1 to 0.25 | not timed |
 | runge_kutta_oscillator, performance_score_contour (numerical tool demos) | about 0.35 | not timed |
 | sampling_methods (numerical tool demo: three hit-and-run chains) | about 1.7 | not timed |
@@ -276,18 +297,17 @@ The defining algorithm calls and decisions remain visible in each file.
 | --- | --- | --- | --- |
 | 01 | [tutorial_01_system_mapping](src/bin/tutorial_01_system_mapping.rs) | Map beam dimensions to responses. Convert limits to signed deficits. Fix a coordinate. Draw a Latin hypercube. | A 0.04 m by 0.08 m steel section has mass 25.12 kg for the stated one-metre beam. Linear small-deflection theory applies. |
 | 02 | [tutorial_02_box_solution_space](src/bin/tutorial_02_box_solution_space.rs) | Grow, sample, evaluate, label, and trim a box in the unit disk, then in the sphere of radius 5 in three variables. Validate each box with separate random draws and compare it with its analytic reference in one table. A saved run draws the sphere, the returned box, and the largest cube in 3-D, the convergence views of the sphere search, and three coordinate-pair projections, and writes `Results.json`. | The largest square inside the unit disk has area two; the largest cube inside the sphere has the half-width `5/sqrt(3)` and the volume 192.45. A box volume is exact, so a ratio above one proves that the box holds bad designs. A sampled candidate need not remain entirely inside the disk or the sphere, and a completed search does not establish purity or convergence. |
-| 03 | [tutorial_03_surrogate_model](src/bin/tutorial_03_surrogate_model.rs) | Fit polynomial and Gaussian-process response models. Compare independent midpoint prediction errors. | A cubic spring law lies exactly in the degree-three polynomial basis, up to floating-point error. |
-| 04 | [tutorial_04_multi_fidelity](src/bin/tutorial_04_multi_fidelity.rs) | Correct approximate responses selected near a requirement boundary. Count actual low and high model rows. | A known bias explains the chosen score band. Unselected rows retain approximate evidence. |
+| 03 | [tutorial_03_surrogate_model](src/bin/tutorial_03_surrogate_model.rs) | Learn a surrogate of the distance `d = abs(x)` of three variables in two active-learning stages: top-down learning from 10 random designs, then a boundary-band refit (`select_boundary_band`, at least 20 designs near a limit) and a second stage. Validate the labels of the hollow sphere `2 <= d <= 5` of both models on the same random designs. Options select the quadratic or a feedforward network, the band (`none` runs one stage), and the budgets. Read tutorials 01 and 02 first. | The quadratic `10/7 + d^2/7` equals the distance on both spheres, so it labels every design correctly. The validation error rates are estimates on random designs, and a rate of an empty class is `nan`. |
+| 04 | [tutorial_04_multi_fidelity](src/bin/tutorial_04_multi_fidelity.rs) | Train a surrogate of the distance (active learning or a Latin hypercube; a polynomial or a cascade-forward network), calibrate its score threshold with `find_uncertainty_score_with`, and run box SSO from one generator state with the true model, the surrogate only, and multi-fidelity replacement. Count the true-model rows of each method. Read tutorials 01 to 03 first. | The largest cube in the ball `d <= 5` has volume `(10/sqrt(3))^3`, about 192.45; a larger box holds bad designs. Without an observed calibration error, every query goes to the true model. Sampled purity is a check, not a certificate. |
 | 05 | [tutorial_05_compensation](src/bin/tutorial_05_compensation.rs) | In the sphere of radius 5, hold the A-space `[x1, x2]` fixed and search the B-space `x3` for a witness. Compare a compensation box in the A-space with a full-design box, validate both, and draw them with their analytic references (`a_space_boxes.svg`). `--fast-first-run` uses 5 instead of 20 iterations per phase. | The A-space designs with a witness fill the disk `x1^2 + x2^2 <= 25`; its largest square has the area 50, wider than the projection of the largest cube (half-width `5/sqrt(3)`). The row `[0, 0]` must have the deficit -1, or the binary fails. A failed witness search is inconclusive. |
-| 06 | [tutorial_06_point_optimization](src/bin/tutorial_06_point_optimization.rs) | Minimize a bounded quadratic with steepest descent and a line search. Inspect a one-call pattern search. | The exact minimum is `[1,-2]`. A feasible incumbent returned by a work limit does not establish an optimum. |
-| 07 | [tutorial_07_batch_analysis](src/bin/tutorial_07_batch_analysis.rs) | Compare sample counts using the same initial generator state. | The uniform `[0,1)` mean is 0.5. Its sample-mean standard error is `sqrt(1/(12*n))`. One comparison gives no significance claim. |
+| 06 | [tutorial_06_point_optimization](src/bin/tutorial_06_point_optimization.rs) | Minimize the distance under the shell limits `2 <= d <= 5` (`optimize_quantities_of_interest`) and the performance score (`optimize_performance_score`) from `[3, 1, 1]` with one point solver, and check both candidates independently. `--solver` takes every name of `PointSolver::from_name`. Read tutorials 01 and 02 first. | The distance minimum is 2 and the score minimum lies at `d = 3.5` with the score -0.5, a kinked minimum. The exact requirement check has no tolerance. Bound-only and unconstrained solvers ignore the shell limits. |
+| 07 | [tutorial_07_batch_analysis](src/bin/tutorial_07_batch_analysis.rs) | Run the packaged six-case workbook (`data/batch_tutorial_sphere.xlsx`) or another case table as one box or component SSO batch from one generator state, with optional iteration and sample caps. Print the case-limit warnings and the executed settings, and save the comparison, sensitivity, and case figures. Read tutorial 02 first. | No analytic reference: a sensitivity study. A cap can make cases equal, and the sensitivity figures read the executed options. One run per case gives no replicate evidence. |
 | 08 | [tutorial_08_requirement_spaces](src/bin/tutorial_08_requirement_spaces.rs) | Separate performance satisfaction, physical feasibility, acceptance, and usefulness on four controlled rows. Then search a box under each rule Omega0 to Omega3 in a problem with a ball of good designs and a ball of physically feasible designs, validate each box (sampled purity and useful fraction), and draw the four boxes with both balls. `--fast-first-run` uses 100 samples and 5 iterations per phase. | Four input rows cover every performance/physical label combination. The selected rule changes labels, not physical evidence. No closed-form box exists, so the table has no reference or ratio; purity and useful fraction are Monte Carlo estimates. |
 | 09 | [tutorial_09_component_solution_space](src/bin/tutorial_09_component_solution_space.rs) | Search the coupled components `{[x1, x3], x2}` in the sphere of radius 5: a planar region for `[x1, x3]` and a corner-removal interval for `x2`. Validate sampled combinations and compare the product with the analytic product. A saved run draws both components with their definition samples, the convergence views, and the evolution of the first component, and writes `Results.json`. `--fast-first-run` uses 100 samples and 5 iterations per phase. | The best disk-times-interval product has the disk radius `5*sqrt(2/3)`, the interval half-width `5/sqrt(3)`, and the volume 302.30. The product volume is a Monte Carlo estimate unless both component measures are exact, so a ratio above one proves bad designs only for an exact product. Finite samples do not certify all combinations. |
 | 10 | [tutorial_10_independent_replicates](src/bin/tutorial_10_independent_replicates.rs) | Repeat a paired batch over independent seeds `4, 5, ...`; summarize means, standard deviations, standard errors, and paired differences of the last sampled volume before trimming. The run writes `Results.json`. `--fast-first-run` runs 3 instead of 10 replicates. | No analytic reference. Fewer than two available replicates give unavailable deviations, not zero. Pairing reduces the variance of a difference only for positively correlated outcomes. |
 
 The sequence corresponds to the concepts in the DesignOptPy tutorials.
 These native lessons use current Rust interfaces and explicit native algorithm choices.
-Tutorial 07 uses uniform samples rather than normal samples, with its corresponding analytic standard error.
 These choices preserve the learning objective.
 The native lessons teach the same lessons as the DesignOptPy tutorials with native interfaces.
 Their numbers differ, because native seeds do not reproduce NumPy random streams.
@@ -356,6 +376,8 @@ These short lessons cover the same topics as the DesignOptPy examples.
 | [population_progress_views](src/bin/population_progress_views.rs) | Replay a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function, and differential evolution on a three-variable sphere, in the stage, population, and objective views, with frame sequences. Options: `--max-iterations N`, `--seed N`. | Every search records exactly its iteration limit. The populations are random outcomes. |
 | [truss_movable_nodes](src/bin/truss_movable_nodes.rs) | Optimize the position of a free truss node for displacement, mass, and a combined score. | In this topology all three searches end on the lower coordinate bound. |
 | [application_xray_stored_data](src/bin/application_xray_stored_data.rs) | Evaluate the crash model once, bind the rows to X-Ray, and explore and trim them without a model. | Default 50000 rows, as in the Python example. Rows are tested designs only. |
+| [surrogate_regression](src/bin/surrogate_regression.rs) | Fit polynomial and Gaussian-process response models to a cubic spring law and compare independent midpoint prediction errors (formerly tutorial 03). | The spring law lies exactly in the degree-three polynomial basis, up to floating-point error. A predictive deviation does not certify the prediction error. |
+| [steepest_descent](src/bin/steepest_descent.rs) | Minimize a bounded quadratic with steepest descent and a line search, draw the history and the result dashboard, and inspect a one-call pattern search (formerly tutorial 06). | The exact minimum is `[1,-2]`. A feasible incumbent returned by a work limit does not establish an optimum. |
 
 [starting_recipes](src/bin/starting_recipes.rs) minimizes a constrained quadratic using native sequential quadratic programming.
 It separately prints physical feasibility, final independent checks, stationarity, complementarity, and termination.
@@ -527,7 +549,7 @@ Without reuse, the retained history serves evidence selection only and never cha
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_beam_point -- --diagnostics
 ```
 
-The point tutorial's SVG history (`point_history.svg`, written by a saved run) uses actual retained iteration coordinates and labels its horizontal axis `Iteration`.
+The SVG history of the `steepest_descent` lesson (`point_history.svg`, written by a saved run) uses actual retained iteration coordinates and labels its horizontal axis `Iteration`.
 A saved run retains the steepest-descent history that the figure needs, also without `--diagnostics`.
 It preserves gaps between retained records rather than assigning equally spaced record indices.
 A saved run also writes the result dashboard `dashboard.svg`: design and objective histories, the objective contour with the
