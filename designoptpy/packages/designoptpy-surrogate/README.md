@@ -886,6 +886,66 @@ Such a row gives no regression information, but its rejection is an expected res
 - The other group can hold signed infinite requirement signals.
   It does not enter the model and stays unchanged in the records.
 
+### Boundary-band refit
+
+`select_boundary_band(deficits, *, band=0.1, minimum_count=20)` selects the training designs near a requirement limit.
+It returns a `BoundaryBandSelection` record with the fields `band`, `minimum_count`, `absolute_deficit`, `is_selected`,
+`design_count`, `largest_deficit`, and `is_widened`.
+
+- `deficits` holds the finite deficits of the evaluated designs, shape `(n_samples,)` or `(n_samples, n_requirements)`.
+  Convert the measures with `designoptpy.core.evaluation.measure_to_deficit` first, so the conversion stays visible.
+- The absolute deficit of a design is the absolute value of its largest deficit.
+  For the limits `L <= y <= U` it is `min(|y - L|, |y - U|) / (U - L)` inside the limits: the normalized distance from the nearest limit.
+- The band is inclusive: a design with an absolute deficit at most `band` is selected.
+- When fewer than `minimum_count` designs lie in the band, the selection widens to the `min(minimum_count, n_samples)` designs
+  with the smallest absolute deficits. A stable sort keeps the row order of equal values. `is_widened` reports it.
+  With at least `minimum_count` designs, a widened selection holds a design outside the band, so `largest_deficit` exceeds `band`.
+  With fewer designs, every design is selected, and `largest_deficit` exceeds `band` only when a design lies outside the band.
+  For example, `select_boundary_band([-0.01])` gives `is_widened=True` and `largest_deficit=0.01`.
+  Zero designs give an empty selection with `largest_deficit=None`.
+- NaN or an infinite deficit raises `ValueError`: a rejected design has no distance from a limit.
+  `band` must be finite and positive, and `minimum_count` a positive integer.
+
+A two-stage refit uses the selection between two top-down stages.
+Stage 1 trains from random initial designs. A fresh model of the same class is fitted to the selected designs.
+Stage 2 resumes from that model with `initial_model`, so each of its updates fits the selected designs and the new designs together:
+
+```python
+import numpy as np
+from designoptpy.core.evaluation import measure_to_deficit
+from designoptpy.surrogate import PolynomialSurrogate, select_boundary_band, train_top_down_mapping
+
+
+def distance(designs):
+    return np.linalg.norm(designs, axis=1, keepdims=True)
+
+
+rng = np.random.default_rng(4)
+problem = (distance, np.full(3, -6.0), np.full(3, 6.0), 2.0, 5.0)  # mapping, bounds, limits
+route = {
+    "model_type": "point-prediction",
+    "model_factory": PolynomialSurrogate,
+    "model_options": {"degree": 2},
+    "point_candidate_count": 10_000,
+    "iterations": 20,
+}
+first = train_top_down_mapping(*problem, rng=rng, **route)  # stage 1
+deficits, _ = measure_to_deficit(first.measures, 2.0, 5.0)
+selection = select_boundary_band(deficits, band=0.1, minimum_count=20)
+refit = PolynomialSurrogate(degree=2).fit(
+    first.design_samples[selection.is_selected], first.measures[selection.is_selected]
+)
+second = train_top_down_mapping(*problem, initial_model=refit, rng=rng, **route)  # stage 2
+```
+
+The refit is a weighted least-squares fit with weight one inside the band and zero outside it, a local fit near the limits.
+A model that cannot follow the response everywhere, such as a quadratic of a distance, then places its predicted boundaries
+closer to the limits, because the far designs no longer pull the fit. The minimum count keeps the refit well determined:
+a quadratic in three variables has 10 coefficients, and 20 designs give twice as many observations.
+Limits: a wide band admits far designs again, and the refit cannot repair a model class that is too simple near the limits.
+`training_weight_function` (above) is the one-call alternative that weights the rows near a limit at every fit.
+[Tutorial 03](../../examples/tutorials/tutorial_03_surrogate_model.py) teaches the two stages on a hollow sphere.
+
 ## Observed classification uncertainty
 
 Uncertainty validation returns the maximum absolute predicted score among observed classification errors.

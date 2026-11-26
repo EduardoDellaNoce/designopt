@@ -35,7 +35,7 @@ Each component distribution and the X-Ray application has its own changelog:
 - Learning workflows accept `results_folder` for a new timestamped console log and their figures.
   The keyword changes no return value, and no run folder holds copies of source files.
   Box and component tutorials expose their typed search settings and random generators.
-  Other lessons expose relevant fitting settings, fidelity thresholds, solver limits, and sample counts.
+  Other lessons expose relevant model, training, calibration, solver, and case settings.
   Tutorial defaults are the lesson configurations, with their analytical problem definitions.
 - The default call of every example runs its full example configuration, so it shows the method working.
   Each long study defines `FAST_FIRST_RUN` with small settings, and its script accepts `--fast-first-run`.
@@ -54,7 +54,8 @@ Each component distribution and the X-Ray application has its own changelog:
     with `show_figures=False`, nothing displays until the caller calls `matplotlib.pyplot.show()`.
     Without `keep_figures`, the call closes its figures before it returns.
     A function draws a figure only when it saves, shows, or keeps it.
-    These functions are the `run()` of tutorials 02, 03, 05, 06, 08, and 09, `starting_recipes.run_region`, `inspect_optimization_decisions.run`,
+    These functions are the `run()` of tutorials 02, 03, 04, 05, 06, 07, 08, and 09, `starting_recipes.run_region`,
+    `surrogate_regression.run`, `steepest_descent.run`, `inspect_optimization_decisions.run`,
     the new `visualize_benchmark_functions.run`, `continuous_area_stiffness.run`, `uav_product_family.run`,
     `xray_session.run`, and `xray_stored_data.run`.
   - The windows open only after the run folder closes, because an open run folder holds a process-wide lock on the console streams.
@@ -68,10 +69,11 @@ Each component distribution and the X-Ray application has its own changelog:
     A call that fails while it draws or saves closes the summary figures that it created, also in `continuous_area_stiffness.run` and `draw_family_figures`.
   - Every script accepts `--no-save` (no file). The scripts with figures or a window also accept `--no-show` (no window).
     A script rejects an option that it does not use. The scripts keep `--fast-first-run`, `--workers`, and their logging setup.
-  - Removed keywords, with no alias: `figure_path` (tutorials 02, 03, and 09, and `starting_recipes.run_region`),
-    `figure_folder` (tutorial 06 and `inspect_optimization_decisions.run`), `save_directory` and `show`
-    (`xray_session.run` and `xray_stored_data.run`), and the fields `create_figures` and `keep_figures` of `UavFamilyOptions`.
-    A lesson saves its figures in the run folder, for example `figure.png`, or `dashboard.png` and `line_search.png` in tutorial 06.
+  - Removed keywords, with no alias: `figure_path` (tutorials 02 and 09, `simple_examples/surrogate_regression.py`, and
+    `starting_recipes.run_region`), `figure_folder` (`simple_examples/steepest_descent.py` and `inspect_optimization_decisions.run`),
+    `save_directory` and `show` (`xray_session.run` and `xray_stored_data.run`), and the fields `create_figures` and `keep_figures`
+    of `UavFamilyOptions`. A lesson saves its figures in the run folder, for example `figure.png`, or `dashboard.png` and
+    `line_search.png` in `steepest_descent.py`.
   - Tutorials 02 and 09 and `starting_recipes.run_region` create their figure with `matplotlib.pyplot.figure`, so it can be shown.
     Tutorial 02 also draws the usual SSO convergence views of its search with `plot_box_metrics` (one figure per metric:
     measure, interval widths and bounds, growth rate, purity, evaluations, and time over the iterations). The measure view
@@ -89,6 +91,11 @@ Each component distribution and the X-Ray application has its own changelog:
   - The figure of tutorial 03 has two panels. The upper panel shows the training data, the true response, both
     predictions, and the band of two Gaussian-process standard deviations. The lower panel shows each prediction minus
     the true response, with the band about zero, so the small differences between the curves become visible.
+    designs. Tutorial 09 puts $x_1$ in the top row and writes the bounds of the search result and of the exact interval
+    at the bar ends.
+  - The figure of `simple_examples/surrogate_regression.py` has two panels. The upper panel shows the training data, the
+    true response, both predictions, and the band of two Gaussian-process standard deviations. The lower panel shows each
+    prediction minus the true response, with the band about zero, so the small differences between the curves become visible.
   - `continuous_area_stiffness.run` gains `show_figures`. `keep_figures` now keeps the summary figures open and returns them in
     `study.figures`; its default changes from `True` to `False`. `case_figures` is a `bool` with the default `True`
     (formerly `bool | None`, where `None` meant `True` with a run folder): the case figures are saved only with a run folder.
@@ -117,8 +124,7 @@ Each component distribution and the X-Ray application has its own changelog:
     print their results on every call, also with `results_folder=None`.
     `run_compensation_sweep` and `run_surrogate_sweep` print their summary tables on every call (formerly only with a run folder).
     `starting_recipes.run_budget_limited_point` now prints its status, point, objective, budget and convergence flags, and objective row count.
-    Tutorial 04 names the default threshold in its far-design sentence. Tutorial 07 prints standard-error references for the given
-    `sample_counts`, and prints its reproduction line only for an integer `rng`. `xray_stored_data` drops its duplicate `stored rows:` line.
+    `xray_stored_data` drops its duplicate `stored rows:` line.
     The numbers do not change.
   - Entry functions check their own inputs before they create the run folder, so such an invalid input creates no folder.
     This covers, for example, `engineering_applications.run`, tutorials 03 and 07, `starting_recipes.run_region`, the benchmark key
@@ -290,6 +296,42 @@ Each component distribution and the X-Ray application has its own changelog:
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;
   examples that use `optimize_performance_score` without physical requirements evaluate fewer model rows;
   and seeded planar and corner studies can differ in the last bits of their scores.
+- **Breaking:** tutorial 03 teaches two-stage active learning of a hollow sphere. A surrogate of the distance from the origin
+  (three variables in `[-6, 6]`, good for `2 <= d <= 5`) is trained with `train_top_down_mapping`, refitted on the first-stage
+  designs near a limit (`select_boundary_band`, a local fit), and resumed from the refitted model with `initial_model`.
+  Independent validation designs check the labels of the first-stage and the final model. `run()` takes `rng`, `surrogate_model`
+  (`"quadratic"` or `"feedforward-network"`), `iterations`, `candidate_count`, `boundary_band` (`None` runs one stage), and
+  `validation_sample_count`, and returns a `SurrogateLessonResult`. It prints the refit selection and the error rates, and saves
+  `training_data.png` and `incorrect_predictions.png`. The default run lowers the error rate from 0.080 to 0.005.
+  Before, tutorial 03 compared a polynomial and a Gaussian process on 1-D data and returned a dictionary of errors; that
+  lesson is now `simple_examples/surrogate_regression.py`, with the run name `surrogate_regression` and otherwise unchanged.
+- **Breaking:** tutorial 04 compares box searches of the ball `d <= 5` with the true model, a surrogate, and multi-fidelity
+  evaluation. It trains the surrogate (`training_method`: active learning or a Latin hypercube; `surrogate_model`: a polynomial
+  of `surrogate_degree` or the cascade-forward network), calibrates its score threshold with `find_uncertainty_score`, and uses
+  the conservative policy when calibration observes no error. The three searches start from one random state. The lesson
+  prints the true-model cost of each method in separate categories and the volume ratio and sampled purity of each box beside
+  the analytical cube, and saves `boxes.png` and `projections.png`. `run()` returns a `MultiFidelityLessonResult`. The lesson
+  defines `FAST_FIRST_RUN`, and its script accepts `--fast-first-run`, because its default training uses one million
+  candidates per acquisition. Before, it evaluated three fixed designs with the fixed threshold `performance_threshold=0.15`
+  and returned a `DesignEvaluation`; the keyword is removed, and the worked example is part of the lesson text.
+- **Breaking:** tutorial 06 minimizes the distance (mapped quantities with the shell limits as inequalities) and the
+  performance score of `2 <= d <= 5` with one point solver from `[3, 1, 1]`. It checks both candidates against the inner
+  radius 2 and the balanced midpoint 3.5 with `check_distance`, and saves `candidates.png`. `run()` takes `solver` (any scalar
+  name of `list_solvers()`, default `"sqp"`), `options`, `evaluation_budget`, `performance_weight`,
+  `physical_feasibility_weight`, and `rng`, and returns a `PointLessonResult`. Before, tutorial 06 ran steepest descent on a
+  2-D paraboloid; that lesson is now `simple_examples/steepest_descent.py`, with the run name `steepest_descent` and otherwise
+  unchanged.
+- **Breaking:** tutorial 07 runs the six cases of the packaged workbook `examples/tutorials/data/batch_tutorial_sphere.xlsx`
+  (or another case table or a sequence of `BatchCase` records) as one SSO batch with `batch_sso_stochastic_analysis`, in box
+  or component mode, from one random state, with the fixed option `adaptive_growth=False` and the optional caps
+  `maximum_iterations` and `sample_count`. It prints the executed settings and the result of each case, copies the case table
+  into the run folder, and saves the comparison and sensitivity figures and, with a run folder, the metric figures of each
+  case below `batch_metrics`. `run()` returns a `BatchLessonResult`. A saved default run draws 61 figures and is the longest
+  lesson. Before, tutorial 07 compared the means of normal draws with `run_batch`; the keyword `sample_counts` is removed.
+- Add the tutorial data folder `examples/tutorials/data` with the six-case sphere sensitivity workbook of tutorial 07 and a
+  README with its table, units, and provenance.
+- The scripts of tutorials 03, 04, 06, and 07 call `logging.basicConfig(level=logging.INFO)`, so they display the progress
+  records of their library calls, and each lesson prints its elapsed time as its last line.
 - Static checks: `run_local_quality_checks.py` runs Ruff, the repository policy check, mypy, the import source check, and import-linter.
 - Behavior tests: `run_all_tests.py` runs pytest in its own process tree with a deadline and records the duration of each test file.
 - Security checks: `run_security_checks.py` runs Bandit, a credential-name check, and pip-audit.
@@ -329,8 +371,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   had already fitted. After an early stop, budgets with one observed count share one error-rate computation.
   The error rates do not change, because the fit is deterministic for equal rows. The `active-fit` progress stage now starts a
   checkpoint, which can be a reuse. With two benchmarks, budgets (10, 12, 14), and 20,000 test designs, the sweep took 54 s instead of 78 s.
-- Tutorials 02, 03, 06, and 09, `starting_recipes.py`, and `visualize_benchmark_functions.py`
-  import Matplotlib and the plotting views only when they need them. Before, every import of these scripts loaded them.
+- Tutorials 02, 03, 04, 06, 07, and 09, `starting_recipes.py`, `surrogate_regression.py`, `steepest_descent.py`, and
+  `visualize_benchmark_functions.py` import Matplotlib and the plotting views only when they need them. Before, every import of these scripts loaded them.
   An import without figures took about 1.2 to 1.8 s instead of 2.1 to 2.6 s. Numbers and figures do not change;
   an environment without a working Matplotlib now fails at the first figure, not at import.
   The tutorials and `run_region` load Matplotlib when they draw a figure. A default call draws figures, so only a call with

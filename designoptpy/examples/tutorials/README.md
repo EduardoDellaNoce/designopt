@@ -17,7 +17,8 @@ Each numbered lesson provides a `run()` function with a typed return value.
 [starting_recipes.py](starting_recipes.py) provides three recipe functions instead (see [Choose a bounded workflow](#choose-a-bounded-workflow)).
 Import a function to inspect its result, or execute a script with `uv run python examples/tutorials/tutorial_NN_name.py`.
 A script run and a plain function call print the same results and save and show the same files and figures.
-The scripts of tutorials 02, 05, 08, and 09 also display the progress records of the search, one per iteration.
+The scripts of tutorials 02, 03, 04, 05, 07, 08, and 09 also display the progress records of their library calls:
+one per search iteration or active-learning round.
 The lessons share the reference comparison table and the record builders of `_lesson_records.py`, a private helper module that is not a lesson.
 
 What a lesson does when it runs:
@@ -31,11 +32,12 @@ What a lesson does when it runs:
   It also holds the figures of the lesson as Portable Network Graphics (PNG) files.
   Tutorials 02, 05, 08, 09, and 10 also write `Results.json`, the settings and the numerical results of the run in one strict JSON file
   (see [Run results files](../../packages/designoptpy-core/README.md#run-results-files) in the core guide).
+  Tutorial 07 also keeps a copy of its case table, which is input data.
   It never holds copies of source files.
 - Tutorials 02, 05, 08, 09, and 10 print their elapsed time as their last line.
-- Tutorials 02, 03, 05, 06, 08, and 09 and the region recipe then show their figures in windows.
+- Tutorials 02, 03, 04, 05, 06, 07, 08, and 09 and the region recipe then show their figures in windows.
   The run ends when you close the windows.
-  Tutorials 01, 04, 07, and 10 have no figures.
+  Tutorials 01 and 10 have no figures.
 
 Function options:
 
@@ -48,7 +50,7 @@ Function options:
   - Without `keep_figures`, the figures close at the end of the call.
   - With `results_folder=None` and both options false, the lesson draws no figure.
 - Box and component lessons accept their typed `options` objects and `rng` arguments directly.
-- Other lessons expose their relevant model settings, score threshold, solver options, or sample counts.
+- Other lessons expose their relevant model, training, calibration, solver, and case settings.
   The function docstrings define those settings.
   The defaults are the lesson configurations, and the problem constants stay fixed.
 - Tutorials 05, 08, 09, and 10 run longer than the other lessons. Each defines `FAST_FIRST_RUN` with smaller settings;
@@ -57,16 +59,18 @@ Function options:
 Script options:
 
 - `--no-save` writes no run folder.
-- `--no-show` opens no window. Only the scripts with figures accept it: tutorials 02, 03, 05, 06, 08, and 09, and `starting_recipes.py`.
+- `--no-show` opens no window. Only the scripts with figures accept it: tutorials 02, 03, 04, 05, 06, 07, 08, and 09, and `starting_recipes.py`.
   The figures are still saved in the run folder.
-- `--fast-first-run` runs the smaller settings of `FAST_FIRST_RUN`. Only tutorials 05, 08, 09, and 10 accept it.
+- `--fast-first-run` runs the smaller settings of the module constant `FAST_FIRST_RUN`. Only tutorials 04, 05, 08, 09, and 10 accept it.
+  Tutorial 04 needs it because its default training uses one million candidates per acquisition.
+  From Python, call `run(**FAST_FIRST_RUN)`.
 - On a computer without a display, use `--no-show`, or `show_figures=False` from Python.
 
 ## Learning sequence
 
 Tutorial 01 introduces the mapping and evaluation pattern used by later lessons.
-Tutorials 03–05 extend evaluation with surrogate models, fidelity selection, and compensation.
-Tutorials 06–10 cover point optimization, batch analysis, requirement rules, component decomposition, and independent replicates.
+Tutorials 03–05 extend evaluation with surrogate models and active learning, multi-fidelity searches, and compensation.
+Tutorials 06–10 cover point optimization with a selectable solver, batch studies of SSO options, requirement rules, component decomposition, and independent replicates.
 Follow the prerequisites listed below, then choose lessons for the behavior you need.
 
 ### Tutorial 01: System mapping
@@ -193,47 +197,73 @@ Size and sampled purity of the result (10000 uniform validation samples per regi
 
 **File:** [tutorial_03_surrogate_model.py](tutorial_03_surrogate_model.py)
 
-Fit `PolynomialSurrogate` and `GaussianProcessSurrogate` to the same observations.
-Use their shared `fit` and `predict` methods, then compare their root-mean-square errors (RMSE).
-The example validates predictions at interval midpoints excluded from training.
+Learn a surrogate of the distance from the origin with `train_top_down_mapping`, in two active-learning stages.
+Three variables lie in `[-6, 6]`, and a design is good when `2 <= d <= 5`, so the good designs fill a hollow sphere.
+A surrogate is an approximate model learned from evaluated designs.
 
-A surrogate approximates a system function from training data.
-Polynomial and Gaussian-process models differ in smoothness, extrapolation behavior, and fitting cost.
+The two stages:
 
-Gaussian-process settings in the lesson:
+1. Active learning from 10 random initial designs. Each round evaluates designs near the predicted boundaries,
+   where a label changes. Stage 1 evaluates `10 + iterations + iterations // 3` designs, 36 by default.
+2. A boundary-band refit with `select_boundary_band`: a new model of the same class fits only the first-stage designs
+   near a limit. Their absolute deficit `min(|d - 2|, |d - 5|) / 3` is at most the band 0.1, and the refit keeps at
+   least 20 designs. Active learning then resumes from the refitted model with `initial_model`.
 
-- The default Gaussian process first selects its kernel and trend families by cross-validation.
-  It then fits its continuous settings by maximum marginal likelihood.
-- The lesson fixes one family pair instead: the squared-exponential kernel and the constant trend (`kernel_candidates=None`, `basis_candidates=None`).
-- With only nine samples, the cross-validation folds cannot resolve the oscillation.
-  The default then selects the quadratic trend and treats the oscillation as noise (RMSE about 0.073 instead of about 0.009).
-- Remove the two arguments to see the default selection. `selected_kernel` and `selected_basis` report it.
+Why the refit helps:
 
-Comparison of the models:
+- A label depends only on where the prediction crosses 2 or 5.
+- The quadratic `q* = 10/7 + |x|^2/7` equals the distance on both spheres, so it labels every design correctly,
+  although the distance is not a polynomial.
+- A least-squares fit to all designs also weighs the far designs, where `q*` has large residuals, so it prefers another quadratic.
+  The refit is a local fit near the limits and moves toward `q*`.
 
-- The lesson computes `RMSE = sqrt(mean((prediction - truth) ** 2))` with the same formula for both models, which supports a direct comparison.
-- The constant prediction of the training mean gives the reference RMSE that a useful surrogate must clearly beat.
-- The figure shows both predictions, the training points, and the true response. A band of two standard deviations
-  around the Gaussian-process prediction shows where the model is uncertain: it is narrow at the training points
-  and widens between them. A lower panel shows each prediction minus the true response, with the band about zero,
-  so the small differences between the curves become visible.
+Checks that the lesson provides:
 
-**Prerequisites:** Tutorial 01.
+- Independent random validation designs check the first-stage model and the final model on the same designs.
+- The lesson prints the error rate and the false-positive and false-negative rates of both models.
+  A false positive is predicted good but truly bad. A rate of an empty class prints `nan`: it is unavailable, not zero.
+- The default run lowers the error rate from about 0.080 (first stage) to about 0.005 (final model).
+- `training_data.png` shows the training designs of the final model and the first-stage designs that the refit left out.
+- `incorrect_predictions.png` shows the wrong labels of both models in a 3-D view and in the slice `|x3| <= 0.5`.
+
+Options: `surrogate_model` (`"quadratic"`, the default, or the slower `"feedforward-network"`), `iterations`,
+`candidate_count`, `boundary_band` (`None` runs one stage), `validation_sample_count`, and `rng`.
+[surrogate_regression.py](../simple_examples/surrogate_regression.py) compares polynomial and Gaussian-process regression on one response.
+
+**Prerequisites:** Tutorials 01 and 02.
 
 ### Tutorial 04: Multi-fidelity evaluation
 
 **File:** [tutorial_04_multi_fidelity.py](tutorial_04_multi_fidelity.py)
 
-Combine approximate and exact evaluators with `MultiFidelityEvaluator`.
-Use `score_threshold_decision` to select which approximate results receive exact correction.
-The example corrects selected samples near a requirement boundary.
+Compare three box searches of the ball `d <= 5` in `[-6, 6]^3`: with the true model, with a surrogate, and with both together.
+A low-fidelity model is a cheaper approximation, here the surrogate. A high-fidelity model gives the more accurate response, here the true distance.
 
-A low-fidelity model is a cheaper approximation. A high-fidelity model gives the more accurate response.
-The decision callable, a function or object invoked like a function, determines which samples use the high-fidelity result.
-A threshold policy can reduce expensive evaluations while it corrects selected labels near the boundary.
-It leaves unselected approximate results unchanged, so its accuracy depends on the selection rule and the models.
+The steps:
 
-**Prerequisites:** Tutorials 01–02.
+1. Train a surrogate of the distance: active learning near `d = 5` (default) or one Latin hypercube sample.
+2. Calibrate its uncertainty threshold with `find_uncertainty_score`: the largest absolute predicted score of a checked design with a wrong label.
+   When calibration observes no error, the threshold is unavailable, and the conservative policy sends every query to high fidelity.
+3. Build three evaluators: `MappingEvaluator` (high fidelity), `FastForwardEvaluator` (low fidelity), and `MultiFidelityEvaluator`.
+   `score_threshold_decision` sends the rows whose absolute predicted score is at most the threshold to high fidelity.
+4. Run `optimize_box` from `[3, 0, 0]` with each evaluator, with the same options and the same random state (common random numbers).
+
+Checks that the lesson provides:
+
+- A cost table of true-model evaluations in separate categories: high fidelity (6000 by default), low fidelity (the 40 training designs),
+  and multi-fidelity (training, calibration, and the replaced predictions). Validation designs are never a cost.
+- The analytical reference is the largest cube in the ball, with half-width `5/sqrt(3)` (about 2.887) and volume about 192.45.
+  A box larger than this cube must contain bad designs.
+- A comparison table: the volume, the volume ratio, and the sampled purity of each box with its 95 percent Wilson interval.
+- `boxes.png` shows the three boxes, the sphere, and the cube in 3-D. `projections.png` shows their outlines in the three coordinate planes.
+
+Options: `surrogate_model` (`"polynomial"` or `"cascade-forward-network"`), `surrogate_degree`, `training_method`
+(`"active-learning"` or `"latin-hypercube"`), the search settings, the calibration settings, and `rng`.
+The default run trains with one million candidates per acquisition, so it takes longer than most lessons.
+`run(**FAST_FIRST_RUN)` or the script option `--fast-first-run` runs 5 iterations, 100,000 candidates, and 10,000 validation designs per box.
+Try `run(surrogate_degree=1)`: a linear surrogate cannot follow the curved boundary, and multi-fidelity evaluation then needs many more true-model rows.
+
+**Prerequisites:** Tutorials 01–03.
 
 ### Tutorial 05: Compensation
 
@@ -278,42 +308,68 @@ Witness search controls:
 
 **File:** [tutorial_06_point_optimization.py](tutorial_06_point_optimization.py)
 
-Define `OptimizationProblem` and `Bounds`, then call `steepest_descent`.
-Read the retained iterations in `OptimizationResult`.
-The example minimizes squared distance to a known target.
-
 Point optimization searches for one best design.
-Steepest descent follows the negative gradient and uses a line search to select accepted steps.
-Solvers use the same `OptimizationResult` interface across algorithm families.
-The retained trace, the saved iteration records, also supports progress plots in `designoptpy.point.plotting`.
+The lesson runs two bounded point optimizations with one solver from `[3, 1, 1]` in `[-6, 6]^3`.
+A design is good when its distance from the origin meets `2 <= d <= 5`.
 
-- The lesson shows two of these views and saves them in the run folder.
-  `dashboard.png` shows the design and objective histories with the objective contour and surface.
-  `line_search.png` shows the trial steps of the first line search.
-- `run(keep_figures=True)` leaves both figures open after the call, so you can rotate the surface at a Python prompt.
-- The lesson prints the analytic minimum `[1, -2]` and the gradient norm at the returned point.
-- [inspect_optimization_decisions.py](../simple_examples/inspect_optimization_decisions.py) adds the population-stage and Bayesian views.
-- The [point-optimization lessons](../simple_examples/README.md#point-optimization-lessons) continue from here.
-  They compare the gradient, constrained, and population methods on problems with known minima,
-  and replay point and population searches in the progress views.
+1. Distance minimization with `optimize_quantities_of_interest`: the objective is `d`, and the residuals `[d - 5, 2 - d]` must be at most zero.
+   The analytical answer is the inner radius 2.
+2. Performance-score minimization with `optimize_performance_score`: a `MappingEvaluator` turns `d` into the deficit of `2 <= d <= 5`,
+   and the default scores rank the designs. Inside the shell the score is `-min(d - 2, 5 - d) / 3`, so the analytical answer is
+   the balanced midpoint `d = 3.5` with the score -0.5. The score has a kink there, and the default `"sqp"` still reaches it.
 
-**Prerequisites:** Tutorial 01.
+Checks that the lesson provides:
+
+- One summary line per run: the status, the `success` and `feasible` flags, the objective, and the evaluation and iteration counts.
+- `check_distance` measures each candidate again: its distance, the bounds check, and the exact requirement check without a tolerance.
+  A candidate on the inner sphere that the solver left `1e-11` outside it fails the exact check, although it is right within the solver tolerance.
+- A table compares each distance with its analytical answer.
+- `candidates.png` shows the two limit spheres, the initial design, and both candidates in 3-D.
+
+Options: `solver` (any name of `list_solvers(problem_family="scalar")`, default `"sqp"`), `options` (the options record of the solver),
+`evaluation_budget`, `performance_weight` (default 100), `physical_feasibility_weight`, and `rng` (the seed of a random solver).
+The bound-only and unconstrained methods, such as `"trust-region"` or `"nelder-mead"`, ignore the distance inequalities;
+their distance run returns a design near the origin with the status `infeasible` or `stalled`. The module docstring names both groups.
+[steepest_descent.py](../simple_examples/steepest_descent.py) shows steepest descent with a line search and its progress views.
+The [point-optimization lessons](../simple_examples/README.md#point-optimization-lessons) continue from there.
+They compare the gradient, constrained, and population methods on problems with known minima,
+and replay point and population searches in the progress views.
+
+**Prerequisites:** Tutorials 01 and 02.
 
 ### Tutorial 07: Batch analysis
 
 **File:** [tutorial_07_batch_analysis.py](tutorial_07_batch_analysis.py)
 
-Define `BatchCase` variants that inherit options and override selected values.
-Call `run_batch` to collect their results.
-The example compares means from 50 and 200 normal samples.
+Run a table of SSO option cases as one batch with `batch_sso_stochastic_analysis`, and compare the cases.
+Each row of the case table is one case. Every case searches the radius-five ball around the origin in `[-6, 6]^3` from `[0, 0, 0]`.
 
-Each case starts its generator from the same seed.
-The first 50 draws therefore match across these two cases.
-This pairing reduces sampling differences that are unrelated to the sample count.
-One paired comparison does not establish statistical significance.
-The mean of `n` standard-normal draws has expected value 0 and standard error `1/sqrt(n)`.
-This is the analytic reference that the lesson prints.
-Batch analysis supports option-sensitivity studies and algorithm tuning.
+- The packaged workbook [data/batch_tutorial_sphere.xlsx](data/batch_tutorial_sphere.xlsx) holds six cases:
+  the reference S001 and five cases that each change one of its options (see [Tutorial data](#tutorial-data)).
+- One fixed option applies to every case: `adaptive_growth=False`.
+- Every case starts from the same random-generator state (common random numbers), so the differences between cases come from their options.
+- `solution_space_type="component"` runs component SSO with the variable groups `[x1, x3]` and `x2`.
+
+Caps:
+
+- `maximum_iterations` caps each phase of every case, and `sample_count` scales the sample settings of all cases by one common factor.
+  With both caps, each case evaluates at most `2 * sample_count * maximum_iterations` designs.
+- A cap can change a case or make two cases equal. The runner then warns with `CaseLimitsWarning`, for example
+  "case_limits made these cases execute equal settings: S001 and S006".
+- The executed options of each case (`result.executed_options`) state what it ran.
+
+What the lesson prints and draws:
+
+- One line per case: the executed sample count, phase iterations, and growth rate, then the final measure,
+  the last sample purity, the evaluation count, and the termination reason.
+- The comparison and sensitivity figures of all cases, saved below `batch_metrics` in the run folder and shown.
+  The sensitivity figures read the executed options, so cases that ran alike show no effect.
+- With a run folder, the metric figures of every case (`case_figures`), saved below `batch_metrics/<case ID>` and closed at once.
+  A saved default run draws 61 figures, so it is the longest lesson; pass `case_figures=False` for a shorter saved run.
+- A saved run keeps a copy of the case table.
+
+`cases` also accepts another case table in any format of `read_batch_cases`, or a sequence of `BatchCase` records.
+Tutorial 10 repeats cases with several seeds to give replicate evidence; one run per case shows sensitivity, not significance.
 
 **Prerequisites:** Tutorial 02.
 
@@ -457,6 +513,12 @@ Last sampled volume before trimming over 10 replicates
 
 **Prerequisites:** Tutorial 07.
 
+## Tutorial data
+
+The [data](data/README.md) folder holds the input data of the tutorials.
+[batch_tutorial_sphere.xlsx](data/batch_tutorial_sphere.xlsx) is the case table of tutorial 07: six box SSO cases around the reference case S001.
+Its headers are the option names that `read_batch_cases` reads. The folder README lists the table, its units, and its provenance.
+
 ## Choose a bounded workflow
 
 **File:** [starting_recipes.py](starting_recipes.py)
@@ -511,19 +573,27 @@ uv run python examples/tutorials/tutorial_10_independent_replicates.py --fast-fi
 ```
 
 1. Read Tutorial 01 for the shared design-to-output mapping pattern.
-2. Read Tutorial 02 before tutorials 04, 05, 07, 09, and 10.
-3. Select another lesson: surrogate predictions (03), expensive simulations (04), compensation (05), point optimization (06), option studies (07), requirement rules (08), component regions (09), or independent replicates (10, after 07).
+2. Read Tutorial 02 before tutorials 03, 04, 05, 06, 07, 09, and 10.
+3. Select another lesson: surrogate models and active learning (03), multi-fidelity searches with a surrogate (04), compensation (05),
+   point optimization (06), batch studies of SSO options (07), requirement rules (08), component regions (09), or independent replicates (10, after 07).
 
 Each script run saves a new run folder below `RESULTS` in the current folder.
 Pass `--no-save` to write no file, `--no-show` to open no figure window, and `--fast-first-run` for the smaller settings of tutorials 05, 08, 09, and 10.
 
 ### Relative run times
 
-Tutorials 01, 03, 04, 06, and 07 and the starting recipes are short.
-Tutorials 05, 08, 09, and 10 run longer and have a fast first run, `--fast-first-run`, with smaller settings.
+Most lessons are short. Some are longer:
+
+- Tutorial 04 trains its surrogate with one million candidates per acquisition. `--fast-first-run` runs its short settings,
+  about one tenth of the default run.
+- Tutorials 05, 08, 09, and 10 run longer and have a fast first run, `--fast-first-run`, with smaller settings.
+- A saved run of tutorial 07 draws 61 figures. It took 80 s and 179 s in two saved runs on one development computer under heavy load,
+  and the batch itself took 34 s of it. `case_figures=False` skips the 54 case figures.
+
 The table gives the time of one direct script run, `uv run python examples/tutorials/<file>`, as a multiple of the default Tutorial 02 run.
 Each run saved its run folder, figures, and results file. Scripts with figures ran with `--no-show`, so the times exclude the time a window stays open.
-The values are the shortest of three runs of each script on one development computer while other work ran on it.
+The rows of tutorials 03, 04, 06, and 07 were measured on 2026-11-25: one run each, between three runs of the earlier Tutorial 02 on the
+same computer under heavy load. The other values are the shortest of three runs of each script on one development computer while other work ran on it.
 Each time includes the start of the interpreter and the imports, which are most of the work of the shortest lessons.
 Another computer or another load changes the times, so read the values as rough ratios.
 
@@ -531,11 +601,11 @@ Another computer or another load changes the times, so read the values as rough 
 | --- | --- | --- |
 | `tutorial_01_system_mapping.py` | about 0.05 | none |
 | `tutorial_02_box_solution_space.py` | 1 (reference) | none |
-| `tutorial_03_surrogate_model.py` | about 0.2 | none |
-| `tutorial_04_multi_fidelity.py` | about 0.05 | none |
+| `tutorial_03_surrogate_model.py` | about 1 | none |
+| `tutorial_04_multi_fidelity.py` | about 4 | about 0.5 |
 | `tutorial_05_compensation.py` | about 0.6 | about 0.25 |
-| `tutorial_06_point_optimization.py` | about 0.25 | none |
-| `tutorial_07_batch_analysis.py` | about 0.05 | none |
+| `tutorial_06_point_optimization.py` | about 0.4 | none |
+| `tutorial_07_batch_analysis.py` | about 7 | none |
 | `tutorial_08_requirement_spaces.py` | about 2.9 | about 2 |
 | `tutorial_09_component_solution_space.py` | about 5.2 | about 1.5 |
 | `tutorial_10_independent_replicates.py` | about 1.3 | about 0.45 |

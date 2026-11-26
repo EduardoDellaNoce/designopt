@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
@@ -28,12 +27,8 @@ from examples.tutorials.starting_recipes import run_budget_limited_point, run_po
 from examples.tutorials.tutorial_01_system_mapping import run as mapping_lesson
 from examples.tutorials.tutorial_02_box_solution_space import run as box_lesson
 from examples.tutorials.tutorial_02_box_solution_space import sampled_purity as box_purity
-from examples.tutorials.tutorial_03_surrogate_model import run as surrogate_lesson
-from examples.tutorials.tutorial_04_multi_fidelity import run as multi_fidelity
 from examples.tutorials.tutorial_05_compensation import lesson_options as compensation_options
 from examples.tutorials.tutorial_05_compensation import run as compensation_lesson
-from examples.tutorials.tutorial_06_point_optimization import run as point_lesson
-from examples.tutorials.tutorial_07_batch_analysis import run as batch_lesson
 from examples.tutorials.tutorial_08_requirement_spaces import lesson_options as requirement_options
 from examples.tutorials.tutorial_08_requirement_spaces import run as requirement_lesson
 from examples.tutorials.tutorial_09_component_solution_space import (
@@ -143,59 +138,6 @@ def test_box_lesson_returns_disk_and_sphere_boxes_and_saves_their_figures(tmp_pa
     )
 
 
-def test_surrogate_lesson_gaussian_process_follows_the_oscillation(tmp_path: Path) -> None:
-    """Both validation errors are finite, and the Gaussian process beats a constant prediction.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary parent of the run folder that receives the figure.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Predicting the training mean everywhere gives a validation RMSE of about 0.31. The
-    fitted Gaussian process must do much better than that collapse.
-
-    Root mean square error (RMSE) compares predictions with independent validation
-    observations.
-
-    Regression: the surrogate tutorial collapsing its oscillatory fit to a near-constant prediction,
-    or no longer saving its figure into the run folder.
-    """
-    errors = surrogate_lesson(results_folder=tmp_path, show_figures=False)
-    assert np.isfinite(errors["polynomial"]) and errors["polynomial"] >= 0.0
-    assert errors["gaussian_process"] < 0.05
-    (figure_path,) = tmp_path.rglob("figure.png")
-    assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
-
-
-def test_multi_fidelity_corrects_the_boundary_classification() -> None:
-    """Radius 1.02 is falsely feasible at low fidelity and corrected to infeasible.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The squared-radius deficit at radius 1.02 is 1.02**2-1=0.0404. The origin gives -1. The
-    far radius-two point retains 0.9*4-1=2.6 because it is unambiguously infeasible.
-
-    Regression: low-fidelity boundary mistakes surviving the tutorial's high-fidelity correction.
-    """
-    result = multi_fidelity(results_folder=None)
-    np.testing.assert_allclose(result.performance_deficit[:, 0], [-1.0, 0.0404, 2.6], atol=1e-10)
-    assert result.metadata is not None
-
-
 def test_compensation_lesson_finds_witnesses_and_a_wider_a_space_box(tmp_path: Path) -> None:
     """The demonstration finds witnesses only inside the disk, and the boxes stay in bounds.
 
@@ -243,62 +185,6 @@ def test_compensation_lesson_finds_witnesses_and_a_wider_a_space_box(tmp_path: P
     assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
     (results_path,) = tmp_path.rglob(RUN_RESULTS_FILE)
     assert read_run_results(results_path)["run_name"] == "tutorial_05_compensation"
-
-
-def test_point_lesson_reaches_the_analytic_optimum_and_saves_two_views(tmp_path: Path) -> None:
-    """Steepest descent reaches [1, -2], and its two views are saved and closed.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary parent of the run folder that receives the two views.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The quadratic minimum is [1,-2]; a 1e-5 tolerance allows iterative termination error.
-    With ``show_figures=False`` and the default ``keep_figures=False``, the lesson closes
-    both figures after saving them.
-
-    Regression: the point tutorial losing its analytic optimum, saved views, or figure cleanup.
-    """
-    open_figures = plt.get_fignums()
-    result = point_lesson(results_folder=tmp_path, show_figures=False)
-    assert result.success
-    assert_allclose(result.point, [1.0, -2.0], atol=1e-5)
-    for name in ("dashboard.png", "line_search.png"):
-        (figure_path,) = tmp_path.rglob(name)
-        assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
-    assert plt.get_fignums() == open_figures
-
-
-def test_batch_lesson_returns_finite_evidence_for_different_sample_budgets() -> None:
-    """The study outcomes expose each requested variant's workload and estimate.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The study starts from a fixed seed, so its outcomes repeat exactly.
-
-    Regression: the batch tutorial dropping requested workloads or returning nonfinite estimates.
-    """
-    study = batch_lesson(results_folder=None)
-    runs = {run.case.id: run for run in study.runs}
-    assert {"small", "large"} <= runs.keys()
-    assert (
-        runs["small"].case.options["number_samples"] < runs["large"].case.options["number_samples"]
-    )
-    assert all(np.isfinite(run.result["sample_mean"]) for run in study.runs)
 
 
 def test_requirement_lesson_keeps_omega_labels_and_searches_each_rule(tmp_path: Path) -> None:

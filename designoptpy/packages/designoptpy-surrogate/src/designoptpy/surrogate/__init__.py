@@ -25,6 +25,7 @@ from designoptpy.surrogate.active_learning import (
     uniform_box_sampler,
     uniform_design_box_sampler,
 )
+from designoptpy.surrogate.boundary_band import BoundaryBandSelection, select_boundary_band
 from designoptpy.surrogate.cascade_models import CascadeForwardSurrogate
 from designoptpy.surrogate.classification import (
     ClassificationPredicate,
@@ -117,6 +118,7 @@ __all__: list[str] = [
     "BayesianUncertaintyOptions",
     "BayesianUncertaintyResult",
     "BottomUpEvaluation",
+    "BoundaryBandSelection",
     "CandidateMode",
     "CandidateRequest",
     "CandidateSelection",
@@ -177,6 +179,7 @@ __all__: list[str] = [
     "sample_limit_random",
     "scipy_internal_acquisition_optimizer",
     "scipy_uncertainty_optimizer",
+    "select_boundary_band",
     "select_prediction",
     "stepwise_linear_surrogate",
     "svm_regression_surrogate",
