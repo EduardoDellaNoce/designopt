@@ -88,6 +88,7 @@ A script run and a plain function call print, save, and show the same output.
   The run folder never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
   The continuous-area study also saves each figure as a PDF file.
+  The compensation study (`benchmarking_solution_compensation_spaces.py`) saves one figure per benchmark as a PNG and a PDF file.
   After the run folder closes, the example shows the figures in windows.
   The run ends when you close the windows.
 - The X-Ray examples save an `XRay-<timestamp>` export folder inside the run folder.
@@ -104,7 +105,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_04_multi_fidelity.py`, `tutorial_05_compensation.py`, `tutorial_06_point_optimization.py`, `tutorial_07_batch_analysis.py`, `tutorial_08_requirement_spaces.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, and `surrogate_svm_classifier_views.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `benchmarking_solution_compensation_spaces.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, and `surrogate_svm_classifier_views.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `truss_analysis_cases.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
@@ -248,8 +249,8 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `simple_examples/population_progress_views.py` | about 4.6 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 6 | about 3 | short |
 | `simple_examples/sampling_methods.py` | about 7 | none | short |
-| `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
 | `simple_examples/benchmarking_surrogate.py` | about 500 (one run, upper estimate) | about 3.6 | long |
+| `simple_examples/benchmarking_solution_compensation_spaces.py` | about 2000 (estimate) | about 5 | very long |
 | `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
 | `application_examples/truss_analysis.py` | about 0.6 | none | short |
 | `application_examples/engineering_applications.py` | about 0.7 | none | short |
@@ -266,7 +267,14 @@ between three runs of the reference on the same computer under heavy load.
 On 2026-11-25, the rows of `visualize_benchmark_functions.py` and `benchmarking_surrogate.py` were measured again while other work loaded the computer heavily.
 Each of their runs ran directly after a run of `solution_space_sphere.py`, and each ratio divides the shortest time of the script by the shortest time of these reference runs.
 The default surrogate study ran once (1,363 s). Its ratio divides by the shortest reference run of that session (2.7 s), so it is an upper estimate.
-The default runs of the other long studies were not measured again.
+
+On 2026-11-25, the `benchmarking_solution_compensation_spaces.py` row was measured again for the three-policy study.
+Its `--fast-first-run` ran five times, each directly after a run of `solution_space_sphere.py`.
+The ratio divides the shortest time of the script (13.0 s) by the shortest time of these reference runs (2.5 s).
+Its default study is too long for one timed run, so its value is an estimate.
+One run of each of the 23 benchmarks, with every other default setting, took 575 s.
+The preparation time plus 10 times the run time, summed over the benchmarks, gives about 5,200 s, and the ratio divides it by the same reference time.
+The default runs of the two other long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
 The seven `surrogate_` lessons were timed later, with the same method and a new `solution_space_sphere.py` reference run.
 
