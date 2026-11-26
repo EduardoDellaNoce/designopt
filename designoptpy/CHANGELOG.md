@@ -17,7 +17,8 @@ Each component distribution and the X-Ray application has its own changelog:
   `designoptpy-surrogate`, `designoptpy-sso`, `designoptpy-truss`, and `designoptpy-xray`. It declares no extras.
 - Examples (`examples/`, MIT OR Apache-2.0 license, not published): ten numbered tutorials with bounded starting recipes,
   mathematical examples and benchmark studies, and physical applications.
-  The applications cover trusses, bars with varying area, a bead slide, car crashes, an X-Ray session, and quadrotor drones.
+  The applications cover trusses, bars with varying area, a bead slide, car crashes, springs, beams, an X-Ray session,
+  and quadrotor drones.
   The examples have no changelog of their own.
 - Examples: ten new lessons teach the numerical tools with fixed inputs and printed reference values. Nine are in
   `examples/simple_examples/` (section "Numerical tool demos" of its README), and one is in `examples/application_examples/`.
@@ -396,6 +397,29 @@ Each component distribution and the X-Ray application has its own changelog:
     prints the error fraction with its standard error and the false positives and false negatives of each method. It draws a
     training, an error, and a predicted-boundary figure per method. `FAST_FIRST_RUN` runs 4 top-down iterations and 2,000
     validation designs. Limit: the default study is long.
+- Add four mechanics examples to `application_examples`. Each one records its run folder with `Results.json`, the settings and the
+  numerical results of the run. Before, no example computed restriction curves of a hollow bar, a two-bar truss with variable bar
+  lengths, a series-parallel spring network, or a beam model.
+  - `truss_bar_restrictions.run` draws the restriction curves of a hollow steel bar under compression: `thickness_boundaries` gives the
+    wall thickness on the stiffness, mass, yield, global buckling, and local buckling boundary of each outer radius (NaN where no
+    boundary exists; the local boundary is the root of a cubic, found by Brent's method), `requirement_flags` marks the requirements
+    that each sampled section meets, and `compute_bar_restrictions` samples 1,000 sections with a local generator. It prints the start
+    radius of each boundary and the counts, saves `restrictions.npz` and `truss_bar_restrictions.png`, and shows the band of sections
+    that meet every requirement. `BarRestrictionProblem` holds the steel defaults and illustrative factors.
+  - `two_bar_truss_closed_form.run` evaluates `two_bar_tube_truss`, a closed-form two-bar tube truss whose bar lengths set the angles and
+    the support heights. It returns 29 named columns (`TWO_BAR_TRUSS_COLUMNS`: reserves, mass, tip displacement, and diagnostics) and
+    raises `ValueError` for a wall thicker than half its diameter, a bar shorter than the tip distance, or two horizontal bars. `run`
+    checks four reference designs against `designoptpy.truss.analyze_truss`. The example draws no figure.
+  - `springs_series_parallel.run` searches the two branches of six springs (`series_parallel_stiffness`: compliances add in series,
+    stiffnesses add in parallel) as components, once with planar trimming and once with corner removal, from copies of one generator.
+    It prints the time, the termination reason, the component measures, and the evaluated designs of each run, and saves and shows one
+    3D figure per branch with both regions and the comparison views; the metric figures of each run are saved and closed at once, and
+    `evolution_iterations` adds the evolution of the corner-removal regions. Limit: the default 50 + 50 iterations of 300 samples is a
+    long run (many minutes); `FAST_FIRST_RUN` and `--fast-first-run` run 5 + 5 iterations of 100 samples.
+  - `two_link_beams.run` evaluates `two_link_ibeams` and `two_link_ibeam_and_tube`, two-link cantilever arms of two Euler-Bernoulli
+    beam elements in one stacked solve, and checks each solved row against the closed-form cantilever deflection. With the default
+    `skip_infeasible=True`, a physically infeasible row is not solved and gets `+inf`; `skip_infeasible=False` solves a web wider than
+    its flange and raises `ValueError` for an impossible section. The example draws no figure.
 - **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
   and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.

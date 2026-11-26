@@ -45,7 +45,7 @@ each run. Direct execution calls :func:`run` with this default. To write no file
 ``run(results_folder=None)`` or run the script with ``--no-save``; ``--no-show`` opens no
 figure window.
 
-Run time. The default 50 + 50 iterations of 300 samples is a very long run (many minutes):
+Run time. The default 50 + 50 iterations of 300 samples is a long run (many minutes):
 planar trimming dominates, and its iteration time grows with the number of cuts. The default
 evolution figure adds several more minutes for its four iterations. :data:`FAST_FIRST_RUN`
 holds smaller settings for a first run::
@@ -130,8 +130,9 @@ class SpringStudySettings(TypedDict):
 
 
 #: Smaller settings for a fast first run: 100 samples and 5 + 5 iterations instead of 300 and
-#: 50 + 50. The searches take a few seconds instead of many minutes; the smaller search can
-#: return smaller or less pure regions.
+#: 50 + 50. The two searches then take seconds instead of many minutes (about 5 to 7 s in
+#: measurements on a lightly loaded computer), and drawing and saving the figures takes longer
+#: than the searches. The smaller search can return smaller or less pure regions.
 FAST_FIRST_RUN: Final[SpringStudySettings] = {
     "number_samples": 100,
     "maximum_exploration_iterations": 5,
