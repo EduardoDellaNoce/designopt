@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### Crash and data-to-model lessons
+
+- `application_crash` is now the port of the DesignOptPy lesson `crash_box_solution_space.py`. New options, with the
+  DesignOptPy defaults: `--system-parameters m,d1,d2,v0` (`2000,0.3,0.3,15.6`), `--design-space-lower F1,F2` and
+  `--design-space-upper F1,F2` (`1e5,1e5` and `1e6,1e6`), `--initial-design F1,F2` (`4.05e5,4.05e5`),
+  `--maximum-acceleration A` (313.92), `--iterations-per-phase N` (20), `--samples-per-iteration N` (100),
+  `--growth-rate R` (0.2), `--validation-samples N` (2000), `--seed S` (5), and `--help`. Every input is checked
+  before the run folder exists: invalid system parameters, an acceleration limit that leaves no good design, force
+  bounds outside `0 <= lower < upper`, a start outside the design space, a zero count, or a negative growth rate is an
+  input error. The lesson prints the analytic largest good box, the start with its responses and label, the box with
+  its area ratio and exact good share, the termination reason (shared kebab-case spelling) with the iterations and
+  evaluated designs, the independent purity with its 95 percent Wilson interval (`estimate_solution_space_purity`,
+  separate generator seeded with `S + 1`; before: a label count of 2000 draws), and the elapsed time. It sets the
+  run-logger threshold `Info`, because the DesignOptPy lesson calls `logging.basicConfig(level=logging.INFO)`, so the
+  INFO record of each SSO iteration appears live. A saved run writes `solution_box.svg` (the border of good designs,
+  the box, the largest analytic good box, and the start, drawn with `overlay_svg` on one screen scale) and the SSO
+  convergence views `metrics/<View>.svg` (`sso_metric_views` with the largest analytic good box as reference
+  measure). The binary returns an error when an analytic check fails: the box lies outside the design space, the
+  exact share is unavailable for a box with area (or available without area) or outside `[0, 1]`, or a box more than
+  `1e-6` above the largest good box has an exact share of one.
+- **Breaking:** `application_crash` no longer accepts `--diagnostics` and no longer prints the mapping-diagnostics
+  line; the SSO INFO records replace the per-iteration evidence. It no longer writes `crash_validation.svg`; the exact
+  analytic picture of `solution_box.svg` replaces the sampled validation scatter.
+- Result signal: every printed number of a default `application_crash` run changes. The defaults are now the
+  DesignOptPy defaults: acceleration limit 313.92 m/s^2 (was 320), 20 exploration and 20 consolidation iterations of
+  100 samples with the fixed growth rate 0.2 and adaptive growth off (was 25 iterations of 150 samples with adaptive
+  growth), seed 5 (was 22), and limit-based normalization `[1, A, 1]` (was the explicit `[243360, 320, 1e6]`). The
+  default run now gives 101.5 percent of the largest good box and an exact good share of 99.91 percent (was 102.7 and
+  99.90 percent). Native seeds do not reproduce the DesignOptPy numbers.
+- The test `good_area_fraction_matches_the_reference_vectors` compares `car_crash_good_geometry` and
+  `good_area_fraction` with the DesignOptPy values of `G232-good-area-fraction.json` (polygon and largest box
+  `1e-12` relative, share `1e-12` absolute).
+- `serde_json` (with `float_roundtrip`) moves from `[dev-dependencies]` to `[dependencies]`: the lessons write the
+  shared termination spelling and the data-to-model record files. It adds no crate to the build.
+
 ### Point-optimization lessons
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`

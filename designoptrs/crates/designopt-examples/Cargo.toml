@@ -37,8 +37,8 @@ log.workspace = true
 ndarray = "0.17"
 rand = "0.9"
 rand_chacha = "0.9"
-
-[dev-dependencies]
+# The lessons write the shared termination spelling and the data-to-model record files at run time, and the tests read
+# the reference vectors. `float_roundtrip` reads every float of a DesignOptPy file back to the same `f64`.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [lints]

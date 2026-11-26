@@ -96,9 +96,16 @@ A box with a zero-width side has no area, so the function returns `None` (unavai
 `application_crash` starts its box search at `[4.05e5, 4.05e5] N`, the tip `E/(d1+d2) = 405600 N` of the good
 triangle rounded down. This start absorbs 360 J too little, so it is a bad design, and the box grows from that corner.
 The tip is the good design with the lowest peak acceleration.
-The example prints the box area relative to the largest analytic good box and the exact good share.
-In the default run these are 102.7 percent and 99.90 percent: the box is slightly larger than the largest good box,
-and a thin part of it violates a requirement. An independent sampled purity remains as separate evidence.
+The defaults are those of the DesignOptPy lesson `crash_box_solution_space.py`: the acceleration limit
+`32*9.81 = 313.92 m/s^2`, 20 exploration and 20 consolidation iterations of 100 samples with the fixed growth rate 0.2,
+and seed 5. The example prints the box area relative to the largest analytic good box and the exact good share.
+In the default run these are 101.5 percent and 99.91 percent: the box is slightly larger than the largest good box,
+and a thin part of it violates a requirement. A box above 100 percent must hold bad designs, because no larger box of
+good designs exists. An independent sampled purity with a 95 percent Wilson interval remains as separate evidence: in
+the default run, 2000 of 2000 new uniform designs are good (interval `[0.9981, 1]`). The bad corner holds about
+0.09 percent of the box area, so a sample of 2000 designs expects only about 1.8 bad designs and can hold none.
+The exact share shows the bad part that the sample misses. A saved run draws the polygon, the box, the largest good box, and the start in
+`solution_box.svg`, and the SSO convergence views in `metrics/`.
 
 ## Continuous-area parallel bars
 
