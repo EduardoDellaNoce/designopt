@@ -109,6 +109,7 @@ use rand::{Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 use crate::progress_blocks::map_with_progress;
+use crate::uav_figures::UavFigureOptions;
 use crate::uav_seed_search::{
     SeedRepairOptions, UavProblem, UavSeedEvaluator, UavSeedSearchOptions, UavSeedSearchResult,
     UavSeedStarts, UavStartSampler, uav_seed_search, uav_variant_evaluator,
@@ -240,6 +241,18 @@ pub struct UavStudyOptions {
     /// Keep the iteration records of every SSO search and the candidates of every GA run. Default true.
     /// The work counts stay available when false. The exhaustive family searches always keep their candidates.
     pub retain_history: bool,
+    /// Draw the figures of the run. Default true. False draws no figure, also with a run folder, and skips the
+    /// region reconstruction of the figures; the run then saves only its console record. `case_figures` keeps its
+    /// meaning when this setting is true. DesignOptPy has the same option name.
+    pub create_figures: bool,
+    /// With a run folder, also draw the case figures: one figure per assignment of each family search that had a
+    /// cost search, the convergence figures of every SSO search, and with step 4 the B-space work counts of each
+    /// product. Default true. They number in the hundreds and are only saved. Without a run folder, no figure is
+    /// drawn. False saves only the summary figures. DesignOptPy has the same option name.
+    pub case_figures: bool,
+    /// Display settings of the figures: the base size and the median, runtime, and cost-title toggles. Default
+    /// `UavFigureOptions::default()`, every element at the default sizes. DesignOptPy has the same option name.
+    pub figures: UavFigureOptions,
 }
 
 impl Default for UavStudyOptions {
@@ -247,7 +260,8 @@ impl Default for UavStudyOptions {
     /// growth rate 0.01, target 0.8, padding 1000 to 10000, cadence 5, no shape rows, seed repairs
     /// that reuse repeated designs, family searches without an allowance, 3000 evaluations per
     /// commonality check, 100000 rows per independent search, tolerance 0, back-off 1e-4, and five
-    /// GA runs of 5 assignments and 20 generations, all on one worker.
+    /// GA runs of 5 assignments and 20 generations, all on one worker, with the summary and case figures
+    /// at the default sizes.
     fn default() -> Self {
         Self {
             random_seed: 4,
@@ -281,6 +295,9 @@ impl Default for UavStudyOptions {
             metaheuristic_generations: 20,
             share_metaheuristic_assignments: false,
             retain_history: true,
+            create_figures: true,
+            case_figures: true,
+            figures: UavFigureOptions::default(),
         }
     }
 }
@@ -373,6 +390,10 @@ impl UavStudyOptions {
     }
 
     /// Reject settings that the study cannot use before any model work.
+    ///
+    /// The checks cover the budgets, the tolerances, the worker rule of shared GA assignments, the GA run limit, the
+    /// figure settings (`UavFigureOptions::validate`, so a figure size that a figure cannot draw fails before the
+    /// study runs), and the SSO and planar region settings. Errors: `InvalidInput` that names the failed rule.
     pub fn validate(&self) -> Result<()> {
         if self.maximum_iterations == 0
             || self.number_samples == 0
@@ -406,6 +427,7 @@ impl UavStudyOptions {
                 "number_metaheuristic_runs must be at most 2^32, so that every GA run has its own stream".into(),
             ));
         }
+        self.figures.validate()?;
         self.box_sso_options().validate()?;
         self.component_sso_options().validate()?;
         self.planar_region_options()

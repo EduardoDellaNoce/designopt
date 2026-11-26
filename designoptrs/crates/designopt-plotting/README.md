@@ -67,9 +67,9 @@ small" or "figure is too narrow" error of the figure, or the 32768-pixel limit o
 be finite and positive (`"font sizes must be finite and positive"`). DesignOptPy
 `use_minimum_font_size` has no counterpart: a native figure is drawn new from its options, so no larger earlier size
 exists to keep. `sso_metric_views`, `sso_comparison_views`, the batch views `batch::batch_comparison_svgs` and
-`batch::batch_sensitivity_svg`, `surrogate_sections_svg`, `cross_validation_svg`,
-`top_down_iteration_progress_svg`, and the title of `svg_grid_with_title` take no `PlotOptions` and draw the
-default sizes.
+`batch::batch_sensitivity_svg`, `surrogate_sections_svg`, `cross_validation_svg`, and
+`top_down_iteration_progress_svg` take no `PlotOptions` and draw the default sizes. `svg_grid_with_title` takes
+the size of its title as an input, so a caller that scales the text of its panels passes their title size.
 
 `PlotOptions::interpreter` (`TextInterpreter`, shared names `tex` and `none`) decides whether markup is processed in
 titles, axis labels, color-key labels, scene axis names, truss key labels, and the unit labels of candidate slices.
@@ -281,7 +281,7 @@ one GIF file.
 | `truss_structure_svg` | A movable-node truss (`TrussStructureData`: base nodes with NaN at the movable coordinates, members, loads, supports, areas, designs, and displacements) and `TrussStructureOptions`: the initial, optimized, and sampled trusses with their magnified deformed copies, the support wall, load arrows, optional support triangles, and a legend. Two-column nodes use 2D axes with one scale; three-column nodes are 3D scenes. See "Truss structure figure". |
 | `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
-| `svg_grid_with_title` | The grid of `svg_grid` with a figure title centered above it, at the default title size; an empty title gives `svg_grid`. |
+| `svg_grid_with_title` | The grid of `svg_grid` with a figure title centered above it, at a given title size (18 pixels for panels with the default text sizes); an empty title gives `svg_grid`. |
 | `overlay_svg` | Layers of 2D geometry (`OverlayLayer`): closed polygons with a fill opacity and an optional solid, dashed, or dotted outline, polylines, and `MarkerShape` markers, in input order on shared linear axes, with one legend entry per labeled layer (see "Geometry overlays and histograms"). |
 | `histogram_counts` | Bin edges and counts of the finite values with the `numpy.histogram` rules: automatic or given equal-width bins, or unit bins centered on integers (`HistogramBins`). |
 | `histogram_svg` | The bars of `histogram_counts` with optional labeled vertical marker lines (`HistogramMarker`), or the note `No finite results` without a finite value. |

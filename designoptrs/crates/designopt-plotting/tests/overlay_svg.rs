@@ -132,10 +132,12 @@ fn overlay_draws_polygons_lines_and_markers_and_counts_omissions() {
 
 /// A titled grid draws its title once above the composed panels and keeps every panel.
 ///
-/// Fixture: two overlay panels of 420 by 360 pixels in two columns. Expected: the title text appears once
-/// outside the panels, the grid holds two nested panel roots, is 34 pixels taller than the untitled grid, and
-/// sums the panel counts; an empty title gives the untitled grid.
-/// Regression: a missing or repeated title, a lost panel, or a title band that covers the panels.
+/// Fixture: two overlay panels of 420 by 360 pixels in two columns. Expected: at the title size 18, the title text
+/// appears once outside the panels, the grid holds two nested panel roots, is 34 pixels taller than the untitled
+/// grid, and sums the panel counts; at the title size 36, the title is drawn at 36 pixels in a band of 52 pixels;
+/// an empty title gives the untitled grid; a zero or nonfinite title size is an input error.
+/// Regression: a missing or repeated title, a lost panel, a title band that covers the panels, or a title size
+/// that does not reach the title.
 #[test]
 fn svg_grid_with_title_adds_one_title() {
     let options = PlotOptions {
@@ -145,7 +147,8 @@ fn svg_grid_with_title_adds_one_title() {
     };
     let panel = overlay_svg(&layers(), &OverlayOptions::default(), &options).unwrap();
     let panels = [panel.clone(), panel];
-    let titled = svg_grid_with_title(&panels, 2, "Component 1: motor solution spaces").unwrap();
+    let title = "Component 1: motor solution spaces";
+    let titled = svg_grid_with_title(&panels, 2, title, 18.0).unwrap();
     parse(&titled.svg);
     assert_eq!(
         titled
@@ -167,5 +170,19 @@ fn svg_grid_with_title_adds_one_title() {
             .unwrap()
     };
     assert_eq!(height(&titled.svg), height(&plain.svg) + 34);
-    assert_eq!(svg_grid_with_title(&panels, 2, "").unwrap().svg, plain.svg);
+    let large = svg_grid_with_title(&panels, 2, title, 36.0).unwrap();
+    assert!(large.svg.contains("y=\"44.0\" text-anchor=\"middle\""));
+    assert!(large.svg.contains("font-size=\"36\" fill=\""));
+    assert_eq!(large.svg.matches(&format!(">{title}</text>")).count(), 1);
+    assert_eq!(height(&large.svg), height(&plain.svg) + 52);
+    assert_eq!(
+        svg_grid_with_title(&panels, 2, "", 18.0).unwrap().svg,
+        plain.svg
+    );
+    for size in [0.0, f64::NAN, f64::INFINITY] {
+        assert!(matches!(
+            svg_grid_with_title(&panels, 2, title, size),
+            Err(designopt_plotting::DesignOptError::InvalidInput(_))
+        ));
+    }
 }

@@ -24,8 +24,11 @@
   integer ("integer bins need integer values") or a magnitude of 2^52 or more, where the half-integer edges are not
   exact. Equal-width edges that coincide in floating point are an input error, as in `numpy.histogram` (for example
   one value at 1e16 in one bin, where `v - 0.5` and `v + 0.5` round to `v`), so no bin has zero width.
-- Add `svg_grid_with_title(plots, columns, title)`: the `svg_grid` composition with a title centered above it, at the
-  default title size. `svg_grid` delegates with an empty title, so its output does not change. Result signal: none.
+- Add `svg_grid_with_title(plots, columns, title, title_font_size)`: the `svg_grid` composition with a title centered
+  above it, at `title_font_size` pixels (finite and positive, else "font sizes must be finite and positive") in a band
+  of `title_font_size + 16` pixels. Pass 18, the default title size of `PlotOptions`, for panels with the default text
+  sizes, or the title size of panels that scale their text. `svg_grid` delegates with an empty title and 18, so its
+  output does not change. Result signal: none.
 
 ### Evolution series legends and projection figure styles
 

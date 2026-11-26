@@ -75,8 +75,8 @@
   long for the behavior group.
 - The start notice of `application_uav_product_family` ("Steps 1 to 7 start ...") prints after the stored-design lines and
   only when the steps run, as in DesignOptPy. Result signal: none; the steps and their results do not change.
-- Add the module `uav_figures`: `write_family_figures(inputs, sink, progress)` with `UavFigureInputs` and `FigureCount`
-  draws the figures of a completed study and hands each to a sink as a `NamedPlot`; `PRODUCT_COLORS`, `HULL_COLOR`,
+- Add the module `uav_figures`: `write_family_figures(inputs, selection, options, sink, progress)` with
+  `UavFigureInputs`, `FigureSelection`, `UavFigureOptions`, and `FigureCount` draws the figures of a completed study and hands each to a sink as a `NamedPlot`; `PRODUCT_COLORS`, `HULL_COLOR`,
   `FamilyKind` (`as_str`, `from_name`, `label`), and `axis_labels` hold the shared figure names and styles of DesignOptPy.
   `region_geometry`, `catalogue_hull_vertices`, and `catalogue_hull_geometry` return the drawn geometry as plain
   vertices and faces (`DrawableHull`). `catalogue_hull_vertices` rebuilds a catalogue hull from its facet half-spaces
@@ -98,7 +98,7 @@
   of the independent designs, with the title `<name>: e = <e>, complexity cost <c>` (four significant digits), as
   DesignOptPy draws it. It replaces `component-<k>-<name>-cost-vs-designs.svg`, a scatter of the box and component
   costs without the compensation family, the cheapest lines, and the independent reference.
-- Add the assignment figures and `FigureSelection { assignment_figures }` (default false), the new second input of
+- Add the assignment figures and `FigureSelection { assignment_figures }` (default false), the second input of
   `write_family_figures`: one figure `component-<k>-<name>/<kind>/assignment-<n>.svg` per assignment of each family
   search that had a cost search (`FamilyOptimizationCandidate::bounds` is `Some`), counted in `FigureCount::case`. It
   draws the solution space of each product in the color of its group (`PRODUCT_COLORS[g]`), the catalogue hull, and per
@@ -106,7 +106,8 @@
   design only with a finite cost; the legend names the members of each group, and the title gives the one-based group
   labels and the cost or `unavailable`. In 3D the start and the optimized design are points of radius 3 and 6 pixels
   in the group color without a legend key, because a scene point key states the number of points in its color. The
-  binary sets the switch when the run saves. Formerly the binary drew no assignment figure.
+  binary sets the switch from `UavStudyOptions::case_figures` when the run saves. Formerly the binary drew no
+  assignment figure.
 - **Breaking:** with step 6, the run-distribution figure of each component is
   `component-<k>-<name>/metaheuristic-run-distributions.svg`: three histograms (`histogram_svg` of `designopt-plotting`)
   of the finite final costs with a solid `Best` and a dashed `Median` line, of the finite-cost assignment counts in unit
@@ -114,6 +115,27 @@
   `<name> metaheuristic runs (N = <runs>, failed = <runs without a finite cost>)`, as DesignOptPy draws it. It replaces
   `component-<k>-<name>-metaheuristic-runs.svg`, a scatter of the finite run costs against the run number.
 - The figures of `application_uav_product_family` list no convergence or work-count figure yet.
+- Add `UavFigureOptions` (`figure_size`, `metaheuristic_median`, `metaheuristic_runtime`, `cost_parameters_in_title`;
+  `validate`), the display record of DesignOptPy, as the third input of `write_family_figures`. `Default` keeps every
+  figure as before: no `figure_size`, median lines, the runtime panel, and the cost parameters in the titles.
+  `figure_size: Some([W, H])` gives the cost figure `W x H` pixels and scales every other default width by `W / 640` and
+  height by `H / 440` (rounded to whole pixels), and every text size, the grid titles included, by
+  `min(W / 640, H / 440)`, the rule of DesignOptPy (1 inch there is 100 pixels here). Tradeoff: marker sizes and line
+  widths keep their pixel values. `validate` rejects a width below 406 or a height below 280 pixels, the smallest size at
+  which every figure draws (below it, the legend and axes of a 2D tile leave no data area), and a size that makes a
+  figure or panel larger than 8192 pixels per side (the panel limit of a figure grid), so no figure fails in the
+  middle of a run. Without `metaheuristic_runtime`, the run-distribution figure holds the
+  cost and count panels in two columns; without `metaheuristic_median`, no panel draws a `Median` line; without
+  `cost_parameters_in_title`, the cost titles read `<name>: cost against the number of designs`. Formerly every size
+  was fixed and every element was drawn.
+- Add `UavStudyOptions::create_figures` (default true), `case_figures` (default true), and `figures` (default
+  `UavFigureOptions::default()`), the DesignOptPy study options; `UavStudyOptions::validate` checks `figures`.
+  `application_uav_product_family` gains `--no-figures`, `--no-case-figures`, `--figure-size WIDTHxHEIGHT` (two positive
+  integers, else `--figure-size needs WIDTHxHEIGHT in pixels, for example 640x440`), `--no-metaheuristic-median`,
+  `--no-metaheuristic-runtime`, and `--no-cost-parameters-in-title`. It draws figures only when the run saves and
+  `create_figures` holds; with a run folder and `--no-figures`, its start notice ends with `The console record goes to
+  the run folder. The run draws no figure (--no-figures).` Result signal: none; a run without the new options draws
+  the same figures.
 - **Result signal:** the family and independent costs of `application_uav_product_family` and `uav_product_family`
   follow the corrected frame price of `designopt-applications` (`2.7722*size^2 + 18.855`, formerly `+ 18.553`). With the
   study volumes, the frame cost of an assignment rises by 57,428 (one shared design) to 58,240 (five designs), and that

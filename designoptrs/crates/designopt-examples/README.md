@@ -544,6 +544,15 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin app
 
 Other options replace single settings. A saved run writes the SVG figures of each component into its run folder and opens
 the figure index. `--no-show`, `--no-save`, and `--output DIRECTORY` work as for every lesson; all options can come in any order.
+The figure options set the DesignOptPy study options `create_figures`, `case_figures`, and `figures` (`UavFigureOptions`):
+`--no-figures` draws no figure, so a saved run keeps only its console record, and the start notice says so;
+`--no-case-figures` draws only the summary figures; `--figure-size WIDTHxHEIGHT` sets the size of the cost figure in
+pixels (default 640x440), every other figure keeps its proportion to it, and every text size scales by
+`min(WIDTH / 640, HEIGHT / 440)`, so the figures look like the default figures drawn larger or smaller (marker sizes
+and line widths keep their pixel values); `--no-metaheuristic-median`, `--no-metaheuristic-runtime`, and
+`--no-cost-parameters-in-title` leave out the median lines and the runtime panel of the run distributions and the cost
+parameters of the cost titles. A figure size below 406x280, at which a 2D tile has no room for its data, is an input
+error before the run starts.
 The `uav_figures` module draws the figures (`write_family_figures`), with the paths and styles that DesignOptPy uses:
 
 | Figure | Path in the run folder |
@@ -554,8 +563,8 @@ The `uav_figures` module draws the figures (`write_family_figures`), with the pa
 | Run distributions (step 6): histograms of the final costs of the GA runs with the best and median cost, of the finite-cost assignment counts in unit bins, and of the run times with the median; the title names the runs and the failed runs | `component-<k>-<name>/metaheuristic-run-distributions.svg` |
 
 `<k>` is the one-based component number and `<name>` the lowercase component name (`motor`, `frame`, `esc`, `battery`,
-`propeller`). A saved run draws an assignment figure for every assignment that had a cost search (`FigureSelection`);
-an assignment rejected before any cost search gets none. Components of two coordinates (frame, controller) use 2D tiles in three columns; the others use 3D scenes in
+`propeller`). A saved run draws an assignment figure for every assignment that had a cost search (`FigureSelection`),
+unless `--no-case-figures` is given; an assignment rejected before any cost search gets none. Components of two coordinates (frame, controller) use 2D tiles in three columns; the others use 3D scenes in
 two columns. Each product has one color, and the legend of the first tile names the products and the kinds of space.
 The regions are drawn from their vertices, which a complete vertex enumeration of their planes gives with the DesignOptPy
 tolerance `1e-9`; a region without area or volume is not drawn, and the run then prints how many regions it leaves out.

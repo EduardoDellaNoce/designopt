@@ -1,5 +1,5 @@
-//! Protect the figures of the UAV product-family study: the catalogue hull geometry and the set of figures that
-//! one drawing call writes.
+//! Protect the figures of the UAV product-family study: the catalogue hull geometry, the set of figures that one
+//! drawing call writes, and the display settings that select panels, titles, and sizes.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,10 +9,10 @@ use std::path::Path;
 use designopt_applications::{
     QuadrotorCatalogues, QuadrotorComponent, bundled_quadrotor_catalogues,
 };
-use designopt_core::DesignBox;
+use designopt_core::{DesignBox, DesignOptError};
 use designopt_examples::uav_figures::{
-    FamilyKind, FigureCount, FigureSelection, UavFigureInputs, catalogue_hull_vertices,
-    cheapest_per_design_count, write_family_figures,
+    FamilyKind, FigureCount, FigureSelection, UavFigureInputs, UavFigureOptions,
+    catalogue_hull_vertices, cheapest_per_design_count, write_family_figures,
 };
 use designopt_examples::uav_product_family::{
     CompensationStudy, ComponentFamilySearch, ComponentMetaheuristic, IndependentDesigns,
@@ -238,12 +238,24 @@ impl Study {
     }
 }
 
-/// Draw the figures of `inputs` with `selection` and return the figures that the sink received, with the count.
+/// Draw the figures of `inputs` with `selection` and the default display settings, and return the figures that the
+/// sink received, with the count.
 fn draw(inputs: &UavFigureInputs<'_>, selection: FigureSelection) -> (Vec<NamedPlot>, FigureCount) {
+    draw_with(inputs, selection, &UavFigureOptions::default())
+}
+
+/// Draw the figures of `inputs` with `selection` and `options`, and return the figures that the sink received, with
+/// the count.
+fn draw_with(
+    inputs: &UavFigureInputs<'_>,
+    selection: FigureSelection,
+    options: &UavFigureOptions,
+) -> (Vec<NamedPlot>, FigureCount) {
     let mut figures = Vec::new();
     let count = write_family_figures(
         inputs,
         &selection,
+        options,
         &mut |figure| {
             figures.push(figure);
             Ok(())
@@ -407,5 +419,142 @@ fn case_figures_add_one_assignment_figure_per_searched_assignment() {
         figures
             .iter()
             .all(|figure| figure.plot.svg.starts_with("<svg"))
+    );
+}
+
+/// Return the figure of the given name.
+fn figure<'a>(figures: &'a [NamedPlot], name: &str) -> &'a NamedPlot {
+    figures
+        .iter()
+        .find(|figure| figure.name == name)
+        .unwrap_or_else(|| panic!("no figure {name}"))
+}
+
+/// Return the `width` and `height` of the root element of an SVG document, in pixels.
+fn root_size(svg: &str) -> [u32; 2] {
+    let root = &svg[..svg.find('>').unwrap()];
+    ["width", "height"].map(|name| {
+        root.split_once(&format!(" {name}=\""))
+            .and_then(|(_, tail)| tail.split_once('"'))
+            .and_then(|(value, _)| value.parse().ok())
+            .unwrap()
+    })
+}
+
+/// Return the font size of the first `<text>` element whose content is `text`, in pixels.
+fn text_size(svg: &str, text: &str) -> f64 {
+    let end = svg
+        .find(&format!(">{text}</text>"))
+        .unwrap_or_else(|| panic!("no text {text}"));
+    let element = &svg[svg[..end].rfind("<text").unwrap()..end];
+    element
+        .split_once("font-size=\"")
+        .and_then(|(_, tail)| tail.split_once('"'))
+        .and_then(|(value, _)| value.parse().ok())
+        .unwrap()
+}
+
+/// The display toggles reach their figures: the runtime panel, the median lines, and the cost-figure title.
+///
+/// Fixture: the small study of `Study::run`, drawn with the default settings and with
+/// `UavFigureOptions { metaheuristic_median: false, metaheuristic_runtime: false, cost_parameters_in_title: false }`.
+/// Expected, default: the motor run-distribution figure holds the grid root and three panels (four `<svg` roots) and
+/// a `Median` line (the run times are always finite); the motor cost title is
+/// `motor: e = -0.01, complexity cost 3.5e+06`. Expected, toggled: two panels (three roots), no `Median` text in any
+/// figure, and the title `motor: cost against the number of designs`.
+/// Regression: a display toggle that does not reach its figure.
+#[test]
+fn figure_options_select_panels_and_titles() {
+    let study = Study::run();
+    let inputs = study.inputs();
+    let runs = "component-1-motor/metaheuristic-run-distributions";
+    let cost = "component-1-motor/cost-vs-number-of-designs";
+    let (figures, _) = draw(&inputs, FigureSelection::default());
+    assert_eq!(figure(&figures, runs).plot.svg.matches("<svg ").count(), 4);
+    assert!(figure(&figures, runs).plot.svg.contains("Median"));
+    assert!(
+        figure(&figures, cost)
+            .plot
+            .svg
+            .contains(">motor: e = -0.01, complexity cost 3.5e+06</text>")
+    );
+    let toggled = UavFigureOptions {
+        metaheuristic_median: false,
+        metaheuristic_runtime: false,
+        cost_parameters_in_title: false,
+        ..Default::default()
+    };
+    let (figures, _) = draw_with(&inputs, FigureSelection::default(), &toggled);
+    assert_eq!(figure(&figures, runs).plot.svg.matches("<svg ").count(), 3);
+    assert!(
+        figures
+            .iter()
+            .all(|figure| !figure.plot.svg.contains("Median"))
+    );
+    assert!(
+        figure(&figures, cost)
+            .plot
+            .svg
+            .contains(">motor: cost against the number of designs</text>")
+    );
+}
+
+/// A figure size that makes a panel too small or too large is rejected before any figure is drawn.
+///
+/// Fixture: `UavFigureOptions` with only `figure_size` set. Expected: `[300, 200]`, `[405, 880]`, `[1280, 279]`,
+/// `[0, 440]`, and `[20000, 440]` give `InvalidInput`; `None`, `[640, 440]`, and the smallest accepted size
+/// `[406, 280]` validate.
+/// Regression: a size at which a figure layout, `PlotOptions::validate`, or the grid composition would fail in the
+/// middle of a run.
+#[test]
+fn figure_size_below_the_panel_limits_is_rejected() {
+    let sized = |size: Option<[u32; 2]>| UavFigureOptions {
+        figure_size: size,
+        ..Default::default()
+    };
+    for size in [[300, 200], [405, 880], [1280, 279], [0, 440], [20_000, 440]] {
+        assert!(
+            matches!(
+                sized(Some(size)).validate(),
+                Err(DesignOptError::InvalidInput(_))
+            ),
+            "{size:?}"
+        );
+    }
+    for size in [None, Some([640, 440]), Some([406, 280])] {
+        sized(size).validate().unwrap();
+    }
+}
+
+/// The base figure size sets the cost figure, keeps the proportions of the other figures, and scales the text.
+///
+/// Fixture: the small study of `Study::run`, drawn with `figure_size: Some([1280, 880])`, twice the default
+/// 640 x 440. Expected: the motor cost figure is 1280 x 880 pixels and its title is drawn at 36 pixels (twice 18);
+/// the motor solution-space figure (3D tiles of twice 420 x 460 in two columns and three rows) is 1680 x 2812
+/// pixels, 2760 for the tiles and a title band of `36 + 16`, and its grid title is drawn at 36 pixels.
+/// Regression: a size that does not reach a figure, swapped width and height, or text that does not scale.
+#[test]
+fn figure_size_scales_the_figures_and_their_text() {
+    let study = Study::run();
+    let options = UavFigureOptions {
+        figure_size: Some([1280, 880]),
+        ..Default::default()
+    };
+    let (figures, _) = draw_with(&study.inputs(), FigureSelection::default(), &options);
+    let cost = &figure(&figures, "component-1-motor/cost-vs-number-of-designs")
+        .plot
+        .svg;
+    assert_eq!(root_size(cost), [1280, 880]);
+    assert_eq!(
+        text_size(cost, "motor: e = -0.01, complexity cost 3.5e+06"),
+        36.0
+    );
+    let spaces = &figure(&figures, "component-1-motor/solution-spaces")
+        .plot
+        .svg;
+    assert_eq!(root_size(spaces), [2 * 840, 3 * 920 + 52]);
+    assert_eq!(
+        text_size(spaces, "Component 1: motor solution spaces"),
+        36.0
     );
 }
