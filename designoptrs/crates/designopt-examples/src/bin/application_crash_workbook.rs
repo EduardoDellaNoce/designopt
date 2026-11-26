@@ -137,8 +137,8 @@ fn arguments() -> designopt_xray::Result<Option<Arguments>> {
 /// Workbook display controls remain attached to the configuration. A run without a window preserves their values.
 /// The workbook and the overrides are checked before the run folder is created, so invalid input creates no folder.
 /// A saved run exports the X-Ray bundle into a new subfolder of the run folder and then writes `Results.json`.
-/// Finite projection evidence
-/// does not certify unsampled designs. With `--gui`, the native window opens after the run folder is complete.
+/// Finite projection evidence does not certify unsampled designs. With `--gui`, the native window opens after the
+/// run folder is complete.
 fn main() -> designopt_xray::Result<()> {
     let Some(arguments) = arguments()? else {
         return Ok(());
