@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_plotting::style::{BLUE, NEUTRAL_COLOR};
+use designopt_plotting::style::{BLUE, CYAN, FIELD_LINE_COLOR, NEUTRAL_COLOR, darker_color};
 use designopt_plotting::{
     ContourData, ContourLayer, ContourSegment, CoordinateOrder, LinePattern, PlotOptions, Series2d,
     SeriesStyle, contour_overlay_svg,
@@ -79,4 +79,52 @@ fn contour_overlay_draws_layers_beneath_series_and_counts_only_series() {
         .find("fill=\"none\" stroke=\"#4477aa\"")
         .expect("the series path is drawn");
     assert!(layer < path, "the layer must lie beneath the series");
+}
+
+/// A contour layer keeps the exact caller color in its lines and its legend key, also a light one.
+///
+/// Fixture: one solid layer "objective contours" of one segment in the light grey `FIELD_LINE_COLOR` (`#a3aeba`) at
+/// 0.5 pixels, and one cyan series "path" of two points. Expected: the layer path and its legend key both have the
+/// stroke `#a3aeba`, the darker shade of that grey (80 %, `#828b95`) does not appear, and the series line still has the
+/// darker shade of cyan.
+/// Regression: layer lines or keys darkened by the light-color rule of the series lines, which drew the objective
+/// contours in another grey than the DesignOptPy contour views; or a fix that also stopped darkening the series lines.
+#[test]
+fn contour_overlay_draws_layers_in_the_exact_caller_color() {
+    let contour = ContourData {
+        segments: vec![ContourSegment {
+            level: 1.0,
+            points: [[0.0, 0.0], [1.0, 1.0]],
+        }],
+        ..ContourData::default()
+    };
+    let layers = [ContourLayer {
+        label: "objective contours".into(),
+        contour: &contour,
+        color: FIELD_LINE_COLOR,
+        pattern: LinePattern::Solid,
+        line_width: 0.5,
+    }];
+    let series = [Series2d {
+        label: "path".into(),
+        points: vec![[0.0, 1.0], [1.0, 0.0]],
+        color: CYAN,
+        style: SeriesStyle::Line(CoordinateOrder::AsProvided),
+        dashed: false,
+    }];
+    let plot = contour_overlay_svg(&layers, &series, &PlotOptions::default()).unwrap();
+    parse(&plot.svg);
+    let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
+    assert_eq!(
+        plot.svg
+            .matches(&format!("stroke=\"{}\"", hex(FIELD_LINE_COLOR)))
+            .count(),
+        2,
+        "the layer path and its legend key keep the exact color"
+    );
+    assert!(!plot.svg.contains(&hex(darker_color(FIELD_LINE_COLOR, 0.8))));
+    assert!(plot.svg.contains(&format!(
+        "fill=\"none\" stroke=\"{}\"",
+        hex(darker_color(CYAN, 0.8))
+    )));
 }

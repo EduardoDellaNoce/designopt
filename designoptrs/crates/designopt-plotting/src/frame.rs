@@ -128,6 +128,14 @@ pub(crate) enum Handle {
         width: f64,
         dash: Option<String>,
     },
+    /// A [`Handle::PatternLine`] in exactly the given color: a light color is not darkened, for
+    /// lines that the caller draws in that exact color, such as the contour layers of
+    /// [`crate::contour_overlay_svg`].
+    ExactLine {
+        color: [u8; 3],
+        width: f64,
+        dash: Option<String>,
+    },
     /// A [`MarkerShape`] glyph, as [`glyph_svg`] draws it, at a radius of 4.5 pixels.
     Glyph {
         shape: MarkerShape,
@@ -1799,7 +1807,8 @@ fn handle_width(handle: &Handle) -> f64 {
         | Handle::Arrow { .. }
         | Handle::VectorArrow { .. }
         | Handle::Area { .. }
-        | Handle::PatternLine { .. } => 30.0,
+        | Handle::PatternLine { .. }
+        | Handle::ExactLine { .. } => 30.0,
     }
 }
 
@@ -2047,11 +2056,18 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
             )
             .unwrap();
         }
-        Handle::PatternLine { color, width, dash } => {
+        Handle::PatternLine { color, width, dash } | Handle::ExactLine { color, width, dash } => {
+            // A pattern line darkens a light color, as every line of the crate; an exact line
+            // keeps the color of the line that it keys.
+            let stroke = if matches!(handle, Handle::ExactLine { .. }) {
+                *color
+            } else {
+                line_color(*color)
+            };
             write!(
                 svg,
                 "<path d=\"M{x:.2},{middle:.2}h30\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
-                hex(line_color(*color)),
+                hex(stroke),
                 dash.as_ref()
                     .map(|d| format!(" stroke-dasharray=\"{d}\""))
                     .unwrap_or_default()

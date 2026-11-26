@@ -29,8 +29,10 @@ pub struct ContourLayer<'a> {
     /// level are joined into polylines. Cells that the field omitted (`omitted_cells`) get the
     /// grey hatch of [`crate::contour_svg`].
     pub contour: &'a ContourData,
-    /// Red, green, and blue components of the lines. A light color (cyan, yellow, light grey) is
-    /// drawn at 80 % of its lightness, as every line of the crate, also in its legend key.
+    /// Red, green, and blue components of the lines and of their legend key, drawn exactly.
+    /// A light color, such as [`crate::style::FIELD_LINE_COLOR`], is not darkened, unlike the
+    /// series lines: those are data and get a darker shade for contrast on white, while a light
+    /// background layer is meant to recede behind the data.
     pub color: [u8; 3],
     /// Line pattern. Dashes and dots are multiples of the line width.
     pub pattern: LinePattern,
@@ -55,8 +57,8 @@ pub struct ContourLayer<'a> {
 /// `options.equal_aspect`; with `None`, both axis labels must end with the same unit in
 /// parentheses (the spatial-view rule of [`crate::contour_svg`]). The legend above the axes lists
 /// the labeled layers as line keys in input order, then the labeled series. Each layer is one SVG
-/// `path` element with its label as a `title`. Omitted cells of the layer fields get a grey
-/// hatch and the legend entry "no finite value (N cells)".
+/// `path` element in the exact layer color, with its label as a `title`. Omitted cells of the
+/// layer fields get a grey hatch and the legend entry "no finite value (N cells)".
 ///
 /// Errors (`InvalidInput`): the errors of [`PlotOptions::validate`]; a scale that is not linear
 /// (this plot draws linear axes only); more than 64 layers and series together; a label longer

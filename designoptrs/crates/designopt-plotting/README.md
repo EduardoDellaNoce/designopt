@@ -775,9 +775,10 @@ Use finer caller-supplied sampling when the model needs greater boundary resolut
 `contour_svg` reports emitted segments and missing source cells.
 `contour_overlay_svg(layers, series, options)` draws contour layers beneath labeled series, for example the
 objective contours and the constraint boundaries of a lesson under the search paths of its runs. Each `ContourLayer`
-draws the segments of one `ContourData` as polylines in one color, `LinePattern`, and line width (finite in `(0, 32]`);
-a light color is drawn at 80 % of its lightness, as every line of the crate. The series follow the `diagnostic_svg`
-rules. Layer segments are geometry, not records: `plotted` and `skipped` count the series records only, while the
+draws the segments of one `ContourData` as polylines in one color, `LinePattern`, and line width (finite in `(0, 32]`).
+The layer lines and their legend keys keep the exact layer color: unlike the series lines, a light color such as
+`style::FIELD_LINE_COLOR` is not darkened, so a light background layer recedes behind the data. The series follow the
+`diagnostic_svg` rules. Layer segments are geometry, not records: `plotted` and `skipped` count the series records only, while the
 segment endpoints, omitted cells, and series records together must fit `max_points`. One screen scale follows
 `PlotOptions::equal_aspect`, or the shared-unit rule of the spatial views. An empty layer slice draws the series alone.
 `isosurface_scene` creates colored triangles while leaving missing-cell evidence in the source data.

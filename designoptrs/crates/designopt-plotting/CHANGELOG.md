@@ -7,6 +7,8 @@
 - Add `contour_overlay_svg(layers, series, &PlotOptions)` with `ContourLayer { label, contour, color, pattern, line_width }`:
   contour segments of sampled fields drawn as labeled polylines beneath labeled `Series2d` curves and scatters, which
   follow the `diagnostic_svg` rules, on shared linear axes. The legend lists the labeled layers, then the series.
+  The layer lines and their legend keys keep the exact layer color; a light color is not darkened, as DesignOptPy draws
+  its contour lines.
   `plotted` and `skipped` count the series records only, because a contour segment is derived geometry, not a record;
   the segment endpoints, omitted cells, and series records together must fit `max_points`. It rejects a line width
   outside `(0, 32]`, nonfinite segments, more than 64 layers and series, and a scale that is not linear. One screen

@@ -144,7 +144,8 @@ pub fn diagnostic_svg(
 pub(crate) struct LayerLines {
     /// Legend text; empty text gives no legend entry.
     pub(crate) label: String,
-    /// Line color; a light color is drawn at 80 % of its lightness, as every line of the crate.
+    /// Line color, drawn exactly, also in the legend key: a light color is not darkened, unlike
+    /// the series lines, because a light background line is the caller's choice.
     pub(crate) color: [u8; 3],
     /// Stroke width in pixels, finite and positive.
     pub(crate) line_width: f64,
@@ -372,12 +373,12 @@ pub(crate) fn diagnostic_layout(
     };
     let mut legend = Vec::new();
     // Layer keys are at least one pixel wide, so a thin background line stays visible in the
-    // legend; their dashes scale with the key width.
+    // legend; their dashes scale with the key width. They keep the exact layer color.
     for layer in extras.layers.iter().filter(|layer| !layer.label.is_empty()) {
         let width = layer.line_width.max(1.0);
         legend.push(legend_entry(
             &layer.label,
-            Handle::PatternLine {
+            Handle::ExactLine {
                 color: layer.color,
                 width,
                 dash: scaled_dash(layer.pattern, width),
@@ -516,7 +517,8 @@ pub(crate) fn diagnostic_layout(
         )
         .unwrap();
     }
-    // Layers lie beneath everything else, one path per layer, labeled by an SVG title.
+    // Layers lie beneath everything else, one path per layer in its exact color, labeled by an
+    // SVG title.
     for layer in &extras.layers {
         let mut path = String::new();
         for line in &layer.polylines {
@@ -536,7 +538,7 @@ pub(crate) fn diagnostic_layout(
         write!(
             canvas.svg,
             "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"{} stroke-linejoin=\"round\">",
-            rgb(crate::frame::line_color(layer.color)),
+            rgb(layer.color),
             layer.line_width,
             scaled_dash(layer.pattern, layer.line_width)
                 .map(|dash| format!(" stroke-dasharray=\"{dash}\""))
