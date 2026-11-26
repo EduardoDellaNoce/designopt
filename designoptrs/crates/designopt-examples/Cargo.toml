@@ -13,7 +13,8 @@ binary_runtime = "headless"
 binary_default_arguments = ["--no-save"]
 # The default continuous-area study is very long in the debug build, so the behavior group runs its documented fast first run.
 # The default UAV product-family study is far longer, so the behavior group runs its preview of the stored designs.
-binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"], application_uav_product_family = ["--preview"] }
+# The two movable-node truss studies take minutes (optimization) and hours (solution spaces) by default, so they run their fast first runs.
+binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"], application_uav_product_family = ["--preview"], application_truss_movable_node_optimization = ["--fast-first-run"], application_truss_movable_node_solution_spaces = ["--fast-first-run"] }
 
 [features]
 default = []

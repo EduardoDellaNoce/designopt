@@ -836,8 +836,9 @@ fn study_regions(regions: Vec<Region>) -> Result<Vec<Region>> {
         .collect()
 }
 
-/// Values of one iteration record that the progress lines print.
-struct IterationLine {
+/// Values of one iteration record that the progress lines print. The movable-node study prints
+/// the same lines, so both studies share one line format.
+pub(crate) struct IterationLine {
     phase: String,
     iteration: usize,
     samples: usize,
@@ -852,7 +853,7 @@ struct IterationLine {
 
 impl IterationLine {
     /// Read a box iteration record. The measure is the box measure after trimming.
-    fn from_box(record: &BoxIterationRecord) -> Self {
+    pub(crate) fn from_box(record: &BoxIterationRecord) -> Self {
         Self {
             phase: kebab_case(&format!("{:?}", record.phase)),
             iteration: record.iteration,
@@ -868,7 +869,7 @@ impl IterationLine {
     }
 
     /// Read a component iteration record. The measure is the product of the component measures after trimming.
-    fn from_component(record: &ComponentIterationRecord) -> Self {
+    pub(crate) fn from_component(record: &ComponentIterationRecord) -> Self {
         Self {
             phase: kebab_case(&format!("{:?}", record.phase)),
             iteration: record.iteration,
@@ -890,7 +891,7 @@ impl IterationLine {
 
 /// Send the iteration lines of one record to the progress callback, as `iteration_log` selects.
 /// Keep the first callback error in `failure` and return true, which stops the search after this iteration.
-fn report_iteration(
+pub(crate) fn report_iteration(
     kind: &str,
     level: IterationLogLevel,
     line: &IterationLine,
@@ -1513,7 +1514,7 @@ fn log10_or_nan(value: f64) -> f64 {
 }
 
 /// Convert a `CamelCase` variant name to kebab case, such as `IterationLimit` to `iteration-limit`.
-fn kebab_case(name: &str) -> String {
+pub(crate) fn kebab_case(name: &str) -> String {
     let mut text = String::with_capacity(name.len() + 4);
     for (index, character) in name.chars().enumerate() {
         if character.is_uppercase() {

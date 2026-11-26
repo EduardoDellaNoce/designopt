@@ -1,0 +1,1124 @@
+{
+  "description": "movable_node_requirement_limits(initial_performance, kind) of the movable-node examples for three catalogue entries of movable_node_truss_study. initial_performance is the response row of evaluate_movable_node_truss at the catalogue initial_design with the entry's cross_section_area, young_modulus, and density: displacement in the load direction (mm), mass (kg), and the stress of each bar (MPa). The limits are lower = [0, 0, -inf, ...] and upper = +inf except upper[0] = d0 (displacement, displacement-and-mass) and upper[1] = m0 (mass, displacement-and-mass). Compare initial_performance with relative tolerance 1e-10; the limits exactly relative to the computed initial performance; infinities exactly.",
+  "cases": [
+    {
+      "name": "2-coordinate-planar",
+      "topology": "2-coordinate-planar",
+      "initial_design": [
+        1.0,
+        1.0
+      ],
+      "performance_names": [
+        "displacement_in_load_direction",
+        "mass",
+        "stress[0]",
+        "stress[1]",
+        "stress[2]",
+        "stress[3]",
+        "stress[4]",
+        "stress[5]"
+      ],
+      "initial_performance": [
+        0.0051778629031528235,
+        0.0005220471008800214,
+        200.0,
+        111.80339887498951,
+        111.80339887498951,
+        99.99999999999997,
+        141.42135623730957,
+        50.00000000000002
+      ],
+      "limits": {
+        "displacement": {
+          "lower": [
+            0.0,
+            0.0,
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            0.0051778629031528235,
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        },
+        "mass": {
+          "lower": [
+            0.0,
+            0.0,
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            0.0005220471008800214,
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        },
+        "displacement-and-mass": {
+          "lower": [
+            0.0,
+            0.0,
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            0.0051778629031528235,
+            0.0005220471008800214,
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "16-coordinate-planar",
+      "topology": "16-coordinate-planar",
+      "initial_design": [
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        2.0,
+        1.0,
+        2.0,
+        0.0,
+        3.0,
+        1.0,
+        3.0,
+        0.0,
+        4.0,
+        1.0,
+        4.0,
+        0.0
+      ],
+      "performance_names": [
+        "displacement_in_load_direction",
+        "mass",
+        "stress[0]",
+        "stress[1]",
+        "stress[2]",
+        "stress[3]",
+        "stress[4]",
+        "stress[5]",
+        "stress[6]",
+        "stress[7]",
+        "stress[8]",
+        "stress[9]",
+        "stress[10]",
+        "stress[11]",
+        "stress[12]",
+        "stress[13]",
+        "stress[14]",
+        "stress[15]",
+        "stress[16]",
+        "stress[17]"
+      ],
+      "initial_performance": [
+        0.048266092128979386,
+        0.0015615943948188854,
+        399.9999999999886,
+        141.4213562373041,
+        499.999999999985,
+        99.99999999999613,
+        141.42135623730402,
+        299.99999999999255,
+        399.9999999999888,
+        99.99999999999548,
+        141.42135623730326,
+        199.9999999999969,
+        299.99999999999284,
+        99.99999999999659,
+        141.4213562373049,
+        99.99999999999969,
+        199.99999999999608,
+        49.99999999999866,
+        111.80339887498958,
+        111.80339887498958
+      ],
+      "limits": {
+        "displacement": {
+          "lower": [
+            0.0,
+            0.0,
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            0.048266092128979386,
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        },
+        "mass": {
+          "lower": [
+            0.0,
+            0.0,
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            0.0015615943948188854,
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        },
+        "displacement-and-mass": {
+          "lower": [
+            0.0,
+            0.0,
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            0.048266092128979386,
+            0.0015615943948188854,
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "9-coordinate-spatial",
+      "topology": "9-coordinate-spatial",
+      "initial_design": [
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.5,
+        1.0,
+        1.0,
+        1.0,
+        0.0
+      ],
+      "performance_names": [
+        "displacement_in_load_direction",
+        "mass",
+        "stress[0]",
+        "stress[1]",
+        "stress[2]",
+        "stress[3]",
+        "stress[4]",
+        "stress[5]",
+        "stress[6]",
+        "stress[7]",
+        "stress[8]",
+        "stress[9]",
+        "stress[10]",
+        "stress[11]"
+      ],
+      "initial_performance": [
+        0.004139961404868205,
+        0.0011160977138053676,
+        49.99999999999987,
+        200.00000000000006,
+        49.999999999999986,
+        75.00000000000009,
+        1.3684643743899112e-13,
+        74.99999999999997,
+        27.950849718747413,
+        27.950849718747342,
+        12.500000000000028,
+        61.23724356957943,
+        111.80339887498937,
+        61.23724356957941
+      ],
+      "limits": {
+        "displacement": {
+          "lower": [
+            0.0,
+            0.0,
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            0.004139961404868205,
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        },
+        "mass": {
+          "lower": [
+            0.0,
+            0.0,
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            0.0011160977138053676,
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        },
+        "displacement-and-mass": {
+          "lower": [
+            0.0,
+            0.0,
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            0.004139961404868205,
+            0.0011160977138053676,
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
