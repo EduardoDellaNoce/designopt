@@ -584,7 +584,8 @@ impl CommonDesignOptions {
     /// `"variant_score_weights must be positive finite values with scalar or region width"` for a
     /// nonpositive or nonfinite weight; `"variant scoring requires use_variant_score"` for a rule other
     /// than the default or for weights with `use_variant_score` false, because the largest region score
-    /// uses neither. The search checks the column count of the linear rows against the region width.
+    /// uses neither. The common-design search and the grouping functions check the column count of the linear
+    /// rows against the region width.
     pub fn validate(&self) -> Result<()> {
         validate_feasibility_tolerance(self.feasibility_tolerance)?;
         self.search.validate()?;
@@ -627,6 +628,33 @@ impl CommonDesignOptions {
 /// Return whether linear rows have finite coefficients and right-hand sides and one right-hand side per row.
 pub(super) fn linear_rows_are_valid(matrix: &Array2<f64>, rhs: &Array1<f64>) -> bool {
     matrix.nrows() == rhs.len() && matrix.iter().chain(rhs).all(|value| value.is_finite())
+}
+
+/// Require one column per design coordinate in the hard linear rows of the options.
+///
+/// Inputs: the common-design options and the shared coordinate width of the regions. Output: `Ok(())` when
+/// `linear_inequalities` and `linear_equalities` are absent or have `dimension` columns. Every product `A x` of a
+/// witness check needs this width, so the common-design search and the grouping functions run this check before
+/// any search or finder call. Errors: `InvalidInput("linear rows need one column per design coordinate")`.
+pub(super) fn check_linear_row_width(
+    options: &CommonDesignOptions,
+    dimension: usize,
+) -> Result<()> {
+    let inequalities = options
+        .linear_inequalities
+        .as_ref()
+        .map(|rows| &rows.matrix);
+    let equalities = options.linear_equalities.as_ref().map(|rows| &rows.matrix);
+    if inequalities
+        .into_iter()
+        .chain(equalities)
+        .any(|matrix| matrix.ncols() != dimension)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "linear rows need one column per design coordinate".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Return the caller inequality rows of the linear-program test: the hard linear rows, then the physical rows.
@@ -1120,23 +1148,7 @@ pub(super) fn find_common_design_reusing<R: Rng>(
     }
     let dimension = validate_regions(regions)?;
     // The width check runs before the common bounds, so it also runs for disjoint bounds.
-    if options
-        .linear_inequalities
-        .as_ref()
-        .map(|rows| rows.matrix.ncols())
-        .into_iter()
-        .chain(
-            options
-                .linear_equalities
-                .as_ref()
-                .map(|rows| rows.matrix.ncols()),
-        )
-        .any(|columns| columns != dimension)
-    {
-        return Err(DesignOptError::InvalidInput(
-            "linear rows need one column per design coordinate".into(),
-        ));
-    }
+    check_linear_row_width(options, dimension)?;
     // Subset weights come checked from their call. Direct weights need one entry or one per region.
     let weights = match member_weights {
         Some(weights) => Some(weights),

@@ -4,9 +4,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::common::{
-    PoolClassifications, SearchReuse, VariantScoring, caller_rows, check_variant_weights,
-    classify_common_rows, find_common_design_reusing, member_weights, unavailable_common,
-    validate_variant_scoring,
+    PoolClassifications, SearchReuse, VariantScoring, caller_rows, check_linear_row_width,
+    check_variant_weights, classify_common_rows, find_common_design_reusing, member_weights,
+    unavailable_common, validate_variant_scoring,
 };
 use super::verification::linear_check;
 use super::*;
@@ -676,6 +676,11 @@ fn validate_grouping_variant_scoring(
 /// `common.variant_score_weights` takes one weight per product variant (or one for all). Each subset
 /// search and each finder witness check uses the weights of its members, in member order, with the rules
 /// of `common.variant_score_policy` and the callbacks of `execution.common.variant_scorers`.
+///
+/// Input errors (`InvalidInput`) occur before any search or finder call. They include the errors of
+/// `CommonDesignOptions::validate` and `GroupingOptions::validate`, and `"linear rows need one column per
+/// design coordinate"` when `common.linear_inequalities` or `common.linear_equalities` has another column
+/// count than the regions. The width check also applies with a caller finder, whose witness check uses these rows.
 pub fn clique_compatible_groups<R: Rng>(
     regions: &[&dyn CandidateRegion],
     requested: CliqueSelectionMethod,
@@ -688,7 +693,8 @@ pub fn clique_compatible_groups<R: Rng>(
     common.validate()?;
     options.validate()?;
     if !regions.is_empty() {
-        validate_regions(regions)?;
+        // A caller finder bypasses the width check of the common-design search, so it runs here.
+        check_linear_row_width(common, validate_regions(regions)?)?;
     }
     validate_grouping_variant_scoring(regions, common, execution)?;
     let started = Instant::now();
@@ -1065,7 +1071,8 @@ pub struct CommonalityValidationResult {
 /// Validate subsets in increasing cardinality and return the first unprocessed row after a budget stop.
 /// Supplied patterns preserve caller order. Automatic validation grows witnessed and unresolved rows.
 ///
-/// The variant-score weights follow the member-weight rule of `clique_compatible_groups`.
+/// The variant-score weights follow the member-weight rule of `clique_compatible_groups`, and so do the
+/// input errors, the width check of the linear rows included.
 pub fn validate_component_commonality<R: Rng>(
     regions: &[&dyn CandidateRegion],
     patterns: Option<&[Vec<bool>]>,
@@ -1078,7 +1085,8 @@ pub fn validate_component_commonality<R: Rng>(
     common.validate()?;
     options.validate()?;
     if !regions.is_empty() {
-        validate_regions(regions)?;
+        // A caller finder bypasses the width check of the common-design search, so it runs here.
+        check_linear_row_width(common, validate_regions(regions)?)?;
     }
     validate_grouping_variant_scoring(regions, common, execution)?;
     if let Some(patterns) = patterns {

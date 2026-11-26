@@ -254,3 +254,75 @@ fn linear_rows_must_match_the_region_width() {
         );
     }
 }
+
+/// The grouping functions reject linear rows of another width than the regions before a caller finder runs.
+///
+/// Fixture: the two one-coordinate regions, the row `[1, 1] x <= 1` (two columns), and a caller finder that counts
+/// its calls and returns the witness `[1.5]` of the common bounds `[1, 2]`. A caller finder skips the width check of
+/// `find_common_design`, but the grouping functions check its witness against the rows. Expected:
+/// `validate_component_commonality` and `clique_compatible_groups` both give `InvalidInput`, and the finder never runs.
+///
+/// Regression: the witness check of a finder multiplies the rows with the witness and panics on the width mismatch.
+#[test]
+fn grouping_with_a_finder_rejects_linear_rows_of_another_width() {
+    let regions = fixture_regions();
+    let references: [&dyn CandidateRegion; 2] = [&regions[0], &regions[1]];
+    let common = CommonDesignOptions {
+        linear_inequalities: Some(LinearInequalities {
+            matrix: array![[1.0, 1.0]],
+            rhs: array![1.0],
+        }),
+        ..CommonDesignOptions::default()
+    };
+    let calls = std::cell::Cell::new(0_usize);
+    let mut finder = |_: &[&dyn CandidateRegion]| {
+        calls.set(calls.get() + 1);
+        Ok(CommonDesignResult {
+            linear_program: None,
+            outcome: SearchOutcome::Feasible,
+            design: Some(array![1.5]),
+            score: Some(-1.0),
+            bounds: None,
+            termination: FamilyTermination::Complete,
+            diagnostics: FamilyDiagnostics::default(),
+            search: None,
+            adapter_output: None,
+            evidence: None,
+            reason: CommonDesignReason::ConfiguredFinder,
+        })
+    };
+    let mut rng = ChaCha8Rng::seed_from_u64(1);
+    let mut execution = GroupingExecution {
+        finder: Some(&mut finder),
+        ..Default::default()
+    };
+    let validation = validate_component_commonality(
+        &references,
+        None,
+        &common,
+        &GroupingOptions::default(),
+        &mut rng,
+        &mut execution,
+        None,
+    );
+    assert!(
+        matches!(validation, Err(DesignOptError::InvalidInput(_))),
+        "{:?}",
+        validation.map(|found| found.complete)
+    );
+    let grouping = clique_compatible_groups(
+        &references,
+        CliqueSelectionMethod::Auto,
+        &common,
+        &GroupingOptions::default(),
+        &mut rng,
+        &mut execution,
+        None,
+    );
+    assert!(
+        matches!(grouping, Err(DesignOptError::InvalidInput(_))),
+        "{:?}",
+        grouping.map(|found| found.complete())
+    );
+    assert_eq!(calls.get(), 0);
+}

@@ -15,7 +15,8 @@
   `"common_design finder witness violates the linear rows"`. `validate` rejects nonfinite rows or another right-hand
   side count than rows (`"linear rows need finite coefficients and one right-hand side per row"`); the search rejects
   another column count than the region width (`"linear rows need one column per design coordinate"`) before the common
-  bounds. DesignOptPy has the same fields.
+  bounds; `clique_compatible_groups` and `validate_component_commonality` reject it before any search, also with a
+  caller finder, whose witness check uses the rows. DesignOptPy has the same fields.
 - Add `RejectionReason::NonfiniteLinearResidual`, `LinearInequality`, and `LinearEquality` (serialized
   `"nonfinite-linear-residual"`, `"linear-inequality"`, `"linear-equality"`), checked after `Bounds` and before
   `Membership`, and `SubproblemCheck::linear_inequality` and `SubproblemCheck::linear_equality` (`Option<Vec<f64>>`), the
