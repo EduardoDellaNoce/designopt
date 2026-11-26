@@ -67,6 +67,8 @@ so their SSO progress appears live:
 - `tutorial_02_box_solution_space`
 - `tutorial_09_component_solution_space`
 - `application_uav_seed_search`
+- `two_ellipses_box_requirement_space`
+- `two_ellipses_component_requirement_space`
 
 A new lesson sets `Info` exactly when its DesignOptPy counterpart calls `logging.basicConfig(level=logging.INFO)`.
 These studies print their own ordered iteration lines, so they keep `Warn` with one worker and set `Off` with more workers:
@@ -75,6 +77,8 @@ These studies print their own ordered iteration lines, so they keep `Warn` with 
 - `application_uav_product_family`
 
 `Info` records would repeat the study lines, and records from worker threads would break the item order of the progress blocks.
+`application_bead_slide_solution_spaces` also prints its own iteration lines. It runs its searches one after another on one thread,
+so it keeps `Warn` without a worker option.
 The threshold is process-wide, so the last started run sets it. If a program installs another `log` backend before the first run starts,
 the run logger leaves that backend and its threshold unchanged, and library records do not reach `Console Output.txt`.
 
@@ -116,6 +120,8 @@ A lesson reads its command words before it creates the run folder, so an unknown
 The record does not contain the help text, which prints before a run starts, or the error message of a failed run.
 A run that fails after its folder exists keeps the lines that it recorded. It writes no figure index and opens nothing.
 The point tutorial, constrained recipe, and truss application also fail if their known analytic reference check fails.
+So do the bead-slide study (straight-line time, time order, shared seed) and the two ellipse lessons (valid initial design,
+one region per component group, a box or sampling box inside the design space).
 The point tutorial deliberately prints a budget-limited pattern-search result after its converged quadratic solve.
 
 ## Default runs
@@ -132,6 +138,8 @@ The continuous-area study also receives `--fast-first-run`, as `binary_arguments
 because its default run is very long in the debug build. It therefore runs with `--no-save --fast-first-run`.
 The UAV product-family study receives `--preview` in the same way, because even its fast first run is far too long
 there. It therefore runs with `--no-save --preview`, which evaluates the stored designs and runs no search.
+The bead-slide study receives `--fast-first-run` in the same way, because its default study (200 iterations per phase) is long
+in the debug build. It therefore runs with `--no-save --fast-first-run`.
 That group requires that each such run writes no file and needs no interaction.
 See [the qualification guide](../../qualification.md) for the metadata keys.
 
@@ -148,6 +156,10 @@ The debug build is the build of `cargo run` and of the qualification behavior gr
 In the release build (`cargo run --release`), process start dominates the short lessons, so their multiples are between about 0.7 and 1.
 The behavior group runs the two UAV binaries with the bundled catalogue; the product-family study runs its `--preview` there.
 The debug multiple of the product-family study with `--fast-first-run` is not timed.
+The bead-slide and two-ellipse rows are medians of three runs on a computer under heavy load from other builds, with the
+reference tutorial timed in the same series (0.4 to 1.8 s), so they are rough estimates. The default bead study does ten times
+the iterations and twice the samples of its fast first run; run it with `--release`. The component lesson with
+`--components 0+1` (one polygon component) takes three to ten times as long as its default run (100 to 190 s in the debug build under load).
 
 | Binary | Debug build | Release build |
 | --- | --- | --- |
@@ -165,6 +177,10 @@ The debug multiple of the product-family study with `--fast-first-run` is not ti
 | application_uav_product_family `--preview` | about 0.05 | not timed |
 | application_uav_seed_search | about 2.6 | about 1.4 |
 | application_uav_product_family `--fast-first-run` | not timed | about 130 |
+| two_ellipses_box_requirement_space | about 0.9 | not timed |
+| two_ellipses_component_requirement_space | about 10 | not timed |
+| application_bead_slide_solution_spaces `--fast-first-run` | about 150 | not timed |
+| application_bead_slide_solution_spaces (default study) | not timed | not timed |
 
 The default continuous-area study is too long for routine timing, so its row is an estimate.
 An earlier series timed, in the release build, the four cases with 500 samples (division counts 1 to 4) and the case with
@@ -214,7 +230,16 @@ The module `ellipses` holds a small requirement-space model in two design variab
 feasibility measure per design: the normalized squared radius of the design in each of two rotated ellipses.
 A measure of at most one means inside or on that ellipse, so the upper limit one makes a design good or physically feasible.
 Tutorial 08 labels fixed rows; this model gives each requirement-space rule a continuous region to search.
+The lessons `two_ellipses_box_requirement_space` and `two_ellipses_component_requirement_space` search it (see
+"Continue with a bounded workflow"). `EllipseDefinition::outline` gives the boundary points of an ellipse for their figures,
+and `parse_component_groups` reads the component groups of `--components`: commas separate the groups, and `+` joins the
+zero-based variables of one group in the coordinate order of the component (`0,1`, `0+1`, `1+0`, `1,0`).
 `TwoEllipses::default()` holds the ellipses of the DesignOptPy model, and its tests compare the measures with DesignOptPy values.
+
+```powershell
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin two_ellipses_box_requirement_space -- --requirement-space Omega1
+cargo run --release --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin two_ellipses_component_requirement_space -- --components 0+1
+```
 
 The module `sso_figures` turns SSO results into figures. `box_run_history` and `component_run_history` convert a
 result into a `designopt_plotting::SsoRunHistory` for `sso_metric_views` (the single-run views) and
@@ -228,6 +253,9 @@ separately, with design-space ticks) without the region at the start, which a su
 that region is not classified for them. The
 functions write nothing: a lesson saves each `NamedPlot` with `out.write_svg(&format!("{}.svg", view.name),
 &view.plot)`, which also creates the subfolders of names such as `Component0/Iteration1`.
+`region_slice` classifies a whole candidate region of one to three coordinates on a grid for the region figures of the studies,
+and `region_outline_2d` returns the outline polylines of a two-coordinate region, which the bead-slide study and the component
+ellipse lesson overlay as lines. Both show the labels at grid nodes and certify nothing between them.
 
 The module `batch_figures` draws the figures of an SSO batch. `batch_box_metric_svgs(cases, runs, options)` and
 `batch_component_metric_svgs(cases, runs, box_run, normalization, options)` take the declared cases and the completed
@@ -243,6 +271,8 @@ These short lessons cover the same topics as the DesignOptPy examples.
 
 | Binary and source | What the lesson teaches | Reference and limits |
 | --- | --- | --- |
+| [two_ellipses_box_requirement_space](src/bin/two_ellipses_box_requirement_space.rs) | Search a box requirement space between a performance ellipse and a physical feasibility ellipse. `--requirement-space` selects the rule Omega0 to Omega3 (default Omega2: accept good designs, count physically feasible designs as useful); `--iterations`, `--samples`, `--growth-rate`, and `--seed` change the search. The figure shows both ellipses, the box, and the initial design with one screen scale on both axes. | The initial design `(10, 6)` is valid. In DesignOptPy the Omega0 to Omega3 boxes have areas of about 14.9, 4.5, 8.2, and 7.9. The box comes from finite samples and certifies nothing. |
+| [two_ellipses_component_requirement_space](src/bin/two_ellipses_component_requirement_space.rs) | Group the two variables into components with `--components` (`0,1` default, `0+1`, `1+0`, `1,0`) and search one planar-trimming region per component (default Omega1). One group of both variables gives a convex polygon; the figure draws its outline with `x1` horizontal. | Two one-variable components give a box (product about 4.7 in DesignOptPy); the polygon follows the intersection of the ellipses more closely (area about 7.6). Its search costs three to ten times as much as the default run. A measure can be a Monte Carlo estimate. |
 | [data_to_model_to_solution_space](src/bin/data_to_model_to_solution_space.rs) | Fit a cross-validated linear surrogate to noisy data, grow a box with the surrogate, and check the box on the noise-free system. | Purity is a Monte Carlo estimate with a Wilson interval, not a proof. |
 | [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read retained records of limited-memory BFGS, Nelder-Mead, box search, and Bayesian optimization; draw the Bayesian frames. | The quadratic minimum `[0.25, -0.5]` and the Forrester global minimum near `x = 0.7572` are known. |
 | [population_search](src/bin/population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. Options set the swarm inertia, cognitive and social weights, and velocity bound. Each value must be a finite nonnegative number, and the binary checks this before any search runs. The file explains the order-2 stability condition of the swarm and gives an unstable setting as an exercise. | A work limit is not convergence. The best design is evidence, not a global proof. |
@@ -335,7 +365,8 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin glo
 | [application_xray](src/bin/application_xray.rs) | Five-variable crash model with native force/force and force/mass sections. A saved run exports SVG, CSV, and portable JSON files into the `xray_crash` subfolder of its run folder and opens the figure index. | Hidden coordinates vary within the chosen solution box. A plot location does not certify every unobserved hidden-coordinate combination. |
 | [application_product_family](src/bin/application_product_family.rs) | Share beam-height choices between three variant intervals, in metres. Use exact intersections, verified region witnesses, and exhaustive assignment traversal with native continuous cost search. | The analytic cost reference is 2.0058. Complete discrete traversal does not certify arbitrary continuous subproblems. Numerical search misses remain unresolved. |
 | [application_crash_workbook](src/bin/application_crash_workbook.rs) | Read the packaged shipped workbook and create its actual registered compiled crash evaluator. Compute every declared projection without a window. A saved run exports the bundle into the `xray_crash_workbook` subfolder of its run folder and opens the figure index. | Workbook configuration stays separate from model code. `Monitor` and plot-row layout values remain explicit display controls; `--monitor N` replaces the workbook monitor for one run. Only `--gui` opens the native window. |
-| [application_bead_descent](src/bin/application_bead_descent.rs) | Optimize linear functional nodal heights for a frictionless bead under 9.80 m/s² gravity. Compare with exact segment kinematics and a refined cycloid. | The segment time is exact for the stated polyline. Nodal design, smooth-curve refinement, and optimizer termination are separate approximations. |
+| [application_bead_descent](src/bin/application_bead_descent.rs) | Optimize linear functional nodal heights for a frictionless bead under 9.80 m/s² gravity. Compare with exact segment kinematics and a refined cycloid. For the PCHIP minimum-time curve, its overlay with the cycloid, and the solution spaces of the heights, run `application_bead_slide_solution_spaces`. | The segment time is exact for the stated polyline. Nodal design, smooth-curve refinement, and optimizer termination are separate approximations. |
+| [application_bead_slide_solution_spaces](src/bin/application_bead_slide_solution_spaces.rs) | How do box, planar-trimming, and corner-removal solution spaces of the curve heights compare around the numerical minimum-time curve? Minimize the travel time over 15 PCHIP heights with SQP, solve the cycloid reference with its evidence, then search the three solution spaces with common random numbers. A saved run writes the curve figures, one region figure per component, the comparison views, and the metric views of each search. | The straight-line time is exact (1.42857 s); the minimum time lies between the cycloid time (1.13982 s) and the straight-line time. The regions come from finite samples and certify nothing; a short run can give a corner-removal product below the box product. |
 
 The beam and crash equations live in [src/lib.rs](src/lib.rs).
 Their documentation gives input domains, response columns, units, assumptions, and failure behavior.
@@ -436,16 +467,33 @@ Each linear segment takes `2*segment_length/(starting_speed+ending_speed)` secon
 This formula handles a finite descending launch from rest without adding an artificial speed.
 A flat launch segment has infinite travel time and is explicitly unreachable.
 Curves above the launch height are rejected.
-The cycloid reference solves the endpoint relationship by bracketed bisection.
+The cycloid reference `solve_cycloid_with` solves the endpoint relationship by bisection on the bracket `[0, 2*pi]`.
+It stops at the root tolerances (`1e-14` absolute and relative by default) or after `max_iterations` (100) steps.
+An optional evaluation allowance `max_function_evaluations` caps the residual evaluations, and an optional callback receives each
+evaluation and can stop the solve; neither stop qualifies. `CycloidSolveEvidence` records the termination, the counts, the angle,
+the radius, the signed endpoint errors, and the failed checks, also for an unqualified solve.
+`solve_cycloid` uses the default options and returns a numerical error for an unqualified solve.
 `brachistochrone_endpoint_error` returns signed horizontal and vertical residuals, without squaring them.
 For small angles, a Taylor expansion through order 17 evaluates `theta-sin(theta)` without severe cancellation.
-The reconstructed endpoint must meet the existing per-coordinate `1e-8` gate.
+The reconstructed endpoint must meet the per-coordinate gate `endpoint_tolerance` (default `1e-8` of each distance),
+which `CycloidReference` stores and its sampling checks again.
 Refining its polyline nodes approaches the analytic time `angle*sqrt(radius/gravity)`.
 The model assumes a frictionless bilateral track, constant gravity, and no drag.
 Node energy checks establish arithmetic consistency under those assumptions.
 Functional evaluation queries the actual interpolation curve with sixteen subdivisions per support interval and preserves every support knot.
 Linear interpolation gives exact polyline time up to rounding.
-Changing to cubic interpolation requires a separate refinement study for its smooth-curve integration error.
+`bead_slide_time` is the quadratic-grid time model of the DesignOptPy study: it evaluates one curve at `x_k = H*(k/(P-1))^2`,
+the densest spacing near the release at rest, and sums the exact segment times. `bead_slide_mapping` maps the interior heights
+of a PCHIP curve to this time. The study `application_bead_slide_solution_spaces` evaluates PCHIP curves on this grid of
+`interpolation_points` points (default 5000). Its polyline error falls as the point count grows, and the straight line is
+exact for every count.
+
+Run the bead study with its small budgets, or the full study in the release build:
+
+```powershell
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_bead_slide_solution_spaces -- --fast-first-run
+cargo run --release --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_bead_slide_solution_spaces
+```
 
 ## Additional engineering studies
 

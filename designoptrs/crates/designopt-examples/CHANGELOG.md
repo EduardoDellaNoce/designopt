@@ -15,6 +15,61 @@
   DesignOptPy run. Its run takes longer: the six iterations run 600 acquisition searches. Result signal: none. The
   Bayesian outcome is random evidence, not an analytic check, so the binary returns no error for it.
 
+### Bead-slide solution spaces (result signal, breaking)
+
+- Add the study module `bead_slide_solution_spaces` and the binary `application_bead_slide_solution_spaces`, the port
+  of the DesignOptPy study `bead_slide_solution_spaces`. `run_bead_slide_study(&options)` and
+  `run_bead_slide_study_with_progress(&options, progress)` minimize the travel time over the PCHIP heights of a bead
+  curve from the straight line (`optimize_quantities_of_interest` with the default SQP solver, the native analog of
+  SLSQP), solve the cycloid reference, and search a box, a planar-trimming, and a corner-removal solution space of the
+  heights from the numerical minimum-time curve. Each search starts `ChaCha8Rng::seed_from_u64(seed)` (common random
+  numbers) and records its `random_provenance`. `BeadSlideStudyOptions` holds `seed` (default 4) and the thirteen study
+  settings with the DesignOptPy names; `Default` is the full study (15 heights, 200 iterations per phase, 100 samples),
+  `fast_first_run()` sets 20 iterations and 50 samples, and `validate()` applies the DesignOptPy rules, among them
+  `growth_rate` positive when `iterations_per_phase` is positive (the searches start from a point). `BeadSlideStudy`
+  holds the curves, the times, the cycloid and its evidence, the three results, the component measures, and their
+  ratios to the box. The progress lines are the DesignOptPy result lines in their order and one line per SSO
+  iteration (`"{label} {phase} {iteration}: purity ..., measure ..., growth rate ..."`), so the binary keeps the
+  run-logger threshold `Warn`. The binary checks the straight-line time against `sqrt(2*(H^2 + V^2)/(g*V))`, the order
+  cycloid time <= minimum time <= straight-line time, and the shared seed, and returns an error when one fails. A
+  saved run writes `minimum_time_curve.svg`, `box_solution_space_curve.svg`, one `component_solution_space_<j>.svg` per
+  component (interval rows, outlines, or a 3D scene for one, two, or three heights), the comparison views in
+  `ResultsComparison`, and, unless `--no-case-figures`, the metric views of each search in `ResultsBox`,
+  `ResultsPlanarTrimming`, and `ResultsCornerRemoval`. Options: `--fast-first-run`, `--seed S`, `--no-case-figures`,
+  and the common options. The qualification metadata runs the binary with `--fast-first-run` (`binary_arguments`).
+  Native seeds do not reproduce the NumPy draws, and SQP stops at other heights than SLSQP, so the regions and the
+  measures differ from DesignOptPy. Limit: the regions come from finite samples and certify nothing.
+- Add `bead::BEAD_GRAVITY` (9.80 m/s²), `bead::bead_slide_time(curve, horizontal_distance, vertical_distance,
+  number_points)`, the quadratic-grid time model of DesignOptPy `bead_slide_time` (`+inf` for a curve that is flat at
+  its start height), and `BeadSlideTimeModel`, `BeadSlideMapping`, and `bead_slide_mapping(horizontal_distance,
+  vertical_distance, number_heights, interpolation_points)`, the PCHIP height mapping of DesignOptPy
+  `bead_slide_mapping`. The test `bead_slide_mapping_matches_the_reference_vectors` compares the node positions
+  (exact) and the times (`1e-10` relative) with `G220-bead-slide-pchip-times.json`.
+- Add `bead::solve_cycloid_with(horizontal_distance, vertical_distance, &CycloidSolveOptions, callback)` with
+  `CycloidSolveOptions` (`root_absolute_tolerance`, `root_relative_tolerance`, `max_iterations`,
+  `max_function_evaluations`, `endpoint_tolerance`; the defaults of DesignOptPy `solve_brachistochrone`),
+  `CycloidSolveStep`, `CycloidSolveTermination` and `CycloidCheck` (`as_str`, `from_name`, the DesignOptPy values),
+  `CycloidSolveEvidence`, and `CycloidSolve`. The evaluation allowance caps the residual evaluations, bracket ends
+  included; the callback receives each evaluation and can stop the solve; neither stop qualifies. An unqualified solve
+  returns `Ok` with `reference: None` and its evidence. The counts are bisection steps, not the Brent steps of
+  DesignOptPy. The test `cycloid_solve_matches_the_reference_vectors` compares radius, angle, and time (`1e-12`
+  relative) and the terminations, failed checks, and stop counts (exact) with `G221-cycloid-reference.json`.
+- **Breaking:** `CycloidReference` gains the field `endpoint_tolerance`, the tolerance that qualified it, so a struct
+  literal must set it. `sample` checks the endpoint relationship against it instead of the fixed `1e-8`.
+- Result signal: `solve_cycloid` now stops the bisection at the root tolerances `1e-14` instead of floating-point
+  stagnation, so the angle can move by less than `1e-13` rad (47 steps for the end point `(4, 2)`). An unqualified
+  endpoint relationship now returns `Numerical("cycloid reference is unqualified: ...")` with the reasons of the failed
+  checks; before, `sample(2)` returned `InvalidInput("cycloid fields do not satisfy their declared endpoint
+  relationship")`. A shallow end point whose computed residual has no sign change on `[0, 2*pi]` (`x/y` beyond about
+  `2e32`) now returns `Numerical("cycloid residual has no sign change on [0, 2*pi]; ...")` after the two bracket-end
+  evaluations, as DesignOptPy `brentq` raises its error; before, the bisection ended at `2*pi` and the solve returned an
+  input error.
+- Add `sso_figures::region_outline_2d(region, step_size)`: the outline polylines of a two-coordinate candidate region
+  from a classified grid over its plot envelope, with one outside node beyond each side, the label-consistent scores of
+  `candidate_slice`, and `contours_2d`. The bead and ellipse figures draw two-coordinate regions with it and reuse
+  `region_slice` for one and three coordinates. Tests: `box_region_outline_is_its_rectangle` and
+  `box_region_interval_is_its_bounds`.
+
 ### Two-ellipse requirement spaces
 
 - Add the module `ellipses` with `two_ellipses_requirement_space(designs, &TwoEllipses)`, the port of the DesignOptPy
@@ -29,6 +84,21 @@
   `(0, 1)` columns. The test `two_ellipse_measures_match_the_reference_vectors` compares the measures with the
   DesignOptPy values (`G241-two-ellipses-requirement-space.json`, `1e-12` relative plus `1e-14` absolute).
   Result signal: none; no existing function changes.
+- Add the lessons `two_ellipses_box_requirement_space` and `two_ellipses_component_requirement_space`, the ports of
+  the DesignOptPy lessons of the same names. The box lesson searches a box requirement space from the valid design
+  `(10, 6)` with a selectable rule (`--requirement-space`, default `Omega2`), leanness at the end only, and fixed
+  iteration counts (`--iterations` 20, `--samples` 300, `--growth-rate` 0.1, `--seed` 6). The component lesson groups the
+  two variables with `--components` (default `0,1`; `0+1` gives one polygon component) and searches planar-trimming
+  regions (default `Omega1`, 10 iterations, 300 samples, growth rate 0.2, seed 18), with padding in trimming and reuse
+  of earlier samples; a zero growth rate with iterations is an input error before the run folder opens. Both lessons
+  print the rule, the box or the sampling boxes, the measures, and the termination, set the run-logger threshold `Info`
+  as their DesignOptPy scripts do, check their analytic facts, and save one figure with one screen scale on both axes
+  (`ellipses_and_box.svg`, `ellipses_and_components.svg`) and the SSO metric views. The ellipses, the design space, and
+  the initial design keep the lesson values. Native seeds do not reproduce the NumPy draws.
+- Add `EllipseDefinition::outline(points)`, the closed boundary of an ellipse for figures (at least four points, the
+  first point repeated last), and `ellipses::parse_component_groups(text, dimension)`, which reads the groups of
+  `--components`. Tests: `ellipse_outline_points_lie_on_the_boundary` and
+  `component_groups_parse_plus_and_comma_spellings`.
 
 ### Continuous-area case figures (breaking)
 
@@ -497,9 +567,9 @@ These changes implement findings of the read-only performance audit of DesignOpt
 
 - Add `application_xray_stored_data` (default 50000 rows), `data_to_model_to_solution_space`, `inspect_optimization_decisions`,
   `population_search`, `truss_movable_nodes`, and `application_uav_product_family` (needs `catalogue-io` and a caller-owned catalogue folder).
-  Left out as low relevance: the ellipsoid lessons, the hollow-sphere geometry examples, the benchmark visualization
-  examples, the two-variable car-crash score and point demos, and the truss bar-properties example (the two-ellipse
-  requirement-space model was added later; see "Two-ellipse requirement spaces").
+  Left out as low relevance: the hollow-sphere geometry examples, the benchmark visualization
+  examples, the two-variable car-crash score and point demos, and the truss bar-properties example (the two-ellipse examples
+  were added later; see "Two-ellipse requirement spaces").
 - Tutorial 06 teaches steepest descent with a line search, as the Python lesson does.
 - `LessonOptions::from_env_for` admits only the options that a lesson uses. Lessons without a plot reject `--output`.
   Superseded by "Binaries save their results and show their figures": `RunOptions` replaces `LessonOptions` with the same
