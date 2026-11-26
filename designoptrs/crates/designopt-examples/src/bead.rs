@@ -301,15 +301,17 @@ pub struct BeadSlideMapping {
 /// `interpolation_points` quadratically spaced points.
 ///
 /// Inputs: `horizontal_distance` (`H`) and `vertical_distance` (`V`), positive and finite, in metres;
-/// `number_heights` (`N`), at least one; `interpolation_points` (`P`), at least two.
+/// `number_heights` (`N`), at least one and less than `usize::MAX`; `interpolation_points` (`P`), at
+/// least two.
 ///
 /// Output: the [`BeadSlideMapping`] with the mapping, the node positions, and the design space
 /// `[-V, V]^N`.
 ///
 /// Errors (`InvalidInput`): `"horizontal_distance must be positive and finite"`,
 /// `"vertical_distance must be positive and finite"`, `"number_heights must be positive"`,
-/// `"interpolation_points must be at least 2"`, and the construction errors of the functional
-/// variable.
+/// `"interpolation_points must be at least 2"`, `"number_heights must be less than usize::MAX"` (the
+/// spacing `H/(N + 1)` needs `N + 1`; the check comes before any allocation), and the construction errors
+/// of the functional variable.
 ///
 /// Theory: PCHIP (piecewise cubic Hermite interpolation with shape-preserving slopes) adds no extremum
 /// between two nodes, so a curve whose heights stay at most `V` never rises above its start. The
@@ -341,7 +343,13 @@ pub fn bead_slide_mapping(
             "interpolation_points must be at least 2".into(),
         ));
     }
-    let step = horizontal_distance / (number_heights + 1) as f64;
+    // `N + 1` overflows `usize` for `N == usize::MAX`: a debug build panics, and a release build wraps to 0,
+    // so the spacing would be `H / 0`. Such a count cannot run in any case, because the node and bound
+    // arrays of `N` entries cannot be allocated, so it is an input error before any allocation.
+    let intervals = number_heights.checked_add(1).ok_or_else(|| {
+        DesignOptError::InvalidInput("number_heights must be less than usize::MAX".into())
+    })?;
+    let step = horizontal_distance / intervals as f64;
     let last = horizontal_distance - step;
     // The node grid of the DesignOptPy setup: `lower + u*(upper - lower)` on the unit grid of
     // `linspace(0, 1, N)`, with both ends assigned exactly.

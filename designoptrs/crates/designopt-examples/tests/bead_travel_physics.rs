@@ -1,5 +1,5 @@
 //! Protect exact segment kinematics, unreachable launch behavior, refined cycloid travel time, the
-//! cycloid solve evidence and stops, and the quadratic-grid bead mapping of DesignOptPy.
+//! cycloid solve evidence and stops, and the quadratic-grid bead mapping of DesignOptPy with its height-count check.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -309,6 +309,23 @@ fn bead_slide_time_is_exact_for_the_straight_line() -> Result<()> {
         assert_relative(time, exact, 1e-12, &format!("{points} points"));
     }
     Ok(())
+}
+
+/// The bead mapping rejects the height count whose spacing `H/(N + 1)` has no `N + 1`.
+///
+/// Fixture: `H = 4`, `V = 2`, `N = usize::MAX`, and 2 grid points. The check comes before any allocation,
+/// so the test allocates nothing large.
+///
+/// Regression: an arithmetic overflow instead of an input error (a panic in a debug build, and a spacing
+/// `H / 0` in a release build).
+#[test]
+fn bead_slide_mapping_rejects_a_height_count_without_a_spacing() {
+    match bead_slide_mapping(4.0, 2.0, usize::MAX, 2) {
+        Err(DesignOptError::InvalidInput(message)) => {
+            assert_eq!(message, "number_heights must be less than usize::MAX");
+        }
+        other => panic!("expected an input error, got {:?}", other.map(|_| ())),
+    }
 }
 
 /// The bead mapping gives the DesignOptPy node positions and PCHIP travel times.

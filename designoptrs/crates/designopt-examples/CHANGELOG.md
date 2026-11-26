@@ -612,6 +612,7 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   `box_region_interval_is_its_bounds`.
 - A saved run of `application_bead_slide_solution_spaces`, `two_ellipses_box_requirement_space`, and
   `two_ellipses_component_requirement_space` also writes `Results.json` with the settings and the numerical outcomes.
+- `bead_slide_mapping` returns an input error for `number_heights == usize::MAX` instead of an arithmetic overflow.
 
 ### Two-ellipse requirement spaces
 
