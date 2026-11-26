@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Saved figure formats (`--figure-formats`)
+
+- Add `RunOptions::figure_formats: Vec<FigureFormat>` (default `[Svg]`, no change) and the common option
+  `--figure-formats LIST` of every lesson with figures (`Capabilities::figures`); `accepted_options` lists it. The list
+  takes the exact names `svg`, `png`, and `pdf`, separated by commas. `accept` and, for a list set in code, `start`
+  return an input error before anything is created for an unknown or empty name, a repeated name, a second
+  `--figure-formats`, a list without `svg` (`--figure-formats must include svg; the figure index shows SVG files`),
+  `png` without the feature (`--figure-formats png needs the figure-export feature: cargo run --features
+  figure-export ...`), and `pdf`, whose message names the missing PDF backend and says that `svg` and, with the
+  feature, `png` are available.
+- Add the Cargo feature `figure-export` (`designopt-plotting/figure-export`). With `png` in the list, `start` loads the
+  system fonts once for a saved run, and `RunOutput::write_svg` writes a PNG copy with the same stem next to each SVG
+  at 1.5 raster pixels per SVG pixel (150 pixels per inch at the 100 SVG pixels per inch of the figure sizes, the PNG
+  resolution of DesignOptPy) and prints `PNG: <path>`. The figure index keeps listing the SVG files. A machine without
+  any font gives the warning record `no system font was found, so the PNG copies of the figures show no text`.
+  `--no-save` writes no copy. The test `saved_run_writes_a_png_copy_of_each_figure` runs with
+  `cargo test -p designopt-examples --features figure-export`.
+- No PDF copy: no `svg2pdf` release matches the `resvg` 0.50 renderer of `designopt-plotting` (see its changelog).
+  DesignOptPy saves PNG and PDF by default. Result signal: none; a run without the option saves the same files.
+
 ### Point-optimization lessons
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`

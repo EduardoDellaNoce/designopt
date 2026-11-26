@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Saved figure formats and PNG copies
+
+- Add `FigureFormat` (`Svg`, the default, `Png`, `Pdf`; `ALL`, `as_str`, `from_name` with the exact DesignOptPy names
+  `svg`, `png`, and `pdf`, and `is_available`). It is always compiled, so run options can parse the names in every
+  build. `is_available` is true for SVG, true for PNG with the feature `figure-export`, and false for PDF.
+- Add the optional feature `figure-export` (`["dep:resvg"]`, the `resvg` 0.50 entry of `gif-export`; no new crate and
+  no lock change) and `FigureExporter` (`new`, `font_faces`, `write_png`; `Debug` prints the font-face count):
+  `write_png(&plot, path, scale)` rasterizes an SVG figure on white at `scale` raster pixels per SVG pixel (finite in
+  `(0, 8]`, else "png scale must be finite in (0, 8]"), with the raster limits of the GIF frames, and publishes the
+  PNG through a temporary sibling and a rename. Parse, encoding, and file failures are `Io` errors that name the path.
+  Text uses the system fonts, loaded once per exporter.
+- No PDF writer: no released `svg2pdf` reads the `usvg` 0.50 tree of `resvg` 0.50 (the newest, 0.13, reads `usvg`
+  0.45), and a second rendering stack would load a second font database and could lay out the text of the PNG and
+  the PDF of one figure differently. `FigureFormat::Pdf` stays a known name that no build writes. DesignOptPy writes
+  PDF copies.
+- The test `figure_export` runs only with the feature (`required-features`), as the GIF tests do:
+  `cargo test -p designopt-plotting --features figure-export`. Result signal: none; the default build does not change.
+
 ### Truss figure field names
 
 - **Breaking.** `TrussData` fields take the DesignOptPy names: `nodes` -> `node_positions`, `members` -> `connectivity`,

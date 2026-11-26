@@ -9,6 +9,8 @@
 //! The separate [`output`] module creates run folders, writes a figure index page, and opens
 //! a file in the default viewer for programs that save and show their figures. The [`animation`]
 //! module writes numbered SVG frame sequences and, with the `gif-export` feature, GIF files.
+//! [`FigureFormat`] names the saved figure formats; with the `figure-export` feature,
+//! `FigureExporter` writes PNG copies of SVG figures.
 
 #![doc = include_str!("../README.md")]
 
@@ -27,6 +29,8 @@ mod diagnostic;
 mod engineering;
 // Region-state evolution figures of component SSO runs (G017).
 mod evolution;
+// Saved figure formats and, with the `figure-export` feature, PNG copies of SVG figures (G256).
+mod export;
 mod field;
 mod frame;
 mod geometry;
@@ -94,6 +98,10 @@ pub use evolution::{
     RegionStyle, component_evolution_legend_height, component_evolution_scene,
     component_evolution_svg,
 };
+pub use export::FigureFormat;
+// The PNG writer needs the renderer of the `figure-export` feature.
+#[cfg(feature = "figure-export")]
+pub use export::FigureExporter;
 pub use field::{
     ContourData, ContourSegment, FieldLimits, IsosurfaceData, LevelTriangle, contour_svg,
     contours_2d, isosurfaces_3d, level_crossings_1d,

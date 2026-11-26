@@ -98,6 +98,7 @@ Options after the Cargo argument separator `--` change one default each:
 | `--no-show` | Lessons with figures | Save the run folder and `index.html`, but do not open the viewer. |
 | `--no-save` | Every lesson | Write no file. Without files, nothing opens. |
 | `--output DIRECTORY` | Every lesson | Create the run folder below `DIRECTORY` instead of `RESULTS`. |
+| `--figure-formats LIST` | Lessons with figures | Save each figure in the comma-separated formats of LIST: `svg` (default), or `svg,png` in a build with the Cargo feature `figure-export`, which adds a PNG copy at 1.5 raster pixels per SVG pixel. The list must include `svg`, because the figure index shows the SVG files. `pdf` is a known name that no build writes: no PDF converter matches the SVG renderer, so it is an input error that names the missing PDF backend. |
 
 For example, this command creates `RESULTS/my-box/tutorial_02_box_solution_space/YYYY-MM-DD_HH-MM-SS`:
 
@@ -109,7 +110,8 @@ The solver still reports its termination, actual work, and final result when dia
 Diagnostics can contain model observations, sampled designs, histories, masks, and timing.
 Retention increases memory use.
 
-Each lesson accepts only the options that it uses. A lesson without figures rejects `--no-show`, and a lesson without diagnostics rejects `--diagnostics`.
+Each lesson accepts only the options that it uses. A lesson without figures rejects `--no-show` and `--figure-formats`, and a lesson without diagnostics rejects `--diagnostics`.
+A list of figure formats that the build cannot write is an input error before the run folder exists, so a run never stops at its first figure for it.
 `--no-save` and `--output` both choose where the run saves, so a run accepts at most one of them, once.
 Unknown command arguments return an input error.
 A lesson reads its command words before it creates the run folder, so an unknown option creates no folder.
@@ -552,7 +554,12 @@ pixels (default 640x440), every other figure keeps its proportion to it, and eve
 and line widths keep their pixel values); `--no-metaheuristic-median`, `--no-metaheuristic-runtime`, and
 `--no-cost-parameters-in-title` leave out the median lines and the runtime panel of the run distributions and the cost
 parameters of the cost titles. A figure size below 406x280, at which a 2D tile has no room for its data, is an input
-error before the run starts.
+error before the run starts. With the Cargo feature `figure-export`, `--figure-formats svg,png` also saves a PNG copy of
+each figure (DesignOptPy saves PNG and PDF copies; no DesignOptRs build writes PDF):
+
+```powershell
+cargo run --release --manifest-path designoptrs/Cargo.toml -p designopt-examples --features figure-export --bin application_uav_product_family -- --figure-formats svg,png
+```
 The `uav_figures` module draws the figures (`write_family_figures`), with the paths and styles that DesignOptPy uses:
 
 | Figure | Path in the run folder |

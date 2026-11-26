@@ -37,7 +37,10 @@
 //! assignment figures). `--figure-size WIDTHxHEIGHT` sets the size of the cost figure in pixels; every other figure
 //! and the text keep their proportion to it. `--no-metaheuristic-median`, `--no-metaheuristic-runtime`, and
 //! `--no-cost-parameters-in-title` leave out the median lines, the runtime panel, and the cost parameters of the
-//! cost-figure titles.
+//! cost-figure titles. Built with the Cargo feature `figure-export`, `--figure-formats svg,png` also saves a PNG copy
+//! of each figure: `cargo run --release -p designopt-examples --features figure-export --bin
+//! application_uav_product_family -- --figure-formats svg,png`. No build writes PDF files: `pdf` is an input error
+//! that names the missing PDF backend.
 //!
 //! `--threads N` runs the products of steps 2 and 7 and the GA runs of step 6 on up to N threads.
 //! Each product and each GA run draws from its own random stream, so the results are the same with
@@ -126,6 +129,7 @@ fn print_usage() {
   --no-metaheuristic-runtime     draw no runtime panel in the GA run distributions
   --no-cost-parameters-in-title  title the cost figures without the exponent and the complexity cost
   --no-show                      save the run folder, but do not open the figure index
+  --figure-formats LIST          formats of each figure: svg, or svg,png with the figure-export feature; no build writes pdf (svg)
   --no-save                      write no file (no run folder and no figures)
   --output DIRECTORY             create the run folder below DIRECTORY instead of RESULTS"
     );

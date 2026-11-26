@@ -249,6 +249,40 @@ and differential evolution with the seeded generator `ChaCha8Rng::seed_from_u64(
 background once with `objective_landscape`, and also writes frame sequences, and, built with `--features gif-export`,
 one GIF file.
 
+## Saved formats and PNG copies
+
+`FigureFormat` names the formats of a saved figure with the DesignOptPy names: `Svg` (`"svg"`, the default),
+`Png` (`"png"`), and `Pdf` (`"pdf"`), with `as_str`, `from_name` (exact names), and `is_available`. SVG is the native
+format of every figure and always available.
+
+PNG copies need the optional Cargo feature `figure-export`: `cargo build -p designopt-plotting --features
+figure-export`. It adds `resvg`, the renderer of the `gif-export` feature, and no other crate; a default build has
+neither. `FigureExporter::new()` loads the system fonts once. `write_png(&plot, path, scale)` rasterizes the SVG on
+white at `scale` raster pixels per SVG pixel (finite in `(0, 8]`; 1.5 gives 150 pixels per 100 SVG pixels, the PNG
+resolution of DesignOptPy) into a PNG of `ceil(width * scale)` by `ceil(height * scale)` pixels, each side at most
+16384 pixels and the area at most 16,777,216 pixels. The file is written to a temporary sibling and published by
+rename, so a failed export keeps the old file. Text uses the system fonts: a machine without the font stack of the
+figures renders a substitute font, and a machine without any font renders no text, which `font_faces() == 0` reports.
+Raster pixels differ from the Matplotlib pixels of DesignOptPy; the file kind, the pixel size, and the content compare.
+
+No build writes PDF, so `FigureFormat::Pdf.is_available()` is false. The vector converter `svg2pdf` converts the parse
+tree of the `usvg` crate, and no released `svg2pdf` reads the `usvg` 0.50 tree of the `resvg` 0.50 renderer of this
+crate; the newest, `svg2pdf` 0.13, reads `usvg` 0.45. A second `usvg` and `resvg` stack would load a second font
+database, and the PNG and the PDF of one figure could lay out their text differently, so the crate keeps one stack
+until a matching `svg2pdf` release exists. DesignOptPy saves PNG and PDF.
+
+```rust,no_run
+# #[cfg(feature = "figure-export")]
+# {
+use designopt_plotting::{FigureExporter, PlotOptions, history_svg};
+
+let plot = history_svg(&[4.0, 2.0, 1.5], &PlotOptions::default())?;
+plot.write("history.svg")?;
+FigureExporter::new().write_png(&plot, "history.png", 1.5)?;
+# }
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
 ## Plot functions
 
 | Function | Inputs and meaning |
@@ -1567,7 +1601,9 @@ All projected plots hide unselected coordinates. They cannot certify a full-dime
 Run behavior tests with `cargo test -p designopt-plotting` from the Rust workspace.
 Run static checks separately with `cargo clippy -p designopt-plotting --all-targets -- -D warnings`.
 The qualification runner keeps the default features. Test the GIF export with
-`cargo test -p designopt-plotting --features gif-export`, and check it with Clippy and `cargo doc` with the same feature.
+`cargo test -p designopt-plotting --features gif-export` and the PNG copies with
+`cargo test -p designopt-plotting --features figure-export`, and check them with Clippy and `cargo doc` with the same
+features.
 Tests parse SVG XML and check missing data, category colors, shapes, and extreme coordinates.
 Run-folder tests use temporary folders. They do not use a window or browser.
 

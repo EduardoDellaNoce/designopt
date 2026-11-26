@@ -20,6 +20,8 @@ default = []
 gui = ["designopt-xray/gui"]
 # GIF export of figure frame sequences through designopt-plotting (resvg renders, gif encodes).
 gif-export = ["designopt-plotting/gif-export"]
+# PNG copies of the saved SVG figures (--figure-formats svg,png) through designopt-plotting (resvg renders).
+figure-export = ["designopt-plotting/figure-export"]
 
 [dependencies]
 # The UAV binaries read a caller catalogue folder with --catalogue-folder; designopt-io is already in the

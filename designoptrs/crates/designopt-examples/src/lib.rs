@@ -5,7 +5,8 @@
 //! Small analytic models live in modules such as [`ellipses`], the two-ellipse requirement-space model.
 //!
 //! A plain run of a lesson saves its results and shows its figures. [`RunOptions`] reads the command
-//! options, and [`RunOutput`] holds the run folder, records the console lines, saves SVG figures,
+//! options, and [`RunOutput`] holds the run folder, records the console lines, saves SVG figures
+//! (with the Cargo feature `figure-export` and `--figure-formats svg,png` also PNG copies),
 //! and opens the figure index at the end. Tests and qualification opt out with `--no-save`.
 //!
 //! The library crates write progress records through the `log` facade. [`RunOptions::start`] installs the
@@ -25,8 +26,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use designopt_core::{DesignEvaluation, DesignOptError, MappingResponse, Result};
-use designopt_plotting::SvgPlot;
+#[cfg(feature = "figure-export")]
+use designopt_plotting::FigureExporter;
 use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
+use designopt_plotting::{FigureFormat, SvgPlot};
 use ndarray::{Array2, ArrayView2};
 
 pub mod bayesian;
@@ -58,6 +61,11 @@ pub const CONSOLE_OUTPUT_FILE: &str = "Console Output.txt";
 /// Name of the folder in a saved run folder that holds the copies of [`RunOptions::archive_files`].
 pub const ARCHIVE_FOLDER: &str = "Files";
 
+/// Raster pixels per SVG pixel of the PNG copies: 150 pixels per inch at the 100 SVG pixels per inch of the
+/// figure sizes, the PNG resolution of DesignOptPy.
+#[cfg(feature = "figure-export")]
+const PNG_SCALE: f64 = 1.5;
+
 /// The optional command-line options that a lesson uses.
 ///
 /// Every lesson accepts `--no-save` and `--output DIRECTORY`. These two fields admit the other options.
@@ -66,7 +74,8 @@ pub const ARCHIVE_FOLDER: &str = "Files";
 pub struct Capabilities {
     /// The lesson can retain algorithm history, so it accepts `--diagnostics`.
     pub diagnostics: bool,
-    /// The lesson draws figures, so it accepts `--no-show` and can call [`RunOutput::write_svg`].
+    /// The lesson draws figures, so it accepts `--no-show` and `--figure-formats LIST` and can call
+    /// [`RunOutput::write_svg`].
     pub figures: bool,
 }
 
@@ -80,6 +89,8 @@ pub struct Capabilities {
 /// - `--no-show` saves the figures but does not open them.
 /// - `--no-save` writes no file. Without files, there is also nothing to open.
 /// - `--output DIRECTORY` uses DIRECTORY instead of `RESULTS` as the parent of the run folder.
+/// - `--figure-formats LIST` saves each figure in the comma-separated formats of LIST (see
+///   [`RunOptions::figure_formats`]).
 ///
 /// `--no-save` and `--output` both choose where the run saves, so a run accepts only one of them, once.
 /// [`RunOptions::start`] then creates the run folder and returns the [`RunOutput`] of the run.
@@ -114,16 +125,36 @@ pub struct RunOptions {
     /// DesignOptPy always searches the `RunArchive.root` folder before its `search_folders`.
     /// This list replaces the default instead, so a lesson names every folder that it searches.
     pub archive_search_folders: Vec<PathBuf>,
+    /// File formats of each saved figure, `--figure-formats LIST` for a lesson with figures. Default `[Svg]`.
+    ///
+    /// The list holds distinct formats and always SVG, because the figure index shows the SVG files. With the
+    /// Cargo feature `figure-export`, `Png` adds a PNG copy of each SVG at 1.5 raster pixels per SVG pixel (150
+    /// pixels per inch at the 100 SVG pixels per inch of the figure sizes, the resolution of DesignOptPy), written
+    /// next to the SVG with the same stem. No build writes `Pdf`: no PDF converter matches the SVG renderer of
+    /// `designopt-plotting` (see `FigureFormat::is_available`). DesignOptPy saves PNG and PDF by default
+    /// (`UavFigureOptions.formats`); SVG stays the default here, because PNG needs an optional renderer and the
+    /// system fonts.
+    ///
+    /// `--figure-formats LIST` takes the exact names `svg`, `png`, and `pdf`, separated by commas without spaces.
+    /// [`RunOptions::accept`] and, for a list set in code, [`RunOptions::start`] return an input error, before
+    /// anything is created, for an empty or unknown name (`unknown figure format "gif"; --figure-formats takes svg,
+    /// png, and pdf`), a repeated name, a list without `svg` (`--figure-formats must include svg; the figure index
+    /// shows SVG files`), `png` in a build without the feature (`--figure-formats png needs the figure-export
+    /// feature: cargo run --features figure-export ...`), and `pdf`, which no build writes: its message names the
+    /// missing PDF backend and says that SVG and PNG are available.
+    pub figure_formats: Vec<FigureFormat>,
     /// True after `--no-save` or `--output`, so a second choice of the save location is an input error.
     save_choice_read: bool,
+    /// True after `--figure-formats`, so a second list is an input error.
+    figure_formats_read: bool,
 }
 
 impl RunOptions {
     /// Return the options of a plain run for the lesson `name` with the given `capabilities`.
     ///
     /// The run saves below `RESULTS`, shows its figures when it has any, and retains no diagnostics.
-    /// It shows and records library records at level `Warn` and above, and it archives no input file.
-    /// No file or folder is created.
+    /// It shows and records library records at level `Warn` and above, archives no input file, and saves its
+    /// figures as SVG only. No file or folder is created.
     pub fn new(name: &str, capabilities: Capabilities) -> Self {
         Self {
             name: name.to_owned(),
@@ -134,7 +165,9 @@ impl RunOptions {
             log_level: log::LevelFilter::Warn,
             archive_files: Vec::new(),
             archive_search_folders: vec![PathBuf::from(".")],
+            figure_formats: vec![FigureFormat::Svg],
             save_choice_read: false,
+            figure_formats_read: false,
         }
     }
 
@@ -147,7 +180,8 @@ impl RunOptions {
     /// A lesson rejects a word that neither it nor this function accepts.
     ///
     /// Errors: an input error for `--output` without a directory, and for a second `--no-save`
-    /// or `--output`.
+    /// or `--output`; for `--figure-formats` without a list, a second `--figure-formats`, and a list that breaks
+    /// the rules of [`RunOptions::figure_formats`].
     pub fn accept<T: Into<OsString>>(
         &mut self,
         argument: impl AsRef<OsStr>,
@@ -180,6 +214,23 @@ impl RunOptions {
                 )));
             }
             self.results_folder = Some(PathBuf::from(directory));
+        } else if argument == "--figure-formats" && self.capabilities.figures {
+            if self.figure_formats_read {
+                return Err(DesignOptError::InvalidInput(
+                    "give --figure-formats at most once".into(),
+                ));
+            }
+            let list: OsString = following
+                .next()
+                .ok_or_else(|| {
+                    DesignOptError::InvalidInput(
+                        "--figure-formats requires a comma-separated list, for example svg,png"
+                            .into(),
+                    )
+                })?
+                .into();
+            self.figure_formats = parse_figure_formats(&list.to_string_lossy())?;
+            self.figure_formats_read = true;
         } else {
             return Ok(false);
         }
@@ -188,14 +239,14 @@ impl RunOptions {
     }
 
     /// Return the common options of this lesson as text for messages,
-    /// for example `--diagnostics, --no-show, --no-save, or --output DIRECTORY`.
+    /// for example `--diagnostics, --no-show, --figure-formats LIST, --no-save, or --output DIRECTORY`.
     pub fn accepted_options(&self) -> String {
         let mut options = Vec::new();
         if self.capabilities.diagnostics {
             options.push("--diagnostics");
         }
         if self.capabilities.figures {
-            options.push("--no-show");
+            options.extend(["--no-show", "--figure-formats LIST"]);
         }
         options.extend(["--no-save", "--output DIRECTORY"]);
         let last = options.pop().unwrap_or_default();
@@ -232,6 +283,11 @@ impl RunOptions {
     /// Start the run: create the run folder, copy the archive files, open the console record, install the
     /// run logger, and print `Run folder: PATH` first.
     ///
+    /// First, before anything is created, the function checks the rules of [`figure_formats`](Self::figure_formats).
+    /// With PNG requested (feature `figure-export`) and a run folder, it loads the system
+    /// fonts once for the PNG copies; a machine without any font gives the warning record
+    /// `no system font was found, so the PNG copies of the figures show no text`.
+    ///
     /// With `results_folder` `Some`, the steps are:
     ///
     /// 1. Check every name of [`archive_files`](Self::archive_files) before anything is created. For each name, the
@@ -257,6 +313,8 @@ impl RunOptions {
     ///
     /// Output: the [`RunOutput`] that the lesson uses for its console lines, figures, and final step.
     /// Errors:
+    /// - before anything is created: an input error for figure formats that break the rules of
+    ///   [`figure_formats`](Self::figure_formats);
     /// - before the run folder exists: an input error for an archive name that is absolute, empty, or contains
     ///   `..`; for a found file that resolves outside its search folder, for example through a link; and for two
     ///   found names with the same destination, compared without letter case as on the Windows and macOS file
@@ -265,6 +323,7 @@ impl RunOptions {
     /// - an I/O error when a copy fails; the function then removes the new run folder;
     /// - an I/O error when `Console Output.txt` cannot be created; the run folder then stays.
     pub fn start(self) -> Result<RunOutput> {
+        check_figure_formats(&self.figure_formats)?;
         let mut transcript = Transcript::default();
         let mut missing = Vec::new();
         let folder = match &self.results_folder {
@@ -290,6 +349,10 @@ impl RunOptions {
         let transcript = Arc::new(Mutex::new(transcript));
         run_log::register(&transcript);
         run_log::install(self.log_level);
+        // The PNG copies need the system fonts. They load once per run, and only for a run that saves.
+        #[cfg(feature = "figure-export")]
+        let exporter = (folder.is_some() && self.figure_formats.contains(&FigureFormat::Png))
+            .then(FigureExporter::new);
         let output = RunOutput {
             name: self.name,
             diagnostics: self.diagnostics,
@@ -297,6 +360,8 @@ impl RunOptions {
             show: self.show,
             folder,
             transcript,
+            #[cfg(feature = "figure-export")]
+            exporter,
         };
         if let Some(folder) = &output.folder {
             output.say(format_args!("Run folder: {}", folder.display()));
@@ -304,8 +369,73 @@ impl RunOptions {
         for name in &missing {
             log::warn!("archive file {} was not found", name.display());
         }
+        #[cfg(feature = "figure-export")]
+        if output
+            .exporter
+            .as_ref()
+            .is_some_and(|exporter| exporter.font_faces() == 0)
+        {
+            log::warn!("no system font was found, so the PNG copies of the figures show no text");
+        }
         Ok(output)
     }
+}
+
+/// Read the comma-separated figure formats of `--figure-formats`, such as `svg,png`.
+///
+/// Input: the list text, with the exact shared names `svg`, `png`, and `pdf` and no spaces.
+/// Output: the formats in list order, after the checks of [`check_figure_formats`].
+/// Errors (`InvalidInput`): an empty or unknown name, and the errors of [`check_figure_formats`]; the messages are
+/// listed at [`RunOptions::figure_formats`].
+fn parse_figure_formats(list: &str) -> Result<Vec<FigureFormat>> {
+    let mut formats = Vec::new();
+    for name in list.split(',') {
+        let format = FigureFormat::from_name(name).ok_or_else(|| {
+            DesignOptError::InvalidInput(format!(
+                "unknown figure format {name:?}; --figure-formats takes svg, png, and pdf"
+            ))
+        })?;
+        formats.push(format);
+    }
+    check_figure_formats(&formats)?;
+    Ok(formats)
+}
+
+/// Check a list of figure formats: distinct formats, SVG included, and every format available in this build
+/// (`FigureFormat::is_available`).
+///
+/// Errors (`InvalidInput`): a repeated format, a list without SVG, PNG without the feature `figure-export`, and PDF
+/// in every build; the messages are listed at [`RunOptions::figure_formats`].
+fn check_figure_formats(formats: &[FigureFormat]) -> Result<()> {
+    for (index, format) in formats.iter().enumerate() {
+        if formats[..index].contains(format) {
+            return Err(DesignOptError::InvalidInput(format!(
+                "--figure-formats names {} twice",
+                format.as_str()
+            )));
+        }
+    }
+    if !formats.contains(&FigureFormat::Svg) {
+        return Err(DesignOptError::InvalidInput(
+            "--figure-formats must include svg; the figure index shows SVG files".into(),
+        ));
+    }
+    for format in formats {
+        if format.is_available() {
+            continue;
+        }
+        return Err(DesignOptError::InvalidInput(match format {
+            FigureFormat::Pdf => "--figure-formats pdf needs a PDF backend, and DesignOptRs has none: no release of \
+                 the PDF converter svg2pdf reads the SVG tree of the resvg 0.50 renderer; svg is available, and png \
+                 with the figure-export feature"
+                .into(),
+            _ => format!(
+                "--figure-formats {} needs the figure-export feature: cargo run --features figure-export ...",
+                format.as_str()
+            ),
+        }));
+    }
+    Ok(())
 }
 
 /// The archive files of a run, after the checks of [`RunOptions::start`] and before any copy.
@@ -442,6 +572,9 @@ impl Transcript {
 /// [`say!`] macro: each line goes to the console and to `Console Output.txt` of the run folder.
 /// Call [`RunOutput::finish`] at the end of the run to write and open the figure index.
 ///
+/// With PNG in [`RunOptions::figure_formats`] (feature `figure-export`), the output also holds the PNG writer
+/// with the system fonts, loaded once for the run.
+///
 /// The methods take `&self`, so a progress closure and the rest of a lesson can share one output.
 /// An internal lock keeps the record in console order, also when several threads print.
 /// The run logger appends the progress records of the libraries under the same lock (see [`RunOptions::start`]).
@@ -460,6 +593,9 @@ pub struct RunOutput {
     folder: Option<PathBuf>,
     /// Console record, locked for each line. The run logger holds a weak reference to it.
     transcript: Arc<Mutex<Transcript>>,
+    /// Writer of the PNG copies, when the run saves and [`RunOptions::figure_formats`] holds PNG.
+    #[cfg(feature = "figure-export")]
+    exporter: Option<FigureExporter>,
 }
 
 /// Print one line and append it to `Console Output.txt` of the run, like `println!`.
@@ -514,8 +650,12 @@ impl RunOutput {
     ///
     /// `file_name` is a relative path that ends in `.svg`, such as `truss.svg` or `cases/case-1.svg`.
     /// Missing subfolders are created. Without a run folder (`--no-save`), the function writes nothing.
+    /// With PNG in [`RunOptions::figure_formats`] (feature `figure-export`), the function then writes the PNG copy
+    /// with the same stem, at 1.5 raster pixels per SVG pixel, and prints `PNG: PATH`. The figure index keeps
+    /// listing the SVG files.
     /// Errors: an input error when the lesson does not declare figures, or when `file_name` is not a
-    /// relative `.svg` path inside the run folder. An I/O error when writing fails.
+    /// relative `.svg` path inside the run folder. An I/O error when writing fails; the errors of
+    /// `FigureExporter::write_png` for the PNG copy.
     pub fn write_svg(&self, file_name: &str, plot: &SvgPlot) -> Result<()> {
         if !self.figures {
             return Err(DesignOptError::InvalidInput(format!(
@@ -551,6 +691,12 @@ impl RunOutput {
             plot.plotted,
             plot.skipped
         ));
+        #[cfg(feature = "figure-export")]
+        if let Some(exporter) = &self.exporter {
+            let png = path.with_extension(FigureFormat::Png.as_str());
+            exporter.write_png(plot, &png, PNG_SCALE)?;
+            self.say(format_args!("PNG: {}", png.display()));
+        }
         Ok(())
     }
 
