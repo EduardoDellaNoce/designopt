@@ -16,6 +16,15 @@ from __future__ import annotations
 
 import numpy as np
 
+from designoptpy.core.geometry import Box
+from designoptpy.sso import ConvexHullRegion
+from examples.research_studies.candidate_space_geometry import (
+    ORDER_LISTED,
+    ORDER_SHUFFLED,
+    hull_expansion_vectors,
+    load_candidate_space_designs,
+    trim_hull_in_order,
+)
 from examples.research_studies.compensation_evaluation_order import run as run_evaluation_order
 
 
@@ -82,3 +91,68 @@ def test_no_warm_start_when_no_evaluated_design_is_valid() -> None:
     )
     assert result.nearest_index is None
     assert result.nearest_distance is None
+
+
+def test_hull_expansion_vectors_end_at_the_expanded_hull_vertices() -> None:
+    """The drawn expansion vectors move each vertex to a vertex of the expanded hull.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The unit square in the domain ``[-1, 2]^2`` has the unit-domain vertices ``1/3`` and
+    ``2/3`` and the vertex centroid ``(0.5, 0.5)``. Each vertex moves along the diagonal away
+    from the centroid by 0.1 unit-domain widths, 0.3 design units, so each displacement is
+    ``0.3 / sqrt(2) * (+-1, +-1)``. No domain face limits the step.
+
+    Regression: the drawn vectors disagree with the expansion that the library applies.
+    """
+    region = ConvexHullRegion.fit(
+        Box(np.full(2, -1.0), np.full(2, 2.0)),
+        np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+        np.ones(4, dtype=bool),
+    )
+    centroid, displacement = hull_expansion_vectors(region, 0.1)
+    np.testing.assert_allclose(centroid, [0.5, 0.5], atol=1e-12)
+    assert region.vertices is not None
+    step = 0.3 / np.sqrt(2.0)
+    np.testing.assert_allclose(displacement, step * np.sign(region.vertices - centroid), atol=1e-12)
+    expanded = region.expanded(0.1).vertices
+    assert expanded is not None
+    moved = region.vertices + displacement
+    np.testing.assert_allclose(
+        moved[np.lexsort(moved.T[::-1])], expanded[np.lexsort(expanded.T[::-1])], atol=1e-12
+    )
+    np.testing.assert_allclose(np.abs(moved - 0.5), 0.5 + step, atol=1e-12)
+
+
+def test_both_trimming_orders_exclude_every_rejected_design() -> None:
+    """Trimming in the listed and the shuffled order removes all 13 rejected designs.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Each order trims a fresh hull of the unit square with the same 13 rejected rows of the
+    fixed designs. The orders can keep different good designs, but neither region may keep a
+    rejected design.
+
+    Regression: the comparison figure shows a region that does not trim the rejected designs,
+    so it compares nothing.
+    """
+    designs = load_candidate_space_designs()
+    is_good = np.ones(designs.shape[0], dtype=bool)
+    is_good[list(ORDER_LISTED)] = False
+    for order in (ORDER_LISTED, ORDER_SHUFFLED):
+        region = trim_hull_in_order(designs, is_good, order, Box(np.zeros(2), np.ones(2)))
+        assert not np.any(region.classify(designs[~is_good]).is_inside)

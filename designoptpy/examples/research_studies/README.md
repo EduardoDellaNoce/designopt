@@ -68,3 +68,23 @@ change the growth rate, as a function of the observed purity?
 - Run time: short.
 - See also [growth_and_measure_alternatives.py](../simple_examples/growth_and_measure_alternatives.py): the policies inside complete
   box searches, where the clips apply.
+
+## candidate_space_geometry.py
+
+[candidate_space_geometry.py](candidate_space_geometry.py) answers: what do the convex-hull, planar-trimming, and corner-removal
+candidate regions look like when they grow, how do their scores rank designs, and does the trimming order change the region?
+
+- Model: a hull of the first 8 of 20 uniform designs on the domain `[-1, 2]^2` and its growth (`hull_expansion_vectors` reproduces
+  the expansion rule for drawing); a planar region trimmed by the designs outside the hull; a corner-removal region trimmed by five
+  rejected designs of [30 fixed designs](data/candidate_space_geometry/README.md) and its growth; and two hull regions of the unit square
+  trimmed by the same 13 rejected designs in two orders (`trim_hull_in_order`). The planar and corner regions use `trimming_slack=0.5`.
+- Prints: the hull membership, vertices, and expansion lengths; the planar cuts; each corner cut with its anchor and direction and the
+  good designs that the cuts remove; the anchor displacements of corner growth; and the good designs that each trimming order keeps.
+- Saves: `hull_membership.png`, `hull_growth.png`, `hull_score.png`, `planar_score.png`, `corner_removal.png`, `corner_growth.png`,
+  `corner_score.png`, `trimming_order.png`, and `Results.json`.
+- Main keywords: `hull_growth_rate`, `corner_growth_rate` (from 0.5 on, growth drops corner cuts, and the run says so),
+  `trimming_slack`, `grid_points` (score grids of 1000 by 1000 points), and `rng`.
+  `FAST_FIRST_RUN` uses 201 by 201 points: `--fast-first-run`.
+- Run time: medium; the fast first run is short.
+- See also [candidate_region_growth_and_update.py](../simple_examples/candidate_region_growth_and_update.py): planar and hull regions
+  that fit, grow, and update inside a search loop.
