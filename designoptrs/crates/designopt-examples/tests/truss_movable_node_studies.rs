@@ -1,8 +1,9 @@
 //! Protect the movable-node truss studies: the requirement limits, the combined margin score, the
 //! view angles and the rotation schedule agree with DesignOptPy; the optimization lesson reports
 //! the model responses of its designs and starts the combined problem at the displacement design;
-//! the solution-space study runs the enabled studies and methods; a spatial figure has a scene;
-//! the camera turn of a figure with region layers keeps every fifth frame.
+//! the solution-space study runs the enabled studies and methods; the results-file objects of both
+//! studies hold their records; a spatial figure has a scene; the camera turn of a figure with
+//! region layers keeps every fifth frame.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,17 +12,19 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use designopt_core::{
-    DeficitConversionPolicy, DesignEvaluator, MappedDesignEvaluator, score_deficits,
+    DeficitConversionPolicy, DesignEvaluator, DesignOptError, MappedDesignEvaluator, score_deficits,
 };
 use designopt_examples::continuous_area_stiffness::IterationLogLevel;
+use designopt_examples::run_results::run_results_document;
 use designopt_examples::truss_movable_nodes::{
     MovableNodeComponentMethod, MovableNodeFigureLayers, MovableNodeOptimizationOptions,
     MovableNodeSearchMethod, MovableNodeSearchResult, MovableNodeStudyKind,
     MovableNodeStudyOptions, ROTATION_DURATION, ROTATION_FRAMES_PER_SECOND,
     ROTATION_INITIAL_AZIMUTH, ROTATION_REGION_FRAME_STEP, draw_study_trusses, movable_node_layout,
     movable_node_mapping, movable_node_requirement_limits, movable_node_truss_figure,
-    movable_node_view_angles, run_movable_node_optimization, run_movable_node_study,
-    write_movable_node_figure,
+    movable_node_view_angles, optimization_results_record, optimization_results_settings,
+    run_movable_node_optimization, run_movable_node_study, study_results_record,
+    study_results_settings, write_movable_node_figure,
 };
 use designopt_examples::{Capabilities, RunOptions};
 use designopt_plotting::{
@@ -64,6 +67,18 @@ fn numbers(value: &serde_json::Value) -> Vec<f64> {
         .iter()
         .map(|entry| number(entry).unwrap())
         .collect()
+}
+
+/// Return the sorted keys of a JSON object.
+fn sorted_keys(value: &serde_json::Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    keys
 }
 
 /// Return whether two values agree within a relative tolerance; infinities and zeros compare
@@ -226,25 +241,29 @@ fn combined_score_matches_the_reference_vector() {
 
 /// The displacement and mass objectives equal the model responses at the returned designs, every
 /// design lies in its design space, and the combined problem starts at the displacement design and
-/// reports the margin score of its responses.
+/// reports the margin score of its responses. The results-file objects hold the three problems.
 ///
 /// Fixture: `4-coordinate-planar` with SQP and at most 10 iterations per problem. Tolerances:
 /// objectives relative `1e-10`; bounds `1e-10`; the score relative `1e-10`, absolute `1e-15` for
 /// a zero score. The margins are `1 - y / y0`; the score is `-sqrt(product of the margins)` when
 /// both margins are nonnegative, else the norm of the positive deficits. The test first asserts
-/// `y >= y0 / 2`, the range where the relative deficit is `y / y0 - 1`.
+/// `y >= y0 / 2`, the range where the relative deficit is `y / y0 - 1`. Results file: the
+/// `problems` have the kinds displacement, mass, displacement-and-mass in order and the objectives
+/// of the record exactly, and `run_results_document` accepts the document with the six setting
+/// keys.
 ///
 /// Regression: an objective from another design or column, or a combined solve that restarts at
-/// the kink of the score at the initial truss or uses another score rule.
+/// the kink of the score at the initial truss or uses another score rule; in the results file, a
+/// lost or reordered problem, or a `null`.
 #[test]
 fn optimization_reports_model_responses_and_starts_the_combined_problem_at_the_displacement_design()
 {
-    let lesson = run_movable_node_optimization(&MovableNodeOptimizationOptions {
+    let options = MovableNodeOptimizationOptions {
         topology: MovableNodeTrussStudyName::FourCoordinatePlanar,
         max_iterations: Some(10),
         ..MovableNodeOptimizationOptions::default()
-    })
-    .unwrap();
+    };
+    let lesson = run_movable_node_optimization(&options).unwrap();
     let study = &lesson.study;
     let mut mapping = movable_node_mapping(study);
     let checks = [
@@ -283,6 +302,36 @@ fn optimization_reports_model_responses_and_starts_the_combined_problem_at_the_d
     };
     let score = lesson.combined.objective.expect("an evaluated design");
     assert!((score - expected).abs() <= 1e-10 * expected.abs() + 1e-15);
+
+    let record = optimization_results_record(&lesson);
+    let problems = record["problems"].as_array().unwrap();
+    let kinds: Vec<&str> = problems
+        .iter()
+        .map(|problem| problem["problem"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["displacement", "mass", "displacement-and-mass"]);
+    let results = [&lesson.displacement, &lesson.mass, &lesson.combined];
+    for (problem, result) in problems.iter().zip(results) {
+        assert_eq!(number(&problem["objective"]), result.objective);
+    }
+    let document = run_results_document(
+        "application_truss_movable_node_optimization",
+        0.0,
+        optimization_results_settings(&options, true),
+        record,
+    )
+    .unwrap();
+    assert_eq!(
+        sorted_keys(&document["settings"]),
+        [
+            "max_evaluations",
+            "max_iterations",
+            "rotating_views",
+            "seed",
+            "solver",
+            "topology"
+        ]
+    );
 }
 
 /// The study runs the enabled studies in order with the box and the planar method, one component
@@ -294,9 +343,15 @@ fn optimization_reports_model_responses_and_starts_the_combined_problem_at_the_d
 /// box search with a 2-variable box, a planar search with one region, and no corner search; the
 /// layout `[[0, 1]]`; the initial displacement and mass of the catalogue entry (relative
 /// `1e-12`); the displacement limits `[0, 0, -inf, ...]` and `[d0, +inf, ...]`; one sampled truss
-/// from the planar region.
+/// from the planar region. Results file (the read-back of the DesignOptPy run-folder test): the
+/// record without sampled trusses gives the study kinds and, in each study, the search methods of
+/// the record in order; the box `normalized_measure` equals the record exactly; `sampled_method`
+/// is unavailable, and only the box object has `box`; a slice of another length is an input
+/// error; and `run_results_document` accepts the document with the 18 setting keys.
 ///
-/// Regression: a study, method, or limit that is missing or misplaced.
+/// Regression: a study, method, or limit that is missing or misplaced; in the results file, a lost
+/// or reordered study or method, a value that differs from the record, a `null`, or a
+/// one-language setting.
 #[test]
 fn movable_node_study_runs_the_enabled_studies_and_methods() {
     let options = MovableNodeStudyOptions {
@@ -387,6 +442,71 @@ fn movable_node_study_runs_the_enabled_studies_and_methods() {
         .expect("a sampled truss");
     assert_eq!(trusses.method, MovableNodeSearchMethod::Planar);
     assert_eq!(trusses.designs.dim(), (1, 2));
+
+    let record = study_results_record(&study, &vec![None; study.studies.len()]).unwrap();
+    let studies = record["studies"].as_array().unwrap();
+    let kinds: Vec<&str> = studies
+        .iter()
+        .map(|entry| entry["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["displacement", "mass"]);
+    for (entry, run) in studies.iter().zip(&study.studies) {
+        let searches = entry["searches"].as_array().unwrap();
+        let methods: Vec<&str> = searches
+            .iter()
+            .map(|search| search["method"].as_str().unwrap())
+            .collect();
+        let expected: Vec<&str> = run
+            .searches
+            .iter()
+            .map(|search| search.method.name())
+            .collect();
+        assert_eq!(methods, expected);
+        assert_eq!(
+            number(&searches[0]["normalized_measure"]),
+            run.searches[0].normalized_measure
+        );
+        assert_eq!(
+            entry["sampled_method"],
+            serde_json::json!({"state": "unavailable"})
+        );
+        assert!(searches[0].get("box").is_some());
+        assert!(searches[1].get("box").is_none());
+    }
+    assert!(matches!(
+        study_results_record(&study, &[None]),
+        Err(DesignOptError::InvalidInput(_))
+    ));
+    let document = run_results_document(
+        "application_truss_movable_node_solution_spaces",
+        0.0,
+        study_results_settings(&options, &study.study, false, true),
+        record,
+    )
+    .unwrap();
+    assert_eq!(
+        sorted_keys(&document["settings"]),
+        [
+            "case_figures",
+            "component_methods",
+            "maximum_function_evaluations",
+            "maximum_padding",
+            "minimum_padding",
+            "number_samples",
+            "random_truss_count",
+            "reference_max_iterations",
+            "reference_population_size",
+            "reference_searches",
+            "rotating_views",
+            "seed",
+            "start_components_from_box",
+            "studies",
+            "topology",
+            "trimming_passes",
+            "validation_samples",
+            "validation_seed"
+        ]
+    );
 }
 
 /// The static view angles of the spatial entries and the rotation schedule agree with

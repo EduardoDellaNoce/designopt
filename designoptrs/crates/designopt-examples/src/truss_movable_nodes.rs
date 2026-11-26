@@ -24,7 +24,10 @@
 //!
 //! The library prints nothing. The binaries `application_truss_movable_node_optimization` and
 //! `application_truss_movable_node_solution_spaces` print the lines that the progress callbacks
-//! send and save the figures. DesignOptPy has the same studies in
+//! send and save the figures. [`optimization_results_settings`], [`optimization_results_record`],
+//! [`study_results_settings`], and [`study_results_record`] build the `settings` and `results`
+//! objects of the `Results.json` file of the two binaries under the DesignOptPy keys; they write
+//! no file. DesignOptPy has the same studies in
 //! `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`, and
 //! `truss_movable_node_figures.py`.
 //!
@@ -89,11 +92,14 @@ use designopt_truss::{
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, ArrayView3, Axis};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde_json::{Value, json};
 
 use crate::RunOutput;
 use crate::continuous_area_stiffness::{
     IterationLine, IterationLogLevel, kebab_case, report_iteration,
 };
+use crate::lesson_records::bounds_record;
+use crate::run_results::{number, numbers, optional_count, optional_number, unavailable};
 use crate::sso_figures::{box_run_history, component_run_history, region_slice};
 
 /// Azimuth of the first frame of a rotating view, in degrees.
@@ -1672,6 +1678,218 @@ pub fn study_summary_table(runs: &[MovableNodeStudyRun]) -> String {
         }
     }
     table
+}
+
+/// Return the `settings` object of `Results.json` of the optimization lesson, under the DesignOptPy keys.
+///
+/// Inputs: the lesson options and the rotation choice of the binary (`--no-rotating-views`), because the options
+/// record has no such field. Output: an object with six keys: `topology` and `solver` (stable names),
+/// `max_iterations` and `max_evaluations` (integers, or the unavailable tag `{"state": "unavailable"}` for the
+/// solver default or no budget), `seed` (integer), and `rotating_views` (Boolean). The file holds numbers, text,
+/// and Booleans only; the options keep the rest. The function writes no file and cannot fail.
+pub fn optimization_results_settings(
+    options: &MovableNodeOptimizationOptions,
+    rotating_views: bool,
+) -> Value {
+    json!({
+        "topology": options.topology.name(),
+        "solver": options.solver.name(),
+        "max_iterations": optional_count(options.max_iterations),
+        "max_evaluations": optional_count(options.max_evaluations),
+        "seed": options.seed,
+        "rotating_views": rotating_views,
+    })
+}
+
+/// Return the `results` object of `Results.json` of the optimization lesson: one object per problem.
+///
+/// Input: a completed lesson. Output: an object with the DesignOptPy keys `performance_names` (texts),
+/// `initial_performance` and `combined_start_design` (floats), and `problems`, one object per
+/// [`optimization_summary_table`] row in the order displacement, mass, displacement and mass. A problem object
+/// holds the row values under the column names: `problem` (the study kind name), `objective`, `displacement`,
+/// `mass` (the model responses of the design), `status`, `success` (Boolean), and `evaluations` (integer), and
+/// `design` (floats) in place of the `x` columns.
+///
+/// Value rules: an unavailable objective (the budget denied the first batch), and a NaN objective, which means
+/// the same, is the unavailable tag, as `Summary.csv` writes an empty field; the `+inf` objective and responses of
+/// a rejected design keep the nonfinite tag. The file holds numbers, text, and Booleans only; the returned lesson
+/// keeps the solver records. The function writes no file and cannot fail.
+pub fn optimization_results_record(lesson: &MovableNodeOptimization) -> Value {
+    let results = [&lesson.displacement, &lesson.mass, &lesson.combined];
+    let problems: Vec<Value> = MovableNodeStudyKind::ALL
+        .into_iter()
+        .zip(results)
+        .zip(lesson.design_performance.rows())
+        .map(|((kind, result), response)| {
+            json!({
+                "problem": kind.name(),
+                "objective": optional_number(result.objective.filter(|value| !value.is_nan())),
+                "displacement": number(response[0]),
+                "mass": number(response[1]),
+                "status": result.optimization.status.as_str(),
+                "success": result.optimization.success,
+                "evaluations": result.number_of_evaluations,
+                "design": numbers(result.design.iter().copied()),
+            })
+        })
+        .collect();
+    json!({
+        "performance_names": lesson.performance_names,
+        "initial_performance": numbers(lesson.initial_performance.iter().copied()),
+        "combined_start_design": numbers(lesson.combined_start_design.iter().copied()),
+        "problems": problems,
+    })
+}
+
+/// Return the `settings` object of `Results.json` of the solution-space study, with the catalogue values of `study`.
+///
+/// Inputs: the study options, the catalogue entry of `options.topology` (it resolves the settings that the options
+/// leave to the catalogue), the resolved case-figure choice, and the rotation choice of the binary. Output: an
+/// object with 18 DesignOptPy keys: `topology`, `studies` and `component_methods` (names in run order),
+/// `start_components_from_box`, `number_samples` (the option, else the catalogue value), `trimming_passes` (the
+/// option, else the catalogue value, as text), `maximum_function_evaluations` (integer or unavailable),
+/// `minimum_padding`, `maximum_padding`, `validation_samples`, `validation_seed` (resolved),
+/// `reference_searches`, `reference_population_size` and `reference_max_iterations` (integers, or unavailable for
+/// the solver defaults), `random_truss_count` (the option, else the catalogue value), `seed`, `case_figures`, and
+/// `rotating_views`. Each study resolves its own iteration count and growth rate, so the study objects of
+/// [`study_results_record`] hold them. The Rust-only settings `iteration_log` and `keep_diagnostics` are not
+/// written. The file holds numbers, text, and Booleans only. The function writes no file and cannot fail.
+pub fn study_results_settings(
+    options: &MovableNodeStudyOptions,
+    study: &MovableNodeTrussStudy,
+    case_figures: bool,
+    rotating_views: bool,
+) -> Value {
+    let studies: Vec<&str> = options
+        .studies_in_run_order()
+        .into_iter()
+        .map(MovableNodeStudyKind::name)
+        .collect();
+    let component_methods: Vec<&str> = options
+        .component_methods_in_run_order()
+        .into_iter()
+        .map(MovableNodeComponentMethod::name)
+        .collect();
+    json!({
+        "topology": options.topology.name(),
+        "studies": studies,
+        "component_methods": component_methods,
+        "start_components_from_box": options.start_components_from_box,
+        "number_samples": options.number_samples.unwrap_or(study.number_samples),
+        "trimming_passes": options
+            .trimming_passes
+            .map_or(study.trimming_passes, TrimmingPasses::as_str),
+        "maximum_function_evaluations": optional_count(options.maximum_function_evaluations),
+        "minimum_padding": options.minimum_padding,
+        "maximum_padding": options.maximum_padding,
+        "validation_samples": options.validation_samples,
+        "validation_seed": options.resolved_validation_seed(),
+        "reference_searches": options.reference_searches,
+        "reference_population_size": optional_count(options.reference_population_size),
+        "reference_max_iterations": optional_count(options.reference_max_iterations),
+        "random_truss_count": options.random_truss_count.unwrap_or(study.random_truss_count),
+        "seed": options.seed,
+        "case_figures": case_figures,
+        "rotating_views": rotating_views,
+    })
+}
+
+/// Return the `results` object of `Results.json` of the solution-space study: references, studies, and methods.
+/// `sampled_methods` holds one entry per study in run order: the method of the drawn trusses, or `None`.
+///
+/// Inputs: a completed study, and the region method of the trusses that the binary drew for each study
+/// ([`draw_study_trusses`]; `None` when it drew none). Output: an object with the DesignOptPy keys
+/// `performance_names` (texts), `initial_performance` (floats), `component_indices` (the zero-based design columns
+/// of each movable node), `references` (one object per reference search in study order with `kind`, `objective`,
+/// `status`, `evaluations`, and `design`; an empty list without reference searches), and `studies`, one object per
+/// study in run order with `kind`, `maximum_iterations_per_phase`, `growth_rate`, `sampled_method` (the method
+/// name, or unavailable), and `searches` in the order box, planar, corner. A search object holds the values of its
+/// [`study_summary_table`] row under the column names, without `study`: `method`, `normalized_measure`, `status`,
+/// `elapsed_seconds` (full precision), `validation_draws` and `validation_valid` (integers), `purity`,
+/// `purity_lower`, and `purity_upper`; it adds `iterations` (completed iterations) and, for the method `box`,
+/// `box` (the bounds of the returned box).
+///
+/// Value rules: a value that `Summary.csv` writes as an empty field is the unavailable tag, for example every
+/// validation value without validation draws, and the purity values of a region that could not be sampled. A NaN
+/// reference objective means "unavailable" and is the unavailable tag; a `+inf` objective of a rejected design
+/// keeps the nonfinite tag. The file holds numbers, text, and Booleans only; the returned study keeps the regions,
+/// the search results, and the validation designs. The function writes no file.
+///
+/// Errors: `InvalidInput` when `sampled_methods` does not hold one entry per study.
+pub fn study_results_record(
+    study: &MovableNodeSolutionSpaceStudy,
+    sampled_methods: &[Option<MovableNodeSearchMethod>],
+) -> Result<Value> {
+    if sampled_methods.len() != study.studies.len() {
+        return Err(DesignOptError::InvalidInput(format!(
+            "sampled_methods must hold one entry per study: {} studies, {} entries",
+            study.studies.len(),
+            sampled_methods.len()
+        )));
+    }
+    let references: Vec<Value> = study
+        .references
+        .iter()
+        .map(|reference| {
+            json!({
+                "kind": reference.kind.name(),
+                "objective": optional_number(
+                    reference.result.objective.filter(|value| !value.is_nan())
+                ),
+                "status": reference.result.optimization.status.as_str(),
+                "evaluations": reference.result.number_of_evaluations,
+                "design": numbers(reference.result.design.iter().copied()),
+            })
+        })
+        .collect();
+    let studies: Vec<Value> = study
+        .studies
+        .iter()
+        .zip(sampled_methods)
+        .map(|(run, sampled_method)| {
+            let searches: Vec<Value> = run
+                .searches
+                .iter()
+                .map(|search| {
+                    let validation = search.validation.as_ref();
+                    let interval = validation.and_then(|item| item.purity_interval);
+                    let mut method = json!({
+                        "method": search.method.name(),
+                        "normalized_measure": optional_number(search.normalized_measure),
+                        "status": search.result.status(),
+                        "elapsed_seconds": number(search.elapsed_seconds),
+                        "validation_draws": optional_count(validation.map(|item| item.draw_count)),
+                        "validation_valid": optional_count(
+                            validation.map(|item| item.accepted_count)
+                        ),
+                        "purity": optional_number(validation.and_then(|item| item.empirical_purity)),
+                        "purity_lower": optional_number(interval.map(|bounds| bounds.0)),
+                        "purity_upper": optional_number(interval.map(|bounds| bounds.1)),
+                        "iterations": search.result.n_iterations(),
+                    });
+                    if let MovableNodeSearchResult::Box(result) = &search.result {
+                        method["box"] = bounds_record(&result.candidate_box);
+                    }
+                    method
+                })
+                .collect();
+            json!({
+                "kind": run.kind.name(),
+                "maximum_iterations_per_phase": run.maximum_iterations_per_phase,
+                "growth_rate": number(run.growth_rate),
+                "sampled_method": sampled_method
+                    .map_or_else(unavailable, |method| Value::from(method.name())),
+                "searches": searches,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "performance_names": study.performance_names,
+        "initial_performance": numbers(study.initial_performance.iter().copied()),
+        "component_indices": study.component_layout.indices(),
+        "references": references,
+        "studies": studies,
+    }))
 }
 
 /// Return the metric and comparison views of one study, named relative to the run folder.

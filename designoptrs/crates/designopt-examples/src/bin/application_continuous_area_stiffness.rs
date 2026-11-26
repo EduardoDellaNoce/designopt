@@ -11,7 +11,8 @@
 //!
 //! A plain run saves into a new run folder `RESULTS/application_continuous_area_stiffness/YYYY-MM-DD_HH-MM-SS`
 //! below the current folder: `Console Output.txt`, the summary figures (SVG), the case figures of each
-//! run (unless `--no-case-figures`), and `Summary.csv`. The case figures of a run are the component
+//! run (unless `--no-case-figures`), `Summary.csv`, and, as the last result file, `Results.json` with the
+//! settings and the values of every run and method (no regions, designs, or figures). The case figures of a run are the component
 //! region of each bar, the metric views of each method, and the comparison views of the methods, in
 //! `Divisions-<n>/Sample-<count>/Seed-<seed>`. At its end, the run opens the figure index.
 //! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
@@ -34,7 +35,8 @@ use designopt_core::{DesignOptError, Result};
 use designopt_examples::continuous_area_stiffness::{
     ContinuousAreaMethod, ContinuousAreaProgress, ContinuousAreaRun, ContinuousAreaStudyOptions,
     IterationLogLevel, area_distribution_plot, case_figures, normalized_measure_plots,
-    run_continuous_area_study_with_progress, run_summary_lines, summary_table,
+    results_record, results_settings, run_continuous_area_study_with_progress, run_summary_lines,
+    summary_table,
 };
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 
@@ -107,7 +109,7 @@ fn arguments() -> Result<Option<Arguments>> {
                      --iteration-log LEVEL      off, info, or all (default all)\n\
                      --threads N                Threads of the methods of all runs; equal results (default 1)\n\
                      --no-show                  Save the run folder, but do not open the figure index\n\
-                     --no-save                  Write no file (no run folder, figures, or Summary.csv)\n\
+                     --no-save                  Write no file (no run folder, figures, Summary.csv, or Results.json)\n\
                      --output DIRECTORY         Create the run folder below DIRECTORY instead of RESULTS\n\
                      --no-case-figures          Skip the case figures of each run\n\
                      --case-figures             Save the case figures of each run: bar regions, metric and comparison views (default)",
@@ -224,7 +226,8 @@ fn write_case_figures(
 }
 
 /// Run the study and print the progress as it occurs: the iteration records, then one line for each run
-/// and one line for each method. A saved run writes the figures and the summary table into its run folder.
+/// and one line for each method. A saved run writes the figures, the summary table, and the results file
+/// `Results.json` (`results_settings` and `results_record`) into its run folder.
 /// Areas lie in `[0.001,1]` square metres by default; each bar is one metre long with Young's modulus 45 GPa.
 /// The normalized measure is the region volume divided by the design-space volume.
 /// Sampled purity is an estimate, not a certificate.
@@ -333,6 +336,12 @@ fn main() -> Result<()> {
     if let Some(folder) = out.folder() {
         std::fs::write(folder.join("Summary.csv"), summary_table(&study.runs))
             .map_err(|error| DesignOptError::Io(error.to_string()))?;
+        // The results file is the last result file of a saved run. Inside this block `case_figures`
+        // equals the flag.
+        out.write_results(
+            results_settings(options, case_figures),
+            results_record(&study),
+        )?;
     }
     out.finish()
 }

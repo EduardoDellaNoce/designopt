@@ -51,7 +51,9 @@ A plain run saves its results and shows its figures:
 
 A lesson that saves results writes `Results.json` after its figures, as its last result file, with `RunOutput::write_results`,
 and prints `Results: PATH`. Tutorials 02, 05, 08, 09, and 10 write it, and so do `data_to_model_to_solution_space`,
-`application_crash`, `application_crash_workbook`, and `application_xray_stored_data`.
+`application_crash`, `application_crash_workbook`, `application_xray_stored_data`,
+`application_truss_movable_node_optimization`, `application_truss_movable_node_solution_spaces`, and
+`application_continuous_area_stiffness`.
 A lesson whose late analytic check fails still writes `Results.json` before it returns the error.
 The file is strict JSON (RFC 8259) in UTF-8 with
 two-space indentation and sorted keys. Its envelope has the keys `schema` (`"designopt.run-results/1"`), `run_name` (the binary name),
@@ -754,7 +756,8 @@ and the validation purity with its 95 percent Wilson interval.
 A saved run writes into its run folder one measure figure per division count (base-10 logarithm of the normalized measure
 against the sample count), the tendency figure (largest component measure divided by the largest box measure), one area
 figure per division count, the case figures of each run in `Divisions-<n>/Sample-<count>/Seed-<seed>`
-(`--no-case-figures` skips them), and `Summary.csv` with one row per method and run.
+(`--no-case-figures` skips them), `Summary.csv` with one row per method and run, and `Results.json` with the settings and
+the values of every run and method (`continuous_area_stiffness::results_settings` and `results_record`).
 `continuous_area_stiffness::case_figures` returns the case figures of a run in the folder names of DesignOptPy:
 `ComponentSolutionSpace1.svg` and `ComponentSolutionSpace2.svg`, one per bar (at most three divisions and at least one
 component method), with one panel per component method over shared axes; the metric views of each method in `ResultsBox`,
@@ -808,7 +811,8 @@ its optimum and `status ..., success true|false, n model evaluations.` as soon a
 prints `unavailable`. The binary returns an error when a reported displacement or mass objective differs from the model
 response at its design by more than `1e-10` relative. A saved run writes `InitialTruss`, `InitialTrussDeformation`,
 `InitialOptimizedTruss<Label>`, and `InitialOptimized<Label>TrussDeformation` (labels `Displacement`, `Mass`,
-`DisplacementAndMass`) and `Summary.csv` with one row per problem.
+`DisplacementAndMass`), `Summary.csv` with one row per problem, and `Results.json` with the settings and the values of
+every problem.
 
 The solution-space study compares a box solution space with planar-trimming and corner-removal component solution
 spaces (`--component-methods planar,corner`; `""` runs the box only) for the studies of `--studies` (displacement, mass,
@@ -825,7 +829,8 @@ comparison views (`PerformanceComparison<Label>/`) and, unless `--no-case-figure
 (`PerformanceBox<Label>/`, `PerformancePlanarTrimming<Label>/`, `PerformanceCornerRemoval<Label>/`). After all studies it
 saves the truss figures: `InitialTruss`, the reference figures, and per study `TrussResult<Label>/InitialTrussBoxComponent`
 and `TrussResult<Label>/InitialRandomTrussComponent<k>`, trusses drawn inside the planar regions, else the corner regions,
-else the box (`draw_study_trusses`). `Summary.csv` holds one row per study and method.
+else the box (`draw_study_trusses`). `Summary.csv` holds one row per study and method, and `Results.json` holds the
+settings and the values of every study and method.
 
 The truss figures (`movable_node_truss_figure`) draw the initial truss light grey, an optimized truss blue, and sampled
 trusses yellow, each deformation magnified 25 times, with the support wall, the load arrow, and the regions of a study at

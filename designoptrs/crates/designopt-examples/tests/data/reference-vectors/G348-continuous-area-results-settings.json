@@ -1,0 +1,143 @@
+{
+  "description": "The settings object of Results.json of the continuous-area study (examples.application_examples.continuous_area_stiffness.run). Each case runs run(**inputs, logging_level=None, results_folder=<temporary folder>, show_figures=False) with the other keywords at their defaults, and settings is read_run_results(<run folder>/Results.json)['settings']: the 18 study settings that both implementations share, under the DesignOptPy keys, with sequences as lists in the given order, counts as integers, and real quantities as floats (also when they are whole). logging_level and the derived validation seed are not written. The changed-model run stops with ValueError at its first component search, because a component search needs a positive growth_rate; its settings object is the one that the study writes from the same checked settings (built before the first run, written by write_run_results and read back by read_run_results). Compare by exact JSON value equality, integer and float kinds included.",
+  "cases": [
+    {
+      "name": "default-model",
+      "inputs": {
+        "divisions": [
+          1
+        ],
+        "sample_counts": [
+          8
+        ],
+        "iterations": 1,
+        "minimum_padding": 8,
+        "maximum_padding": 16,
+        "validation_samples": 0,
+        "random_truss_count": 0,
+        "case_figures": false
+      },
+      "settings": {
+        "area_bounds": [
+          0.001,
+          1.0
+        ],
+        "bar_lengths": [
+          1.0,
+          1.0
+        ],
+        "case_figures": false,
+        "divisions": [
+          1
+        ],
+        "growth_rate": 0.02,
+        "interpolation_points": 1000,
+        "iterations": 1,
+        "maximum_padding": 16,
+        "methods": [
+          "box",
+          "planar",
+          "corner"
+        ],
+        "minimum_padding": 8,
+        "random_truss_count": 0,
+        "sample_counts": [
+          8
+        ],
+        "seeds": [
+          4
+        ],
+        "stiffness_lower_factor": 0.9,
+        "stiffness_upper_factor": 1.1,
+        "validation_samples": 0,
+        "workers": 1,
+        "youngs_moduli": [
+          45000000000.0,
+          45000000000.0
+        ]
+      }
+    },
+    {
+      "name": "changed-model",
+      "inputs": {
+        "seeds": [
+          7,
+          3
+        ],
+        "divisions": [
+          2,
+          1
+        ],
+        "methods": [
+          "corner",
+          "box"
+        ],
+        "bar_lengths": [
+          2.0,
+          0.5
+        ],
+        "youngs_moduli": [
+          70000000000.0,
+          210000000000.0
+        ],
+        "area_bounds": [
+          0.01,
+          0.5
+        ],
+        "interpolation_points": 20,
+        "stiffness_lower_factor": 0.0,
+        "stiffness_upper_factor": 2.0,
+        "sample_counts": [
+          8
+        ],
+        "iterations": 1,
+        "growth_rate": 0.0,
+        "minimum_padding": 8,
+        "maximum_padding": 16,
+        "validation_samples": 0,
+        "random_truss_count": 0,
+        "case_figures": false
+      },
+      "settings": {
+        "area_bounds": [
+          0.01,
+          0.5
+        ],
+        "bar_lengths": [
+          2.0,
+          0.5
+        ],
+        "case_figures": false,
+        "divisions": [
+          2,
+          1
+        ],
+        "growth_rate": 0.0,
+        "interpolation_points": 20,
+        "iterations": 1,
+        "maximum_padding": 16,
+        "methods": [
+          "corner",
+          "box"
+        ],
+        "minimum_padding": 8,
+        "random_truss_count": 0,
+        "sample_counts": [
+          8
+        ],
+        "seeds": [
+          7,
+          3
+        ],
+        "stiffness_lower_factor": 0.0,
+        "stiffness_upper_factor": 2.0,
+        "validation_samples": 0,
+        "workers": 1,
+        "youngs_moduli": [
+          70000000000.0,
+          210000000000.0
+        ]
+      }
+    }
+  ]
+}

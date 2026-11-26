@@ -1,18 +1,23 @@
 //! Protect physical compliance, numerical range errors, the batch structure, the independent
-//! validation counts, the complete component results, the case figures, and the equal results of
-//! the parallel continuous-area study.
+//! validation counts, the complete component results, the case figures, the equal results of
+//! the parallel continuous-area study, and the values of its results file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::path::Path;
 
 use designopt_core::DesignOptError;
 use designopt_core::parallel::WorkerCount;
 use designopt_examples::continuous_area_stiffness::{
     ContinuousAreaConfig, ContinuousAreaMethod, ContinuousAreaProgress, ContinuousAreaSearchResult,
     ContinuousAreaStudy, ContinuousAreaStudyOptions, IterationLogLevel, area_distribution_plot,
-    case_figures, normalized_measure_plots, run_continuous_area_study,
-    run_continuous_area_study_with_progress, run_summary_lines, two_bar_continuous_area_stiffness,
+    case_figures, normalized_measure_plots, results_record, results_settings,
+    run_continuous_area_study, run_continuous_area_study_with_progress, run_summary_lines,
+    two_bar_continuous_area_stiffness,
 };
+use designopt_examples::lesson_records::bounds_record;
+use designopt_examples::run_results::run_results_document;
 use ndarray::{Array2, array};
 
 /// Constant sections recover E*A/L and a linear taper converges as the trapezoidal grid is refined.
@@ -364,4 +369,120 @@ fn parallel_area_study_matches_the_serial_study() {
         (seen, result.unwrap_err().to_string())
     };
     assert_eq!(stopped(1), stopped(3));
+}
+
+/// Read one reference-vector file of this crate as a JSON value.
+fn reference_vector(name: &str) -> serde_json::Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The `settings` object of the results file equals the DesignOptPy settings of both reference cases.
+///
+/// Fixture: `G348-continuous-area-results-settings.json`, cases `default-model` and `changed-model`. Each case
+/// builds its options by hand from the case inputs with the Rust field names; the other fields keep their
+/// defaults, as the DesignOptPy run keeps its other keywords at their defaults. `results_settings` runs nothing,
+/// so the growth rate 0 of `changed-model`, which stops a component search, needs no run. Comparison: exact
+/// `serde_json::Value` equality, so the integer and float kinds must agree.
+///
+/// Regression: a key spelled after a Rust field (`young_moduli`), a float written as an integer or the reverse,
+/// or a one-language setting in the file.
+#[test]
+fn results_settings_match_the_reference_vector() {
+    let vector = reference_vector("G348-continuous-area-results-settings.json");
+    let default_model = ContinuousAreaStudyOptions {
+        divisions: vec![1],
+        sample_counts: vec![8],
+        iterations_per_phase: 1,
+        minimum_padding: 8,
+        maximum_padding: 16,
+        validation_samples: 0,
+        random_truss_count: 0,
+        ..ContinuousAreaStudyOptions::default()
+    };
+    let changed_model = ContinuousAreaStudyOptions {
+        seeds: vec![7, 3],
+        divisions: vec![2, 1],
+        methods: vec![ContinuousAreaMethod::Corner, ContinuousAreaMethod::Box],
+        bar_lengths: [2.0, 0.5],
+        young_moduli: [70e9, 210e9],
+        area_bounds: [0.01, 0.5],
+        integration_points: 20,
+        stiffness_lower_factor: 0.0,
+        stiffness_upper_factor: 2.0,
+        growth_rate: 0.0,
+        ..default_model.clone()
+    };
+    let cases = vector["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 2);
+    for (name, options) in [
+        ("default-model", default_model),
+        ("changed-model", changed_model),
+    ] {
+        let case = cases.iter().find(|case| case["name"] == name).unwrap();
+        assert_eq!(case["inputs"]["case_figures"], false);
+        assert_eq!(
+            results_settings(&options, false),
+            case["settings"],
+            "{name}"
+        );
+    }
+}
+
+/// The `results` object of the results file holds every run and method of the study record, in record order,
+/// with the values of the record, and the results-file format accepts the document.
+///
+/// Fixture: `small_study(4)`: divisions 1 and 2, sample counts 16 and 24, seed 4, the three methods, and 4
+/// validation draws per region. Expected: 4 run objects with the `divisions`, `samples`, and `seed` integers of
+/// the record; the methods `box`, `planar`, `corner`; per method, `normalized_measure` (exact), `iterations`
+/// (`n_iterations`), and `validation_draws` (4) equal to the record; only the box object has `box`, equal to
+/// `bounds_record` of its candidate box. `run_results_document` returns `Ok`, so the tree holds no `null`.
+///
+/// Regression: a lost or reordered run or method, a value that differs from the study record, or a `null` from
+/// a nonfinite float.
+#[test]
+fn results_record_holds_every_run_and_method_of_the_study() {
+    let study = run_continuous_area_study(&small_study(4)).unwrap();
+    let results = results_record(&study);
+    let runs = results["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 4);
+    for (entry, run) in runs.iter().zip(&study.runs) {
+        assert_eq!(entry["divisions"], run.divisions);
+        assert_eq!(entry["samples"], run.samples);
+        assert_eq!(entry["seed"], run.seed);
+        let methods = entry["methods"].as_array().unwrap();
+        let names: Vec<&str> = methods
+            .iter()
+            .map(|method| method["method"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["box", "planar", "corner"]);
+        for (method, search) in methods.iter().zip(&run.methods) {
+            assert_eq!(
+                method["normalized_measure"].as_f64(),
+                search.normalized_measure
+            );
+            let validation = search.validation.as_ref().unwrap();
+            assert_eq!(method["validation_draws"], validation.draw_count);
+            assert_eq!(method["validation_draws"], 4);
+            match &search.result {
+                ContinuousAreaSearchResult::Box(result) => {
+                    assert_eq!(method["iterations"], result.n_iterations);
+                    assert_eq!(method["box"], bounds_record(&result.candidate_box));
+                }
+                ContinuousAreaSearchResult::Components(result) => {
+                    assert_eq!(method["iterations"], result.n_iterations);
+                    assert!(method.get("box").is_none());
+                }
+            }
+        }
+    }
+    run_results_document(
+        "application_continuous_area_stiffness",
+        0.0,
+        results_settings(&small_study(4), false),
+        results,
+    )
+    .unwrap();
 }

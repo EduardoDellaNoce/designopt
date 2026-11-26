@@ -439,6 +439,10 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
 - The qualification metadata `binary_arguments` runs both new binaries with `--fast-first-run`.
 - The private iteration-line helpers of `continuous_area_stiffness` are shared within the crate, so both studies print
   one line format. The continuous-area study prints the same lines as before. Result signal: none.
+- A saved run of `application_truss_movable_node_optimization`, `application_truss_movable_node_solution_spaces`, and
+  `application_continuous_area_stiffness` also writes `Results.json`. New functions
+  `truss_movable_nodes::{optimization_results_settings, optimization_results_record, study_results_settings,
+  study_results_record}` and `continuous_area_stiffness::{results_settings, results_record}`.
 
 ### Saved figure formats (`--figure-formats`)
 
