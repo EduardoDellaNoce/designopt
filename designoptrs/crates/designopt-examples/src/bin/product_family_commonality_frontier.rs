@@ -21,8 +21,9 @@
 //!
 //! A plain run saves `Console Output.txt` into a new run folder
 //! `RESULTS/product_family_commonality_frontier/YYYY-MM-DD_HH-MM-SS` below the current folder. `--no-save` writes no
-//! file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder. The lesson has no other option
-//! and draws no figure. Every printed value is checked against its hand-calculated reference.
+//! file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder. `--help` lists the options. The
+//! lesson has no other option and draws no figure. Every printed value is checked against its hand-calculated
+//! reference.
 //!
 //! Printed product numbers are one-based ("products 2 and 3"). Arrays, pattern masks, and assignment group labels are
 //! zero-based, as the library returns them; mask `011` selects products 2 and 3.
@@ -80,6 +81,38 @@ const DISJOINT_FRONTIER: Frontier = Frontier {
     checks: 6,
     pruned: 0,
 };
+
+/// Read the run options from the command line before the run folder exists. The lesson has only the common options.
+/// `--help` prints the options and returns `None`. Return an input error for an unknown option, for `--output` without
+/// a directory, or for a second save choice. Reading creates no file.
+fn arguments() -> Result<Option<RunOptions>> {
+    let mut run = RunOptions::new(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: false,
+            figures: false,
+        },
+    );
+    let mut inputs = std::env::args().skip(1);
+    while let Some(flag) = inputs.next() {
+        if run.accept(&flag, &mut inputs)? {
+            continue;
+        }
+        if flag == "--help" || flag == "-h" {
+            // The help text prints before a run starts, so no run folder records it.
+            println!(
+                "Commonality frontier of interval products\n\n\
+                 --no-save                  Write no file (no run folder)\n\
+                 --output DIRECTORY         Create the run folder below DIRECTORY instead of RESULTS"
+            );
+            return Ok(None);
+        }
+        return Err(DesignOptError::InvalidInput(format!(
+            "unknown option {flag}; use --help to list the options"
+        )));
+    }
+    Ok(Some(run))
+}
 
 /// Return text masks such as `"1001"` as Boolean rows.
 fn rows(masks: &[&str]) -> Vec<Vec<bool>> {
@@ -247,13 +280,9 @@ fn print_frontier(
 /// Limits: an empty subset intersection proves every containing group empty. This exact one-dimensional case does not
 /// show the completeness of a nonlinear search, where a search miss stays inconclusive and prunes nothing.
 fn main() -> Result<()> {
-    let mut run = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: false,
-        },
-    )?;
+    let Some(mut run) = arguments()? else {
+        return Ok(());
+    };
     // The DesignOptPy counterpart displays INFO records, so library INFO records appear here too.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
