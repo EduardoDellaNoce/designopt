@@ -752,6 +752,15 @@ pub struct FamilyDiagnostics {
     pub pattern_checks: usize,
     /// Started common-design searches, excluding cache hits and exact subset pruning.
     pub common_design_searches: usize,
+    /// Common-design searches of this call that ended as a search miss: neither a verified witness nor a
+    /// proof of infeasibility. Counted with `common_design_searches`. A reused miss (`reuse_search_misses`)
+    /// is a cache hit and does not count again. A search that a cancellation stopped without a witness
+    /// counts here too, because it decided nothing. Each search of the call ends as a verified witness, a
+    /// proof of infeasibility, or a search miss, so `common_design_searches` minus `search_misses` is the
+    /// number of conclusive searches. DesignOptPy `SearchDiagnostics.search_misses` has the same meaning.
+    /// Saved records without this field read back with the default 0.
+    #[serde(default)]
+    pub search_misses: usize,
     /// Classified design-region pairs. A batch of n rows in m regions costs n*m cells.
     /// A reused classification of the same point or retained row costs no cell.
     pub classification_cells: usize,
@@ -773,7 +782,7 @@ pub struct FamilyDiagnostics {
     /// User constraint callback calls.
     pub constraint_evaluations: usize,
     /// Reused subset or assignment answers within the current operation: conclusive answers, and
-    /// search misses when `reuse_search_misses` is enabled.
+    /// search misses when `reuse_search_misses` is enabled. A reused miss counts here, not in `search_misses`.
     pub cache_hits: usize,
     /// Certified failed subsets that pruned a containing query.
     pub failed_superset_prunes: usize,
@@ -1889,6 +1898,7 @@ fn merge_diagnostics(total: &mut FamilyDiagnostics, current: &FamilyDiagnostics)
         &mut total.common_design_searches,
         current.common_design_searches,
     )?;
+    add_count(&mut total.search_misses, current.search_misses)?;
     add_count(
         &mut total.classification_cells,
         current.classification_cells,

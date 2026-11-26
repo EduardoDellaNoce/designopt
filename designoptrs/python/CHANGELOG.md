@@ -41,6 +41,9 @@
 
 ## Unreleased
 
+- Family diagnostics (`FamilyDiagnostics`) gain `search_misses`: the common-design searches of a call that ended as a
+  search miss, neither a verified witness nor a proof of infeasibility. A reused miss counts in `cache_hits` instead. The
+  key comes from the native record; `contracts.py` and `SSO_INTERFACES.md` list it after `common_design_searches`.
 - **Breaking.** `history_xy_svg(line=...)` takes the DesignOptPy names `"line"` (default, was `"straight"`) and
   `"stairs"` (was `"step"`), and the new `"stem"` (a stem from zero to each value). No alias; an old name raises
   `ValueError("history line must be line, stairs, or stem")`. Results do not change for the renamed values.

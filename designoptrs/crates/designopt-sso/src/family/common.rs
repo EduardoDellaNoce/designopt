@@ -1411,6 +1411,9 @@ pub(super) fn find_common_design_reusing<R: Rng>(
         result.score = Some(score);
     }
     context.diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();
+    // This one search is counted in `common_design_searches`; it is also a miss when it ends without a
+    // witness and without a proof.
+    context.diagnostics.search_misses = usize::from(result.outcome == SearchOutcome::SearchMiss);
     result.diagnostics = context.diagnostics;
     Ok(result)
 }

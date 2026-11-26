@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Product-family lessons: search-miss counter and clique method names (P34)
+
+- Add `FamilyDiagnostics::search_misses` (`#[serde(default)]`, after `common_design_searches`): the common-design
+  searches of a call that ended as a search miss, neither a verified witness nor a proof of infeasibility. It is counted
+  with `common_design_searches`, so `common_design_searches - search_misses` is the number of conclusive searches. A
+  reused miss (`GroupingOptions::reuse_search_misses`) is a cache hit and does not count again; a search that a
+  cancellation stopped without a witness counts. `merge_diagnostics` adds it, so the clique, commonality, and family
+  optimizer calls report it, and a single `find_common_design` call reports 0 or 1. Before, the number of unresolved
+  searches was not reported, and no other field gives it: pruned supersets and stored certificate cores enter the memo
+  without a search. DesignOptPy `SearchDiagnostics.search_misses` has the same meaning. Result signal: none; no other
+  count, result, or stop reason changes.
+- Add `CliqueSelectionMethod::as_str` and `CliqueSelectionMethod::from_name` with the four DesignOptPy names `auto`,
+  `repeat-search`, `depth-level`, and `pure-backtracking` (exact names, no aliases or case folding). They equal the
+  serde names. The clique-policy lesson of `designopt-examples` writes them into its shared CSV file.
+
 ### Common-design, linear-program evidence, and sampler names agree with DesignOptPy (breaking; result signal)
 
 - **Breaking:** `CommonDesignOptions::physical_linear_rows` is now `physical_linear_inequalities`.

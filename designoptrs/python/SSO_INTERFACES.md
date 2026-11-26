@@ -1145,6 +1145,7 @@ class FamilyDiagnostics(TypedDict):
     assignment_evaluations: int
     pattern_checks: int
     common_design_searches: int
+    search_misses: int
     classification_cells: int
     scored_rows: int
     objective_evaluations: int
