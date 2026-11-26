@@ -23,6 +23,7 @@ import numpy as np
 import pytest
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
+from mpl_toolkits.mplot3d import Axes3D
 from numpy.testing import assert_allclose
 
 from designoptpy.core.geometry import Box
@@ -1033,6 +1034,55 @@ def test_uav_figure_size_sets_the_cost_figure_and_keeps_the_proportions(
     assert_allclose(cost.get_size_inches(), [3.2, 2.2], rtol=0.0, atol=1e-9)
     spaces = _summary_figure(kept, "Component 1: motor solution spaces")
     assert_allclose(spaces.get_size_inches(), [4.2, 7.3], rtol=0.0, atol=1e-9)
+
+
+def test_reduced_3d_figure_keeps_its_axis_labels_clear_and_inside(
+    tiny_study: UavFamilyResult,
+) -> None:
+    """At a base size of (3.2, 2.2) inches, the 3-D axis labels stay clear and inside the figure.
+
+    Parameters
+    ----------
+    tiny_study : UavFamilyResult
+        Shared result of the tiny study.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression. The autouse fixture of
+        ``conftest.py`` closes the kept figures.
+
+    Notes
+    -----
+    Matplotlib leaves the axis labels of 3-D axes out of the constrained layout, so the
+    layout alone does not keep them clear. The text therefore scales with the base size, and
+    a reduced 3-D solution-space figure gets a right margin. The test draws the kept motor
+    solution-space figure (six 3-D tiles and one legend below them) without rendering and
+    measures the drawn boxes: no x, y, or z axis label overlaps the legend or the title of
+    another tile, and every axis label lies inside the figure.
+
+    Regression: 3-D axis labels of a reduced figure that overlap the legend below the axes or
+    the title of the next tile, or reach past the right edge of the figure, as with 12-point
+    text at every base size.
+    """
+    kept = draw_family_figures(
+        tiny_study, keep_figures=True, options=UavFigureOptions(figure_size=(3.2, 2.2))
+    )
+    spaces = _summary_figure(kept, "Component 1: motor solution spaces")
+    spaces.draw_without_rendering()
+    legend = spaces.legends[0].get_window_extent()
+    edges = spaces.bbox
+    tiles = [axes for axes in spaces.axes if isinstance(axes, Axes3D)]
+    assert len(tiles) == 6
+    for number, tile in enumerate(tiles):
+        titles = [other.title.get_window_extent() for other in tiles if other is not tile]
+        for axis in (tile.xaxis, tile.yaxis, tile.zaxis):
+            label = axis.label.get_window_extent()
+            name = f"tile {number}: {axis.label.get_text()}"
+            assert not label.overlaps(legend), name
+            assert not any(label.overlaps(title) for title in titles), name
+            assert edges.x0 <= label.x0 and label.x1 <= edges.x1, name
+            assert edges.y0 <= label.y0 and label.y1 <= edges.y1, name
 
 
 @pytest.mark.parametrize(

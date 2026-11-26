@@ -387,7 +387,9 @@ Figures:
     - `figure_size=None` (default) keeps the default sizes. `figure_size=(W, H)` sets the cost figure to `W` by `H` inches and scales every other figure in proportion:
       each width by `W / 6.4` and each height by `H / 4.4`. The defaults are 12.6 by 8.0 inches (solution spaces of a two-coordinate component),
       8.4 by 14.6 (three coordinates), 6.4 by 4.4 (cost), 6.4 by 5.0 (one assignment), 4.0 inches per panel by 4.0 (run distributions), and 6.4 by 4.0 (evaluation counts).
-      The SSO convergence views keep their own sizes.
+      The text scales with the figures: its base size is `12 * min(W / 6.4, H / 4.4)` points, so `(3.2, 2.2)` gives 6-point text.
+      Matplotlib leaves the axis labels of 3-D axes out of the figure layout, so at a fixed text size they would reach the legend or the next tile of a reduced figure.
+      Markers and line widths keep their point sizes. The SSO convergence views keep their own sizes.
     - `metaheuristic_median=False` removes the dashed median lines of the run distributions, and `metaheuristic_runtime=False` removes their runtime panel.
     - `cost_parameters_in_title=False` replaces the cost title `motor: e = -0.01, complexity cost 3.5e+06` by `motor: cost against the number of designs`.
 - Colors follow the color roles of the shared figure style: green and red mean only good and bad designs, so these figures use neither.

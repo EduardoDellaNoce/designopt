@@ -210,7 +210,10 @@ Each component distribution and the X-Ray application has its own changelog:
   keeps the old keyword. `run()` passes `case_figures and run_folder is not None` to both switches.
 - Add `uav_product_family.UavFigureOptions`, the display settings of the drone figures, and the fields `UavFamilyOptions.figures`
   (default `UavFigureOptions()`) and `UavFamilyOptions.create_figures` (default `True`). `figure_size=(W, H)` sets the cost figure to
-  `W` by `H` inches and scales every other figure in proportion (`W / 6.4`, `H / 4.4`); `metaheuristic_median`,
+  `W` by `H` inches and scales every other figure in proportion (`W / 6.4`, `H / 4.4`), and the text with them
+  (`12 * min(W / 6.4, H / 4.4)` points; markers and line widths keep their point sizes). Matplotlib leaves 3-D axis labels out of
+  the figure layout, so with fixed 12-point text the 3-D labels of a `(3.2, 2.2)` figure overlapped the legend and the next tile;
+  a reduced 3-D solution-space figure also gets a right margin for its z labels. `None` keeps every default size; `metaheuristic_median`,
   `metaheuristic_runtime`, and `cost_parameters_in_title` (each default `True`) turn off the median lines, the runtime panel, and the
   cost parameters of the cost title. `create_figures` returns with a new meaning: the field removed on 2026-11-17 (see the
   "every example saves its results and shows its figures" entry) let `results_folder`, `show_figures`, and `keep_figures` decide

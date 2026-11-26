@@ -25,7 +25,7 @@ module imports Matplotlib.
 
 The display record :class:`~uav_product_family.UavFigureOptions` sets the sizes and the
 display toggles. Its ``figure_size`` is the size of the cost figure; every other figure keeps
-its proportion to it. The figures use the shared figure style
+its proportion to it, and the text size scales with it. The figures use the shared figure style
 (:func:`designoptpy.core.plotting.style.figure_style`) and its color roles: green marks only
 good and red only bad designs, so no figure of this module uses them. Products, and the
 groups of an assignment figure, take :data:`PRODUCT_COLORS` (the four item colors, then dark
@@ -139,6 +139,33 @@ def _size(width: float, height: float, options: UavFigureOptions) -> tuple[float
         width * base_width / _COST_FIGURE_SIZE[0],
         height * base_height / _COST_FIGURE_SIZE[1],
     )
+
+
+def _text_scale(options: UavFigureOptions) -> float:
+    """Return the factor of the text size under the base size of the display settings.
+
+    Parameters
+    ----------
+    options : UavFigureOptions
+        Display settings; ``figure_size`` is the size of the cost figure or ``None``.
+
+    Returns
+    -------
+    float
+        Positive factor: 1 for ``figure_size=None``; else ``min(W / 6.4, H / 4.4)`` for
+        ``figure_size=(W, H)``, the smaller of the two scale factors of :func:`_size`. For
+        example, 0.5 for ``(3.2, 2.2)`` and 2 for ``(12.8, 8.8)``.
+
+    Notes
+    -----
+    The text of every figure is 12 points times this factor (see
+    :func:`draw_family_figures`). The smaller factor keeps text that fits the default figure
+    inside the scaled figure in both directions.
+    """
+    if options.figure_size is None:
+        return 1.0
+    base_width, base_height = options.figure_size
+    return min(base_width / _COST_FIGURE_SIZE[0], base_height / _COST_FIGURE_SIZE[1])
 
 
 class _FigureSink:
@@ -285,7 +312,7 @@ def draw_family_figures(
     draws with interactive mode off and restores the previous mode before it returns. No
     figure therefore displays during the call. A call that fails closes the summary figures
     that it created before the error propagates. Every figure is drawn inside
-    ``plt.rc_context(figure_style())``.
+    ``plt.rc_context(figure_style(font_size=...))``, with the text size of the next paragraph.
 
     The drawing order and the progress lines are fixed. With ``search_metric_figures``, the
     convergence figures are drawn first. Then, for each component in design-column order,
@@ -298,7 +325,18 @@ def draw_family_figures(
 
     Sizes: ``options.figure_size = (W, H)`` scales every figure width by ``W / 6.4`` and every
     height by ``H / 4.4``, so the cost figure has the size ``(W, H)`` and every other figure
-    keeps its proportion to it. The SSO convergence views keep their own sizes.
+    keeps its proportion to it. The text scales with the figure: the base text size is
+    ``12 * min(W / 6.4, H / 4.4)`` points (:func:`_text_scale`), so the default size keeps 12
+    points and ``(3.2, 2.2)`` gives 6 points. A figure at another base size is then close to
+    the default figure drawn larger or smaller, and the text keeps its share of the figure.
+    This rule is needed for the 3-D figures: Matplotlib leaves the labels of 3-D axes out of
+    the constrained layout (``mpl_toolkits/mplot3d/axis3d.py``, ``Axis.get_tightbbox`` with
+    ``for_layout_only``), so the layout reserves no room for them. At a fixed text size, the
+    labels of a small figure reach the legend below the axes or the title of the next tile.
+    Tradeoff: markers, line widths, tick lengths, and layout pads keep their point sizes, so
+    they are relatively larger in a smaller figure. For the same reason, a reduced 3-D
+    solution-space figure gets a small right margin (:func:`_draw_solution_spaces`). The SSO
+    convergence views keep their own sizes and their own style.
 
     A planar region is drawn from its vertices: the region enumerates the intersections of
     its planes (:meth:`~designoptpy.sso.PlanarRegion.convex_hull`), and a convex hull of these
@@ -323,8 +361,9 @@ def draw_family_figures(
         # the caller shows them, and the convergence figures, which are only saved, at all.
         # plt.ioff() turns it off here and restores it on exit. The figures, axes, and texts
         # are created inside the style context, because Matplotlib copies most settings when
-        # it creates an artist.
-        with plt.ioff(), plt.rc_context(figure_style()):
+        # it creates an artist. The text scales with the base size (see the Notes); 12 points
+        # is the default text size of the shared style.
+        with plt.ioff(), plt.rc_context(figure_style(font_size=12.0 * _text_scale(settings))):
             if search_metric_figures and result.solution_spaces is not None:
                 started = time.perf_counter()
                 print("Drawing the convergence figures of every SSO search.", flush=True)
@@ -771,6 +810,14 @@ def _draw_solution_spaces(
     filled region with a dotted outline the compensation space. The black solid line is the
     catalogue hull. One legend below the tiles explains the encoding of all tiles; its keys
     for the kinds of space are dark grey.
+
+    Matplotlib places a 3-D axis label about 25 points beyond its axis line (the label pad of
+    4 points plus a fixed offset of 21 points in ``mpl_toolkits/mplot3d/axis3d.py``) and
+    leaves the label out of the constrained layout. The tiles and the text scale with the base
+    size (:func:`_text_scale`), but this offset does not. Below the default size, the z label
+    of the right column therefore reaches past the right edge of the figure. A right margin
+    of the unscaled part of the offset, ``(1 - scale) * 25`` points, keeps it inside: about
+    12 points at ``figure_size=(3.2, 2.2)``, none at the default size and above.
     """
     assert result.solution_spaces is not None
     columns = list(QUADROTOR_COMPONENTS[name].indices)
@@ -839,6 +886,14 @@ def _draw_solution_spaces(
         )
     handles.append(Line2D([], [], color="black", lw=2.0, label="Physical feasibility"))
     figure.legend(handles=handles, loc="outside lower center", ncols=min(len(handles), 5))
+    if width == 3:
+        # The z label of the right column lies beyond the layout box (see the Notes). The
+        # layout area (rect, in figure fractions) stops (1 - text scale) * 25 points short of
+        # the right edge; the default size has no margin.
+        margin = max(0.0, 1.0 - _text_scale(options)) * 25.0 / 72.0
+        figure.set_layout_engine(
+            "constrained", rect=(0.0, 0.0, 1.0 - margin / figure.get_figwidth(), 1.0)
+        )
     sink.finish(figure, folder, "solution-spaces")
 
 

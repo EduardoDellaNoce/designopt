@@ -238,8 +238,16 @@ class UavFigureOptions:
         solution spaces ``(12.6, 8.0)`` for a two-coordinate component and ``(8.4, 14.6)`` for
         a three-coordinate component, cost ``(6.4, 4.4)``, one assignment ``(6.4, 5.0)``, run
         distributions ``(4.0 * panels, 4.0)``, and compensation work counts ``(6.4, 4.0)``.
-        Both numbers must be positive and finite. The SSO convergence views keep their own
-        sizes.
+        Both numbers must be positive and finite. The text scales with the figures: for
+        ``figure_size=(W, H)``, its base size is ``12 * scale`` points with
+        ``scale = min(W / 6.4, H / 4.4)``, so ``None`` keeps 12 points and ``(3.2, 2.2)``
+        gives 6 points. Reason: Matplotlib leaves the axis labels of 3-D axes out of the
+        constrained layout (``mpl_toolkits/mplot3d/axis3d.py``), so at a fixed text size the
+        3-D labels of a reduced figure reach the legend below the axes or the title of the
+        next tile. Tradeoff: markers and line widths keep their point sizes, so they are
+        relatively larger in a reduced figure. Below the default size, a 3-D solution-space
+        figure also gets a right margin of ``(1 - scale) * 25`` points for its z labels. The
+        SSO convergence views keep their own sizes and their own style.
     formats : tuple of {"png", "pdf", "svg"}, default=("png", "pdf")
         File formats of each saved figure, also of the SSO convergence views: one file per
         format with the same name, Portable Network Graphics (PNG) at 150 dots per inch,
