@@ -50,8 +50,12 @@ A plain run saves its results and shows its figures:
    If the viewer does not start, the run prints a note and does not fail.
 
 A lesson that saves results writes `Results.json` after its figures, as its last result file, with `RunOutput::write_results`,
-and prints `Results: PATH`. Tutorials 02, 05, 08, 09, and 10 write it. The file is strict JSON (RFC 8259) in UTF-8 with
-two-space indentation and sorted keys. Its envelope has the keys `schema` (`"designopt.run-results/1"`), `run_name` (the binary name),
+and prints `Results: PATH`. Tutorials 02 to 10 write it, and so do `programming_solver_demos`, `pareto_search_demo`,
+`point_gradient_search`, `point_constrained_search`, `point_population_search`, the two two-ellipse lessons, and
+`application_bead_slide_solution_spaces`.
+A lesson whose late analytic check fails still writes `Results.json` before it returns the error.
+The file is strict JSON (RFC 8259) in UTF-8 with two-space indentation and sorted keys.
+Its envelope has the keys `schema` (`"designopt.run-results/1"`), `run_name` (the binary name),
 `implementation` (`"DesignOptRs"`), `elapsed_seconds`, `settings`, and `results`.
 JSON has no NaN, no infinity, and no marker for a missing value, so the file writes them as tags:
 `{"state": "unavailable"}` for a missing value and `{"state": "nonfinite", "value": "nan"}` (or `"positive_infinity"`,

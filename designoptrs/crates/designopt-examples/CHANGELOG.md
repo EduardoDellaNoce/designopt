@@ -313,7 +313,8 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
 - The qualification behavior group runs tutorials 03, 04, and 07 with `--fast-first-run` (`binary_arguments`).
 - A saved run of tutorials 03, 04, 06, and 07 also writes `Results.json`. Tutorial 04 retains the history of its three
   box searches, and tutorial 07 keeps the optimization result of each case, in a saved run, because the search records
-  of the file read them; the searches do not change.
+  of the file read them; the searches do not change. Tutorial 07 checks its evaluation cap after it writes the file
+  (and the `Elapsed time` line), so a saved run whose cap check fails keeps the file; the error still ends the run.
 
 ### Crash and data-to-model lessons
 

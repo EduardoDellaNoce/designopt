@@ -530,12 +530,13 @@ fn families(plot_families: Vec<BatchPlotFamily>) -> BatchFigureOptions {
     }
 }
 
-/// Run every case of a case table as one SSO batch, print what each ran, and save the figures.
+/// Run every case of a case table as one SSO batch, print what each ran, and save the figures and `Results.json`.
 ///
 /// Reference: no analytical answer, a sensitivity study. Uncapped, S001 (40 iterations in total) runs up to 20 + 20
 /// iterations and S006 (20) up to 10 + 10. The run fails with an error when a case evaluates more designs than the
-/// cap `2 * sample-count * maximum-iterations` with both caps, or when a case fails. Before the run starts, it
-/// fails with an input error when that cap exceeds the largest `usize` count.
+/// cap `2 * sample-count * maximum-iterations` with both caps (after a saved run wrote its figures and
+/// `Results.json`), or when a case fails. Before the run starts, it fails with an input error when that cap exceeds
+/// the largest `usize` count.
 fn main() -> Result<()> {
     let Some((settings, mut run)) = arguments()? else {
         return Ok(());
@@ -737,14 +738,6 @@ fn main() -> Result<()> {
         }
     }
 
-    // The analytic check of the caps: with both caps, no case may evaluate more designs than the evaluation cap.
-    if let Some(cap) = evaluation_cap
-        && let Some((id, count)) = evaluations.iter().find(|(_, count)| *count > cap)
-    {
-        return Err(DesignOptError::Numerical(format!(
-            "case {id} evaluated {count} designs, more than the evaluation cap {cap}"
-        )));
-    }
     say!(
         out,
         "Elapsed time: {:.1} s.",
@@ -765,6 +758,16 @@ fn main() -> Result<()> {
             }),
             json!({ "cases": case_records }),
         )?;
+    }
+    // The analytic check of the caps: with both caps, no case may evaluate more designs than the evaluation cap. It
+    // runs after `Results.json`, so a saved run whose check fails keeps the file for inspection; the error still
+    // ends the run.
+    if let Some(cap) = evaluation_cap
+        && let Some((id, count)) = evaluations.iter().find(|(_, count)| *count > cap)
+    {
+        return Err(DesignOptError::Numerical(format!(
+            "case {id} evaluated {count} designs, more than the evaluation cap {cap}"
+        )));
     }
     out.finish()
 }
