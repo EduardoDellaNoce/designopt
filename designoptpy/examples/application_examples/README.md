@@ -476,7 +476,8 @@ The keyword `battery_voltage` (default 24 V) sets the bound and the battery ener
 - `uav_seed_search` checks each start, repairs only a start that fails, and checks the repaired design again.
 - The repair minimizes the largest requirement deficit with SciPy Sequential Least Squares Programming (SLSQP).
   This is the phase I feasibility problem of constrained optimization.
-- SLSQP has no evaluation limit, so the default limit of 60 iterations sets the work.
+- The default limit of 60 iterations sets the work. `repair_seed(maximum_evaluations=N)` also caps the objective and constraint callback rows of the repair
+  (`EvaluationBudget` of the point solvers); an exhausted cap stops the repair with the status `MAX_EVALUATIONS`, and the independent check still decides.
 - On the five stored starts, the repair used 755 to 1017 model evaluations and qualified every start.
   The repair keeps the deficits of the last `d + 2` rows, so the difference step in the margin `s` reuses the unchanged design instead of a new model call.
 - Only the independent check qualifies a design. The solver status never does.
@@ -520,7 +521,9 @@ Cost searches:
   The function returns the cheaper of the two phase designs that pass that check.
   Tradeoff: the refined design lies inside the boundary by about its back-offs, so it can cost slightly more than a design on the boundary.
   The box searches use no back-off.
-- The commonality checks use a local SLSQP score search with `commonality_max_iterations` iterations; SLSQP has no evaluation limit.
+- The commonality checks use a local SLSQP score search (`budgeted_score_search`) with two limits: `commonality_max_iterations` iterations (default 100)
+  and `commonality_maximum_evaluations` callback rows (default 3000). The search runs through the point adapter `scipy_minimize`, so it follows the
+  path of a direct SLSQP call and only the allowance is new. An exhausted allowance stops the search; the independent check still decides.
 - The commonality search is deterministic, so steps 3 and 5 share one memoizing finder per component (`memoized_common_design`).
   Step 5 then searches only the subsets that step 3 did not search; its covers, witnesses, and counters do not change, but its time counts only those searches.
   In a small run, step 5 took 0.02 s instead of 5.6 s.
@@ -536,7 +539,19 @@ Cost searches:
   Tradeoff: both searches are local, so designs and costs can differ from the joint search, mostly at the level of the search tolerances; a nonconvex group can end in another local minimum.
   The genetic runs of step 6 keep the joint search, because the library optimizer does not receive the assignment.
   On regions of 10 iterations with 100 samples (11 component assignments), the component cost searches of step 3 took about 22 s instead of 47 s, with equal or lower costs.
-- `family_max_evaluations=None` (default) and `individual_max_evaluations=100000` bound the pattern searches; `None` leaves the mesh and iteration limits of pattern search as the only bound.
+- Six evaluation allowances bound the searches. The iteration limits apply as well. An exhausted allowance stops that search;
+  it proves neither that no qualified design exists nor that a result is optimal, and the independent check of each design still decides.
+
+  | Search | Field | Default | Unit |
+  | --- | --- | --- | --- |
+  | Phase I seed repair, steps 1 and 4 | `seed_repair_maximum_evaluations` | `None` (iteration limit 60 alone) | objective and constraint callback rows of the point accounting boundary (`EvaluationBudget`) |
+  | Commonality score search, steps 3 to 6 | `commonality_maximum_evaluations` | 3000 | score-objective and inequality callback rows of the SLSQP score search |
+  | B-space (propeller) search of step 4 | `compensation_maximum_evaluations` | 3000 | calls of `evaluate_b_space` in one B-space search (one call per distinct design); a call can reuse a stored evaluation, so base-model evaluations are at most this count |
+  | Assignment cost search, steps 3, 4, and 6 | `family_maximum_evaluations` | `None` | pattern-search evaluations |
+  | Full-design recovery of step 4 | `recovery_maximum_evaluations` | 1000 | pattern-search evaluations |
+  | Independent-design search of step 7 | `individual_maximum_evaluations` | 100000 | pattern-search evaluations |
+
+  `None` leaves the other limits of that search as the only bound: the iteration limit of the seed repair, and the mesh and iteration limits of pattern search.
 - `search_history_limit=None` (default) keeps every iteration record of each pattern search in the result: the poll designs, objectives, and violations.
   A positive value keeps only the latest records. Designs, costs, and evaluation counts do not change, and no step reads the history.
   In the component family of step 3 on regions of 10 iterations with 100 samples, a limit of 1 kept 11 of 1,047 records (3,327 of 252,890 floats).
@@ -547,7 +562,8 @@ Defaults and run time:
 - The default call runs the full study: 300 exploration and 300 consolidation iterations with 300 samples each, padding of 1,000 to 10,000 rows per component iteration, five metaheuristic runs, and random seed 4.
 - The component searches of step 2 take about four fifths of the time, and the metaheuristic study about one eighth.
   The default run is very long; the [examples README](../README.md#relative-run-times) gives the measured ratio.
-- In a default run with random seed 4 and the former single random generator, the box family cost 10.36 percent less and the component family 9.67 percent less than the independent designs.
+- In a default run with random seed 4, the former single random generator, and the former frame price constant 18.553, the box family cost 10.36 percent less and the component family 9.67 percent less than the independent designs.
+  The corrected constant 18.855 moves each percentage by less than 0.007 percentage points.
   Every commonality pattern was decided (none unresolved), and every genetic algorithm run found a finite family.
   The per-product streams of step 2 and the per-run streams of step 6 (see below) change the seeded draws, so a new default run gives other percentages within sampling variation.
   The box family is the cheaper one here: the box frame regions of the cinematic product and the surveyor overlap, but their component frame regions do not.
@@ -573,14 +589,37 @@ Random streams and workers:
 Figures:
 
 - For each component, the summary figures show the solution spaces of all products and of each product, and the family cost against the number of component designs; with step 6, also the distribution of the runs.
-- With a run folder, the summary figures are saved as PNG files.
+- With a run folder, every figure is saved as a PNG file (150 dots per inch) and a PDF file with the same name.
+  `UavFigureOptions.formats` (default `("png", "pdf")`, values `"png"`, `"pdf"`, and `"svg"`) selects the formats; the SSO convergence views use them too.
+  Tradeoff: the default writes about twice the figure files of PNG alone and spends more time saving them; `formats=("png",)` restores the former output.
   After the run folder closes, `show_figures=True` (the default) shows them, and `run()` returns when you close the windows.
 - `keep_figures=True` keeps the summary figures open after `run()` returns, also when they are saved, and returns them in `result.figures`.
   With `show_figures=True`, the windows open without waiting. With `show_figures=False`, call `matplotlib.pyplot.show()` to display them.
 - `UavFamilyOptions.case_figures` (default `True`) adds the case figures: one figure per assignment of each family search,
-  the convergence figures of every SSO search, and with step 4 the evaluation count of each product.
+  the convergence figures of every SSO search (with step 4 also of the A-space searches of the compensation study), and with step 4 the evaluation count of each product.
   They number in the hundreds, so they are drawn only with a run folder. Each one is saved and closed at once; it is never shown or kept.
-- The run draws figures only when it saves, shows, or keeps them. The preview with `run_optimization=False` draws no figure.
+  `draw_family_figures` takes the two groups as separate switches, `assignment_figures` and `search_metric_figures`.
+- The run draws figures only when `UavFamilyOptions.create_figures` (default `True`) holds and the run saves, shows, or keeps them.
+  `create_figures=False` draws no figure, also with a run folder, and skips the region reconstruction of the figures. The preview with `run_optimization=False` draws no figure.
+- `UavFamilyOptions.figures` holds the display settings, a `UavFigureOptions` record:
+    - `figure_size=None` (default) keeps the default sizes. `figure_size=(W, H)` sets the cost figure to `W` by `H` inches and scales every other figure in proportion:
+      each width by `W / 6.4` and each height by `H / 4.4`. The defaults are 12.6 by 8.0 inches (solution spaces of a two-coordinate component),
+      8.4 by 14.6 (three coordinates), 6.4 by 4.4 (cost), 6.4 by 5.0 (one assignment), 4.0 inches per panel by 4.0 (run distributions), and 6.4 by 4.0 (evaluation counts).
+      The text scales with the figures: its base size is `12 * min(W / 6.4, H / 4.4)` points, so `(3.2, 2.2)` gives 6-point text.
+      Matplotlib leaves the axis labels of 3-D axes out of the figure layout, so at a fixed text size they would reach the legend or the next tile of a reduced figure.
+      Markers and line widths keep their point sizes. The SSO convergence views keep their own sizes.
+    - `metaheuristic_median=False` removes the dashed median lines of the run distributions, and `metaheuristic_runtime=False` removes their runtime panel.
+    - `cost_parameters_in_title=False` replaces the cost title `motor: e = -0.01, complexity cost 3.5e+06` by `motor: cost against the number of designs`.
+- Colors follow the color roles of the shared figure style: green and red mean only good and bad designs, so these figures use neither.
+  Each product, and each group of an assignment figure, has one color: blue, cyan, yellow, purple, then dark grey.
+  The kinds of space differ by line style: dashed for the box solution space, solid for the component solution space, and dotted for the compensation space.
+  Their legend keys, the reference lines, and the independent designs are dark grey; the catalogue hull is black.
+- An assignment figure draws each product in the color of its group, and its legend names the members of each group.
+  A 3-D assignment figure shows the legend below the axes, so it covers neither the view nor the tick labels.
+  The title gives the one-based group of each product, for example `motor, Component: groups [1, 2, 1, 3, 4]; cost 1.663e+08`.
+  The optimized design of a group is drawn only for a finite cost and a finite, complete design.
+- The assignment-count panel of the run distributions has one unit bin per integer count.
+  The evaluation-count figure marks the end of the exploration phase only when consolidation iterations follow.
 
 ## Drone catalogues
 

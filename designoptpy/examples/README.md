@@ -87,7 +87,7 @@ A script run and a plain function call print, save, and show the same output.
   (see [Run results files](../packages/designoptpy-core/README.md#run-results-files)).
   The run folder never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
-  The continuous-area and bead-slide solution-space studies also save each figure as a PDF file.
+  The continuous-area, bead-slide solution-space, and drone product-family studies also save each figure as a PDF file.
   The compensation study (`benchmarking_solution_compensation_spaces.py`) saves one figure per benchmark as a PNG and a PDF file.
   After the run folder closes, the example shows the figures in windows.
   The run ends when you close the windows.

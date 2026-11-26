@@ -465,6 +465,79 @@ Each component distribution and the X-Ray application has its own changelog:
   never as zero. A run without a run folder writes nothing. The lessons share these record builders and the reference
   comparison table in the private module `examples/tutorials/_lesson_records.py`; the standalone script test skips
   files whose name starts with `_`.
+- **Result-signal change:** `quadrotor_uav.frame_cost` prices a frame with `2.7722 * size**2 + 18.855` (formerly `+ 18.553`, the refit
+  constant with two digits exchanged; least squares on the 45 supplier frame rows gives 18.85525). Every frame costs 0.302 more. The
+  frame cost column of `drone_individual_design_model` and the family and independent costs of `uav_product_family` change: with the
+  study volumes, the frame cost of an assignment rises by 57,428 to 58,240 and that of the independent designs by 58,240. For a fixed
+  assignment the rise does not depend on the design, so the cheapest designs stay the same up to rounding. Performance, physical
+  feasibility, seeds, and regions do not change.
+- **Breaking:** `uav_product_family.UavFamilyOptions` renames `family_max_evaluations`, `recovery_max_evaluations`, and
+  `individual_max_evaluations` to `family_maximum_evaluations`, `recovery_maximum_evaluations`, and `individual_maximum_evaluations`.
+  Defaults and meaning do not change. No alias keeps the old names. Reason: one spelling of the evaluation allowances in one options
+  record, the spelling of the DesignOptRs study options.
+- Add three evaluation allowances to the drone product-family study. Before, the seed repair, the commonality score search, and the
+  B-space search were bounded by their SLSQP iteration limits only. The iteration limits stay; both limits apply.
+  - `UavFamilyOptions.seed_repair_maximum_evaluations` (default `None`, no cap) and `uav_seed_search.repair_seed(maximum_evaluations=...)`
+    cap the objective and constraint callback rows of each phase I repair of steps 1 and 4 (`EvaluationBudget`). An exhausted cap
+    returns `MAX_EVALUATIONS` with the last accepted iterate.
+  - `UavFamilyOptions.commonality_maximum_evaluations` (default 3000) caps the callback rows of the score search of each commonality
+    check of steps 3 to 6. The new function `uav_product_family.budgeted_score_search` runs that SLSQP search through
+    `designoptpy.point.scipy_minimize` with the stationarity check off, and `common_design_options` sets it as `score_optimizer`.
+    It returns the same design as the former direct call of `scipy_bounded_optimizer`; the adapter adds its start rows and its final
+    check, which count toward the allowance. Limit: the early linear-program test of `CommonDesignOptions` runs only with the default
+    score optimizer; the study does not set it.
+  - `UavFamilyOptions.compensation_maximum_evaluations` (default 3000) caps the calls of the model in each B-space search of step 4
+    (`scipy_compensation_optimizer(maximum_evaluations=...)`).
+  An exhausted allowance stops that search; the independent checks still decide. With the defaults, the allowances do not bind in
+  `run(FAST_FIRST_RUN)`, so its seeds, regions, and family costs do not change.
+- **Breaking:** `uav_product_family_figures.draw_family_figures` replaces the keyword `case_figures` with two switches,
+  `assignment_figures` (one figure per searched assignment) and `search_metric_figures` (the convergence figures of every SSO search
+  and the evaluation counts of the compensation study), both default `False`, and gains `options: UavFigureOptions | None`
+  (`None` uses the settings of the run). Either switch without `save_folder` raises `ValueError`, as `case_figures` did. No alias
+  keeps the old keyword. `run()` passes `case_figures and run_folder is not None` to both switches.
+- Add `uav_product_family.UavFigureOptions`, the display settings of the drone figures, and the fields `UavFamilyOptions.figures`
+  (default `UavFigureOptions()`) and `UavFamilyOptions.create_figures` (default `True`). `figure_size=(W, H)` sets the cost figure to
+  `W` by `H` inches and scales every other figure in proportion (`W / 6.4`, `H / 4.4`), and the text with them
+  (`12 * min(W / 6.4, H / 4.4)` points; markers and line widths keep their point sizes). Matplotlib leaves 3-D axis labels out of
+  the figure layout, so with fixed 12-point text the 3-D labels of a `(3.2, 2.2)` figure overlapped the legend and the next tile;
+  a reduced 3-D solution-space figure also gets a right margin for its z labels. `None` keeps every default size; `metaheuristic_median`,
+  `metaheuristic_runtime`, and `cost_parameters_in_title` (each default `True`) turn off the median lines, the runtime panel, and the
+  cost parameters of the cost title. `create_figures` returns with a new meaning: the field removed on 2026-11-17 (see the
+  "every example saves its results and shows its figures" entry) let `results_folder`, `show_figures`, and `keep_figures` decide
+  alone; now `create_figures=False` draws no figure, also with a run folder, skips the region reconstruction of the figures, and
+  adds the sentence `The run draws no figure (create_figures=False).` to the start notice. The defaults keep every figure.
+- Plots: the drone product-family figures follow the color roles of the shared figure style and are drawn inside
+  `plt.rc_context(figure_style())` (Computer Modern text, the style sizes, and the style grid). Before, they used the Matplotlib
+  defaults, Paul Tol red and green for the second and third product and for reference lines, and Okabe-Ito colors for the groups,
+  whose first group was black like the catalogue hull. Now each product takes blue, cyan, yellow, purple, or dark grey; the cost
+  figure draws the box family yellow and dashed, the component family blue and solid, the compensation family purple and dotted
+  (before dash-dotted), and the independent designs as a dark grey cross (before green), and it draws no cross for an unavailable
+  independent cost; the histograms draw the best line solid and the median line dashed, both dark grey (before green and red); the
+  evaluation counts are blue with a dark grey exploration line (before black). The legend keys of the kinds of space are dark grey
+  (before 35 percent grey) and drawn with the line style, line width, and fill of their element. The run-distribution figure is
+  4.0 inches wide per panel (before always 12.0 inches). Corrections:
+  - Assignment figures: each group has one color, and each product is drawn in the color of its group. Before, the products had
+    product colors and the groups separate colors, so the figure did not show which products share a design. A legend now names
+    the members of each group, the group bounds, the start, the optimized design, and the catalogue hull; before, the figure had
+    no legend. A 3-D figure puts the legend in two columns below the axes, so it covers neither the view nor the tick labels.
+    The title gives one-based group labels, `motor, Component: groups [1, 2, 1, 3, 4]; cost 1.663e+08`; before, it
+    printed the zero-based label list. The optimized design is drawn only for a finite cost and a finite, complete design; before,
+    it was drawn whenever a design existed, also with an infinite cost. A group without a matching commonality pattern keeps its
+    color and its design slice; before, it was skipped, which shifted the colors and the design slices of every later group.
+  - Convergence figures: with the compensation study, the case figures also hold the convergence views of the A-space search of
+    each product (`product-<p>/compensation/<view>`); before, only the box and component searches had them. The evaluation-count
+    figure draws the exploration line only when a consolidation iteration follows; before, it drew the line also after the last
+    iteration.
+  - Run distributions: the assignment-count panel uses unit bins centered on the integer counts; before, it used the square-root
+    bin rule, so neighboring counts could fall into one fractional bin. When nearly equal values get a tick offset (for example
+    +3.582585 x 10^7 for converged costs), the axis labels of all panels move below the offset text, so the two texts do not
+    overlap.
+- Plots: the drone product-family study saves each figure in the formats of the new field `UavFigureOptions.formats`
+  (default `("png", "pdf")`; values `"png"`, `"pdf"`, and `"svg"`), one file per format with the same name, through
+  `designoptpy.core.plotting.save_figure` at 150 dots per inch. The SSO convergence views use the same formats. Before, the drone
+  figures were PNG files only. `save_figure` crops to a tight bounding box, so the PNG margins differ slightly from the former
+  files. An empty, repeated, or unknown format raises `ValueError`. Tradeoff: a default run writes about twice the figure files and
+  spends more time saving them; `formats=("png",)` restores the former output.
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;

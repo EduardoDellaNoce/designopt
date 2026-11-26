@@ -194,12 +194,13 @@ def frame_cost(designs: ArrayLike) -> FloatArray:
 
     Notes
     -----
-    An empirical fit approximates measured catalogue data. A quadratic fit combines
-    constant, linear, and squared size terms.
+    An empirical fit approximates measured catalogue data. The fit has a squared size term and
+    a constant term, ``2.7722 * size**2 + 18.855``; it has no linear term. Least squares on the
+    frame price and size of the supplier rows gives these coefficients.
     """
 
     size = _component_samples(designs, 2, "frame designs")[:, 0]
-    return 2.7722 * size**2 + 18.553
+    return 2.7722 * size**2 + 18.855
 
 
 def esc_cost(designs: ArrayLike) -> FloatArray:

@@ -76,12 +76,15 @@ from designoptpy.core.io import RunArchive
 from designoptpy.core.sampling import latin_hypercube_sample
 from designoptpy.point import (
     Bounds,
+    EvaluationBudget,
     NonlinearConstraints,
     OptimizationProblem,
     OptimizationResult,
     PatternSearchOptions,
     PatternSearchResult,
+    StationarityOptions,
     pattern_search,
+    scipy_minimize,
     solve,
 )
 from designoptpy.point.adapters import ScipyMinimizeOptions
@@ -168,9 +171,12 @@ else:
 type FloatArray = NDArray[np.float64]
 type ShapeDefinition = Literal["none", "extremes", "extremes-and-anchors"]
 type FamilyKind = Literal["box", "component", "compensation"]
+type FigureFormat = Literal["png", "pdf", "svg"]
 type StartStatus = Literal["searched", "invalid", "duplicate", "unavailable"]
 type ReturnedPhase = Literal["search", "refinement", "none"]
 
+#: Saved figure formats of :class:`UavFigureOptions`: PNG, PDF, and SVG.
+FIGURE_FORMATS: Final[tuple[FigureFormat, ...]] = ("png", "pdf", "svg")
 #: Component names in design-column order: motor, frame, ESC, battery, propeller.
 COMPONENT_NAMES: Final[tuple[ComponentName, ...]] = tuple(QUADROTOR_COMPONENTS)
 #: Product-family A-space mask of step 4: the motor, frame, ESC, and battery coordinates (the
@@ -217,6 +223,106 @@ class UavFamilyError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class UavFigureOptions:
+    """Store the display settings of the study figures (``uav_product_family_figures.py``).
+
+    The defaults draw every element of every figure at the default sizes. The record holds
+    no Matplotlib object, so this module needs no Matplotlib import.
+
+    Attributes
+    ----------
+    figure_size : tuple of (float, float) or None, default=None
+        Width and height in inches of the cost figure. Every other figure keeps its
+        proportion to it: each width scales by ``width / 6.4`` and each height by
+        ``height / 4.4``, the default cost-figure size. ``None`` keeps the default sizes:
+        solution spaces ``(12.6, 8.0)`` for a two-coordinate component and ``(8.4, 14.6)`` for
+        a three-coordinate component, cost ``(6.4, 4.4)``, one assignment ``(6.4, 5.0)``, run
+        distributions ``(4.0 * panels, 4.0)``, and compensation work counts ``(6.4, 4.0)``.
+        Both numbers must be positive and finite. The text scales with the figures: for
+        ``figure_size=(W, H)``, its base size is ``12 * scale`` points with
+        ``scale = min(W / 6.4, H / 4.4)``, so ``None`` keeps 12 points and ``(3.2, 2.2)``
+        gives 6 points. Reason: Matplotlib leaves the axis labels of 3-D axes out of the
+        constrained layout (``mpl_toolkits/mplot3d/axis3d.py``), so at a fixed text size the
+        3-D labels of a reduced figure reach the legend below the axes or the title of the
+        next tile. Tradeoff: markers and line widths keep their point sizes, so they are
+        relatively larger in a reduced figure. Below the default size, a 3-D solution-space
+        figure also gets a right margin of ``(1 - scale) * 25`` points for its z labels. The
+        SSO convergence views keep their own sizes and their own style.
+    formats : tuple of {"png", "pdf", "svg"}, default=("png", "pdf")
+        File formats of each saved figure, also of the SSO convergence views: one file per
+        format with the same name, Portable Network Graphics (PNG) at 150 dots per inch,
+        Portable Document Format (PDF), or Scalable Vector Graphics (SVG). A nonempty tuple of
+        distinct values; a list is converted to a tuple. Tradeoff: the default writes about
+        twice the files of ``("png",)`` and spends more time saving them.
+    metaheuristic_median : bool, default=True
+        Draw the dashed ``Median`` line in the final-cost and the runtime panels of the
+        run-distribution figure.
+    metaheuristic_runtime : bool, default=True
+        Draw the third panel of the run-distribution figure, the histogram of the run times.
+        ``False`` draws the final-cost and the assignment-count panels only.
+    cost_parameters_in_title : bool, default=True
+        Write the economies-of-scale exponent ``e`` and the complexity cost into the title of
+        the cost figure, for example ``motor: e = -0.01, complexity cost 3.5e+06``. ``False``
+        gives the title ``motor: cost against the number of designs``.
+
+    Raises
+    ------
+    ValueError
+        If ``figure_size`` is not ``None`` or two positive finite numbers, or if ``formats``
+        is not a nonempty tuple of distinct values from ``"png"``, ``"pdf"``, and ``"svg"``.
+    """
+
+    figure_size: tuple[float, float] | None = None
+    formats: tuple[FigureFormat, ...] = ("png", "pdf")
+    metaheuristic_median: bool = True
+    metaheuristic_runtime: bool = True
+    cost_parameters_in_title: bool = True
+
+    def __post_init__(self) -> None:
+        """Validate the figure size and the formats.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        ValueError
+            If ``figure_size`` is not ``None`` or two positive finite numbers, or if
+            ``formats`` is not a nonempty tuple of distinct values from ``"png"``, ``"pdf"``,
+            and ``"svg"``.
+        """
+        # A caller can pass any value; the annotation states only the accepted one.
+        formats: object = self.formats
+        if isinstance(formats, list):
+            formats = tuple(formats)
+            # The record is frozen, so the conversion writes the field directly.
+            object.__setattr__(self, "formats", formats)
+        if (
+            not isinstance(formats, tuple)
+            or not formats
+            or any(value not in FIGURE_FORMATS for value in formats)
+            or len(set(formats)) != len(formats)
+        ):
+            raise ValueError(
+                "formats must be a nonempty tuple of distinct values from png, pdf, svg"
+            )
+        if self.figure_size is not None:
+            size = np.asarray(self.figure_size)
+            if (
+                size.shape != (2,)
+                or size.dtype.kind not in "iuf"
+                or not np.all(np.isfinite(size))
+                or np.any(size <= 0.0)
+            ):
+                raise ValueError("figure_size must hold two positive finite numbers (inches)")
+            object.__setattr__(self, "figure_size", (float(size[0]), float(size[1])))
+
+
+@dataclass(frozen=True, slots=True)
 class UavFamilyOptions:
     """Store the settings of the product-family study.
 
@@ -232,11 +338,19 @@ class UavFamilyOptions:
         stream of this seed in step order.
     case_figures : bool, default=True
         With a run folder, also draw the case figures: one figure per assignment of each
-        family search, the convergence figures of every SSO search, and with step 4 the
-        evaluation count of each product. They number in the hundreds, so each one is saved
-        in the run folder and closed at once; they are never shown or kept. Without a run
-        folder, they are not drawn. ``False`` saves only the summary figures. The keywords of
-        :func:`run` decide where the summary figures go.
+        family search, the convergence figures of every SSO search (with step 4 also of the
+        A-space searches of the compensation study), and with step 4 the evaluation count of
+        each product. They number in the hundreds, so each one is saved in the run folder and
+        closed at once; they are never shown or kept. Without a run folder, they are not
+        drawn. ``False`` saves only the summary figures. The keywords of :func:`run` decide
+        where the summary figures go.
+    create_figures : bool, default=True
+        Draw the figures of the run. ``False`` draws no figure, also with a run folder, and
+        skips the region reconstruction of the figures; the run then saves only its console
+        log. ``case_figures`` keeps its meaning when this setting is true.
+    figures : UavFigureOptions, default=UavFigureOptions()
+        Display settings of the figures: the base size, the saved file formats (PNG and PDF
+        by default), and the median, runtime, and cost-title toggles.
     logging_level : str or None, default="info"
         Severity threshold of the SSO progress records (``"debug"``, ``"info"``, ``"warning"``,
         ``"error"``, or ``None``/``"off"``). Configure a log handler to display them.
@@ -271,28 +385,52 @@ class UavFamilyOptions:
     shape_definition : {"none", "extremes", "extremes-and-anchors"}, default="none"
         Rows of each planar region that trimming keeps as shape rows (the planar default).
     seed_repair_iterations : int, default=60
-        Iteration limit of each phase I seed repair (SciPy SLSQP), steps 1 and 4.
+        Iteration limit of each phase I seed repair (SciPy SLSQP), steps 1 and 4. Both this
+        limit and ``seed_repair_maximum_evaluations`` apply.
+    seed_repair_maximum_evaluations : int or None, default=None
+        Evaluation allowance of each phase I seed repair, steps 1 and 4: the objective and
+        constraint callback rows at the accounting boundary of the point solvers
+        (:class:`~designoptpy.point.EvaluationBudget`, see
+        :func:`~uav_seed_search.repair_seed`). ``None`` sets no allowance, so the iteration
+        limit alone bounds the repair. An exhausted allowance stops the repair; the
+        independent check still decides whether the seed qualifies.
     compensation_seed_attempts : int or None, default=None
         Sampled starts of each seed search of step 4. ``None`` gives ten per searched
         coordinate: 130 full-design starts and 30 propeller starts per product.
-    recovery_max_evaluations : int, default=1000
-        Pattern-search allowance of each full-design recovery of step 4.
-    family_max_evaluations : int or None, default=None
-        Pattern-search allowance of each assignment cost search (steps 3, 4, and 6). ``None``
-        leaves the stopping rules of pattern search as the only bound.
+    recovery_maximum_evaluations : int, default=1000
+        Evaluation allowance of each full-design recovery of step 4, in pattern-search
+        evaluations.
+    family_maximum_evaluations : int or None, default=None
+        Evaluation allowance of each assignment cost search (steps 3, 4, and 6), in
+        pattern-search evaluations. ``None`` leaves the stopping rules of pattern search as the
+        only bound.
     commonality_max_iterations : int, default=100
         Iteration limit of the SciPy SLSQP score search of each commonality check (steps 3 to
-        6). SLSQP has no evaluation limit; 100 is its own default.
+        6); 100 is the SLSQP default. Both this limit and
+        ``commonality_maximum_evaluations`` apply.
+    commonality_maximum_evaluations : int, default=3000
+        Evaluation allowance of the score search of each commonality check (steps 3 to 6): the
+        score-objective and inequality callback rows of the SLSQP score search
+        (:func:`budgeted_score_search`). An exhausted allowance stops the search; the
+        independent check of the commonality workflow still decides.
     refinement_iterations : int, default=100
         Iteration limit of the SLSQP refinement of each cost search.
     constraint_backoff : float, default=1e-4
         Inward back-off ``d`` of the refinement of the component cost searches (Notes of
         :func:`hybrid_family_optimizer`).
-    individual_max_evaluations : int or None, default=100000
-        Pattern-search allowance of each independent-design search of step 7. ``None`` leaves
-        the stopping rules as the only bound.
+    individual_maximum_evaluations : int or None, default=100000
+        Evaluation allowance of each independent-design search of step 7, in pattern-search
+        evaluations. ``None`` leaves the stopping rules as the only bound.
     compensation_max_iterations : int, default=100
-        SLSQP iteration limit of each B-space search of step 4.
+        SLSQP iteration limit of each B-space search of step 4. Both this limit and
+        ``compensation_maximum_evaluations`` apply.
+    compensation_maximum_evaluations : int, default=3000
+        Evaluation allowance of each B-space (propeller) search of step 4: the calls of its
+        model in one search (``maximum_evaluations`` of
+        :func:`~designoptpy.sso.scipy_compensation_optimizer`; one call per distinct design).
+        A call can reuse a stored evaluation of the compensation evaluator, so the base-model
+        evaluations are at most this count. An exhausted allowance stops the search; the
+        independent check of the compensation evaluator still decides.
     constraint_tolerance : float, default=0.0
         Constraint tolerance of the pattern searches and of the genetic algorithm family runs.
         With 0, a design is feasible only when every constraint value is nonpositive.
@@ -338,6 +476,8 @@ class UavFamilyOptions:
 
     Raises
     ------
+    TypeError
+        If ``figures`` is not a :class:`UavFigureOptions` record.
     ValueError
         If a count is not a positive integer, a rate or tolerance is outside its range, or the
         shape definition is unknown.
@@ -345,6 +485,8 @@ class UavFamilyOptions:
 
     random_seed: int | None = 4
     case_figures: bool = True
+    create_figures: bool = True
+    figures: UavFigureOptions = field(default_factory=UavFigureOptions)
     logging_level: str | None = "info"
     run_optimization: bool = True
     use_compensation: bool = False
@@ -361,14 +503,17 @@ class UavFamilyOptions:
     check_redundancy_cadence: int = 5
     shape_definition: ShapeDefinition = "none"
     seed_repair_iterations: int = 60
+    seed_repair_maximum_evaluations: int | None = None
     compensation_seed_attempts: int | None = None
-    recovery_max_evaluations: int = 1000
-    family_max_evaluations: int | None = None
+    recovery_maximum_evaluations: int = 1000
+    family_maximum_evaluations: int | None = None
     commonality_max_iterations: int = 100
+    commonality_maximum_evaluations: int = 3000
     refinement_iterations: int = 100
     constraint_backoff: float = 1e-4
-    individual_max_evaluations: int | None = 100_000
+    individual_maximum_evaluations: int | None = 100_000
     compensation_max_iterations: int = 100
+    compensation_maximum_evaluations: int = 3000
     constraint_tolerance: float = 0.0
     number_metaheuristic_runs: int = 5
     metaheuristic_population_size: int = 5
@@ -390,18 +535,24 @@ class UavFamilyOptions:
 
         Raises
         ------
+        TypeError
+            If ``figures`` is not a :class:`UavFigureOptions` record.
         ValueError
             If a setting is outside its documented range.
         """
+        if not isinstance(self.figures, UavFigureOptions):
+            raise TypeError("figures must be a UavFigureOptions record")
         positive = (
             "maximum_iterations",
             "number_samples",
             "check_redundancy_cadence",
             "seed_repair_iterations",
-            "recovery_max_evaluations",
+            "recovery_maximum_evaluations",
             "commonality_max_iterations",
+            "commonality_maximum_evaluations",
             "refinement_iterations",
             "compensation_max_iterations",
+            "compensation_maximum_evaluations",
             "number_metaheuristic_runs",
             "metaheuristic_generations",
             "workers",
@@ -410,17 +561,15 @@ class UavFamilyOptions:
             if not _is_integer(getattr(self, name), 1):
                 raise ValueError(f"{name} must be a positive integer")
         for name in (
+            "seed_repair_maximum_evaluations",
             "compensation_seed_attempts",
-            "family_max_evaluations",
+            "family_maximum_evaluations",
+            "individual_maximum_evaluations",
             "search_history_limit",
         ):
             value = getattr(self, name)
             if value is not None and not _is_integer(value, 1):
                 raise ValueError(f"{name} must be a positive integer or None")
-        if self.individual_max_evaluations is not None and not _is_integer(
-            self.individual_max_evaluations, 1
-        ):
-            raise ValueError("individual_max_evaluations must be a positive integer or None")
         if not _is_integer(self.metaheuristic_population_size, 2):
             raise ValueError("metaheuristic_population_size must be an integer of at least 2")
         if not (_is_integer(self.minimum_padding, 0) and _is_integer(self.maximum_padding, 0)):
@@ -451,10 +600,10 @@ FAST_FIRST_RUN: Final[UavFamilyOptions] = UavFamilyOptions(
     maximum_iterations=1,
     number_samples=10,
     number_metaheuristic_runs=2,
-    family_max_evaluations=50,
+    family_maximum_evaluations=50,
     commonality_max_iterations=10,
     refinement_iterations=10,
-    individual_max_evaluations=50,
+    individual_maximum_evaluations=50,
 )
 
 
@@ -784,6 +933,132 @@ def _batch(
     return batched
 
 
+def budgeted_score_search(
+    objective: Callable[[FloatArray], float],
+    initial_design: FloatArray,
+    lower_bounds: FloatArray,
+    upper_bounds: FloatArray,
+    constraint: Callable[[FloatArray], FloatArray] | None,
+    equality_constraint: Callable[[FloatArray], FloatArray] | None = None,
+    *,
+    maximum_iterations: int = 100,
+    maximum_evaluations: int | None = None,
+) -> SubproblemResult:
+    """Minimize the score of a commonality check with SLSQP inside an evaluation allowance.
+
+    The function has the signature of :class:`~designoptpy.sso.family.BoundedOptimizer`, so
+    :class:`~designoptpy.sso.family.CommonDesignOptions` takes it as ``score_optimizer``. It
+    minimizes ``objective`` from ``initial_design`` inside the bounds, subject to
+    ``constraint(x) <= 0`` and ``equality_constraint(x) = 0``, with SciPy Sequential Least
+    Squares Programming (SLSQP). The point adapter :func:`~designoptpy.point.scipy_minimize`
+    runs SLSQP, so the evaluation allowance of the point solvers
+    (:class:`~designoptpy.point.EvaluationBudget`) bounds the work.
+
+    Parameters
+    ----------
+    objective : callable
+        Score of one design vector; a finite real number.
+    initial_design : ndarray of shape (d,)
+        Start inside the bounds.
+    lower_bounds, upper_bounds : ndarray of shape (d,)
+        Finite bounds with ``lower <= upper``.
+    constraint : callable or None
+        Inequality residuals of one design; nonpositive values are feasible.
+    equality_constraint : callable or None, default=None
+        Equality residuals of one design; zero is feasible.
+    maximum_iterations : int, default=100
+        SLSQP iteration limit (``maxiter``), a positive integer; 100 is the SLSQP default.
+    maximum_evaluations : int or None, default=None
+        Most objective and constraint callback rows of the search, a positive integer. Each
+        inequality and equality callback counts its own rows. ``None`` sets no allowance.
+
+    Returns
+    -------
+    SubproblemResult
+        Proposed design, its objective value ``objective(design)``, and the
+        :class:`~designoptpy.point.OptimizationResult` of the adapter as ``output``. A
+        nonfinite design gives ``design=None`` and an infinite cost, as
+        :func:`~designoptpy.sso.family.scipy_bounded_optimizer` does. An exhausted allowance
+        gives the status ``MAX_EVALUATIONS`` and the last accepted SLSQP iterate (or the
+        start). The commonality workflow checks the proposal; the status is no evidence.
+
+    Raises
+    ------
+    ValueError
+        If ``maximum_iterations`` is not a positive integer, if ``maximum_evaluations`` is not
+        ``None`` or a positive integer, or if the start lies outside the bounds.
+
+    Notes
+    -----
+    SciPy receives the same objective and inequality values as in a direct call of
+    :func:`~designoptpy.sso.family.scipy_bounded_optimizer` with ``options={"maxiter": N}``,
+    and both calls use the finite differences of SciPy. So SLSQP follows the same path and
+    returns the same design. The adapter adds rows that the direct call does not request:
+    the objective and the constraint residuals at the start, and the feasibility check of the
+    returned design. These rows count toward the allowance. The first-order stationarity
+    check of the adapter is off (``StationarityOptions(verify=False)``), so it adds no rows.
+    The adapter rejects a nonfinite objective value; the score objective of the commonality
+    workflow is finite by construction.
+
+    An exhausted allowance stops the local search. It proves neither that no common design
+    exists nor that the returned design has the best score; the independent check of the
+    commonality workflow still decides.
+
+    Limit: :class:`~designoptpy.sso.family.CommonDesignOptions` runs its early linear-program
+    test (``linear_program_before_score_search``, also with ``accept_linear_program_witness``)
+    only with the default ``scipy_bounded_optimizer``. A caller who sets it together with this
+    score search gets no early test. The study sets neither, so nothing changes there.
+    """
+    if not _is_integer(maximum_iterations, 1):
+        raise ValueError("maximum_iterations must be a positive integer")
+    if maximum_evaluations is not None and not _is_integer(maximum_evaluations, 1):
+        raise ValueError("maximum_evaluations must be a positive integer or None")
+
+    def batch_objective(points: FloatArray) -> FloatArray:
+        """Return the score of each design row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design matrix of shape ``(n_samples, d)``.
+
+        Returns
+        -------
+        FloatArray
+            Score of each row, shape ``(n_samples,)``.
+        """
+        return np.array([objective(point) for point in points], dtype=np.float64)
+
+    problem = OptimizationProblem(
+        objective=batch_objective,
+        initial_design=np.asarray(initial_design, dtype=np.float64),
+        bounds=Bounds(
+            np.asarray(lower_bounds, dtype=np.float64), np.asarray(upper_bounds, dtype=np.float64)
+        ),
+        constraints=None
+        if constraint is None and equality_constraint is None
+        else NonlinearConstraints(
+            inequality=_batch(constraint), equality=_batch(equality_constraint)
+        ),
+        evaluation_budget=None
+        if maximum_evaluations is None
+        else EvaluationBudget(total=int(maximum_evaluations)),
+        name="commonality score search",
+    )
+    result = scipy_minimize(
+        problem,
+        options=ScipyMinimizeOptions(
+            method="SLSQP",
+            scipy_options={"maxiter": int(maximum_iterations)},
+            stationarity=StationarityOptions(verify=False),
+        ),
+    )
+    design = np.asarray(result.point, dtype=np.float64).reshape(-1)
+    if not np.all(np.isfinite(design)):
+        return SubproblemResult(None, np.inf, result)
+    return SubproblemResult(design, float(objective(design)), result)
+
+
 def hybrid_family_optimizer(
     objective: Callable[[FloatArray], float],
     initial_design: FloatArray,
@@ -1048,7 +1323,8 @@ def qualify_seeds(
     evaluators : sequence of MappingEvaluator
         Deficit evaluator of each product (:func:`~uav_seed_search.uav_variant_evaluator`).
     settings : UavFamilyOptions
-        Study settings; ``seed_repair_iterations`` limits each phase I repair.
+        Study settings; ``seed_repair_iterations`` and ``seed_repair_maximum_evaluations``
+        limit each phase I repair.
 
     Returns
     -------
@@ -1072,6 +1348,7 @@ def qualify_seeds(
         options=ScipyMinimizeOptions(
             method="SLSQP", scipy_options={"maxiter": settings.seed_repair_iterations}
         ),
+        maximum_evaluations=settings.seed_repair_maximum_evaluations,
     )
     searches: list[UavSeedSearchResult] = []
     for variant, name in enumerate(problem.variant_names):
@@ -1565,7 +1842,7 @@ def box_family_search(
         component = QUADROTOR_COMPONENTS[name]
         component_boxes = np.array(boxes[:, list(component.indices), :])
         optimizer_options: dict[str, object] = {
-            "max_evaluations": settings.family_max_evaluations,
+            "max_evaluations": settings.family_maximum_evaluations,
             "constraint_tolerance": settings.constraint_tolerance,
             "constraint_backoff": 0.0,
             "refinement_iterations": settings.refinement_iterations,
@@ -1656,7 +1933,8 @@ def common_design_options(
     name : ComponentName
         Component type.
     settings : UavFamilyOptions
-        Study settings; ``commonality_max_iterations`` limits the SLSQP score search.
+        Study settings; ``commonality_max_iterations`` and ``commonality_maximum_evaluations``
+        limit the SLSQP score search (:func:`budgeted_score_search`).
     with_constraint : bool
         Include the hull constraint. The cost workflows pass the constraint themselves and
         reject it in these settings.
@@ -1664,7 +1942,8 @@ def common_design_options(
     Returns
     -------
     CommonDesignOptions
-        Score-search limit, the hull constraint (when requested), and the hull facet rows of
+        Score search :func:`budgeted_score_search` with its iteration and evaluation limits,
+        the hull constraint (when requested), and the hull facet rows of
         :func:`component_hull_rows` for the linear-program test.
     """
     columns = list(QUADROTOR_COMPONENTS[name].indices)
@@ -1675,7 +1954,11 @@ def common_design_options(
         data_folder=settings.feasibility_data_folder,
     )
     return CommonDesignOptions(
-        score_optimizer_options={"options": {"maxiter": settings.commonality_max_iterations}},
+        score_optimizer=budgeted_score_search,
+        score_optimizer_options={
+            "maximum_iterations": settings.commonality_max_iterations,
+            "maximum_evaluations": settings.commonality_maximum_evaluations,
+        },
         constraint_function=hull_constraint(name, data_folder=settings.feasibility_data_folder)
         if with_constraint
         else None,
@@ -1765,7 +2048,7 @@ def component_family_search(
                 bounds.append((np.asarray(lower, dtype=np.float64), np.asarray(upper)))
                 starts.append(np.asarray(start, dtype=np.float64))
         optimizer_options: dict[str, object] = {
-            "max_evaluations": settings.family_max_evaluations,
+            "max_evaluations": settings.family_maximum_evaluations,
             "constraint_tolerance": settings.constraint_tolerance,
             "constraint_backoff": settings.constraint_backoff,
             "refinement_iterations": settings.refinement_iterations,
@@ -2241,6 +2524,7 @@ def compensation_study(
         options=ScipyMinimizeOptions(
             method="SLSQP", scipy_options={"maxiter": settings.seed_repair_iterations}
         ),
+        maximum_evaluations=settings.seed_repair_maximum_evaluations,
     )
     shared_names = COMPONENT_NAMES[:-1]
     a_layout = component_layout(shared_names)
@@ -2273,7 +2557,8 @@ def compensation_study(
                 "minimize_options": {
                     "maxiter": settings.compensation_max_iterations,
                     "ftol": 1e-2,
-                }
+                },
+                "maximum_evaluations": settings.compensation_maximum_evaluations,
             },
             maximum_closest_evaluated=1,
             append_new_closest=True,
@@ -2405,7 +2690,7 @@ def _propose_recovery(
     b_start : ndarray of shape (3,)
         Propeller start.
     settings : UavFamilyOptions
-        Study settings: ``recovery_max_evaluations``, ``constraint_tolerance``.
+        Study settings: ``recovery_maximum_evaluations``, ``constraint_tolerance``.
 
     Returns
     -------
@@ -2465,7 +2750,7 @@ def _propose_recovery(
         lower,
         upper,
         deficits,
-        max_evaluations=settings.recovery_max_evaluations,
+        max_evaluations=settings.recovery_maximum_evaluations,
         constraint_tolerance=settings.constraint_tolerance,
         refinement_iterations=settings.refinement_iterations,
         history_limit=settings.search_history_limit,
@@ -2925,7 +3210,7 @@ def metaheuristic_study(
             metaheuristic_options=genetic,
             optimizer=hybrid_family_optimizer,
             optimizer_options={
-                "max_evaluations": settings.family_max_evaluations,
+                "max_evaluations": settings.family_maximum_evaluations,
                 "constraint_tolerance": settings.constraint_tolerance,
                 "constraint_backoff": settings.constraint_backoff,
                 "refinement_iterations": settings.refinement_iterations,
@@ -3283,7 +3568,7 @@ def independent_designs(
     starts : sequence of (str, ndarray)
         Named starts; the first is the seed.
     settings : UavFamilyOptions
-        Study settings: ``individual_max_evaluations`` and ``constraint_tolerance``.
+        Study settings: ``individual_maximum_evaluations`` and ``constraint_tolerance``.
 
     Returns
     -------
@@ -3418,8 +3703,8 @@ def _search_from_start(
         options=PatternSearchOptions(
             max_iterations=100 * design.size,
             max_evaluations=_UNLIMITED_EVALUATIONS
-            if settings.individual_max_evaluations is None
-            else settings.individual_max_evaluations,
+            if settings.individual_maximum_evaluations is None
+            else settings.individual_maximum_evaluations,
             history_limit=settings.search_history_limit,
         ),
     )
@@ -3844,8 +4129,9 @@ def run(
         Parent of a new ``uav_product_family/<timestamp>`` run folder; a relative path starts
         at the current folder. The run folder records the console output in
         ``Console Output.txt`` and saves the summary figures and, with
-        :attr:`UavFamilyOptions.case_figures`, the case figures as PNG files. ``None`` writes
-        no file.
+        :attr:`UavFamilyOptions.case_figures`, the case figures in the formats of
+        :attr:`UavFigureOptions.formats` (PNG and PDF files by default). ``None`` writes no
+        file.
     show_figures : bool, default=True
         Display the summary figures at the end of the run, after the run folder closes.
         Without ``keep_figures``, the display blocks until the user closes the windows, and
@@ -3875,11 +4161,14 @@ def run(
     ``random_seed``; the seed and A-space searches of step 4 draw from one study stream of
     ``random_seed`` in step order (:func:`unit_stream`).
 
-    The run draws figures only when it saves, shows, or keeps them. The summary figures show,
-    for each component, the solution spaces, the family cost against the number of component
-    designs, and with step 6 the run distributions. ``results_folder``, ``show_figures``, and
-    ``keep_figures`` decide whether they are saved, shown, and kept. The case figures are
-    only saved (see :attr:`UavFamilyOptions.case_figures`). The preview draws no figure.
+    The run draws figures only when :attr:`UavFamilyOptions.create_figures` holds and the run
+    saves, shows, or keeps them. The summary figures show, for each component, the solution
+    spaces, the family cost against the number of component designs, and with step 6 the run
+    distributions. ``results_folder``, ``show_figures``, and ``keep_figures`` decide whether
+    they are saved, shown, and kept. The case figures are only saved (see
+    :attr:`UavFamilyOptions.case_figures`). :attr:`UavFamilyOptions.figures` sets their sizes
+    and display toggles. The preview draws no figure. ``step_seconds["figures"]`` exists only
+    when the run drew figures.
 
     The windows open only after the run folder closes. While the run folder is open, it
     captures the console output of the whole process. Showing after it closes makes
@@ -3891,8 +4180,11 @@ def run(
     component searches whose evaluations each run a B-space search.
     """
     settings = UavFamilyOptions() if options is None else options
-    # A figure is useful only when the run saves, shows, or keeps it.
-    draw_figures = results_folder is not None or show_figures or keep_figures
+    # A figure is useful only when the run saves, shows, or keeps it, and create_figures=False
+    # turns every figure off.
+    draw_figures = settings.create_figures and (
+        results_folder is not None or show_figures or keep_figures
+    )
     started = time.perf_counter()
     # The catalogue facets load before the run folder opens, so a missing catalogue creates
     # no folder. They load once; a file that changes during the run is not detected.
@@ -3921,7 +4213,12 @@ def run(
             f"component solution space search runs {settings.maximum_iterations} exploration "
             f"and {settings.maximum_iterations} consolidation iterations with "
             f"{settings.number_samples} samples per iteration. For a short first run, stop "
-            "with Ctrl+C and call run(FAST_FIRST_RUN).",
+            "with Ctrl+C and call run(FAST_FIRST_RUN)."
+            + (
+                ""
+                if settings.create_figures
+                else " The run draws no figure (create_figures=False)."
+            ),
             flush=True,
         )
         evaluators = tuple(
@@ -4040,12 +4337,16 @@ def run(
                 from .uav_product_family_figures import draw_family_figures
             else:
                 from uav_product_family_figures import draw_family_figures
+            # The case figures are only saved, so they need the run folder.
+            case = settings.case_figures and run_folder is not None
             figures = draw_family_figures(
                 result,
                 save_folder=run_folder,
-                case_figures=settings.case_figures and run_folder is not None,
+                assignment_figures=case,
+                search_metric_figures=case,
                 # A shown summary figure must stay open after the run folder closes.
                 keep_figures=show_figures or keep_figures,
+                options=settings.figures,
             )
             steps["figures"] = time.perf_counter() - step_started
         elapsed = time.perf_counter() - started

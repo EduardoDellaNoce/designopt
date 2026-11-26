@@ -9,6 +9,14 @@
   centers at the first observation and scales the central sum, so large offsets and large values keep their accuracy.
   The functions, fields, steps, and error messages are those of DesignOptRs. Before, DesignOptPy had no summary of
   replicate outcomes.
+- Add `maximum_evaluations` (default `None`) to `scipy_compensation_optimizer`: the most calls of `evaluate_b_space` in one solve,
+  including the evaluation of the initial design (one call per distinct point with exact-point reuse; every query with
+  `noisy_repeats`). Before a call beyond the allowance, the function stops SciPy, makes no further call, and returns the incumbent:
+  the evaluated design with the smallest score among those that the model did not reject and that meet every physical requirement,
+  else the not-rejected design with the smallest score, else the initial design. `optimizer_output` then reports `success=False`,
+  `status=-1`, `message="maximum_evaluations reached"`, and `nfev`. `None` keeps every solve unchanged, and an allowance that does
+  not bind gives the same result as none. A value that is not a positive integer raises `ValueError` before any evaluation.
+  Limit: an exhausted allowance proves nothing about the A-space design.
 - **Breaking:** `PolyhedralIntersection.solver_status` changes its type from `int | None` to the status name of the
   linear program solve: `"optimal"`, `"max_iterations"`, `"infeasible"`, `"unbounded"`, or `"numerical_error"`
   (`None` without a program, as before). A SciPy status integer outside the documented range maps to
