@@ -34,6 +34,16 @@
 - The test `good_area_fraction_matches_the_reference_vectors` compares `car_crash_good_geometry` and
   `good_area_fraction` with the DesignOptPy values of `G232-good-area-fraction.json` (polygon and largest box
   `1e-12` relative, share `1e-12` absolute).
+- `application_xray_stored_data` gains `--workbook FILE` (default: the packaged `data/XRayInputCarCrash.xlsx`; an
+  `.xlsx` or `.ods` X-Ray workbook), `--monitor N` (one-based; replaces the workbook monitor through
+  `crash_xray::apply_monitor_override` and prints the display line of `application_crash_workbook`), `--gui` (needs the
+  `gui` feature and cannot be combined with `--no-show`; after the run the native window opens on the stored rows with
+  an empty evaluator registry, because a stored session evaluates no model), and `--help`. It prints the workbook path.
+  `--rows` and `--seed` errors now name their option. Result signal: none for the default run.
+- Add `crash_xray::check_crash_declarations(config)`: an input error with the DesignOptPy message when a workbook does
+  not declare five design variables, one parameter, and three performance quantities of interest.
+  `application_crash_workbook` and `application_xray_stored_data` call it before the run folder, so a workbook for
+  another model fails before any file is written instead of inside the run.
 - `serde_json` (with `float_roundtrip`) moves from `[dev-dependencies]` to `[dependencies]`: the lessons write the
   shared termination spelling and the data-to-model record files. It adds no crate to the build.
 

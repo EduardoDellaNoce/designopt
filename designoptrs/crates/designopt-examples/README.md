@@ -248,7 +248,7 @@ These short lessons cover the same topics as the DesignOptPy examples.
 | [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read retained records of limited-memory BFGS, Nelder-Mead, box search, and Bayesian optimization; draw the Bayesian frames. | The quadratic minimum `[0.25, -0.5]` and the Forrester global minimum near `x = 0.7572` are known. |
 | [population_search](src/bin/population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. Options set the swarm inertia, cognitive and social weights, and velocity bound. Each value must be a finite nonnegative number, and the binary checks this before any search runs. The file explains the order-2 stability condition of the swarm and gives an unstable setting as an exercise. | A work limit is not convergence. The best design is evidence, not a global proof. |
 | [truss_movable_nodes](src/bin/truss_movable_nodes.rs) | Optimize the position of a free truss node for displacement, mass, and a combined score. | In this topology all three searches end on the lower coordinate bound. |
-| [application_xray_stored_data](src/bin/application_xray_stored_data.rs) | Evaluate the crash model once, bind the rows to X-Ray, and explore and trim them without a model. | Default 50000 rows, as in the Python example. Rows are tested designs only. |
+| [application_xray_stored_data](src/bin/application_xray_stored_data.rs) | Evaluate the crash model once, bind the rows to X-Ray, and explore and trim them without a model. `--workbook FILE` reads another `.xlsx` or `.ods` crash workbook, `--monitor N` replaces the workbook monitor, and `--gui` (with `--features gui`) opens the native window on the stored rows. | Default 50000 rows, as in the Python example. Rows are tested designs only. The workbook must declare the five crash variables, one impact speed, and three quantities; another workbook fails before the run folder. |
 
 [starting_recipes](src/bin/starting_recipes.rs) minimizes a constrained quadratic using native sequential quadratic programming.
 It separately prints physical feasibility, final independent checks, stationarity, complementarity, and termination.
@@ -406,6 +406,10 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin app
 ```
 
 The workbook launcher has its own `--help` flags.
+`--workbook FILE` reads another `.xlsx` or `.ods` X-Ray workbook. The compiled crash model is fixed, so the workbook must
+declare five design variables `[F1, F2, m, d1, d2]`, one impact-speed parameter, and three quantities of interest, in
+this order; `application_crash_workbook` and `application_xray_stored_data` check these counts before they create a run
+folder and return an input error for another workbook.
 `--samples N` explicitly overrides the workbook projection sample count.
 `--monitor N` replaces the workbook display monitor (2 in the packaged workbook) before the session or window starts.
 When a window opens, an ordinal above the number of connected monitors selects the last monitor, without a warning.
@@ -430,7 +434,10 @@ For manual desktop learning, run:
 
 ```powershell
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --features gui --bin application_crash_workbook -- --gui
+cargo run --release --manifest-path designoptrs/Cargo.toml -p designopt-examples --features gui --bin application_xray_stored_data -- --gui
 ```
+
+The stored-data window shows the stored rows and evaluates no model, so its evaluator registry is empty.
 
 The bead model uses `v=sqrt(2*g*drop)` from conservation of energy.
 Each linear segment takes `2*segment_length/(starting_speed+ending_speed)` seconds.
