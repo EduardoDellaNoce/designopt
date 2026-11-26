@@ -277,8 +277,8 @@ Acquisition scores and predictive deviations guide sampling; neither proves clas
 
 These seven short lessons port the surrogate lessons of the DesignOptPy `simple_examples`. Each one prints the same
 quantities in the same order as its DesignOptPy counterpart, and each one with random data uses the seed of that lesson.
-Native seeds do not reproduce NumPy samples, so the printed values differ. Each binary ends with its analytic checks
-and returns an error when one fails.
+Native seeds do not reproduce NumPy samples, so the printed values differ. Six binaries end with their analytic checks
+and return an error when one fails. The SVM lesson has no analytic reference; it only rejects a sample with one class.
 
 | Binary and source | What the lesson teaches | Reference and limits |
 | --- | --- | --- |

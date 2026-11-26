@@ -5,9 +5,10 @@
 ### Surrogate lessons
 
 Seven new binaries port the surrogate lessons of the DesignOptPy `simple_examples`. Each one prints the same quantities
-in the same order as its DesignOptPy counterpart, sets the run-logger threshold `Info` as the counterpart does, and ends
-with its analytic checks (a failed check returns a `Numerical` error). The lessons with random data use the seed of their
-DesignOptPy counterpart in a `ChaCha8Rng`; native seeds do not reproduce NumPy samples, so the printed values differ.
+in the same order as its DesignOptPy counterpart and sets the run-logger threshold `Info` as the counterpart does. Six of
+them end with analytic checks (a failed check returns a `Numerical` error); the SVM lesson has no analytic reference and
+only rejects a one-class sample. The lessons with random data use the seed of their DesignOptPy counterpart in a
+`ChaCha8Rng`; native seeds do not reproduce NumPy samples, so the printed values differ.
 Result signal: none; no existing binary or library function changes.
 
 - Add `surrogate_workbook_layouts`: read the bundled one-sheet workbook (header row, measure columns 3 and 4), the
