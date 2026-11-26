@@ -25,6 +25,12 @@ The module has three catalogues:
   (:data:`MOVABLE_NODE_TRUSS_STUDY_NAMES`) in millimetres, with the bar properties, the units,
   two design spaces, and the settings of the movable-node teaching studies.
 
+A research table adds SSO settings to the library topologies:
+:func:`truss_topology_tuning` returns the iteration limit per phase, the growth rate, and the
+trimming passes of research runs (:class:`TrussTopologyTuning`) for one library topology in
+one of two studies (:data:`TRUSS_TUNING_STUDIES`). These research values differ from the
+settings of the teaching catalogues, and they do not guarantee convergence.
+
 The movable coordinates follow the node-major order of
 :func:`~designoptpy.truss.models.evaluate_movable_node_truss`: all coordinates of the first
 movable node in node-row order, then those of the next movable node. ``initial_design``, the
@@ -42,10 +48,10 @@ start, write::
 The catalogue values are teaching benchmarks, not optimized designs. Every entry is rigid at
 its start, and every start lies inside its design spaces.
 
-The study settings are plain values, because the truss package does not import the SSO
-package. ``trimming_passes`` is therefore text with the spelling of the SSO
-``TrimmingPasses`` values (``"single"``, ``"reduced"``, ``"full"``), which the SSO options
-accept directly.
+The study settings and the research tuning values are plain values, because the truss
+package does not import the SSO package. ``trimming_passes`` is therefore text with the
+spelling of the SSO ``TrimmingPasses`` values (``"single"``, ``"reduced"``, ``"full"``), which
+the SSO options accept directly.
 
 ``camera_position`` is a viewpoint in data coordinates for spatial figures. No plotting code
 is in this module. A Matplotlib caller can convert the viewpoint to view angles. Let
@@ -143,6 +149,12 @@ MOVABLE_NODE_TRUSS_STUDY_NAMES: Final[tuple[MovableNodeTrussStudyName, ...]] = (
     "36-coordinate-spatial",
 )
 """Names accepted by :func:`movable_node_truss_study`, in catalogue order."""
+
+type TrussTuningStudy = Literal["bar-properties", "movable-nodes"]
+"""Name of a research study of :func:`truss_topology_tuning`."""
+
+TRUSS_TUNING_STUDIES: Final[tuple[TrussTuningStudy, ...]] = ("bar-properties", "movable-nodes")
+"""Studies accepted by :func:`truss_topology_tuning`."""
 
 _TRIMMING_PASSES: Final[tuple[str, ...]] = ("single", "reduced", "full")
 """Spellings of the SSO ``TrimmingPasses`` values."""
@@ -508,10 +520,7 @@ def truss_topology(name: TrussTopologyName) -> TrussTopology:
     >>> topology.initial_design.tolist(), topology.design_space.lower.tolist()
     ([1.0, 0.5], [0.9, 0.5])
     """
-    if name not in TRUSS_TOPOLOGY_NAMES:
-        raise ValueError(
-            f"unknown truss topology {name!r}; use one of {', '.join(TRUSS_TOPOLOGY_NAMES)}"
-        )
+    _check_topology_name(name)
     layout = _library_layout(name)
     movable = list(layout.movable_nodes)
     return TrussTopology(
@@ -803,6 +812,216 @@ def movable_node_truss_study(name: MovableNodeTrussStudyName) -> MovableNodeTrus
         random_truss_count=settings.random_truss_count,
         camera_position=layout.camera_position,
         figure_size_multiplier=layout.figure_size_multiplier,
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TrussTopologyTuning:
+    """Store the research tuning values of one library topology in one study.
+
+    :func:`truss_topology_tuning` returns this record. The three values are SSO settings of
+    research runs on the library topology ``name``. A hand-built record is checked against
+    the same field rules; it need not be a table entry.
+
+    Attributes
+    ----------
+    name : str
+        Library topology name, one of :data:`TRUSS_TOPOLOGY_NAMES`.
+    study : {"bar-properties", "movable-nodes"}
+        Research study of the values, one of :data:`TRUSS_TUNING_STUDIES`.
+    maximum_iterations_per_phase : int
+        Positive iteration limit of each SSO phase (exploration and consolidation). Pass it
+        to both phase limits of the SSO options.
+    growth_rate : float
+        Positive finite initial growth rate of the candidate solution spaces (SSO option
+        ``growth_rate``).
+    trimming_passes : {"single", "reduced", "full"}
+        SSO trimming-pass choice, with the spelling of the SSO ``TrimmingPasses`` values.
+
+    Raises
+    ------
+    TypeError
+        If the iteration limit is not an integer or ``growth_rate`` is not a real number.
+    ValueError
+        If ``study`` is not a study name, ``name`` is not a library topology name, the
+        iteration limit is below one, ``growth_rate`` is not positive and finite, or
+        ``trimming_passes`` is not a trimming-pass name.
+
+    Notes
+    -----
+    The values are selected constants of research runs, not optimized values. They do not
+    guarantee convergence. :func:`truss_topology_tuning` explains the two studies and how to
+    apply a record.
+    """
+
+    name: TrussTopologyName
+    study: TrussTuningStudy
+    maximum_iterations_per_phase: int
+    growth_rate: float
+    trimming_passes: Literal["single", "reduced", "full"]
+
+    def __post_init__(self) -> None:
+        """Validate the topology name, the study name, and the three tuning values.
+
+        No explicit inputs. The method reads the fields of this record.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        TypeError, ValueError
+            As listed in the class documentation.
+        """
+        _check_tuning_study(self.study)
+        _check_topology_name(self.name)
+        object.__setattr__(
+            self,
+            "maximum_iterations_per_phase",
+            validate_integer(
+                self.maximum_iterations_per_phase, "maximum_iterations_per_phase", minimum=1
+            ),
+        )
+        object.__setattr__(self, "growth_rate", _positive_finite(self.growth_rate, "growth_rate"))
+        _check_trimming_passes(self.trimming_passes)
+
+
+_TOPOLOGY_TUNING: Final[
+    dict[
+        tuple[TrussTuningStudy, TrussTopologyName],
+        tuple[int, float, Literal["single", "reduced", "full"]],
+    ]
+] = {
+    # (study, name): (maximum_iterations_per_phase, growth_rate, trimming_passes)
+    ("bar-properties", "2-bar-planar"): (150, 0.01, "reduced"),
+    ("bar-properties", "4-bar-planar"): (150, 0.07, "reduced"),
+    ("bar-properties", "6-bar-planar"): (200, 0.07, "single"),
+    ("bar-properties", "18-bar-planar"): (300, 0.01, "single"),
+    ("bar-properties", "38-bar-planar"): (300, 0.007, "single"),
+    ("bar-properties", "12-bar-spatial"): (300, 0.04, "reduced"),
+    ("bar-properties", "21-bar-spatial"): (300, 0.005, "single"),
+    ("bar-properties", "39-bar-spatial"): (300, 0.004, "single"),
+    ("bar-properties", "crane-jib"): (20, 0.0004, "single"),
+    ("movable-nodes", "4-bar-planar"): (30, 0.07, "full"),
+    ("movable-nodes", "2-coordinate-planar"): (30, 0.07, "full"),
+    ("movable-nodes", "6-bar-planar"): (35, 0.06, "reduced"),
+    ("movable-nodes", "18-bar-planar"): (250, 0.01, "reduced"),
+    ("movable-nodes", "38-bar-planar"): (300, 0.007, "reduced"),
+    ("movable-nodes", "12-bar-spatial"): (100, 0.04, "reduced"),
+    ("movable-nodes", "21-bar-spatial"): (300, 0.005, "reduced"),
+    ("movable-nodes", "39-bar-spatial"): (300, 0.004, "reduced"),
+}
+"""Research tuning values per study and library topology, each study in catalogue order."""
+
+
+def truss_topology_tuning(
+    name: TrussTopologyName, *, study: TrussTuningStudy
+) -> TrussTopologyTuning:
+    """Return a new record of the research tuning values of one library topology.
+
+    The research table holds three SSO settings for 17 pairs of a study and a library topology
+    of :func:`truss_topology`: the iteration limit of each SSO phase, the initial growth rate
+    of the candidate solution spaces, and the trimming-pass choice. The two studies vary
+    different design variables:
+
+    - ``"bar-properties"``: the radius, the wall thickness, and Young's modulus of each bar,
+      with the movable coordinates fixed at their start. This is the design layout of
+      :func:`~designoptpy.truss.models.evaluate_truss_bar_properties_movable_nodes`.
+    - ``"movable-nodes"``: the movable node coordinates. This is the design layout of
+      :func:`~designoptpy.truss.models.evaluate_movable_node_truss`.
+
+    Parameters
+    ----------
+    name : str
+        One of :data:`TRUSS_TOPOLOGY_NAMES`. The tuned entries list the iteration limit per
+        phase, the growth rate, and the trimming passes of each study (``-``: no values):
+
+        ======================= ======================== ========================
+        Topology                ``bar-properties``       ``movable-nodes``
+        ======================= ======================== ========================
+        ``2-bar-planar``        150, 0.01, ``reduced``   ``-`` (nothing moves)
+        ``4-bar-planar``        150, 0.07, ``reduced``   30, 0.07, ``full``
+        ``2-coordinate-planar`` ``-``                    30, 0.07, ``full``
+        ``6-bar-planar``        200, 0.07, ``single``    35, 0.06, ``reduced``
+        ``18-bar-planar``       300, 0.01, ``single``    250, 0.01, ``reduced``
+        ``38-bar-planar``       300, 0.007, ``single``   300, 0.007, ``reduced``
+        ``12-bar-spatial``      300, 0.04, ``reduced``   100, 0.04, ``reduced``
+        ``21-bar-spatial``      300, 0.005, ``single``   300, 0.005, ``reduced``
+        ``39-bar-spatial``      300, 0.004, ``single``   300, 0.004, ``reduced``
+        ``crane-jib``           20, 0.0004, ``single``   ``-``
+        ======================= ======================== ========================
+
+    study : {"bar-properties", "movable-nodes"}
+        Research study, one of :data:`TRUSS_TUNING_STUDIES`.
+
+    Returns
+    -------
+    TrussTopologyTuning
+        New record with ``name``, ``study``, and the three values of the table.
+
+    Raises
+    ------
+    ValueError
+        If ``study`` is not a study name, if ``name`` is not a library topology name (the
+        message lists the valid names), or if the table has no values for the pair (the
+        message lists the tuned topologies of the study in catalogue order).
+
+    Notes
+    -----
+    The iteration limit applies to each SSO phase: exploration and consolidation each get
+    ``maximum_iterations_per_phase`` iterations. The movable-node values equal the per-phase
+    limits of the movable-node teaching studies for the same geometries.
+
+    A larger design space (more bars or more movable coordinates) gets more iterations and a
+    smaller growth rate. A relative growth step ``g`` enlarges the measure of a
+    ``d``-dimensional region by about ``(1 + g)**d``. A fixed step in many dimensions
+    therefore adds mostly bad designs, and the share of good designs in a sample (the sample
+    purity) collapses. Fewer trimming passes (``"single"``) do less work than ``"reduced"``
+    or ``"full"`` and can return other regions. The values are selected constants from
+    research runs, not optimized values, and they do not guarantee convergence.
+
+    The research values differ from the settings of the teaching catalogues
+    :func:`bar_property_truss_study` and :func:`movable_node_truss_study`. For example,
+    ``bar_property_truss_study("18-bar-planar")`` has 200 iterations per phase, and this table
+    has 300 for the same topology. The teaching settings belong to the teaching studies; this
+    table records the research runs.
+
+    ``trimming_passes`` is text because the truss package does not import the SSO package.
+    The SSO options also accept the text directly; ``TrimmingPasses(value)`` gives the member
+    that a type checker expects. To apply a record to component SSO, write::
+
+        from designoptpy.sso import ComponentSsoOptions, TrimmingPasses
+
+        tuning = truss_topology_tuning("18-bar-planar", study="bar-properties")
+        options = ComponentSsoOptions(
+            maximum_exploration_iterations=tuning.maximum_iterations_per_phase,
+            maximum_consolidation_iterations=tuning.maximum_iterations_per_phase,
+            growth_rate=tuning.growth_rate,
+            trimming_passes=TrimmingPasses(tuning.trimming_passes),
+        )
+
+    Examples
+    --------
+    >>> truss_topology_tuning("crane-jib", study="bar-properties").growth_rate
+    0.0004
+    """
+    _check_tuning_study(study)
+    _check_topology_name(name)
+    values = _TOPOLOGY_TUNING.get((study, name))
+    if values is None:
+        tuned = [entry for entry_study, entry in _TOPOLOGY_TUNING if entry_study == study]
+        raise ValueError(
+            f"no {study} tuning for truss topology {name!r}; tuned topologies: {', '.join(tuned)}"
+        )
+    iterations, growth_rate, trimming_passes = values
+    return TrussTopologyTuning(
+        name=name,
+        study=study,
+        maximum_iterations_per_phase=iterations,
+        growth_rate=growth_rate,
+        trimming_passes=trimming_passes,
     )
 
 
@@ -1310,3 +1529,50 @@ def _check_trimming_passes(value: object) -> None:
     """
     if value not in _TRIMMING_PASSES:
         raise ValueError("trimming_passes must be 'single', 'reduced', or 'full'")
+
+
+def _check_topology_name(value: object) -> None:
+    """Check a library topology name.
+
+    Parameters
+    ----------
+    value : object
+        Candidate name.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not one of :data:`TRUSS_TOPOLOGY_NAMES`. The message lists the valid
+        names.
+    """
+    if value not in TRUSS_TOPOLOGY_NAMES:
+        raise ValueError(
+            f"unknown truss topology {value!r}; use one of {', '.join(TRUSS_TOPOLOGY_NAMES)}"
+        )
+
+
+def _check_tuning_study(value: object) -> None:
+    """Check a research study name of the tuning table.
+
+    Parameters
+    ----------
+    value : object
+        Candidate name.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not ``"bar-properties"`` or ``"movable-nodes"``.
+    """
+    if value not in TRUSS_TUNING_STUDIES:
+        raise ValueError("study must be 'bar-properties' or 'movable-nodes'")

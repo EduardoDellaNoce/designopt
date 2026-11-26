@@ -384,6 +384,51 @@ Then `azim = degrees(atan2(d_y, d_x))` and `elev = degrees(atan2(d_z, hypot(d_x,
 The angles give the viewpoint exactly only with equal axis scaling (`ax.set_aspect("equal")`), because Matplotlib applies them to the scaled plot box.
 `figure_size_multiplier` scales a requested figure size for larger trusses.
 
+### Research tuning values
+
+`truss_topology_tuning(name, *, study)` returns a `TrussTopologyTuning` record with three SSO settings of research runs on one library topology: `maximum_iterations_per_phase`, `growth_rate`, and `trimming_passes`.
+`study` is one of `TRUSS_TUNING_STUDIES` (type `TrussTuningStudy`):
+
+- `"bar-properties"` varies the radius, the wall thickness, and Young's modulus of each bar, with the movable coordinates fixed at their start (the design layout of `evaluate_truss_bar_properties_movable_nodes`).
+- `"movable-nodes"` varies the movable node coordinates (the design layout of `evaluate_movable_node_truss`).
+
+| Topology | `bar-properties`: iterations, growth, passes | `movable-nodes`: iterations, growth, passes |
+| --- | --- | --- |
+| `2-bar-planar` | 150, 0.01, `reduced` | none (no movable coordinate) |
+| `4-bar-planar` | 150, 0.07, `reduced` | 30, 0.07, `full` |
+| `2-coordinate-planar` | none | 30, 0.07, `full` |
+| `6-bar-planar` | 200, 0.07, `single` | 35, 0.06, `reduced` |
+| `18-bar-planar` | 300, 0.01, `single` | 250, 0.01, `reduced` |
+| `38-bar-planar` | 300, 0.007, `single` | 300, 0.007, `reduced` |
+| `12-bar-spatial` | 300, 0.04, `reduced` | 100, 0.04, `reduced` |
+| `21-bar-spatial` | 300, 0.005, `single` | 300, 0.005, `reduced` |
+| `39-bar-spatial` | 300, 0.004, `single` | 300, 0.004, `reduced` |
+| `crane-jib` | 20, 0.0004, `single` | none |
+
+A pair marked "none" raises `ValueError` that lists the tuned topologies of the study.
+An unknown study or topology name also raises `ValueError`.
+The iteration limit applies to each SSO phase, so pass it to both phase limits:
+
+```python
+from designoptpy.sso import ComponentSsoOptions, TrimmingPasses
+from designoptpy.truss import truss_topology_tuning
+
+tuning = truss_topology_tuning("18-bar-planar", study="bar-properties")
+options = ComponentSsoOptions(
+    maximum_exploration_iterations=tuning.maximum_iterations_per_phase,
+    maximum_consolidation_iterations=tuning.maximum_iterations_per_phase,
+    growth_rate=tuning.growth_rate,
+    trimming_passes=TrimmingPasses(tuning.trimming_passes),
+)
+```
+
+The SSO options also accept the `trimming_passes` text directly; `TrimmingPasses(value)` gives the member that a type checker expects.
+A larger design space (more bars or more movable coordinates) gets more iterations and a smaller growth rate.
+A relative growth step `g` enlarges the measure of a `d`-dimensional region by about `(1 + g)**d`, so a fixed step in many dimensions adds mostly bad designs.
+Fewer trimming passes (`single`) do less work than `reduced` or `full` and can return other regions.
+The values are selected constants from research runs, not optimized values, and they do not guarantee convergence.
+They differ from the teaching settings: `bar_property_truss_study("18-bar-planar")` has 200 iterations per phase, and the research table has 300.
+
 ## Prepared geometry and repeated batches
 
 `TrussGeometry` derives lengths, directions, assembly indices, and the sparse compatibility matrices from coordinates, connectivity, and supports.
