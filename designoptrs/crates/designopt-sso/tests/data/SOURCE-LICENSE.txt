@@ -50,6 +50,27 @@ sources of the same repository:
   designoptpy.sso.batch on hand-written OpenDocument archives. The test
   batch_tables.rs reads them. Tolerance: exact. The other cases of the file
   belong to designopt-io and designopt-xray.
+- G068-shared-intervals.json: group_intervals, all_commonality_patterns, and
+  interval_commonality of designoptpy.sso.family, as the DesignOptPy lesson
+  examples/simple_examples/product_family_shared_intervals.py calls them. The
+  test shared_interval_grouping_matches_reference_vectors in
+  tests/family_demo_vectors.rs reads it. Tolerance: exact.
+- G068-box-family.json: box_commonality, vectors_for_assignment_schemes, and
+  group_boxes of designoptpy.sso.family, with analytic_minimum_cost of the
+  DesignOptPy lesson examples/simple_examples/product_family_box_optimization.py.
+  The test box_family_patterns_match_reference_vectors in
+  tests/family_demo_vectors.rs reads it (patterns and labels exact; bounds and
+  costs absolute 1e-12).
+- G069-cardinality-expansion.json: increase_binary_cardinality and
+  all_binary_vectors of designoptpy.sso.family, the cases of the DesignOptPy
+  lesson examples/simple_examples/product_family_commonality_frontier.py. The
+  test cardinality_expansion_matches_reference_vectors in
+  tests/family_demo_vectors.rs reads it. Tolerance: exact.
+- G069-restricted-assignments.json: restricted_assignment_schemes of
+  designoptpy.sso.family, the fixed cases of the DesignOptPy lesson
+  examples/simple_examples/product_family_restricted_assignments.py. The test
+  restricted_assignments_match_reference_vectors in tests/family_demo_vectors.rs
+  reads it. Tolerance: exact.
 
 Each file states its tolerance in its description field or in the test that
 reads it. The native tests read these files, so DesignOptRs keeps the

@@ -316,17 +316,25 @@ Depth-level search saves alternatives at each depth, including vertices outside 
 Repeat search tries eligible subsets by decreasing size.
 Pure backtracking removes the last member after a failed joint search.
 `Auto` uses repeat search through eight variants, depth level through thirty, then pure backtracking.
+`CliqueSelectionMethod::as_str` and `from_name` give and read the DesignOptPy names `auto`, `repeat-search`,
+`depth-level`, and `pure-backtracking`, exactly; they equal the serde names.
 
 Each grouping call starts with an empty conclusive subset memo.
 Verified witnesses and certified infeasibility can be reused inside that call.
 A certified failed subset also rejects its supersets. Search misses remain retryable by default.
 `GroupingOptions::reuse_search_misses = true` reuses the answer of a repeated missed subset as a cache hit.
+A reused miss counts in `cache_hits`, not in `search_misses`, because no new search runs.
 It removes retries that can succeed with random methods, a caller optimizer or finder, or stateful callbacks,
 so it reduces search thoroughness. Misses never enter `subset_results` and never prune a superset.
 No persistent public cache or revision interface remains.
 `evaluation_budget` counts actual finder calls; memo hits and proof prunes are free.
-Diagnostics separate calls, hits, proof prunes, backtracking, singleton fallback, and selected method.
+Diagnostics separate calls, search misses, hits, proof prunes, backtracking, singleton fallback, and selected method.
+`search_misses` counts the actual searches that ended with neither a verified witness nor a proof, so
+`common_design_searches - search_misses` is the number of conclusive searches. No other count gives it, because pruned
+supersets and stored certificate cores enter the memo without a search.
 `subset_results` preserves conclusive evidence in insertion order.
+The lesson `product_family_clique_policies` of `designopt-examples` compares the four methods on five families with a
+known minimum group count and reports these counts.
 
 Random grouping samples the remaining proposal envelope.
 It filters memberships by the declared domain and physical inequalities before counting coverage.
@@ -342,6 +350,10 @@ Cancellation and native work limits retain explicit partial coverage.
 
 `validate_component_commonality` grows a frontier in increasing cardinality.
 Witnessed and unresolved rows can generate larger rows. Certified failures prune supersets.
+The growth step is `increase_binary_cardinality`: it turns each `false` entry of each row into `true` and keeps every
+new row once, in descending Boolean order. Its rows must have one width and one cardinality (one frontier level);
+mixed cardinalities are an input error, as in DesignOptPy. The lesson `product_family_commonality_frontier` of
+`designopt-examples` shows the step and the superset pruning on exact intervals.
 Proof pruning precedes the row budget.
 Results record failed and unresolved rows, completion, counts, and the first pending `next_pattern`.
 Empty input is a valid complete result.

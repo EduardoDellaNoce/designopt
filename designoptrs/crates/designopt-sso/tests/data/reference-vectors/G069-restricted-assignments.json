@@ -1,0 +1,127 @@
+{
+  "description": "Restricted assignment enumeration (P34 G069). restricted_assignment_schemes returns every assignment whose groups all equal allowed rows exactly, in by-groups order (group count, then labels), with zero-based restricted-growth labels and no budget. The single-type case equals the exhaustive filter of all B(4) = 15 partitions. The two-component case runs one call for two independent component types: the first has no assignment (its allowed groups overlap in product 2). Compare exactly. Generated with DesignOptPy.",
+  "inputs": {
+    "single": {
+      "n_variants": 4,
+      "allowed": [
+        [
+          true,
+          true,
+          false,
+          false
+        ],
+        [
+          false,
+          false,
+          true,
+          true
+        ],
+        [
+          true,
+          false,
+          true,
+          false
+        ],
+        [
+          false,
+          true,
+          false,
+          true
+        ],
+        [
+          true,
+          false,
+          false,
+          false
+        ],
+        [
+          false,
+          true,
+          false,
+          false
+        ],
+        [
+          false,
+          false,
+          false,
+          true
+        ]
+      ]
+    },
+    "components": [
+      {
+        "n_variants": 3,
+        "allowed": [
+          [
+            true,
+            true,
+            false
+          ],
+          [
+            false,
+            true,
+            true
+          ]
+        ]
+      },
+      {
+        "n_variants": 2,
+        "allowed": [
+          [
+            true,
+            false
+          ],
+          [
+            false,
+            true
+          ],
+          [
+            true,
+            true
+          ]
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "single": [
+      [
+        0,
+        0,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        0,
+        1
+      ],
+      [
+        0,
+        1,
+        0,
+        2
+      ],
+      [
+        0,
+        1,
+        2,
+        2
+      ]
+    ],
+    "components": [
+      [],
+      [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    ]
+  }
+}

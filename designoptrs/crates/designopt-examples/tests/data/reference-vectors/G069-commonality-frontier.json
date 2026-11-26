@@ -1,0 +1,154 @@
+{
+  "description": "Commonality frontier of interval products with the midpoint rule (P34 G069). Product i is the closed interval [lower_i, upper_i]: an analytical region without a score, declared bounds equal to the interval, inside exactly in it. validate_component_commonality runs with evaluation_budget 7 explicit checks; the common-design search skips retained samples (check_existing_samples=False) and its solver proposes the midpoint of the search bounds (the common bounds of the subset), which the workflow verifies. Patterns are listed in the level order of the result (singletons, then grown levels); witnesses, lower_bounds, and upper_bounds are aligned with patterns. An empty intersection is certified infeasible and prunes its supersets. Compare witnesses and bounds with absolute tolerance 1e-12; everything else exactly (compare pattern sets when the native level order differs). Generated with DesignOptPy.",
+  "inputs": {
+    "evaluation_budget": 7,
+    "mixed": [
+      [
+        0.0,
+        4.0
+      ],
+      [
+        1.0,
+        3.0
+      ],
+      [
+        3.5,
+        5.0
+      ]
+    ],
+    "disjoint": [
+      [
+        0.0,
+        1.0
+      ],
+      [
+        2.0,
+        3.0
+      ],
+      [
+        4.0,
+        5.0
+      ]
+    ]
+  },
+  "expected": {
+    "mixed": {
+      "patterns": [
+        [
+          true,
+          false,
+          false
+        ],
+        [
+          false,
+          true,
+          false
+        ],
+        [
+          false,
+          false,
+          true
+        ],
+        [
+          true,
+          true,
+          false
+        ],
+        [
+          true,
+          false,
+          true
+        ]
+      ],
+      "witnesses": [
+        2.0,
+        2.0,
+        4.25,
+        2.0,
+        3.75
+      ],
+      "lower_bounds": [
+        0.0,
+        1.0,
+        3.5,
+        1.0,
+        3.5
+      ],
+      "upper_bounds": [
+        4.0,
+        3.0,
+        5.0,
+        3.0,
+        4.0
+      ],
+      "failed_patterns": [
+        [
+          false,
+          true,
+          true
+        ]
+      ],
+      "unresolved_patterns": [],
+      "number_evaluations": 6,
+      "number_pruned": 1,
+      "complete": true,
+      "stop_reason": "completed"
+    },
+    "disjoint": {
+      "patterns": [
+        [
+          true,
+          false,
+          false
+        ],
+        [
+          false,
+          true,
+          false
+        ],
+        [
+          false,
+          false,
+          true
+        ]
+      ],
+      "witnesses": [
+        0.5,
+        2.5,
+        4.5
+      ],
+      "lower_bounds": [
+        0.0,
+        2.0,
+        4.0
+      ],
+      "upper_bounds": [
+        1.0,
+        3.0,
+        5.0
+      ],
+      "failed_patterns": [
+        [
+          true,
+          true,
+          false
+        ],
+        [
+          true,
+          false,
+          true
+        ],
+        [
+          false,
+          true,
+          true
+        ]
+      ],
+      "unresolved_patterns": [],
+      "number_evaluations": 6,
+      "number_pruned": 0,
+      "complete": true,
+      "stop_reason": "completed"
+    }
+  }
+}

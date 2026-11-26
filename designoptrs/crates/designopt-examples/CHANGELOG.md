@@ -126,6 +126,39 @@ Result signal: none; no existing binary or library function changes.
   The test `packaged_workbooks_hold_the_documented_model_data` compares the three reads with the DesignOptPy reference
   vector `G155-model-data-workbook-layouts.json` (exact; NaN where the vector holds the nonfinite tag).
 
+### Product-family lessons and the surrogate-mapping lesson (P34)
+
+- Add seven lessons, the ports of the DesignOptPy lessons with the same stems. Each one checks its exact reference,
+  returns an error that names a failed check, sets the log threshold `Info` as its DesignOptPy counterpart does, and
+  reads its options (`--help` lists them) before the run folder exists. The lessons read the command line with
+  `std::env::args_os`, so an `--output` directory that is not valid Unicode works, and a non-Unicode option or value
+  is an input error. The seven lessons:
+  - `product_family_clique_policies` compares the four clique policies on five site families with a known minimum
+    group count (`--evaluation-budget N` or `none`, default 10000). A saved run writes `clique-policy-evidence.csv`
+    with the header and value rules of DesignOptPy (lowercase Booleans, six-decimal seconds, `\n` line ends).
+  - `product_family_component_sharing` shares one component design among up to five circular solution spaces and
+    draws `component_sharing.svg` (`--number-variants` 1 to 5, `--evaluation-budget`, `--solver-iterations`).
+  - `product_family_shared_intervals` groups six intervals, decides all 63 subsets, and draws `shared_intervals.svg`
+    (`--maximum-plot-patterns`).
+  - `product_family_box_optimization` optimizes two components of up to six boxes against the analytic lower-corner
+    minimum and draws `box_family_designs.svg` (`--number-variants` 1 to 6, `--evaluation-budget`,
+    `--solver-iterations`).
+  - `product_family_restricted_assignments` checks the pruned assignment enumeration against an exhaustive filter
+    (`--maximum-variants` 2 to 6, `--trials`, `--seed`; native seeds do not reproduce the NumPy draws).
+  - `product_family_commonality_frontier` shows the cardinality expansion and the superset pruning of the commonality
+    frontier on exact intervals.
+  - `surrogate_mapping_equivalence` shows that a fitted linear surrogate installed as a `SurrogateMapping` returns the
+    direct predictions exactly, and draws `mapping_parity.svg` (`--sample-count`, `--noise-scale A,B`, `--seed`).
+- Add the module `product_family_demos` with the shared constructions: `clique_policy_cases`, `site_regions`,
+  `exact_minimum_groups` (both reject a malformed `allowed` matrix with `"every product must accept at least one site"`),
+  `CliquePolicyRecord`, `clique_policy_grouping`, `compare_clique_policies`, `clique_policy_csv`, `circle_regions`,
+  `sharing_cost`, `box_family_cost`, `analytic_minimum_cost`, `MidpointOptimizer`, `interval_regions`,
+  `interval_commonality_frontier`, the constants of the constructed families, the printed result names of the family
+  statuses, and small formatting and figure helpers. The geometry figures use `overlay_svg` with one screen scale and
+  grow their height with the legend, so large valid inputs still draw. Tests compare the lessons with the DesignOptPy
+  reference vectors `G066-clique-policy-cases.json`, `G067-circle-bounds.json`, and `G069-commonality-frontier.json`
+  and check the shared CSV text. Result signal: none; no existing lesson changes.
+
 ### Point-optimization lessons (breaking)
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`

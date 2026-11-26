@@ -94,6 +94,25 @@ sources of the same repository:
   packaged_workbooks_hold_the_documented_model_data in
   tests/model_data_workbook_layouts.rs reads it (exact comparison; NaN where
   the file holds the nonfinite tag).
+- G066-clique-policy-cases.json: compare_clique_policies, site_regions, and
+  exact_minimum_groups of the DesignOptPy lesson
+  examples/simple_examples/product_family_clique_policies.py, with
+  clique_compatible_groups of designoptpy.sso.family and its
+  SearchDiagnostics.search_misses. The test
+  clique_policy_cases_match_reference_vectors in tests/product_family_demos.rs
+  reads it (exact: sites, counts, names, assignments, and the budget case).
+- G067-circle-bounds.json: circle_regions of the DesignOptPy lesson
+  examples/simple_examples/product_family_component_sharing.py, with
+  common_bounds, all_inclusive_bounds, and validate_component_commonality of
+  designoptpy.sso.family. The test circle_bounds_match_reference_vectors in
+  tests/product_family_demos.rs reads it (bounds absolute 1e-12; availability
+  and masks exact).
+- G069-commonality-frontier.json: interval_commonality_frontier and
+  midpoint_optimizer of the DesignOptPy lesson
+  examples/simple_examples/product_family_commonality_frontier.py, with
+  validate_component_commonality of designoptpy.sso.family. The test
+  commonality_frontier_matches_reference_vectors in tests/product_family_demos.rs
+  reads it (witnesses and bounds absolute 1e-12; everything else exact).
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.

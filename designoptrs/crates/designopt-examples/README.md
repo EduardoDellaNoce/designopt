@@ -68,6 +68,13 @@ so their SSO progress appears live:
 - `tutorial_02_box_solution_space`
 - `tutorial_09_component_solution_space`
 - `application_uav_seed_search`
+- `product_family_clique_policies`
+- `product_family_component_sharing`
+- `product_family_shared_intervals`
+- `product_family_box_optimization`
+- `product_family_restricted_assignments`
+- `product_family_commonality_frontier`
+- `surrogate_mapping_equivalence`
 - the seven surrogate lessons of "Learn surrogate models": `surrogate_workbook_layouts`, `surrogate_linear_model`,
   `surrogate_formula_versus_network`, `surrogate_weighted_cross_validation`, `surrogate_cross_validation_plots`,
   `surrogate_line_search_samplers`, and `surrogate_svm_classifier_views`. The cross-validation and top-down records
@@ -127,7 +134,7 @@ Unknown command arguments return an input error.
 A lesson reads its command words before it creates the run folder, so an unknown option creates no folder.
 The record does not contain the help text, which prints before a run starts, or the error message of a failed run.
 A run that fails after its folder exists keeps the lines that it recorded. It writes no figure index and opens nothing.
-The point tutorial, constrained recipe, and truss application also fail if their known analytic reference check fails.
+The point tutorial, constrained recipe, truss application, product-family lessons, and `surrogate_mapping_equivalence` also fail if their known analytic reference check fails.
 So do `programming_solver_demos`, `point_gradient_search`, `point_constrained_search`, `point_population_search`
 (box feasibility only), `point_progress_views`, and `population_progress_views`: each lesson names its checks in its
 file header, prints a `Check failed:` line for each failed check, saves its figures, and then returns the error.
@@ -199,6 +206,9 @@ their release multiples are not timed.
 | surrogate_workbook_layouts, surrogate_linear_model, surrogate_cross_validation_plots (timed under full processor load, see below) | about 0.1 to 0.3 | not timed |
 | surrogate_formula_versus_network, surrogate_weighted_cross_validation, surrogate_line_search_samplers (timed under full processor load) | about 0.3 to 0.8 | not timed |
 | surrogate_svm_classifier_views (timed under full processor load; the two figure grids take most of the time) | about 16 | not timed |
+| product_family_clique_policies | about 1 | not timed |
+| product_family_component_sharing | about 0.2 | not timed |
+| product_family_shared_intervals, product_family_box_optimization, product_family_restricted_assignments, product_family_commonality_frontier, surrogate_mapping_equivalence | about 0.03 to 0.05 | not timed |
 
 The default continuous-area study is too long for routine timing, so its row is an estimate.
 An earlier series timed, in the release build, the four cases with 500 samples (division counts 1 to 4) and the case with
@@ -283,6 +293,7 @@ These short lessons cover the same topics as the DesignOptPy examples.
 | Binary and source | What the lesson teaches | Reference and limits |
 | --- | --- | --- |
 | [data_to_model_to_solution_space](src/bin/data_to_model_to_solution_space.rs) | Fit a cross-validated linear surrogate to noisy data, grow a box with the surrogate, and check the box on the noise-free system. | Purity is a Monte Carlo estimate with a Wilson interval, not a proof. |
+| [surrogate_mapping_equivalence](src/bin/surrogate_mapping_equivalence.rs) | Fit a linear least-squares surrogate to affine data, install it as the performance model of a `SurrogateMapping`, and compare the mapping response with the direct predictions; draw observed outputs against mapping responses. Options: `--sample-count`, `--noise-scale A,B`, `--seed`. | The two response paths are exactly equal, because both run the same model arithmetic. Without noise the fit recovers `C` and `b` within `1e-9`; noise changes the fit accuracy, not the equivalence. Agreement with the mapping says nothing about an unseen physical system. |
 | [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read retained records of limited-memory BFGS, Nelder-Mead, box search, and Bayesian optimization; draw the Bayesian frames. | The quadratic minimum `[0.25, -0.5]` and the Forrester global minimum near `x = 0.7572` are known. |
 | [point_gradient_search](src/bin/point_gradient_search.rs) | Compare steepest descent, conjugate gradients (Fletcher-Reeves), quasi-Newton, and modified Newton in the curved Rosenbrock valley on `[0, 1.5]^2` from `[0.1, 0.5]`. Check each run independently (`point_lessons`), print the Hessian at the minimum, and draw the search paths and the objective errors. Options: `--initial-design X1,X2`, `--max-iterations N`. Read tutorial 06 first. | Minimum `[1, 1]`, `f = 0`. Steepest descent stops at its limit; conjugate gradients stall near the minimum. One start does not rank the methods. |
 | [point_constrained_search](src/bin/point_constrained_search.rs) | Compare SLP, SQP, penalty, augmented Lagrangian, and barrier searches on the Rosenbrock valley cut by `x1 <= 0.5`; print the start Hessian and the augmented-Lagrangian multiplier. Options: `--initial-design X1,X2` (with `x1 < 0.5`), `--max-iterations N`, `--move-limit M`, `--relative-move-limit`. | Minimum `[0.5, 0.25]`, `f = 0.25`, multiplier 1. The penalty design lies about `9.5e-7` outside the constraint, close to the tolerance. |
@@ -409,7 +420,7 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin glo
 | [application_truss](src/bin/application_truss.rs) | Two pin-jointed steel bars under a 1000 N downward force. Native sparse equilibrium and optional deformed SVG. | Compare signed axial forces with hand statics. Equilibrium checks numerical consistency. Linear elasticity and small displacement remain assumptions. |
 | [application_crash](src/bin/application_crash.rs) | Two constant collapse forces, mass in kg, strokes in m, and speed in m/s. Fix three inputs and search force ranges with box SSO, starting from the bad tip design `[4.05e5, 4.05e5] N` of the good triangle. | Nonpositive energy balance means sufficient available absorption work. Peak acceleration uses the larger force. The box is compared with the largest analytic good box, and its exact good share (`good_area_fraction`) is its purity without sampling error. The model has no crash time history. |
 | [application_xray](src/bin/application_xray.rs) | Five-variable crash model with native force/force and force/mass sections. A saved run exports SVG, CSV, and portable JSON files into the `xray_crash` subfolder of its run folder and opens the figure index. | Hidden coordinates vary within the chosen solution box. A plot location does not certify every unobserved hidden-coordinate combination. |
-| [application_product_family](src/bin/application_product_family.rs) | Share beam-height choices between three variant intervals, in metres. Use exact intersections, verified region witnesses, and exhaustive assignment traversal with native continuous cost search. | The analytic cost reference is 2.0058. Complete discrete traversal does not certify arbitrary continuous subproblems. Numerical search misses remain unresolved. |
+| [application_product_family](src/bin/application_product_family.rs) | Share beam-height choices between three variant intervals, in metres. Use exact intersections, verified region witnesses, and exhaustive assignment traversal with native continuous cost search. | The analytic cost reference is 2.0058. Complete discrete traversal does not certify arbitrary continuous subproblems. Numerical search misses remain unresolved. The product-family lessons below take each step apart. |
 | [application_crash_workbook](src/bin/application_crash_workbook.rs) | Read the packaged shipped workbook and create its actual registered compiled crash evaluator. Compute every declared projection without a window. A saved run exports the bundle into the `xray_crash_workbook` subfolder of its run folder and opens the figure index. | Workbook configuration stays separate from model code. `Monitor` and plot-row layout values remain explicit display controls; `--monitor N` replaces the workbook monitor for one run. Only `--gui` opens the native window. |
 | [application_bead_descent](src/bin/application_bead_descent.rs) | Optimize linear functional nodal heights for a frictionless bead under 9.80 m/s² gravity. Compare with exact segment kinematics and a refined cycloid. | The segment time is exact for the stated polyline. Nodal design, smooth-curve refinement, and optimizer termination are separate approximations. |
 
@@ -522,6 +533,25 @@ Node energy checks establish arithmetic consistency under those assumptions.
 Functional evaluation queries the actual interpolation curve with sixteen subdivisions per support interval and preserves every support knot.
 Linear interpolation gives exact polyline time up to rounding.
 Changing to cubic interpolation requires a separate refinement study for its smooth-curve integration error.
+
+## Product-family lessons
+
+These lessons take the product-family workflow apart on small constructed families, so every count, bound, and cost has
+an exact reference. Each lesson checks its reference and fails with an error that names the check if a result differs.
+The shared constructions (the site, circle, and interval regions, the costs, the clique-policy comparison and its
+evidence file, and the printed result names) are in [the module `product_family_demos`](src/product_family_demos.rs).
+Printed product numbers are one-based; arrays, pattern masks, and group labels are zero-based.
+
+| Binary and source | What the lesson teaches | Reference and limits |
+| --- | --- | --- |
+| [product_family_clique_policies](src/bin/product_family_clique_policies.rs) | Compare the clique policies `auto`, `repeat-search`, `depth-level`, and `pure-backtracking` on five site families: group counts, searches, cache hits, and search misses. A saved run writes `clique-policy-evidence.csv`, a format shared with DesignOptPy. `--evaluation-budget N` or `none` (default 10000). | The exact minimum group count is a set cover of the sites. Pure backtracking needs one group more on two families; on `separated-medium` the policies need 463, 66, and 48 searches. The finite site pools explain policy differences; they do not calibrate the 8 and 30 product thresholds, and no policy proves a minimum. |
+| [product_family_component_sharing](src/bin/product_family_component_sharing.rs) | Decide which of up to five circular component solution spaces can share one design: common and all-inclusive bounds, commonality validation with superset pruning, packed assignments, and exhaustive cost optimization with verified starts and proposals. Draws `component_sharing.svg`. `--number-variants`, `--evaluation-budget`, `--solver-iterations`. | Empty common bounds prove that no design is shared; the envelope proves nothing. Boundary proposals fail the exact membership check, so the verified start is kept. Local optimization does not find a global minimum. |
+| [product_family_shared_intervals](src/bin/product_family_shared_intervals.rs) | Group six one-dimensional good intervals with the greedy stabbing rule, decide all 63 product subsets by their intersections, and overlay the first feasible subsets in `shared_intervals.svg`. `--maximum-plot-patterns` (default 4) limits the drawing only. | Three groups, minimal in one dimension by an exchange argument; 23 feasible patterns. The grouping and the pattern table answer different questions. |
+| [product_family_box_optimization](src/bin/product_family_box_optimization.rs) | Optimize two components of up to six box solution spaces under one shared assignment budget, and compare the greedy box grouping. Draws `box_family_designs.svg`. `--number-variants`, `--evaluation-budget`, `--solver-iterations`. | Every verified cost is compared with the analytic minimum at the lower corners of the group intersections; a lower cost is an error. The cost is illustrative, and the greedy grouping does not optimize it. |
+| [product_family_restricted_assignments](src/bin/product_family_restricted_assignments.rs) | Check the pruned enumeration `restricted_assignment_schemes` against an exhaustive filter of all set partitions on random allowed patterns, and enumerate two component types in one call. `--maximum-variants`, `--trials`, `--seed`. | Every trial must give equal sets. Small random cases do not prove correctness for every family, and the filter grows with the Bell number. Native seeds do not reproduce the NumPy draws. |
+| [product_family_commonality_frontier](src/bin/product_family_commonality_frontier.rs) | Grow commonality patterns with `increase_binary_cardinality` (duplicates removed, mixed cardinalities rejected), and validate two interval families with the midpoint rule `MidpointOptimizer`. | An empty subset intersection proves every superset empty, so the superset is pruned without a search. The exact one-dimensional case does not show the completeness of a nonlinear search, where a search miss stays inconclusive. |
+
+The default runs take a fraction of a second to about one second in the debug build (see the run-time table).
 
 ## Additional engineering studies
 

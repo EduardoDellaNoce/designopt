@@ -32,6 +32,31 @@ pub enum CliqueSelectionMethod {
     PureBacktracking,
 }
 
+impl CliqueSelectionMethod {
+    /// Return the hyphenated name that DesignOptPy also uses: `auto`, `repeat-search`, `depth-level`,
+    /// or `pure-backtracking`. It equals the serde name of the variant.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::RepeatSearch => "repeat-search",
+            Self::DepthLevel => "depth-level",
+            Self::PureBacktracking => "pure-backtracking",
+        }
+    }
+
+    /// Parse an exact name, or return None for an unsupported name.
+    /// Accept the four names of `as_str` without aliases or case folding.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "auto" => Some(Self::Auto),
+            "repeat-search" => Some(Self::RepeatSearch),
+            "depth-level" => Some(Self::DepthLevel),
+            "pure-backtracking" => Some(Self::PureBacktracking),
+            _ => None,
+        }
+    }
+}
+
 /// Operation-wide grouping controls, separate from score-solver controls.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupingOptions {
@@ -263,8 +288,10 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
                 },
             )?
         };
+        // This call counts the search and its miss itself, so the finder's own counts of both never enter.
         let mut counts = result.diagnostics.clone();
         counts.common_design_searches = 0;
+        counts.search_misses = 0;
         merge_diagnostics(&mut self.diagnostics, &counts)?;
         add_count(&mut self.diagnostics.common_design_searches, 1)?;
         if result.outcome == SearchOutcome::Feasible {
@@ -336,6 +363,11 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
             }
             result.score = Some(score);
             result.bounds = Some(bounds);
+        }
+        // A claimed witness that fails verification returned an error above, so this outcome is the
+        // finder's outcome. A cancelled search without a witness also counts: it decided nothing.
+        if result.outcome == SearchOutcome::SearchMiss {
+            add_count(&mut self.diagnostics.search_misses, 1)?;
         }
         self.memo.store(members, &result);
         if result.outcome == SearchOutcome::SearchMiss

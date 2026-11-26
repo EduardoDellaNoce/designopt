@@ -685,13 +685,31 @@ pub fn all_commonality_patterns_with_order(
 }
 
 /// Add one selected member to each Boolean row, then remove duplicate rows.
-/// Input rows have one common width. Output is in descending lexicographic Boolean order, as in DesignOptPy.
-/// A budget stop then tests the same patterns in both implementations.
+///
+/// Input rows have one common width and one common cardinality (number of `true` entries): the rows of one level
+/// of a commonality frontier. Zero rows give zero rows. Output: every row that turns one `false` entry of an input row
+/// into `true`, once each, in descending lexicographic Boolean order (first entry most significant), as in
+/// DesignOptPy. A budget stop then tests the same patterns in both implementations. A row with only `true` entries
+/// adds nothing.
+///
+/// Errors (`InvalidInput`), checked in this order: `"binary vectors must have one common width"` and
+/// `"binary vectors must have one common cardinality"`. Rows of different cardinality would mix two levels, so the
+/// output would not be one level. DesignOptPy rejects them too.
 pub fn increase_binary_cardinality(patterns: &[Vec<bool>]) -> Result<Vec<Vec<bool>>> {
     let width = patterns.first().map_or(0, Vec::len);
     if patterns.iter().any(|pattern| pattern.len() != width) {
         return Err(DesignOptError::InvalidInput(
             "binary vectors must have one common width".into(),
+        ));
+    }
+    let selected = |pattern: &Vec<bool>| pattern.iter().filter(|value| **value).count();
+    let cardinality = patterns.first().map_or(0, selected);
+    if patterns
+        .iter()
+        .any(|pattern| selected(pattern) != cardinality)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "binary vectors must have one common cardinality".into(),
         ));
     }
     let mut output = BTreeSet::new();
@@ -752,6 +770,15 @@ pub struct FamilyDiagnostics {
     pub pattern_checks: usize,
     /// Started common-design searches, excluding cache hits and exact subset pruning.
     pub common_design_searches: usize,
+    /// Common-design searches of this call that ended as a search miss: neither a verified witness nor a
+    /// proof of infeasibility. Counted with `common_design_searches`. A reused miss (`reuse_search_misses`)
+    /// is a cache hit and does not count again. A search that a cancellation stopped without a witness
+    /// counts here too, because it decided nothing. Each search of the call ends as a verified witness, a
+    /// proof of infeasibility, or a search miss, so `common_design_searches` minus `search_misses` is the
+    /// number of conclusive searches. DesignOptPy `SearchDiagnostics.search_misses` has the same meaning.
+    /// Saved records without this field read back with the default 0.
+    #[serde(default)]
+    pub search_misses: usize,
     /// Classified design-region pairs. A batch of n rows in m regions costs n*m cells.
     /// A reused classification of the same point or retained row costs no cell.
     pub classification_cells: usize,
@@ -773,7 +800,7 @@ pub struct FamilyDiagnostics {
     /// User constraint callback calls.
     pub constraint_evaluations: usize,
     /// Reused subset or assignment answers within the current operation: conclusive answers, and
-    /// search misses when `reuse_search_misses` is enabled.
+    /// search misses when `reuse_search_misses` is enabled. A reused miss counts here, not in `search_misses`.
     pub cache_hits: usize,
     /// Certified failed subsets that pruned a containing query.
     pub failed_superset_prunes: usize,
@@ -1889,6 +1916,7 @@ fn merge_diagnostics(total: &mut FamilyDiagnostics, current: &FamilyDiagnostics)
         &mut total.common_design_searches,
         current.common_design_searches,
     )?;
+    add_count(&mut total.search_misses, current.search_misses)?;
     add_count(
         &mut total.classification_cells,
         current.classification_cells,

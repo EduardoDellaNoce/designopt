@@ -1,0 +1,1118 @@
+{
+  "description": "Shared-subset intervals (P34 G068). intervals has shape (2, 6): row 0 lower, row 1 upper bounds, one column per product. Greedy interval grouping (stabbing rule) gives the zero-based group labels and the shared interval of each group (shape (2, n_groups), label order). The 63 nonempty patterns are all_commonality_patterns(6) in the library order (decreasing member count; within a count, Boolean-product order with the first product most significant). A pattern is feasible when the largest selected lower bound does not exceed the smallest selected upper bound; its bounds are that intersection (lower, upper), NaN for infeasible patterns. overlay_rows are the first 4 feasible row indices. Compare exactly (bounds are input values). Generated with DesignOptPy.",
+  "inputs": {
+    "intervals": [
+      [
+        1.0,
+        2.0,
+        1.0,
+        5.0,
+        4.0,
+        8.0
+      ],
+      [
+        7.0,
+        3.0,
+        9.0,
+        8.0,
+        6.0,
+        9.0
+      ]
+    ],
+    "maximum_plot_patterns": 4
+  },
+  "expected": {
+    "group_labels": [
+      0,
+      1,
+      2,
+      2,
+      0,
+      2
+    ],
+    "shared_bounds": [
+      [
+        4.0,
+        2.0,
+        8.0
+      ],
+      [
+        6.0,
+        3.0,
+        8.0
+      ]
+    ],
+    "patterns": [
+      [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      [
+        false,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      [
+        true,
+        false,
+        true,
+        true,
+        true,
+        true
+      ],
+      [
+        true,
+        true,
+        false,
+        true,
+        true,
+        true
+      ],
+      [
+        true,
+        true,
+        true,
+        false,
+        true,
+        true
+      ],
+      [
+        true,
+        true,
+        true,
+        true,
+        false,
+        true
+      ],
+      [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false
+      ],
+      [
+        false,
+        false,
+        true,
+        true,
+        true,
+        true
+      ],
+      [
+        false,
+        true,
+        false,
+        true,
+        true,
+        true
+      ],
+      [
+        false,
+        true,
+        true,
+        false,
+        true,
+        true
+      ],
+      [
+        false,
+        true,
+        true,
+        true,
+        false,
+        true
+      ],
+      [
+        false,
+        true,
+        true,
+        true,
+        true,
+        false
+      ],
+      [
+        true,
+        false,
+        false,
+        true,
+        true,
+        true
+      ],
+      [
+        true,
+        false,
+        true,
+        false,
+        true,
+        true
+      ],
+      [
+        true,
+        false,
+        true,
+        true,
+        false,
+        true
+      ],
+      [
+        true,
+        false,
+        true,
+        true,
+        true,
+        false
+      ],
+      [
+        true,
+        true,
+        false,
+        false,
+        true,
+        true
+      ],
+      [
+        true,
+        true,
+        false,
+        true,
+        false,
+        true
+      ],
+      [
+        true,
+        true,
+        false,
+        true,
+        true,
+        false
+      ],
+      [
+        true,
+        true,
+        true,
+        false,
+        false,
+        true
+      ],
+      [
+        true,
+        true,
+        true,
+        false,
+        true,
+        false
+      ],
+      [
+        true,
+        true,
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        false,
+        false,
+        false,
+        true,
+        true,
+        true
+      ],
+      [
+        false,
+        false,
+        true,
+        false,
+        true,
+        true
+      ],
+      [
+        false,
+        false,
+        true,
+        true,
+        false,
+        true
+      ],
+      [
+        false,
+        false,
+        true,
+        true,
+        true,
+        false
+      ],
+      [
+        false,
+        true,
+        false,
+        false,
+        true,
+        true
+      ],
+      [
+        false,
+        true,
+        false,
+        true,
+        false,
+        true
+      ],
+      [
+        false,
+        true,
+        false,
+        true,
+        true,
+        false
+      ],
+      [
+        false,
+        true,
+        true,
+        false,
+        false,
+        true
+      ],
+      [
+        false,
+        true,
+        true,
+        false,
+        true,
+        false
+      ],
+      [
+        false,
+        true,
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        true,
+        false,
+        false,
+        false,
+        true,
+        true
+      ],
+      [
+        true,
+        false,
+        false,
+        true,
+        false,
+        true
+      ],
+      [
+        true,
+        false,
+        false,
+        true,
+        true,
+        false
+      ],
+      [
+        true,
+        false,
+        true,
+        false,
+        false,
+        true
+      ],
+      [
+        true,
+        false,
+        true,
+        false,
+        true,
+        false
+      ],
+      [
+        true,
+        false,
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        true,
+        true,
+        false,
+        false,
+        false,
+        true
+      ],
+      [
+        true,
+        true,
+        false,
+        false,
+        true,
+        false
+      ],
+      [
+        true,
+        true,
+        false,
+        true,
+        false,
+        false
+      ],
+      [
+        true,
+        true,
+        true,
+        false,
+        false,
+        false
+      ],
+      [
+        false,
+        false,
+        false,
+        false,
+        true,
+        true
+      ],
+      [
+        false,
+        false,
+        false,
+        true,
+        false,
+        true
+      ],
+      [
+        false,
+        false,
+        false,
+        true,
+        true,
+        false
+      ],
+      [
+        false,
+        false,
+        true,
+        false,
+        false,
+        true
+      ],
+      [
+        false,
+        false,
+        true,
+        false,
+        true,
+        false
+      ],
+      [
+        false,
+        false,
+        true,
+        true,
+        false,
+        false
+      ],
+      [
+        false,
+        true,
+        false,
+        false,
+        false,
+        true
+      ],
+      [
+        false,
+        true,
+        false,
+        false,
+        true,
+        false
+      ],
+      [
+        false,
+        true,
+        false,
+        true,
+        false,
+        false
+      ],
+      [
+        false,
+        true,
+        true,
+        false,
+        false,
+        false
+      ],
+      [
+        true,
+        false,
+        false,
+        false,
+        false,
+        true
+      ],
+      [
+        true,
+        false,
+        false,
+        false,
+        true,
+        false
+      ],
+      [
+        true,
+        false,
+        false,
+        true,
+        false,
+        false
+      ],
+      [
+        true,
+        false,
+        true,
+        false,
+        false,
+        false
+      ],
+      [
+        true,
+        true,
+        false,
+        false,
+        false,
+        false
+      ],
+      [
+        false,
+        false,
+        false,
+        false,
+        false,
+        true
+      ],
+      [
+        false,
+        false,
+        false,
+        false,
+        true,
+        false
+      ],
+      [
+        false,
+        false,
+        false,
+        true,
+        false,
+        false
+      ],
+      [
+        false,
+        false,
+        true,
+        false,
+        false,
+        false
+      ],
+      [
+        false,
+        true,
+        false,
+        false,
+        false,
+        false
+      ],
+      [
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ]
+    ],
+    "feasible": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "pattern_bounds": [
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        5.0,
+        6.0
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        8.0,
+        8.0
+      ],
+      [
+        5.0,
+        6.0
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        5.0,
+        6.0
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        4.0,
+        6.0
+      ],
+      [
+        5.0,
+        7.0
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        2.0,
+        3.0
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        8.0,
+        8.0
+      ],
+      [
+        5.0,
+        6.0
+      ],
+      [
+        8.0,
+        9.0
+      ],
+      [
+        4.0,
+        6.0
+      ],
+      [
+        5.0,
+        8.0
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        2.0,
+        3.0
+      ],
+      [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      [
+        4.0,
+        6.0
+      ],
+      [
+        5.0,
+        7.0
+      ],
+      [
+        1.0,
+        7.0
+      ],
+      [
+        2.0,
+        3.0
+      ],
+      [
+        8.0,
+        9.0
+      ],
+      [
+        4.0,
+        6.0
+      ],
+      [
+        5.0,
+        8.0
+      ],
+      [
+        1.0,
+        9.0
+      ],
+      [
+        2.0,
+        3.0
+      ],
+      [
+        1.0,
+        7.0
+      ]
+    ],
+    "feasible_count": 23,
+    "overlay_rows": [
+      15,
+      24,
+      25,
+      34
+    ]
+  }
+}

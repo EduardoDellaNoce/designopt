@@ -47,6 +47,8 @@ pub mod pareto_search_demo;
 pub mod point_lessons;
 // Stage views of retained differential-evolution, genetic-algorithm, and particle-swarm runs.
 pub mod population_stages;
+// Constructed families, the clique-policy comparison, and printed result names of the product-family lessons (P34).
+pub mod product_family_demos;
 pub mod progress_blocks;
 // Conversion of retained point and population results to the progress views of designopt-plotting (P32).
 pub mod progress_views;
