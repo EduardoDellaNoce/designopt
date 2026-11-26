@@ -261,7 +261,8 @@ The default study of `run()` is a batch:
   the region of each bar (at most three divisions), the metric figures of each method, and their comparison.
   A run has about 40 case figures. Each one is closed as soon as it is saved, so it is never shown or kept.
   Without a run folder, the case figures are not plotted. `case_figures=False` saves only the summary figures.
-- With a run folder, the figures are saved in PNG and PDF, and `Summary.csv` holds one row per method and run.
+- With a run folder, the figures are saved in PNG and PDF, `Summary.csv` holds one row per method and run,
+  and `Results.json` holds the settings and the values of every run and method.
 - After the run folder closes, `show_figures=True` (the default) shows the summary figures. The call returns when you close the windows.
 - `keep_figures=True` keeps the summary figures open after the call and returns them in `study.figures`.
   They are pyplot figures; close them with `matplotlib.pyplot.close(figure)`.

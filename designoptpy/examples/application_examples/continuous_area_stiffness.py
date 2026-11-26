@@ -32,14 +32,15 @@ with the small settings of :data:`FAST_FIRST_RUN` is short::
 
 By default, :func:`run` records the study in a new
 ``RESULTS/continuous_area_stiffness/<timestamp>`` folder below the current folder: the console
-output, ``Summary.csv``, the summary figures, and the figures of each run, in PNG and PDF. The
-figures of each run are closed as soon as they are saved. After the run folder closes, the
-function shows the summary figures and waits until the user closes their windows.
-``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
+output, ``Summary.csv``, ``Results.json``, the summary figures, and the figures of each run; the
+figures are saved in PNG and PDF. ``Results.json`` holds the settings and the values of every
+run and method. The figures of each run are closed as soon as they are saved. After the run
+folder closes, the function shows the summary figures and waits until the user closes their
+windows. ``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
 ``keep_figures=True`` keeps the summary figures open after the call. Direct execution runs the
-default study with these defaults. ``python continuous_area_stiffness.py --fast-first-run``
-runs the small study, and ``--no-save`` and ``--no-show`` turn off the run folder and the
-windows. Importing the module runs no search.
+default study with these defaults. ``python continuous_area_stiffness.py --fast-first-run`` runs
+the small study, and ``--no-save`` and ``--no-show`` turn off the run folder and the windows.
+Importing the module runs no search.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision. The formulas use
 their plain form. A bar compliance that leaves the positive finite range raises ValueError.
@@ -72,7 +73,7 @@ from scipy.interpolate import PchipInterpolator
 
 from designoptpy.core.arrays import ImmutableArrayRecord, as_samples, as_vector
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.core.plotting.colors import color_palette_tol
 from designoptpy.core.plotting.figures import save_print_figure
 from designoptpy.sso import (
@@ -472,8 +473,9 @@ def run(
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new timestamped ``continuous_area_stiffness`` run folder. A relative path
         is relative to the current folder. The run folder records the console output, the
-        figures in PNG and PDF, and ``Summary.csv`` with one row per method and run. The
-        console prints the run folder first. ``None`` writes no file.
+        figures in PNG and PDF, ``Summary.csv`` with one row per method and run, and
+        ``Results.json`` with the settings and the values of every run and method (no regions,
+        designs, or figures). The console prints the run folder first. ``None`` writes no file.
     show_figures : bool, default=True
         Show the summary figures after the run folder closes, so the windows open only at the
         end of the study. Without ``keep_figures``, the call waits until the user closes the
@@ -707,6 +709,13 @@ def run(
             print(f"Elapsed time: {elapsed:.1f} s.", flush=True)
             if run_folder is not None:
                 _write_summary_table(run_folder / "Summary.csv", runs)
+                write_run_results(
+                    run_folder,
+                    run_name="continuous_area_stiffness",
+                    elapsed_seconds=elapsed,
+                    settings=_results_settings(settings),
+                    results=_results_record(runs),
+                )
     except BaseException:
         # A failed call returns no figure, so the summary figures that it created do not stay
         # open.
@@ -1673,6 +1682,116 @@ def _write_summary_table(path: Path, runs: Sequence[ContinuousAreaRun]) -> None:
                         f"{search.elapsed_seconds:.3f}",
                     ]
                 )
+
+
+def _results_settings(settings: ContinuousAreaSettings) -> dict[str, RunResultsValue]:
+    """Return the ``settings`` object of ``Results.json``: the settings of both implementations.
+
+    Parameters
+    ----------
+    settings : ContinuousAreaSettings
+        Checked settings of :func:`run`, with every key present and ``case_figures`` resolved
+        against the run folder.
+
+    Returns
+    -------
+    dict[str, RunResultsValue]
+        The 18 keys of :class:`ContinuousAreaSettings` without ``logging_level``, in the key
+        order of the class: ``seeds``, ``divisions``, ``bar_lengths`` (m), ``youngs_moduli``
+        (Pa), ``area_bounds`` (m^2), ``interpolation_points``, ``stiffness_lower_factor``,
+        ``stiffness_upper_factor``, ``methods``, ``sample_counts``, ``iterations``,
+        ``growth_rate``, ``minimum_padding``, ``maximum_padding``, ``validation_samples``,
+        ``random_truss_count``, ``case_figures``, and ``workers``. Sequences are lists in the
+        given order; counts are integers and real quantities are floats.
+
+    Notes
+    -----
+    The mapping is built key by key, so a later key of :class:`ContinuousAreaSettings` is a
+    deliberate addition. ``logging_level`` is not written, because only this implementation has
+    it. The validation seed of a run is derived from the run seed, so it is not written either.
+    A ``list`` is invariant for the type checker, so each built list is typed
+    ``list[RunResultsValue]``.
+    """
+    return {
+        "seeds": list[RunResultsValue](settings["seeds"]),
+        "divisions": list[RunResultsValue](settings["divisions"]),
+        "bar_lengths": list[RunResultsValue](settings["bar_lengths"]),
+        "youngs_moduli": list[RunResultsValue](settings["youngs_moduli"]),
+        "area_bounds": list[RunResultsValue](settings["area_bounds"]),
+        "interpolation_points": settings["interpolation_points"],
+        "stiffness_lower_factor": settings["stiffness_lower_factor"],
+        "stiffness_upper_factor": settings["stiffness_upper_factor"],
+        "methods": list[RunResultsValue](settings["methods"]),
+        "sample_counts": list[RunResultsValue](settings["sample_counts"]),
+        "iterations": settings["iterations"],
+        "growth_rate": settings["growth_rate"],
+        "minimum_padding": settings["minimum_padding"],
+        "maximum_padding": settings["maximum_padding"],
+        "validation_samples": settings["validation_samples"],
+        "random_truss_count": settings["random_truss_count"],
+        "case_figures": settings["case_figures"],
+        "workers": settings["workers"],
+    }
+
+
+def _results_record(runs: Sequence[ContinuousAreaRun]) -> dict[str, RunResultsValue]:
+    """Return the ``results`` object of ``Results.json``: one object per run and per method.
+
+    Parameters
+    ----------
+    runs : sequence of ContinuousAreaRun
+        Run records of :func:`run`, ordered by division count, then sample count, then seed.
+
+    Returns
+    -------
+    dict[str, RunResultsValue]
+        ``runs``, one object per run in record order with ``divisions``, ``samples``, ``seed``,
+        and ``methods`` in the method order of the run. Each method object holds the values of
+        its ``Summary.csv`` row under the column names, without ``divisions``, ``samples``, and
+        ``seed``: ``method``, ``normalized_measure``, ``status``, ``validation_draws``,
+        ``validation_good``, ``purity``, ``purity_lower``, ``purity_upper``, and
+        ``elapsed_seconds`` (full precision). It adds ``iterations``, and the box method adds
+        ``box``, the bounds of the returned box in square metres.
+
+    Notes
+    -----
+    The file holds numbers, text, and Booleans only. Regions, search results, and validation
+    designs have no JSON form; the returned :class:`ContinuousAreaStudy` keeps them. A value that
+    the record holds as unavailable stays unavailable: ``None`` without validation, and for a
+    component region that could not be sampled 0 draws, 0 good designs, and ``None`` purity
+    values, as ``Summary.csv`` writes ``0,0,,,``.
+    """
+    run_records: list[RunResultsValue] = []
+    for case in runs:
+        methods: list[RunResultsValue] = []
+        for search in case.methods:
+            validation = search.validation
+            interval = None if validation is None else validation.purity_interval
+            method: dict[str, RunResultsValue] = {
+                "method": search.method,
+                "normalized_measure": search.normalized_measure,
+                "status": search.result.termination_reason.value,
+                "validation_draws": None if validation is None else validation.in_region_count,
+                "validation_good": None if validation is None else validation.accepted_count,
+                "purity": None if validation is None else validation.empirical_purity,
+                "purity_lower": None if interval is None else interval[0],
+                "purity_upper": None if interval is None else interval[1],
+                "elapsed_seconds": search.elapsed_seconds,
+                "iterations": len(search.result.iterations),
+            }
+            if isinstance(search.result, BoxOptimizationResult):
+                box = search.result.candidate_box
+                method["box"] = {"lower": box.lower.tolist(), "upper": box.upper.tolist()}
+            methods.append(method)
+        run_records.append(
+            {
+                "divisions": case.divisions,
+                "samples": case.samples,
+                "seed": case.seed,
+                "methods": methods,
+            }
+        )
+    return {"runs": run_records}
 
 
 def _stiffness_column(designs: FloatArray, parameters: FloatArray) -> FloatArray:
