@@ -20,7 +20,9 @@
 //! A plain run saves `Console Output.txt` into a new run folder
 //! `RESULTS/application_xray_stored_data/YYYY-MM-DD_HH-MM-SS` below the current folder. It exports the X-Ray
 //! bundle (one SVG figure per pair, CSV results, and a portable JSON session) into the new subfolder
-//! `xray_stored_data` of the run folder, then opens the figure index of the SVG figures.
+//! `xray_stored_data` of the run folder. Its last result file is `Results.json`, with the settings and the number of
+//! computed projections; it names the export folder and repeats no row. The run then opens the figure index of the
+//! SVG figures.
 //! With `--gui`, the native window opens on the stored rows instead of the figure index. The index is still saved.
 //! The window evaluates no model, and it blocks until it closes. `--gui` needs the `gui` feature and cannot be
 //! combined with `--no-show`. When a window opens, a monitor above the number of connected monitors selects the last.
@@ -37,6 +39,7 @@ use designopt_examples::crash_xray::{
     CRASH_EVALUATOR_ID, CRASH_EVALUATOR_VERSION, apply_monitor_override, check_crash_declarations,
     evaluate_crash,
 };
+use designopt_examples::run_results::optional_count;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_xray::{
     JobControl, XRayDomain, XRayError, XRaySampleData, XRaySession, compute_stored_projections,
@@ -44,6 +47,7 @@ use designopt_xray::{
 };
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde_json::json;
 
 /// Help text of the example options.
 const HELP: &str = "Stored crash rows in X-Ray
@@ -56,10 +60,10 @@ const HELP: &str = "Stored crash rows in X-Ray
 --optimize          Trim the solution box to the valid stored rows; evaluates no new design
 --gui               Open the optional native window after the run instead of the figure index; requires --features gui
 --no-show           Save the run folder, but do not open the figure index
---no-save           Write no file (no run folder and no X-Ray bundle)
+--no-save           Write no file (no run folder, X-Ray bundle, or Results.json)
 --output DIRECTORY  Create the run folder below DIRECTORY instead of RESULTS
 
-A plain run saves Console Output.txt and the X-Ray bundle (CSV, JSON, and SVG) into
+A plain run saves Console Output.txt, the X-Ray bundle (CSV, JSON, and SVG), and Results.json into
 RESULTS/application_xray_stored_data/YYYY-MM-DD_HH-MM-SS and opens the figure index.";
 
 /// Command-line inputs of this example. Every option has a default, so the example runs without arguments.
@@ -169,7 +173,7 @@ fn arguments() -> designopt_xray::Result<Option<(Arguments, RunOptions)>> {
 /// A good design meets all three requirements. The model has no physical feasibility requirement,
 /// so a good design is valid. The trimmed box describes stored evidence and does not certify unsampled designs.
 /// The options, the workbook, and its crash declarations are checked before the run folder is created.
-/// A saved run exports the X-Ray bundle into the run folder. With `--gui`, the native window opens after the run
+/// A saved run exports the X-Ray bundle into the run folder and then writes `Results.json`. With `--gui`, the native window opens after the run
 /// folder is complete; it shows the stored rows and evaluates no model.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let Some((arguments, run)) = arguments()? else {
@@ -248,6 +252,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         result.sampling.calls,
         result.projections.len()
     );
+    // The commit moves the record, so the count is read before it.
+    let projection_count = result.projections.len();
     let mut session = XRaySession::new(domain);
     session.commit_projections(result)?;
     // The run folder is new, so the bundle folder does not exist yet. The export never replaces a path.
@@ -256,6 +262,21 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             say!(out, "Export: {}", path.display());
         }
     }
+    // The results file is the last result file of a saved run. The export keeps the rows and the samples; the
+    // file names the export folder and repeats neither. Without a run folder, it writes nothing.
+    out.write_results(
+        json!({
+            "workbook": arguments.workbook.file_name().unwrap_or_default().to_string_lossy(),
+            "optimize": arguments.optimize,
+            "seed": arguments.seed,
+            "monitor": optional_count(arguments.monitor),
+            "number_rows": arguments.rows,
+        }),
+        json!({
+            "projections": projection_count,
+            "xray_export": "xray_stored_data",
+        }),
+    )?;
     out.finish()?;
     // A stored session evaluates no model, so the registry of the window holds no evaluator.
     // `arguments()` accepts `--gui` only with the gui feature.

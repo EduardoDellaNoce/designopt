@@ -397,6 +397,9 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   the build through `designopt-sso`; one `Cargo.lock` line).
 - `serde_json` (with `float_roundtrip`) moves from `[dev-dependencies]` to `[dependencies]`: the lessons write the
   shared termination spelling and the data-to-model record files. It adds no crate to the build.
+- `application_crash`, `application_crash_workbook`, `application_xray_stored_data`, and `data_to_model_to_solution_space`
+  write `Results.json` into their run folder as their last result file, with the options after defaults and the
+  numerical outcomes, and print `Results: <path>`.
 
 ### Movable-node truss studies (breaking)
 
