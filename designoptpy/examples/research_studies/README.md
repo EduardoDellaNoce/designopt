@@ -10,6 +10,8 @@ These scripts serve research and teaching. They study the method itself, or they
 - Two scripts are scaling studies: how much of a round solution space a product of component regions can keep,
   and how fast the number of assignment schemes of a product family grows.
 - One study works with data: the compensation policies on the cinematic quadrotor.
+- One study compares the heuristic, exhaustive, and genetic product-family searches on a small constructed problem:
+  four products with ellipse solution spaces.
 
 Read tutorials 02, 05, and 09 first.
 
@@ -24,6 +26,7 @@ Read tutorials 02, 05, and 09 first.
 | [trimming_slack.py](trimming_slack.py) | How far does the trimming slack move a planar or a corner cut boundary from the rejected design toward the accepted designs? | short |
 | [product_family_scaling.py](product_family_scaling.py) | How fast does the number of assignment schemes of a product family grow, with and without a feasibility restriction? | short |
 | [uav_compensation_benchmark.py](uav_compensation_benchmark.py) | Which start-reuse policy of the compensation search finds valid quadrotor designs with the fewest model evaluations? | long |
+| [product_family_ellipses.py](product_family_ellipses.py) | Which products should share a component design, and do the heuristic, exhaustive, and genetic searches agree? | short |
 
 Each script is standalone. From `designoptpy`, after [environment setup](../../README.md#installation-and-availability), run for example:
 
@@ -203,3 +206,41 @@ A valid design is good and physically feasible.
   (1000 iterations and 3000 evaluations), `n_preparation_starts` (130), `policy_maximum_optimizations` (`(None, None, 3)`), and
   `feasibility_data_folder` (a folder with the five `<component>_facets.csv` catalogue files).
 - Fast first run: `run(**FAST_FIRST_RUN)` or the script option `--fast-first-run` runs one A-space design with small solver limits.
+
+## Product family with ellipse solution spaces
+
+Question: which products should share a component design, and do the heuristic, exhaustive, and genetic searches agree?
+
+Model:
+
+- Four products use one component with two design variables in the design space `[0, 1]^2`.
+  The component solution space of each product is the inside of a rotated ellipse.
+  Its sampling box is the tight axis-aligned bounding box of the ellipse, clipped to the design space (`ellipse_sampling_box`).
+- An assignment gives each product a group label. The products of one group share one component design, a component variant.
+- The family cost is `0.1` per component variant plus, for each group, the size `||x_g|| / sqrt(2)` of its design times the number of its products.
+  Fewer variants save overhead, but a shared design must lie in every member ellipse, so it can be larger.
+- Every cost solve runs SciPy SLSQP with a constraint back-off: the solver satisfies `c(x) + 1e-4 <= 0` instead of `c(x) <= 0`.
+  The exact membership check of the family workflows would otherwise reject the boundary optima and keep the start designs.
+  The workflow still verifies the original problem. Tradeoff: an accepted design costs slightly more than a boundary design.
+
+What it prints: the ellipses with their sampling boxes, then the result of each method.
+The clique heuristic covers the products with few groups and optimizes that one assignment.
+When the clique search finds no witnessed group for a product and the witness search of the product alone also misses, no assignment covers every product:
+the heuristic names that product as unresolved, runs no cost solve, and the other methods still run.
+The exhaustive search validates every sharing pattern (witnessed, certified infeasible, or unresolved) and optimizes every assignment of witnessed groups.
+The genetic algorithm runs five independent searches of the assignments.
+Each cost line says whether the solver design passed the verification or the start design was kept, with the rejection reason.
+A summary and the limits of the results end the run.
+With the defaults, the cheapest assignment uses more component variants than the heuristic minimum:
+the heuristic finds 2 variants at a cost of about 2.034, and the exhaustive best has 3 variants at about 1.951.
+A search miss (an unresolved pattern) proves nothing, and no cost solve certifies a global optimum.
+
+Saved files: `ellipse_regions.png` (the ellipses and their sampling boxes), `family_designs.png` (the group designs that each method selected),
+`exhaustive_costs.png` (the cost of each enumerated assignment against its number of component variants, with the heuristic and the genetic runs),
+`Results.json`, and `Console Output.txt`.
+The study rewrites `Results.json` after each method with `results["complete"]` false and a last time with `results["complete"]` true.
+
+Run time: short (see [Relative run times](../README.md#relative-run-times)).
+
+Main keywords of `run()`: `run_heuristic`, `run_exhaustive`, `run_metaheuristic`, `number_runs`, `solver_iterations`, `constraint_backoff`,
+and `maximum_assignments`. The exhaustive search refuses more than `maximum_assignments` assignments or sharing patterns before any work.

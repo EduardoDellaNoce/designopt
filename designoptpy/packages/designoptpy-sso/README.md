@@ -1470,6 +1470,9 @@ Six lessons in the same folder check further steps against exact references:
 
 The example [`partial_commonality_score.py`](../../examples/research_studies/partial_commonality_score.py) draws the membership-signed cumulative score of `component_cumulative_score` for one, two, and three circular variants.
 
+The research study [`product_family_ellipses.py`](../../examples/research_studies/product_family_ellipses.py) in `examples/research_studies` compares the clique heuristic, exhaustive enumeration, and the genetic algorithm on four products with rotated ellipse solution spaces.
+It also shows a solver constraint back-off that lets boundary optima pass the exact membership check.
+
 `designoptpy.sso.family` has one module per concept. Import every name from the package.
 
 | Module | Content |

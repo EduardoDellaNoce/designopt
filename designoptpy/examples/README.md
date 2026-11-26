@@ -13,7 +13,7 @@ A sphere example teaches the same design-and-requirement workflow with a mathema
 | [tutorials](tutorials/README.md) | Learn concepts and the application programming interface (API) in sequence. | [01: predict outputs from design choices](tutorials/tutorial_01_system_mapping.py), then [02: find acceptable regions](tutorials/tutorial_02_box_solution_space.py). |
 | [simple_examples](simple_examples/README.md) | Apply a method to a mathematical problem that requires no engineering background. | [Find a box inside a sphere](simple_examples/solution_space_sphere.py). |
 | [application_examples](application_examples/README.md) | Connect design variables and requirements to a physical system. | [Analyze a loaded truss](application_examples/truss_analysis.py), then examine car crashes or drones. |
-| [research_studies](research_studies/README.md) | Draw and study the mechanics of the method itself, and answer one research question with a complete study that records its numbers. | [Compare the trimming slacks](research_studies/trimming_slack.py) after tutorial 09, [count product-family assignment schemes](research_studies/product_family_scaling.py), or compare [compensation policies on a drone](research_studies/uav_compensation_benchmark.py). |
+| [research_studies](research_studies/README.md) | Draw and study the mechanics of the method itself, compare search methods on small constructed problems, and answer one research question with a complete study that records its numbers. | [Compare the trimming slacks](research_studies/trimming_slack.py) after tutorial 09, [compare three product-family searches](research_studies/product_family_ellipses.py) after the product-family lessons of `simple_examples`, [count product-family assignment schemes](research_studies/product_family_scaling.py), or compare [compensation policies on a drone](research_studies/uav_compensation_benchmark.py). |
 
 Tutorials follow learning objectives.
 The `simple_examples` and `application_examples` folders group examples by the problem they describe.
@@ -94,16 +94,16 @@ A script run and a plain function call print, save, and show the same output.
   `crash_score_landscape.py`, `crash_point_optimization.py`, `xray_session.py`, `xray_stored_data.py`,
   `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`,
   `continuous_area_stiffness.py`, `truss_bar_restrictions.py`, `two_bar_truss_closed_form.py`, `springs_series_parallel.py`,
-  and `two_link_beams.py`), and nine `research_studies` scripts (`compensation_evaluation_order.py`,
+  and `two_link_beams.py`), and ten `research_studies` scripts (`compensation_evaluation_order.py`,
   `component_ball_volume_fraction.py`, `growth_rate_update_factors.py`, `candidate_space_geometry.py`,
   `partial_commonality_score.py`, `trimming_method_schematics.py`, `trimming_slack.py`, `product_family_scaling.py`,
-  and `uav_compensation_benchmark.py`) also write `Results.json`,
-  their settings and numerical results in one strict JSON file
+  `uav_compensation_benchmark.py`, and `product_family_ellipses.py`)
+  also write `Results.json`, their settings and numerical results in one strict JSON file
   (see [Run results files](../packages/designoptpy-core/README.md#run-results-files)).
   The compensation study `benchmarking_solution_compensation_spaces.py` replaces its `Results.json` after each finished run,
   so a failed study keeps its finished runs.
-  `product_family_scaling.py` and `uav_compensation_benchmark.py` replace the file after each finished unit of work
-  (each enumerated variant count and each run), so it always holds the finished work.
+  `product_family_scaling.py`, `uav_compensation_benchmark.py`, and `product_family_ellipses.py` replace the file after each
+  finished unit of work (each enumerated variant count, each run, and each method), so it always holds the finished work.
   The run folder never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
   The continuous-area, bead-slide solution-space, and drone product-family studies also save each figure as a PDF file.
@@ -131,7 +131,7 @@ These scripts have figures or a window:
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_04_multi_fidelity.py`, `tutorial_05_compensation.py`, `tutorial_06_point_optimization.py`, `tutorial_07_batch_analysis.py`, `tutorial_08_requirement_spaces.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
 | [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `benchmarking_solution_compensation_spaces.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, `surrogate_svm_classifier_views.py`, `hollow_sphere_component_solution_spaces.py`, `hollow_sphere_projection.py`, `hollow_sphere_surrogate_comparison.py`, `two_ellipses_box_requirement_space.py`, and `two_ellipses_component_requirement_space.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, `crash_box_solution_space.py`, `crash_score_landscape.py`, `crash_point_optimization.py`, `truss_analysis_cases.py`, `truss_bar_restrictions.py`, `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`, `springs_series_parallel.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
-| [research_studies](research_studies/README.md) | `compensation_evaluation_order.py`, `component_ball_volume_fraction.py`, `growth_rate_update_factors.py`, `candidate_space_geometry.py`, `partial_commonality_score.py`, `trimming_method_schematics.py`, `trimming_slack.py`, `product_family_scaling.py`, and `uav_compensation_benchmark.py` |
+| [research_studies](research_studies/README.md) | `compensation_evaluation_order.py`, `component_ball_volume_fraction.py`, `growth_rate_update_factors.py`, `candidate_space_geometry.py`, `partial_commonality_score.py`, `trimming_method_schematics.py`, `trimming_slack.py`, `product_family_scaling.py`, `uav_compensation_benchmark.py`, and `product_family_ellipses.py` |
 
 The other scripts draw no figure.
 
@@ -315,6 +315,7 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `research_studies/candidate_space_geometry.py` | about 5 | about 2.7 | short |
 | `research_studies/product_family_scaling.py` | about 1.6 | none | short |
 | `research_studies/uav_compensation_benchmark.py` | about 150 (one run) | about 3.5 | long |
+| `research_studies/product_family_ellipses.py` | about 4.4 | none | short |
 
 The rows of `product_family_scaling.py` and `uav_compensation_benchmark.py`
 come from a later session (2026-11-26) with a heavier and more variable load:
@@ -403,6 +404,9 @@ A per-iteration time that grows linearly with the iteration count fits both runs
 The estimate adds 100 s for the figures, about twice their time in the fast first run, because the regions of the default run have more cuts.
 The ratio divides this sum of about 1,700 s by the shortest reference run, so it is an upper estimate:
 the reference runs directly after the searches took 8 to 17 s, which would give a ratio of about 100 to 200.
+
+The `research_studies/product_family_ellipses.py` row was measured on 2026-11-26 while other heavy work loaded the computer:
+the shortest of five runs (22.2 s), each directly after a run of `solution_space_sphere.py`, divided by the shortest of these five reference runs (5.0 s).
 
 A run that shows figures or the X-Ray window lasts until you close the windows.
 
