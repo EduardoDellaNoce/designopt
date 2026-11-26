@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
 from examples.tutorials.tutorial_06_point_optimization import check_distance
 from examples.tutorials.tutorial_06_point_optimization import run as point_lesson
 
@@ -23,7 +24,7 @@ PNG_SIGNATURE = b"\x89PNG"
 
 
 def test_point_lesson_reaches_the_inner_radius_and_the_balanced_midpoint(tmp_path: Path) -> None:
-    """The default solver reaches both analytical answers, and the figure is saved.
+    """The default solver reaches both analytical answers, and the figure and results are saved.
 
     Parameters
     ----------
@@ -39,10 +40,11 @@ def test_point_lesson_reaches_the_inner_radius_and_the_balanced_midpoint(tmp_pat
     -----
     The smallest distance inside the shell is the inner radius 2. Inside the shell the score
     is ``-min(d - 2, 5 - d) / 3``, smallest at ``d = 3.5`` with the value -0.5. The check
-    record must measure the returned design itself.
+    record must measure the returned design itself. ``Results.json`` holds the same check
+    distance, exactly.
 
     Regression: a wrong shell radius, a moved score optimum, a check that does not measure the
-    returned design, or a lost figure.
+    returned design, a lost figure, or a missing or disagreeing ``Results.json``.
     """
     result = point_lesson(results_folder=tmp_path, show_figures=False)
     assert result.distance_check.distance == pytest.approx(2.0, abs=1e-6)
@@ -58,6 +60,14 @@ def test_point_lesson_reaches_the_inner_radius_and_the_balanced_midpoint(tmp_pat
         assert check.distance_gap == pytest.approx(abs(check.distance - reference), abs=1e-12)
     (figure_path,) = tmp_path.rglob("candidates.png")
     assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
+    (results_path,) = tmp_path.rglob(RUN_RESULTS_FILE)
+    document = read_run_results(results_path)
+    assert document["run_name"] == "tutorial_06_point_optimization"
+    results = document["results"]
+    assert isinstance(results, dict)
+    saved_check = results["distance_check"]
+    assert isinstance(saved_check, dict)
+    assert saved_check["distance"] == result.distance_check.distance
 
 
 def test_point_lesson_repeats_a_random_solver_with_its_seed() -> None:

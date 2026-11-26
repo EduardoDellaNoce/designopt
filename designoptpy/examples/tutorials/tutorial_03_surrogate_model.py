@@ -24,8 +24,10 @@ selection, and the validation error rates of both models. It records the console
 new ``RESULTS/tutorial_03_surrogate_model/<timestamp>`` folder below the current folder,
 saves the figures ``training_data.png`` (the final training designs and the two limit
 spheres) and ``incorrect_predictions.png`` (the wrong labels of both models in a 3-D view
-and in the slice ``|x3| <= 0.5``), and then shows them. ``results_folder=None``, or the
-script option ``--no-save``, writes no file.
+and in the slice ``|x3| <= 0.5``), writes ``Results.json`` (the settings, the stage counts,
+the refit selection, and the validation rates and error counts in one strict JSON file), and
+then shows the figures. ``results_folder=None``, or the script option ``--no-save``, writes no
+file.
 
 Theory, in six parts:
 
@@ -104,6 +106,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import time
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
@@ -117,7 +120,7 @@ from designoptpy.core import CallableMapping
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 from designoptpy.core.evaluation import measure_to_deficit
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.metrics import classification_metrics, confusion_matrix
 from designoptpy.core.sampling import random_sample
 from designoptpy.core.validation import validate_integer
@@ -130,6 +133,11 @@ from designoptpy.surrogate import (
     select_boundary_band,
     train_top_down_mapping,
 )
+
+if TYPE_CHECKING or __package__:
+    from ._lesson_records import seed_record
+else:
+    from _lesson_records import seed_record
 
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
@@ -628,9 +636,10 @@ def run(
         Parent of a new timestamped run folder,
         ``<results_folder>/tutorial_03_surrogate_model/<timestamp>``. A relative path starts
         at the current folder. The run folder holds ``Console Output.txt``, a copy of the
-        console output, and the figures ``training_data.png`` and
-        ``incorrect_predictions.png``, Portable Network Graphics (PNG) files. None writes no
-        file. Source files are never copied.
+        console output, the figures ``training_data.png`` and
+        ``incorrect_predictions.png``, Portable Network Graphics (PNG) files, and
+        ``Results.json``, the settings, the stage counts, the refit selection, and both
+        validation summaries. None writes no file. Source files are never copied.
     show_figures : bool, default=True
         Show the figures in windows after the run folder closes. Without ``keep_figures``,
         the call waits until the user closes the windows, and then closes the figures.
@@ -836,6 +845,67 @@ def run(
                     raise
         elapsed_seconds = time.perf_counter() - start
         print(f"Elapsed time: {elapsed_seconds:.1f} s.", flush=True)
+        # Step 7: the results file of a saved run. A NaN rate of an empty class is written
+        # as unavailable. The validation designs and predictions stay in the returned record.
+        if archive is not None and archive.path is not None:
+            write_run_results(
+                archive.path,
+                run_name="tutorial_03_surrogate_model",
+                elapsed_seconds=elapsed_seconds,
+                settings={
+                    "seed": seed_record(rng),
+                    "surrogate_model": surrogate_model,
+                    "iterations": iterations,
+                    "candidate_count": candidate_count,
+                    "boundary_band": band,
+                    "validation_sample_count": validation_sample_count,
+                },
+                results={
+                    "evaluation_count": evaluation_count,
+                    "stages": [
+                        {
+                            "evaluated_rows": stage.evaluated_rows,
+                            "training_rows": int(stage.design_samples.shape[0]),
+                        }
+                        for stage in training
+                    ],
+                    "boundary_refit": (
+                        None
+                        if selection is None
+                        else {
+                            "band": selection.band,
+                            "minimum_count": selection.minimum_count,
+                            "design_count": selection.design_count,
+                            "largest_deficit": selection.largest_deficit,
+                            "is_widened": selection.is_widened,
+                            "is_selected": selection.is_selected.tolist(),
+                            "absolute_deficit": selection.absolute_deficit.tolist(),
+                        }
+                    ),
+                    **{
+                        name: {
+                            "sample_count": record.sample_count,
+                            "error_rate": record.error_rate,
+                            "false_positive_rate": (
+                                None
+                                if math.isnan(record.false_positive_rate)
+                                else record.false_positive_rate
+                            ),
+                            "false_negative_rate": (
+                                None
+                                if math.isnan(record.false_negative_rate)
+                                else record.false_negative_rate
+                            ),
+                            "false_positive_count": int(np.count_nonzero(record.false_positive)),
+                            "false_negative_count": int(np.count_nonzero(record.false_negative)),
+                        }
+                        for name, record in (
+                            ("first_stage_validation", first_stage_validation),
+                            ("validation", validation),
+                        )
+                    },
+                },
+            )
     if figures:
         if show_figures:
             # A blocking show returns when the user closes the windows.

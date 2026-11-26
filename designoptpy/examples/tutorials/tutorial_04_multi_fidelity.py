@@ -27,8 +27,10 @@ A call of :func:`run`, and also direct execution, prints one line as each stage 
 cost table, and the comparison table. It records the console output in a new
 ``RESULTS/tutorial_04_multi_fidelity/<timestamp>`` folder below the current folder, saves the
 figures ``boxes.png`` (the three boxes, the sphere, and the cube in 3-D) and
-``projections.png`` (their outlines in the three coordinate planes), and then shows them.
-``results_folder=None``, or the script option ``--no-save``, writes no file. The default run
+``projections.png`` (their outlines in the three coordinate planes), writes ``Results.json``
+(the settings, the cost counts, the calibration, the three search records, and the comparison
+rows in one strict JSON file), and then shows the figures. ``results_folder=None``, or the
+script option ``--no-save``, writes no file. The default run
 trains with one million candidates per acquisition, so it takes some time;
 ``run(**FAST_FIRST_RUN)`` and the script option ``--fast-first-run`` run short settings.
 
@@ -130,7 +132,7 @@ import numpy as np
 from designoptpy.core import CallableMapping
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.sampling import copy_generator, latin_hypercube_sample
 from designoptpy.core.validation import validate_integer
 from designoptpy.sso import (
@@ -152,6 +154,11 @@ from designoptpy.surrogate import (
     find_uncertainty_score,
     train_top_down_mapping,
 )
+
+if TYPE_CHECKING or __package__:
+    from ._lesson_records import bounds_record, box_search_record, seed_record
+else:
+    from _lesson_records import bounds_record, box_search_record, seed_record
 
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
@@ -655,8 +662,10 @@ def run(
         Parent of a new timestamped run folder,
         ``<results_folder>/tutorial_04_multi_fidelity/<timestamp>``. A relative path starts
         at the current folder. The run folder holds ``Console Output.txt``, a copy of the
-        console output, and the figures ``boxes.png`` and ``projections.png``, Portable
-        Network Graphics (PNG) files. None writes no file. Source files are never copied.
+        console output, the figures ``boxes.png`` and ``projections.png``, Portable Network
+        Graphics (PNG) files, and ``Results.json``, the settings, the cost counts, the
+        calibration, the three search records, and the comparison rows. None writes no file.
+        Source files are never copied.
     show_figures : bool, default=True
         Show the figures in windows after the run folder closes. Without ``keep_figures``,
         the call waits until the user closes the windows, and then closes the figures.
@@ -948,6 +957,67 @@ def run(
                     raise
         elapsed_seconds = time.perf_counter() - start
         print(f"Elapsed time: {elapsed_seconds:.1f} s.", flush=True)
+        # Step 8: the results file of a saved run. The calibration status text differs
+        # between DesignOptPy and DesignOptRs, so the file holds the Boolean errors_observed.
+        # The training designs and the models stay in the returned record.
+        if archive is not None and archive.path is not None:
+            write_run_results(
+                archive.path,
+                run_name="tutorial_04_multi_fidelity",
+                elapsed_seconds=elapsed_seconds,
+                settings={
+                    "seed": seed_record(rng),
+                    "surrogate_model": surrogate_model,
+                    "surrogate_degree": degree,
+                    "training_method": training_method,
+                    "training_sample_count": int(training_sample_count),
+                    "iterations": int(iterations),
+                    "candidate_count": int(candidate_count),
+                    "number_samples": int(number_samples),
+                    "growth_rate": float(growth_rate),
+                    "calibration_candidate_count": int(calibration_candidate_count),
+                    "calibration_maximum_evaluations": int(calibration_maximum_evaluations),
+                    "calibration_batch_size": int(calibration_batch_size),
+                    "calibration_region": (
+                        None if calibration_region is None else bounds_record(calibration_region)
+                    ),
+                    "validation_sample_count": int(validation_sample_count),
+                },
+                results={
+                    "training_evaluations": training_evaluations,
+                    "calibration_evaluations": calibration_evaluations,
+                    "high_fidelity_evaluations": high_fidelity_evaluations,
+                    "replaced_evaluations": replaced_evaluations,
+                    "multi_fidelity_evaluations": multi_fidelity_evaluations,
+                    "calibration": {
+                        "errors_observed": calibration.status == "ObservedErrors",
+                        "score_threshold": calibration.threshold,
+                        "tested_rows": calibration.tested_rows,
+                        "error_count": calibration.error_count,
+                        "sampling_box": bounds_record(calibration.sampling_box),
+                    },
+                    "analytical_box": bounds_record(analytical_box),
+                    "searches": {
+                        "high_fidelity": box_search_record(high_fidelity),
+                        "low_fidelity": box_search_record(low_fidelity),
+                        "multi_fidelity": box_search_record(multi_fidelity),
+                    },
+                    "comparison": [
+                        {
+                            "name": row.name,
+                            "volume": row.volume,
+                            "reference_volume": row.reference_volume,
+                            "volume_ratio": row.volume_ratio,
+                            "purity": row.purity,
+                            "purity_interval": (
+                                None if row.purity_interval is None else list(row.purity_interval)
+                            ),
+                            "validation_sample_count": row.validation_sample_count,
+                        }
+                        for row in reference_comparison
+                    ],
+                },
+            )
     if figures:
         if show_figures:
             # A blocking show returns when the user closes the windows.

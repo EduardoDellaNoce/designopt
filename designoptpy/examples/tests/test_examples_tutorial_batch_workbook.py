@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
 from designoptpy.sso import CaseLimitsWarning, ComponentOptimizationResult, read_batch_cases
 from examples.tutorials.tutorial_07_batch_analysis import WORKBOOK
 from examples.tutorials.tutorial_07_batch_analysis import run as batch_lesson
@@ -80,10 +81,12 @@ def test_batch_lesson_runs_every_workbook_case_under_the_caps(tmp_path: Path) ->
     ``sample_count=10`` every case evaluates at most ``2 * 10 * 1 = 20`` designs. The caps
     give S001 (40 iterations) and S006 (20 iterations) the same executed settings, so the
     runner names them as equal. The executed phase limits come from the effective options of
-    each run, and the evaluation counts from its operation summary.
+    each run, and the evaluation counts from its operation summary. ``Results.json`` names
+    the case table by its file name and holds the six cases in batch order.
 
     Regression: lost cases, caps that do not apply, a missing equal-settings warning, a run
-    record without its input table, or missing summary figures.
+    record without its input table, missing summary figures, or a missing or disagreeing
+    ``Results.json``.
     """
     with pytest.warns(CaseLimitsWarning) as caught:
         result = batch_lesson(
@@ -108,6 +111,16 @@ def test_batch_lesson_runs_every_workbook_case_under_the_caps(tmp_path: Path) ->
     (run_folder,) = (tmp_path / "tutorial_07_batch_analysis").iterdir()
     assert (run_folder / "batch_tutorial_sphere.xlsx").is_file()
     assert list((run_folder / "batch_metrics").rglob("*.png"))
+    document = read_run_results(run_folder / RUN_RESULTS_FILE)
+    assert document["run_name"] == "tutorial_07_batch_analysis"
+    settings, results = document["settings"], document["results"]
+    assert isinstance(settings, dict) and isinstance(results, dict)
+    assert settings["case_table"] == "batch_tutorial_sphere.xlsx"
+    saved_cases = results["cases"]
+    assert isinstance(saved_cases, list)
+    assert [case["id"] for case in saved_cases if isinstance(case, dict)] == [
+        f"S00{index}" for index in range(1, 7)
+    ]
 
 
 def test_batch_lesson_component_mode_returns_one_region_per_group() -> None:

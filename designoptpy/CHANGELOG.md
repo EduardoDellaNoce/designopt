@@ -550,6 +550,7 @@ Each component distribution and the X-Ray application has its own changelog:
   (`"quadratic"` or `"feedforward-network"`), `iterations`, `candidate_count`, `boundary_band` (`None` runs one stage), and
   `validation_sample_count`, and returns a `SurrogateLessonResult`. It prints the refit selection and the error rates, and saves
   `training_data.png` and `incorrect_predictions.png`. The default run lowers the error rate from 0.080 to 0.005.
+  A saved run also writes `Results.json`.
   Before, tutorial 03 compared a polynomial and a Gaussian process on 1-D data and returned a dictionary of errors; that
   lesson is now `simple_examples/surrogate_regression.py`, with the run name `surrogate_regression` and otherwise unchanged.
 - **Breaking:** tutorial 04 compares box searches of the ball `d <= 5` with the true model, a surrogate, and multi-fidelity
@@ -561,13 +562,14 @@ Each component distribution and the X-Ray application has its own changelog:
   defines `FAST_FIRST_RUN`, and its script accepts `--fast-first-run`, because its default training uses one million
   candidates per acquisition. Before, it evaluated three fixed designs with the fixed threshold `performance_threshold=0.15`
   and returned a `DesignEvaluation`; the keyword is removed, and the worked example is part of the lesson text.
+  A saved run also writes `Results.json`.
 - **Breaking:** tutorial 06 minimizes the distance (mapped quantities with the shell limits as inequalities) and the
   performance score of `2 <= d <= 5` with one point solver from `[3, 1, 1]`. It checks both candidates against the inner
   radius 2 and the balanced midpoint 3.5 with `check_distance`, and saves `candidates.png`. `run()` takes `solver` (any scalar
   name of `list_solvers()`, default `"sqp"`), `options`, `evaluation_budget`, `performance_weight`,
   `physical_feasibility_weight`, and `rng`, and returns a `PointLessonResult`. Before, tutorial 06 ran steepest descent on a
   2-D paraboloid; that lesson is now `simple_examples/steepest_descent.py`, with the run name `steepest_descent` and otherwise
-  unchanged.
+  unchanged. A saved run also writes `Results.json`.
 - **Breaking:** tutorial 07 runs the six cases of the packaged workbook `examples/tutorials/data/batch_tutorial_sphere.xlsx`
   (or another case table or a sequence of `BatchCase` records) as one SSO batch with `batch_sso_stochastic_analysis`, in box
   or component mode, from one random state, with the fixed option `adaptive_growth=False` and the optional caps
@@ -575,6 +577,7 @@ Each component distribution and the X-Ray application has its own changelog:
   into the run folder, and saves the comparison and sensitivity figures and, with a run folder, the metric figures of each
   case below `batch_metrics`. `run()` returns a `BatchLessonResult`. A saved default run draws 61 figures and is the longest
   lesson. Before, tutorial 07 compared the means of normal draws with `run_batch`; the keyword `sample_counts` is removed.
+  A saved run also writes `Results.json`.
 - Add the tutorial data folder `examples/tutorials/data` with the six-case sphere sensitivity workbook of tutorial 07 and a
   README with its table, units, and provenance.
 - The scripts of tutorials 03, 04, 06, and 07 call `logging.basicConfig(level=logging.INFO)`, so they display the progress

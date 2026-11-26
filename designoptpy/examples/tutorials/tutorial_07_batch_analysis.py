@@ -23,7 +23,9 @@ elapsed time. It records the console output in a new
 ``RESULTS/tutorial_07_batch_analysis/<timestamp>`` folder below the current folder, copies the
 case table into it, and saves the figures below its ``batch_metrics`` folder: the comparison
 and sensitivity figures of all cases and, by default with a run folder, the metric figures of
-each case. Then it shows the comparison and sensitivity figures. ``results_folder=None``, or
+each case. It also writes ``Results.json``: the settings and, for each case, its executed
+settings and its search record in one strict JSON file. Then it shows the comparison and
+sensitivity figures. ``results_folder=None``, or
 the script option ``--no-save``, writes no file. The case table can be a file in any format of
 ``read_batch_cases``: delimited text (``.csv``, ``.tsv``, ``.txt``, ``.dat``), an Excel
 workbook (``.xlsx``, ``.xlsm``, ``.xltx``, ``.xltm``), or an OpenDocument workbook
@@ -102,7 +104,7 @@ from typing import TYPE_CHECKING, Final, Literal, cast
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.sso import (
     BatchCase,
@@ -118,6 +120,11 @@ from designoptpy.sso import (
     read_batch_cases,
 )
 from designoptpy.sso.batch import batch_sso_stochastic_analysis
+
+if TYPE_CHECKING or __package__:
+    from ._lesson_records import box_search_record, component_search_record, seed_record
+else:
+    from _lesson_records import box_search_record, component_search_record, seed_record
 
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
@@ -301,9 +308,10 @@ def run(
         Parent of a new timestamped run folder,
         ``<results_folder>/tutorial_07_batch_analysis/<timestamp>``. A relative path starts
         at the current folder. The run folder holds ``Console Output.txt``, a copy of the
-        console output, a copy of the case table file, and the figures as Portable Network
-        Graphics (PNG) files below ``batch_metrics``. None writes no file. Source files are
-        never copied.
+        console output, a copy of the case table file, the figures as Portable Network
+        Graphics (PNG) files below ``batch_metrics``, and ``Results.json``, the settings and
+        the executed settings and search record of each case. None writes no file. Source
+        files are never copied.
     show_figures : bool, default=True
         Show the comparison and sensitivity figures in windows after the run folder closes.
         Without ``keep_figures``, the call waits until the user closes the windows, and then
@@ -502,6 +510,47 @@ def run(
                     raise
         elapsed_seconds = time.perf_counter() - start
         print(f"Elapsed time: {elapsed_seconds:.1f} s.", flush=True)
+        # Step 7: the results file of a saved run. A case table is named by its file name,
+        # never by its path. Each case holds the settings that it executed.
+        if archive is not None and archive.path is not None:
+            write_run_results(
+                archive.path,
+                run_name="tutorial_07_batch_analysis",
+                elapsed_seconds=elapsed_seconds,
+                settings={
+                    "seed": seed_record(rng),
+                    "case_table": None if case_table is None else case_table.name,
+                    "solution_space_type": solution_space_type,
+                    "maximum_iterations": maximum_iterations,
+                    "sample_count": sample_count,
+                    "case_figures": draw_case_figures,
+                    "fixed_options": FIXED_OPTIONS,
+                },
+                results={
+                    "cases": [
+                        {
+                            "id": case.id,
+                            "reference_id": case.reference_id or None,
+                            "number_samples": executed.number_samples,
+                            "maximum_exploration_iterations": (
+                                executed.maximum_exploration_iterations
+                            ),
+                            "maximum_consolidation_iterations": (
+                                executed.maximum_consolidation_iterations
+                            ),
+                            "growth_rate": executed.growth_rate,
+                            "search": (
+                                component_search_record(result)
+                                if isinstance(result, ComponentOptimizationResult)
+                                else box_search_record(result)
+                            ),
+                        }
+                        for case, executed, result in zip(
+                            batch.cases, executed_options, results, strict=True
+                        )
+                    ]
+                },
+            )
     if figures:
         if show_figures:
             # A blocking show returns when the user closes the windows.
