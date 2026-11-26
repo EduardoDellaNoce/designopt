@@ -237,7 +237,7 @@ fn native_point_hulls_preserve_convex_geometry_and_reject_degeneracy() {
 ///
 /// The 5-inch frame costs `2.7722 * 25 + 18.855 = 88.16` (hand computation; Rust gives `88.16000000000001`), within
 /// the relative tolerance `2e-12` of `close`.
-/// Regression: a changed cost constant, such as the frame constant 18.553 with two exchanged digits.
+/// Regression: a changed cost constant, such as a frame constant with two exchanged digits.
 #[test]
 fn empirical_costs_match_source_constants_and_ignore_unused_columns() {
     let designs = reference_quadrotor_design();
