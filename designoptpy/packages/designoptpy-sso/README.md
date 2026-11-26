@@ -137,6 +137,7 @@ Each factory receives the component's domain `Box`. The returned region then run
 Without factories, each component uses `PlanarRegion`. Prebuilt regions keep their own shape and configuration.
 Each region owns its trimming options; bind them with `functools.partial`, as above.
 [Tutorial 09](../../examples/tutorials/tutorial_09_component_solution_space.py) runs a complete component search.
+The example [`component_ball_volume_fraction.py`](../../examples/research_studies/component_ball_volume_fraction.py) computes the fraction of a ball that a product of equal component balls keeps, by dimension and component count.
 
 ## Evaluators and requirement spaces
 
@@ -213,6 +214,7 @@ No observed error does not establish accuracy for untested designs.
 
 `CompensationEvaluator` splits the design with a Boolean `a_space_mask`.
 A-space variables are fixed choices that the caller supplies. B-space variables are optimized for each A-space row.
+The example [`compensation_evaluation_order.py`](../../examples/research_studies/compensation_evaluation_order.py) draws the order in which the evaluator visits the A-space designs and the evaluated design that gives the next one its warm start.
 
 Start order:
 
@@ -379,6 +381,7 @@ The example [`candidate_region_growth_and_update.py`](../../examples/simple_exam
 ### Membership and ranking scores
 
 `classify` returns a membership mask and one ranking score per row. The mask decides membership. The score only ranks.
+The example [`candidate_space_geometry.py`](../../examples/research_studies/candidate_space_geometry.py) draws the score contours of hull, planar, and corner regions, and the example [`partial_commonality_score.py`](../../examples/research_studies/partial_commonality_score.py) those of the cumulative score of several product variants.
 
 `BoundingBoxRegion`, `ConvexHullRegion`, `CornerRemovalRegion`, and `PlanarRegion` also have `contains`, which returns the mask of `classify` without any score.
 The samplers, the Monte Carlo measure, and the evidence labels read the mask through `contains` for these four classes.
@@ -595,6 +598,7 @@ A chord is the segment of a random line that lies inside the region. This walk i
 
 Each region owns its proposal options and interprets its selected proposal descriptions.
 The example [`trimming_proposals.py`](../../examples/simple_examples/trimming_proposals.py) draws every planar and corner proposal of `planar_trimming_candidates` and `corner_removal_candidates` for one rejected sample, with its anchor, its cut geometry, and the rows that it removes.
+The examples [`trimming_method_schematics.py`](../../examples/research_studies/trimming_method_schematics.py) and [`trimming_slack.py`](../../examples/research_studies/trimming_slack.py) draw the cut kinds in one to three dimensions and the boundaries of a planar and a corner cut at several slacks.
 
 - `PlanarTrimmingOptions` sets reference designs, `trimming_slack`, normalization, keep-only slack protection, tolerance, and `maximum_candidates`.
 - `CornerTrimmingOptions` sets `corners_to_test` (`"all"` or `"away"`), slack, normalization, keep-only protection, `use_vectorized_operations`, and `maximum_candidates`.
@@ -1013,6 +1017,7 @@ Default volume policy:
 - Finite samples and this model do not guarantee search quality or unsampled feasibility.
 
 The example [`growth_and_measure_alternatives.py`](../../examples/simple_examples/growth_and_measure_alternatives.py) runs box SSO on an ellipse with the volume, conservative volume, and linear policies and with `box_measure_minimum_length`, and compares their growth rates and returned boxes with the analytic inscribed boxes.
+The example [`growth_rate_update_factors.py`](../../examples/research_studies/growth_rate_update_factors.py) draws the factor of each policy over the purity, without the clips of the optimizer.
 
 ## Results and unavailable data
 
@@ -1462,6 +1467,8 @@ Six lessons in the same folder check further steps against exact references:
 - [`product_family_box_optimization.py`](../../examples/simple_examples/product_family_box_optimization.py) optimizes a two-component box family and compares each verified cost with its analytic minimum.
 - [`product_family_restricted_assignments.py`](../../examples/simple_examples/product_family_restricted_assignments.py) checks `restricted_assignment_schemes` against an exhaustive filter of all partitions.
 - [`product_family_commonality_frontier.py`](../../examples/simple_examples/product_family_commonality_frontier.py) shows `increase_binary_cardinality` and the superset pruning of `validate_component_commonality`.
+
+The example [`partial_commonality_score.py`](../../examples/research_studies/partial_commonality_score.py) draws the membership-signed cumulative score of `component_cumulative_score` for one, two, and three circular variants.
 
 `designoptpy.sso.family` has one module per concept. Import every name from the package.
 
