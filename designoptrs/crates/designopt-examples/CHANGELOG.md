@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+### Surrogate lessons
+
+Seven new binaries port the surrogate lessons of the DesignOptPy `simple_examples`. Each one prints the same quantities
+in the same order as its DesignOptPy counterpart, sets the run-logger threshold `Info` as the counterpart does, and ends
+with its analytic checks (a failed check returns a `Numerical` error). The lessons with random data use the seed of their
+DesignOptPy counterpart in a `ChaCha8Rng`; native seeds do not reproduce NumPy samples, so the printed values differ.
+Result signal: none; no existing binary or library function changes.
+
+- Add `surrogate_workbook_layouts`: read the bundled one-sheet workbook (header row, measure columns 3 and 4), the
+  bundled two-sheet workbook (no header), and the one-sheet workbook again with `has_header` false, with
+  `designopt_io::model_data::read_workbook_model_data`. It prints the names, the matrices (NaN as `NaN`), and the five
+  row diagnostics of each read. Checks: equal matrices of the two layouts; the header read as data is the invalid row 0,
+  and the complete rows are 1 to 5.
+- Add `surrogate_linear_model`: fit an affine `LinearSurrogate` to ten nearly collinear designs and print the
+  coefficients, the data, the predictions, the residuals with their RMSE, the slope sums, and the shifted intercepts.
+  Check: each slope sum within 0.3 of 10.
+- Add `surrogate_formula_versus_network`: fit the default `NonlinearSurrogate` (quadratic, no cross term) and a
+  cascade-forward `NeuralNetworkSurrogate` (8 hidden neurons, seed 5) to `x1^2 + 0.5 x2 + x1 x2` and print both test
+  RMSE values next to the bound `1/12`, the formula parameters and fallback, and the network fit status (`fit converged`,
+  `fit stopped at a limit: TERMINATION`, or `fit status unavailable`). A linear recovery prints that its parameters are
+  not reported. Checks: formula test RMSE at least 0.05; network test RMSE below it.
+- Add `surrogate_weighted_cross_validation`: cross-validate ordinary and inverse-variance-weighted line fits on the
+  fixed fold labels `(i mod 5) + 1` with the same diagnostic weights, print the fold table, the out-of-fold weighted RMSE,
+  the coefficient errors, and a repetition study of 100 new data sets (values in the general format with three
+  significant digits; a fold without metrics prints `unavailable`). Checks: five fold metrics per run, equal fold
+  indices, and a smaller mean coefficient error of the weighted fit.
+- Add `surrogate_cross_validation_plots`: cross-validate an affine model of 100 Latin hypercube designs with uniform
+  noise, print the fold table (with the held-out row count of each fold), the out-of-fold metrics, the coefficient
+  table, and the largest slope error, and save `data_scatter.svg` (`scatter_matrix_svg`, one triangle),
+  `cross_validation_predictions.svg` (`cross_validation_svg` with `CrossValidationPanels::PerFold`), and
+  `model_sections.svg` (`surrogate_sections_svg`). Check: every slope within 1.0 of its true value. The lesson accepts
+  `--no-show`.
+- Add `surrogate_line_search_samplers`: call `sample_limit_line_search` and `sample_exploration_line_search` with 200 rays
+  on an exact quadratic surrogate of `x1^2 + x2`, then run `train_learning_workflow` with `ScheduledTopDownStrategy` and
+  the limit line-search sampler as its `limit_selector` (12 initial evaluations, 3 rounds, `MetricsOnly` snapshots). It
+  prints both proposals with their predicted and true responses, the exploration membership and fallback (`unavailable`
+  for an absent flag), one line per round, and the evaluation count. Checks: predicted equals true within `1e-8` at
+  both proposals, one limit proposal, and 12 to 16 evaluated designs.
+- Add `surrogate_svm_classifier_views` with the options `--samples N` (at least 20, default 150), `--seed S` (default 7),
+  and `--help`: fit `train_svm_classifier` (`c` 1, `gamma` 1, no search) to a circle and a sphere, print the counts,
+  support vectors, and training accuracy of each case, and save `svm_classifier_2d.svg` (the decision region and the
+  training data as two panels under one title, `svg_grid_with_title`) and `svm_classifier_3d.svg` (the decision
+  surface with the training scene and both legends). A sample with one class is an input error before the run folder
+  exists. The two figure grids classify 40401 and 68921 designs, so a saved run takes about 15 times as long as
+  `tutorial_02_box_solution_space` in the debug build.
+- Add the bundled workbooks `data/model_data_one_sheet.xlsx` and `data/model_data_two_sheets.xlsx`, byte-for-byte copies
+  of the DesignOptPy lesson workbooks, with a section in `data/README.md` (now titled "Packaged data", with one section
+  per data set). The crate now depends on `designopt-io` directly (already in the graph
+  through `designopt-sso`; the lock file gains one line).
+  The test `packaged_workbooks_hold_the_documented_model_data` compares the three reads with the DesignOptPy reference
+  vector `G155-model-data-workbook-layouts.json` (exact; NaN where the vector holds the nonfinite tag).
+
 ### Point-optimization lessons
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
