@@ -1,0 +1,125 @@
+{
+ "description": "Normalized ellipse measures of two_ellipses_requirement_space of examples/simple_examples/geometric_models.py (DesignOptPy, Python 3.13.5, NumPy 2.5.2). Each ellipse row is [center_x, center_y, semi_axis_1, semi_axis_2, rotation] with a counterclockwise rotation in radians. The measure is (u_1/a)^2 + (u_2/b)^2, with u the offset from the center rotated by -rotation; at most 1 means inside. Case 'default-ellipses' calls the function without system_parameters (uses_defaults true), and its ellipse rows are the defaults that this call uses. Outputs: performance (first ellipse row) and physical_feasibility (second ellipse row), one value per design. Compare within 1e-12 relative plus 1e-14 absolute.",
+ "cases": [
+  {
+   "name": "default-ellipses",
+   "uses_defaults": true,
+   "performance_ellipse": [
+    11.0,
+    5.0,
+    7.0,
+    2.0,
+    1.8
+   ],
+   "physical_feasibility_ellipse": [
+    5.0,
+    6.0,
+    7.0,
+    2.0,
+    0.2
+   ],
+   "designs": [
+    [
+     11.0,
+     5.0
+    ],
+    [
+     5.0,
+     6.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     10.0,
+     6.0
+    ],
+    [
+     14.0,
+     12.0
+    ],
+    [
+     -2.0,
+     12.0
+    ]
+   ],
+   "performance": [
+    0.0,
+    7.996003740681277,
+    35.210389165492444,
+    0.16880908189659,
+    5.857649205167874,
+    32.582278106172325
+   ],
+   "physical_feasibility": [
+    1.8383031614595085,
+    0.0,
+    6.72830527499508,
+    0.7367509738437609,
+    6.232852917153357,
+    13.872909827640333
+   ]
+  },
+  {
+   "name": "custom-ellipses",
+   "uses_defaults": false,
+   "performance_ellipse": [
+    0.0,
+    0.0,
+    2.0,
+    1.0,
+    0.5
+   ],
+   "physical_feasibility_ellipse": [
+    1.0,
+    -1.0,
+    3.0,
+    0.5,
+    -1.2
+   ],
+   "designs": [
+    [
+     11.0,
+     5.0
+    ],
+    [
+     5.0,
+     6.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     10.0,
+     6.0
+    ],
+    [
+     14.0,
+     12.0
+    ],
+    [
+     -2.0,
+     12.0
+    ]
+   ],
+   "performance": [
+    37.08843886542124,
+    21.420649853528406,
+    0.0,
+    34.16655034280931,
+    95.93876094977634,
+    136.0123487846195
+   ],
+   "physical_feasibility": [
+    528.9281822848457,
+    159.84544957945099,
+    1.4843098534121903,
+    478.5929770909316,
+    1138.7071903288954,
+    34.03226167024352
+   ]
+  }
+ ]
+}

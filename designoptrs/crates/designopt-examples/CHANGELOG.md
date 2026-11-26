@@ -15,6 +15,21 @@
   DesignOptPy run. Its run takes longer: the six iterations run 600 acquisition searches. Result signal: none. The
   Bayesian outcome is random evidence, not an analytic check, so the binary returns no error for it.
 
+### Two-ellipse requirement spaces
+
+- Add the module `ellipses` with `two_ellipses_requirement_space(designs, &TwoEllipses)`, the port of the DesignOptPy
+  model of the same name. It maps two-column design rows to a `MappingResponse` with one performance column (the
+  normalized measure of the performance ellipse) and one physical feasibility column (that of the physical feasibility
+  ellipse); a measure of at most one means inside or on the ellipse. `EllipseDefinition` (`center`, `semi_axes`,
+  counterclockwise `rotation` in radians; `from_row` reads `[center_x, center_y, semi_axis_1, semi_axis_2, rotation]`;
+  `validate`) and `TwoEllipses` (`performance_ellipse`, `physical_feasibility_ellipse`; `Default` gives
+  `[11, 5, 7, 2, 1.8]` and `[5, 6, 7, 2, 0.2]`) hold the ellipses. Both ellipses and the designs are checked before
+  any measure is computed: a nonpositive or nonfinite semi-axis, a nonfinite center or rotation, and designs that are
+  not a finite two-column matrix are input errors; a nonfinite measure is a `Numerical` error. Zero rows give two
+  `(0, 1)` columns. The test `two_ellipse_measures_match_the_reference_vectors` compares the measures with the
+  DesignOptPy values (`G241-two-ellipses-requirement-space.json`, `1e-12` relative plus `1e-14` absolute).
+  Result signal: none; no existing function changes.
+
 ### Batch figures
 
 - Add the module `batch_figures`: `batch_box_metric_svgs` and `batch_component_metric_svgs` draw the per-run views
@@ -394,8 +409,9 @@ These changes implement findings of the read-only performance audit of DesignOpt
 
 - Add `application_xray_stored_data` (default 50000 rows), `data_to_model_to_solution_space`, `inspect_optimization_decisions`,
   `population_search`, `truss_movable_nodes`, and `application_uav_product_family` (needs `catalogue-io` and a caller-owned catalogue folder).
-  Left out as low relevance: the ellipsoid and hollow-sphere geometry examples, the benchmark visualization examples,
-  the two-variable car-crash score and point demos, and the truss bar-properties example.
+  Left out as low relevance: the ellipsoid lessons, the hollow-sphere geometry examples, the benchmark visualization
+  examples, the two-variable car-crash score and point demos, and the truss bar-properties example (the two-ellipse
+  requirement-space model was added later; see "Two-ellipse requirement spaces").
 - Tutorial 06 teaches steepest descent with a line search, as the Python lesson does.
 - `LessonOptions::from_env_for` admits only the options that a lesson uses. Lessons without a plot reject `--output`.
   Superseded by "Binaries save their results and show their figures": `RunOptions` replaces `LessonOptions` with the same

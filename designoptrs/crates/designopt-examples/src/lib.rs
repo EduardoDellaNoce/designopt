@@ -2,6 +2,7 @@
 //!
 //! Read `README.md`, then execute the lessons under `src/bin` in learning order.
 //! Algorithms remain in each lesson. This crate calls only native Rust components.
+//! Small analytic models live in modules such as [`ellipses`], the two-ellipse requirement-space model.
 //!
 //! A plain run of a lesson saves its results and shows its figures. [`RunOptions`] reads the command
 //! options, and [`RunOutput`] holds the run folder, records the console lines, saves SVG figures,
@@ -37,6 +38,8 @@ pub mod bead;
 pub mod beam_point;
 pub mod continuous_area_stiffness;
 pub mod crash_xray;
+// Two-ellipse requirement-space model of the performance and physical feasibility ellipses (P39).
+pub mod ellipses;
 pub mod global_compensation;
 // Stage views of retained differential-evolution, genetic-algorithm, and particle-swarm runs.
 pub mod population_stages;
