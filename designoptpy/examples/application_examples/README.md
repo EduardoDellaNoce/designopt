@@ -644,6 +644,10 @@ Saved results, checkpoints, and redraw:
 - The run histories dominate the file. A tiny run with step 4 (one iteration per phase) wrote 0.8 MB, of which the run histories were about 72 kB.
   Scaled to the 600 iterations of a default search, this gives an estimate of about 21 MiB, below the 50 MiB limit of the reader (`InputLimits().maximum_file_bytes`).
   `read_uav_figure_data` and `redraw_figures` take `input_limits` for a larger file.
+- Tradeoff: the files need the run histories and the region geometry of every search, also for a checkpoint.
+  On 2026-11-26, with parallel work loading the computer, the saved fast first run took 160 s and 164 s, against 145 s for the study before this change in the same session
+  (its other run, 552 s, met a heavier load), about 10 percent more.
+  `results_folder=None` writes no file and skips this work.
 
 ## Drone catalogues
 
