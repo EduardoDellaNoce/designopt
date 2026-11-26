@@ -33,8 +33,8 @@
 //! draws of DesignOptPy, so the populations differ from the DesignOptPy lesson.
 //!
 //! Options (checked before the run folder opens): `--max-iterations N` (a positive integer, default 12)
-//! and `--seed N` (a nonnegative integer, default 5). The lesson returns an error when a search does
-//! not record exactly `max_iterations` iterations. "Feasible" in this lesson refers to the bounds of
+//! and `--seed N` (a nonnegative integer, default 5). `--help` lists the options. The lesson returns an
+//! error when a search does not record exactly `max_iterations` iterations. "Feasible" in this lesson refers to the bounds of
 //! the optimization problems only.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
@@ -136,13 +136,19 @@ fn print_search(
     Ok(())
 }
 
+/// Usage text of `--help`: the first sentence of the file header and the lesson options with their defaults.
+const HELP_USAGE: &str = "Replay four population searches in the population progress views, stage by stage.\n\n\
+     --max-iterations N            Iteration limit of every search, positive (default 12)\n\
+     --seed N                      Seed of every search, a nonnegative integer (default 5)";
+
 /// Read the process arguments: the run options, `--max-iterations N`, and `--seed N`.
 ///
-/// Output: the run options (no folder yet), the positive iteration limit, and the seed. Errors: an
-/// input error for an unknown option, a missing value, or a value outside its domain.
+/// Output: the run options (no folder yet), the positive iteration limit, and the seed; `None` after
+/// `--help` or `-h`, which prints the options and starts no run. Errors: an input error for an unknown
+/// option, a missing value, or a value outside its domain.
 fn parse_arguments(
     arguments: impl IntoIterator<Item = String>,
-) -> Result<(RunOptions, usize, u64)> {
+) -> Result<Option<(RunOptions, usize, u64)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
         Capabilities {
@@ -155,6 +161,11 @@ fn parse_arguments(
     while let Some(flag) = inputs.next() {
         if run.accept(&flag, &mut inputs)? {
             continue;
+        }
+        if flag == "--help" || flag == "-h" {
+            // The help text prints before a run starts, so no run folder records it.
+            println!("{}", run.help_text(HELP_USAGE));
+            return Ok(None);
         }
         let text = inputs
             .next()
@@ -186,7 +197,7 @@ fn parse_arguments(
             }
         }
     }
-    Ok((run, max_iterations, seed))
+    Ok(Some((run, max_iterations, seed)))
 }
 
 /// Run four population searches and replay them in six progress views.
@@ -194,7 +205,9 @@ fn parse_arguments(
 /// The lesson returns a numerical error when a search does not record exactly `max_iterations`
 /// iterations.
 fn main() -> Result<()> {
-    let (run, max_iterations, seed) = parse_arguments(std::env::args().skip(1))?;
+    let Some((run, max_iterations, seed)) = parse_arguments(std::env::args().skip(1))? else {
+        return Ok(());
+    };
     // No population tolerance disables the convergence test, so every search runs its limit. The
     // default history keeps every population and the algorithm details of the stage views.
     let population = PopulationOptions {

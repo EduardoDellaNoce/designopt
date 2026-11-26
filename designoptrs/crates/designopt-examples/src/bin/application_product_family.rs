@@ -4,7 +4,7 @@
 //! A plain run saves `Console Output.txt` and the interval figure (SVG) into a new run folder
 //! `RESULTS/application_product_family/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens the figure index.
 //! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
-//! replaces `RESULTS` as the parent of the run folder.
+//! replaces `RESULTS` as the parent of the run folder. `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,19 +22,27 @@ use ndarray::array;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str = "Find shared beam-height choices for three product \
+     variants using interval intersections and native region search.";
+
 /// Group three permissible beam-height intervals in metres, then verify a common design for the first two variants.
 /// Intervals are assumed application inputs. Their geometry does not establish structural suitability.
 /// One-dimensional greedy interval grouping certifies the minimum group count. General numerical search misses do not certify infeasibility.
 /// Save the three permissible intervals as an SVG figure in the run folder.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: true,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let intervals = [[0.02, 0.04], [0.03, 0.05], [0.07, 0.09]];
     let grouping = group_intervals(&intervals)?;
     say!(

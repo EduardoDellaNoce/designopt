@@ -7,7 +7,7 @@
 //! Options: `--diagnostics` prints the round and fit records. `--no-show` keeps the viewer closed.
 //! `--no-save` writes no file. `--output DIRECTORY` creates the run folder below DIRECTORY instead of `RESULTS`.
 //! `--acquisition-starts N` sets the positive number of acquisition starts per round. The default is the
-//! module default of 100.
+//! module default of 100. `--help` lists the options.
 //!
 //! Cost of the acquisition starts: each round refines every start with a bounded coordinate search on
 //! the Gaussian-process predictor. A start predicts at least 19 rows: the start, then at least 18
@@ -40,8 +40,11 @@ use rand_chacha::ChaCha8Rng;
 /// The run options `--diagnostics`, `--no-show`, `--no-save`, and `--output DIRECTORY` go to the
 /// returned [`RunOptions`]. `--acquisition-starts N` sets the positive acquisition start count.
 /// Output: the run options, which have not created a folder yet, and the start count, 100 by default.
+/// `--help` or `-h` prints the options and returns `None`, so no run starts.
 /// Return an input error for an unknown argument, a missing value, or a start count that is not positive.
-fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<(RunOptions, usize)> {
+fn parse_arguments(
+    arguments: impl IntoIterator<Item = OsString>,
+) -> Result<Option<(RunOptions, usize)>> {
     let mut options = RunOptions::new(
         env!("CARGO_BIN_NAME"),
         Capabilities {
@@ -54,6 +57,18 @@ fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<(Run
     while let Some(argument) = arguments.next() {
         if options.accept(&argument, &mut arguments)? {
             continue;
+        }
+        if argument == "--help" || argument == "-h" {
+            // The help text prints before a run starts, so no run folder records it.
+            println!(
+                "{}",
+                options.help_text(
+                    "Minimize an expensive quadratic while a forbidden interval excludes its unconstrained \
+                     optimum.\n\n\
+                     --acquisition-starts N        Positive number of acquisition starts per round (default 100)"
+                )
+            );
+            return Ok(None);
         }
         if argument == "--acquisition-starts" {
             starts = arguments
@@ -72,7 +87,7 @@ fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<(Run
             )));
         }
     }
-    Ok((options, starts))
+    Ok(Some((options, starts)))
 }
 
 /// Search dimensionless `x` in `[0,1]` for minimum `(x-0.5)^2`, subject to `0.04-(x-0.5)^2 <= 0`.
@@ -81,7 +96,9 @@ fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<(Run
 /// Finite Bayesian search returns its best actual feasible observation and does not certify either optimum.
 fn main() -> Result<()> {
     // Reading the options creates no folder, so an invalid start count leaves no run folder behind.
-    let (options, acquisition_starts) = parse_arguments(std::env::args_os().skip(1))?;
+    let Some((options, acquisition_starts)) = parse_arguments(std::env::args_os().skip(1))? else {
+        return Ok(());
+    };
     let out = options.start()?;
     let domain = DesignBox::new(array![0.0], array![1.0])?;
     let result = bayesian_point(
@@ -210,13 +227,17 @@ mod tests {
     fn acquisition_start_switch_keeps_the_module_default_and_rejects_zero() {
         let words =
             |text: &str| -> Vec<OsString> { text.split_whitespace().map(OsString::from).collect() };
-        let (options, starts) =
-            parse_arguments(words("--diagnostics --no-show --no-save")).unwrap();
+        let (options, starts) = parse_arguments(words("--diagnostics --no-show --no-save"))
+            .unwrap()
+            .unwrap();
         assert!(options.diagnostics && !options.show);
         assert_eq!(options.results_folder, None);
         assert_eq!(starts, 100);
         assert_eq!(
-            parse_arguments(words("--acquisition-starts 20")).unwrap().1,
+            parse_arguments(words("--acquisition-starts 20"))
+                .unwrap()
+                .unwrap()
+                .1,
             20
         );
         assert!(parse_arguments(words("--acquisition-starts 0")).is_err());

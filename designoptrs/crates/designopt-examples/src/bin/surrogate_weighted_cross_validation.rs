@@ -27,6 +27,7 @@
 //! and fits both lines to each, without cross-validation. Its mean errors show what the theorem promises.
 //!
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
+//! `--help` lists the options.
 //! The lesson draws no figure. It uses seed 8 of a `ChaCha8Rng`, the seed of the DesignOptPy lesson. Native seeds do not
 //! reproduce NumPy samples, so the printed values differ from the DesignOptPy run.
 
@@ -113,6 +114,10 @@ fn all_rows_model(result: &CrossValidationResult<LinearSurrogate>) -> Result<&Li
     })
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Compare ordinary and weighted least squares under noise whose size changes with the design.";
+
 /// Cross-validate ordinary and weighted line fits on identical folds, then repeat both fits on new data sets.
 ///
 /// Reference result: both runs report five fold metrics on equal folds, and over the 100 data sets of the repetition
@@ -120,13 +125,17 @@ fn all_rows_model(result: &CrossValidationResult<LinearSurrogate>) -> Result<&Li
 /// (DesignOptPy: 200 of 200 independent studies agree). The binary returns a numerical error when one of these checks
 /// fails. One data set can favor either fit, so the single comparison is printed but not checked.
 fn main() -> Result<()> {
-    let mut run = RunOptions::from_env(
+    let Some(mut run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: false,
             figures: false,
         },
-    )?;
+        USAGE,
+    )?
+    else {
+        return Ok(());
+    };
     // The DesignOptPy counterpart displays INFO records, so the cross-validation fold records appear here too.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;

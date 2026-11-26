@@ -1,6 +1,7 @@
 //! Map beam dimensions to physical responses, then convert responses to signed requirement deficits.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_01_system_mapping -- --diagnostics`.
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
+//! `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,18 +15,26 @@ use ndarray::{ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str = "Map beam dimensions to physical responses, then \
+     convert responses to signed requirement deficits.";
+
 /// Evaluate finite beam widths and heights in metres and print response and requirement labels.
 /// Limits are 30 kilograms, 0.005 metres deflection, and 150 megapascals stress.
 /// A positive deficit violates a limit. A nonpositive deficit satisfies it, including equality.
 fn main() -> Result<()> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: false,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let beam = BeamParameters::default();
     let known = array![[0.04, 0.04], [0.04, 0.08]];
     let response = beam.map(known.view())?;

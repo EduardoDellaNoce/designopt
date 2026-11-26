@@ -4,6 +4,7 @@
 //! A plain run saves `Console Output.txt` into a new run folder
 //! `RESULTS/application_beam_point/YYYY-MM-DD_HH-MM-SS` below the current folder. The lesson draws no figure.
 //! `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
+//! `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,20 +18,28 @@ use designopt_examples::{
 use designopt_point::constrained::{ConstrainedOptions, SequentialOptions};
 use ndarray::array;
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str = "Minimize mapped cantilever mass using explicit \
+     response columns and native constrained point optimization.";
+
 /// Minimize mass for a 0.04 m wide steel cantilever by choosing height in [0.02, 0.12] metres.
 /// Deflection is at most 0.005 m and stress is at most 150 MPa. Print raw response channels and normalized residuals.
 /// Deterministic response reuse (the last design, then the retained responses) shares physical evidence between
 /// objective and constraint callbacks; physical work remains separately counted.
 /// Return a numerical error when the solver evidence does not reach the analytic minimum height.
 fn main() -> Result<()> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: false,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let study = BeamPointStudy {
         objective_column: 0,   // Explicitly select mass, not deflection or stress.
         objective_scale: 30.0, // Fixed kilograms; no observed-data normalization.

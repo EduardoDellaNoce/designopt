@@ -6,7 +6,7 @@
 //! (one SVG figure per pair, CSV results, and a portable JSON session) into the new subfolder `xray_crash`
 //! of the run folder, then opens the figure index of the SVG figures.
 //! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
-//! replaces `RESULTS` as the parent of the run folder.
+//! replaces `RESULTS` as the parent of the run folder. `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,18 +18,26 @@ use designopt_xray::{
     XRayDomain, XRaySession, compute_projections,
 };
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Inspect native two-variable sections of a five-variable constant-force crash model.";
+
 /// Sample two chosen force/force and force/mass sections, with hidden coordinates sampled in the solution box.
 /// The model uses SI units and constant force absorption. It has no time history or occupant dynamics.
 /// Print actual work and acceptance counts. A saved run exports native SVG, CSV, and a portable JSON session.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: true,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let mut variables = vec![
         DesignVariable::new("force_1", 0.0, 1e6, 300e3, 450e3)?,
         DesignVariable::new("force_2", 0.0, 1e6, 450e3, 600e3)?,

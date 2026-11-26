@@ -1,6 +1,7 @@
 //! Solve a bounded constrained point problem with explicit physical checks and work budgets.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin starting_recipes -- --diagnostics`.
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
+//! `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,18 +15,26 @@ use designopt_point::constrained::{
 };
 use ndarray::{Array1, ArrayView1, array};
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Solve a bounded constrained point problem with explicit physical checks and work budgets.";
+
 /// Minimize squared distance to `[1, 1]` over `[0, 2]^2`, subject to `x+y-1 <= 0`.
 /// The dimensionless convex problem has exact solution `[0.5, 0.5]` and objective 0.5.
 /// Print actual termination and independently checked feasibility. A work limit does not establish an optimum.
 fn main() -> Result<()> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: false,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let bounds = PointBounds::new(array![0.0, 0.0], array![2.0, 2.0])?;
     let mut objective =
         |point: ArrayView1<'_, f64>| Ok((point[0] - 1.0).powi(2) + (point[1] - 1.0).powi(2));

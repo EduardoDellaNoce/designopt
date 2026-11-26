@@ -49,7 +49,7 @@
 //! `growth_and_measure_alternatives.svg` (the growth rates of each run, and the returned boxes over the ellipse) in a
 //! new run folder `RESULTS/growth_and_measure_alternatives/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens
 //! the figure index. Options: `--no-show` saves without opening the index; `--no-save` writes no file;
-//! `--output DIRECTORY` replaces `RESULTS`.
+//! `--output DIRECTORY` replaces `RESULTS`. `--help` lists the options.
 //!
 //! Interactive path. Change `NUMBER_SAMPLES` or `SEED` and run again. Watch which conclusions remain: does the
 //! smallest-width run still return the most balanced box, and does every box still leave the ellipse at a corner?
@@ -419,6 +419,10 @@ fn draw_alternatives(runs: &[AlternativeRun]) -> Result<SvgPlot> {
     svg_grid(&[rates_panel, boxes_panel], 2)
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Compare growth-rate models and box measures of box solution space optimization on an ellipse.";
+
 /// Compare the growth models and box measures, print the results, check them, and save one figure.
 ///
 /// Reference results: the analytic largest-area inscribed box has the widths 1.414 and 0.707 and the area 1; the
@@ -431,14 +435,18 @@ fn draw_alternatives(runs: &[AlternativeRun]) -> Result<SvgPlot> {
 /// `check_runs` fails.
 fn main() -> Result<()> {
     // The run logger keeps the default threshold `Warn`, the WARNING threshold of the DesignOptPy lesson.
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: false,
             figures: true,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let runs = compare_alternatives(&out)?;
     print_runs(&out, &runs)?;
     check_runs(&runs)?;

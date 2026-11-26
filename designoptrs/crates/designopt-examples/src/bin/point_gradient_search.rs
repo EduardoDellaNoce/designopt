@@ -42,6 +42,7 @@
 //!
 //! Options (each checked before the run folder opens): `--initial-design X1,X2` (two finite values
 //! inside `[0, 1.5]^2`, default `0.1,0.5`) and `--max-iterations N` (a positive integer, default 30).
+//! `--help` lists the options.
 //! Experiment: `-- --initial-design 1.2,0.2 --max-iterations 60`; steepest descent then ends closer to
 //! the minimum, and both curvature methods converge.
 //!
@@ -88,13 +89,21 @@ struct Settings {
     max_iterations: usize,
 }
 
+/// Usage text of `--help`: the first sentence of the file header and the lesson options with their defaults.
+const HELP_USAGE: &str = "Compare four gradient searches in the curved Rosenbrock valley from one bounded start.\n\n\
+    --initial-design X1,X2        Start of every search, two finite values in [0, 1.5]^2 (default 0.1,0.5)\n\
+    --max-iterations N            Iteration limit of every search, positive (default 30)";
+
 /// Read the command words `arguments` (the process arguments without the program name).
 ///
 /// The run options go to the returned [`RunOptions`]; `--initial-design X1,X2` and
 /// `--max-iterations N` set the lesson. Output: the run options (no folder yet) and the checked
-/// settings. Errors: an input error for an unknown option, a missing value, or a value outside its
-/// domain: two finite values inside `[0, 1.5]^2`, and a positive integer.
-fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOptions, Settings)> {
+/// settings; `None` after `--help` or `-h`, which prints the options and starts no run. Errors: an input
+/// error for an unknown option, a missing value, or a value outside its domain: two finite values inside
+/// `[0, 1.5]^2`, and a positive integer.
+fn parse_arguments(
+    arguments: impl IntoIterator<Item = String>,
+) -> Result<Option<(RunOptions, Settings)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
         Capabilities {
@@ -110,6 +119,11 @@ fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOp
     while let Some(flag) = inputs.next() {
         if run.accept(&flag, &mut inputs)? {
             continue;
+        }
+        if flag == "--help" || flag == "-h" {
+            // The help text prints before a run starts, so no run folder records it.
+            println!("{}", run.help_text(HELP_USAGE));
+            return Ok(None);
         }
         let text = inputs
             .next()
@@ -155,7 +169,7 @@ fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOp
             }
         }
     }
-    Ok((run, settings))
+    Ok(Some((run, settings)))
 }
 
 /// Run four gradient searches on the bounded Rosenbrock valley and compare their checked results.
@@ -164,7 +178,9 @@ fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOp
 /// modified Newton does not converge within `1e-3` of `[1, 1]`, or when steepest descent does not
 /// stop with `max_iterations`.
 fn main() -> Result<()> {
-    let (run, settings) = parse_arguments(std::env::args().skip(1))?;
+    let Some((run, settings)) = parse_arguments(std::env::args().skip(1))? else {
+        return Ok(());
+    };
     let out = run.start()?;
     let [x1, x2] = settings.initial_design;
     let start = array![x1, x2];

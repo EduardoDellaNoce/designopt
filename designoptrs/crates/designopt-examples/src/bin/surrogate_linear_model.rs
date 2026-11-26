@@ -22,6 +22,7 @@
 //! along the common direction raises the model by `10 * 0.05 = 0.5`, so the two shifts cancel in the shifted intercept.
 //!
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
+//! `--help` lists the options.
 //! The lesson draws no figure. It uses seed 4 of a `ChaCha8Rng`, the seed of the DesignOptPy lesson. Native seeds do
 //! not reproduce NumPy samples, so the printed values differ from the DesignOptPy run; the slope sums and the shifted
 //! intercepts agree within their noise.
@@ -44,6 +45,10 @@ fn indented(text: &str, indent: &str) -> String {
         .join("\n")
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Fit an affine linear model to ten noisy designs and read which coefficients the data fix.";
+
 /// Generate the ten noisy designs, fit the affine model, and print what the data determine.
 ///
 /// Reference result: each slope sum `b_1k + b_2k + b_3k` lies near 10 (standard deviation about 0.04 over many seeds),
@@ -51,13 +56,17 @@ fn indented(text: &str, indent: &str) -> String {
 /// error when a slope sum lies more than 0.3 from 10. The individual coefficients are not checked: a single slope can
 /// change by more than 10 between seeds. The check covers the ten training designs only, not extrapolation.
 fn main() -> Result<()> {
-    let mut run = RunOptions::from_env(
+    let Some(mut run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: false,
             figures: false,
         },
-    )?;
+        USAGE,
+    )?
+    else {
+        return Ok(());
+    };
     // The DesignOptPy counterpart displays INFO records, so library records at INFO appear here too.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;

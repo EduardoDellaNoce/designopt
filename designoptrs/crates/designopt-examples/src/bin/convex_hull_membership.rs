@@ -2,6 +2,7 @@
 //! From `designoptrs`: `cargo run -p designopt-examples --bin convex_hull_membership`.
 //! A plain run saves `Console Output.txt` and `convex_hull_membership.svg` in a new run folder below `RESULTS`,
 //! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
+//! `--help` lists the options.
 //! The lesson has no options of its own.
 //!
 //! Problem: decide whether four query points lie in the convex hull of five points, a 2-by-1 rectangle plus
@@ -47,6 +48,10 @@ fn label(inside: bool) -> &'static str {
     if inside { "inside" } else { "outside" }
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Compare the facet-normal and the linear-programming membership tests of a convex hull.";
+
 /// Classify fixed queries with both hull membership methods, print the comparison, and save the figure.
 ///
 /// Reference result: the hull area is 2; the facet and LP labels are both `[true, true, false, false]`; the LP
@@ -55,14 +60,18 @@ fn label(inside: bool) -> &'static str {
 /// Limits: the facet scores depend on the automatic tolerance in their last digits; the LP labels near a
 /// boundary depend on the solver tolerance.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: false,
             figures: true,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     // The corners of the rectangle [0, 2] x [0, 1] and its center.
     let points = array![[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0], [1.0, 0.5]];
     // Two queries inside the rectangle, then two outside it.

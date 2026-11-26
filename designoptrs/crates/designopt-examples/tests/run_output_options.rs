@@ -102,6 +102,48 @@ fn options_outside_the_lesson_capabilities_are_input_errors() {
     assert_eq!(options.results_folder, None);
 }
 
+/// The help text starts with the usage and offers exactly the common options that the lesson accepts.
+///
+/// Fixture: a lesson without figures and diagnostics, and a lesson with both. The first word of each option
+/// line is compared with the common options that [`RunOptions::accept`] takes for the same capabilities.
+///
+/// Regression: a help text that offers an option that the lesson rejects, for example `--no-show` in a lesson
+/// without figures, or that leaves out an accepted common option or the help words.
+#[test]
+fn help_text_lists_the_usage_and_only_the_accepted_common_options() {
+    let option_words = |text: &str| -> Vec<String> {
+        text.lines()
+            .skip(2)
+            .map(|line| line.split_whitespace().next().unwrap_or_default().into())
+            .collect()
+    };
+    let plain = RunOptions::new("lesson", TEXT_ONLY).help_text("Plain lesson.");
+    let mut lines = plain.lines();
+    assert_eq!(lines.next(), Some("Plain lesson."));
+    assert_eq!(lines.next(), Some(""));
+    assert_eq!(
+        option_words(&plain),
+        ["--no-save", "--output", "--help,"],
+        "{plain}"
+    );
+    assert!(plain.contains("--output DIRECTORY") && plain.contains("--help, -h"));
+
+    let full = RunOptions::new("lesson", FULL).help_text("Full lesson.");
+    assert!(full.starts_with("Full lesson.\n\n"), "{full}");
+    assert_eq!(
+        option_words(&full),
+        [
+            "--diagnostics",
+            "--no-show",
+            "--no-save",
+            "--output",
+            "--figure-formats",
+            "--help,"
+        ],
+        "{full}"
+    );
+}
+
 /// `--no-save` writes no file, also when the lesson prints lines and saves figures.
 ///
 /// Regression: a test or qualification run that created a results folder or opened a viewer.

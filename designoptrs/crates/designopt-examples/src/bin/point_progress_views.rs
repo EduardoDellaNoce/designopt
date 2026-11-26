@@ -33,8 +33,8 @@
 //! record of `history`.
 //!
 //! Options (checked before the run folder opens): `--max-iterations N` (a positive integer, default 15),
-//! the iteration limit of every search. The lesson returns an error when the SQP design is not within
-//! `1e-6` of `[1.5, 0.5]`. "Feasible" in this lesson refers to the constraints and bounds of the
+//! the iteration limit of every search. `--help` lists the options. The lesson returns an error when the
+//! SQP design is not within `1e-6` of `[1.5, 0.5]`. "Feasible" in this lesson refers to the constraints and bounds of the
 //! optimization problems only.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
@@ -147,11 +147,18 @@ fn search_line(
     )
 }
 
+/// Usage text of `--help`: the first sentence of the file header and the lesson option with its default.
+const HELP_USAGE: &str = "Replay three point searches in the progress views: gradients, line search, and constraints.\n\n\
+     --max-iterations N            Iteration limit of every search, positive (default 15)";
+
 /// Read the process arguments: the run options and `--max-iterations N`.
 ///
-/// Output: the run options (no folder yet) and the positive iteration limit. Errors: an input error
-/// for an unknown option, a missing value, or a limit that is not a positive integer.
-fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOptions, usize)> {
+/// Output: the run options (no folder yet) and the positive iteration limit; `None` after `--help` or
+/// `-h`, which prints the options and starts no run. Errors: an input error for an unknown option, a
+/// missing value, or a limit that is not a positive integer.
+fn parse_arguments(
+    arguments: impl IntoIterator<Item = String>,
+) -> Result<Option<(RunOptions, usize)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
         Capabilities {
@@ -164,6 +171,11 @@ fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOp
     while let Some(flag) = inputs.next() {
         if run.accept(&flag, &mut inputs)? {
             continue;
+        }
+        if flag == "--help" || flag == "-h" {
+            // The help text prints before a run starts, so no run folder records it.
+            println!("{}", run.help_text(HELP_USAGE));
+            return Ok(None);
         }
         if flag != "--max-iterations" {
             return Err(DesignOptError::InvalidInput(format!(
@@ -184,14 +196,16 @@ fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOp
                 ))
             })?;
     }
-    Ok((run, max_iterations))
+    Ok(Some((run, max_iterations)))
 }
 
 /// Run three point searches, print what each view teaches, and replay the searches in four views.
 ///
 /// The lesson returns a numerical error when the SQP design is not within `1e-6` of `[1.5, 0.5]`.
 fn main() -> Result<()> {
-    let (run, max_iterations) = parse_arguments(std::env::args().skip(1))?;
+    let Some((run, max_iterations)) = parse_arguments(std::env::args().skip(1))? else {
+        return Ok(());
+    };
     // The views need the retained records, derivatives, and line searches (the defaults).
     let local = LocalOptions {
         max_iterations,

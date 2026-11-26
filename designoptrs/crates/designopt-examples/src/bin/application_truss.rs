@@ -4,7 +4,7 @@
 //! A plain run saves `Console Output.txt` and the deformed truss (SVG) into a new run folder
 //! `RESULTS/application_truss/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens the figure index.
 //! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
-//! replaces `RESULTS` as the parent of the run folder.
+//! replaces `RESULTS` as the parent of the run folder. `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,20 +16,27 @@ use designopt_truss::{
     two_bar_definition,
 };
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str = "Solve a supported two-bar truss and compare axial forces with hand statics.";
+
 /// Analyze metre-scale steel bars under a 1000-newton downward force at `(1, 0.5)`.
 /// Each bar has area `1e-4 m^2` and Young's modulus `210e9 Pa`. Displacements use metres and stress uses pascals.
 /// Positive axial force means tension. Supports fix both coordinates of the two left nodes.
 /// Pin joints, linear elasticity, axial action, and small displacements define the model's domain.
 /// Return an error when the axial forces disagree with hand statics. Save the deformed truss as an SVG figure.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: true,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let definition = two_bar_definition(-1000.0)?;
     let model = TrussModel::new(
         definition.node_positions().clone(),

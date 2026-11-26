@@ -4,7 +4,7 @@
 //! A plain run saves `Console Output.txt` and two SVG figures into a new run folder
 //! `RESULTS/application_bead_descent/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens the figure index.
 //! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
-//! replaces `RESULTS` as the parent of the run folder.
+//! replaces `RESULTS` as the parent of the run folder. `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,20 +22,28 @@ use designopt_plotting::{PlotOptions, scatter_svg};
 use designopt_point::{PatternSearchOptions, pattern_search};
 use ndarray::{Array1, Array2, ArrayView1, array};
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str = "Optimize functional nodal heights for frictionless \
+     bead descent and compare with a refined cycloid reference.";
+
 /// Optimize five nodal heights, in metres, between a one-metre-high launch and a lower endpoint.
 /// Horizontal distance is one metre and gravity is 9.80 m/s^2. Return printed travel times in seconds.
 /// Linear interpolation defines the exact polyline evaluated by the physical time model.
 /// A finite nodal search is constrained by its support locations and need not recover the smooth global cycloid optimum.
 /// Save the optimized curve and the cycloid reference as SVG figures in the run folder.
 fn main() -> Result<()> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: true,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let gravity = 9.80;
     let reference = solve_cycloid(1.0, 1.0)?;
     let exact = reference.travel_time(gravity)?;

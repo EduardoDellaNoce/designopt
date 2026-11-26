@@ -64,9 +64,10 @@
 //! `[0, 1.5]^2` with `x1 < 0.5`, default `0.1,0.5`), `--max-iterations N` (a positive integer, the limit
 //! of every outer loop and every inner quasi-Newton search, default 30), `--move-limit M` (finite and
 //! positive, the initial and largest SLP move limit, default 0.5), and `--relative-move-limit` (scale the
-//! SLP move box by `max(|x_i|, 1)` instead of the bound width). The simplex tolerance `1e-6` of the SLP
-//! subproblems, the inner step `1e-8`, and the inner objective tolerance `1e-12` are the named constants
-//! below. Experiment: `-- --move-limit 0.05`; the smaller move box makes SLP take more iterations.
+//! SLP move box by `max(|x_i|, 1)` instead of the bound width). `--help` lists the options. The simplex
+//! tolerance `1e-6` of the SLP subproblems, the inner step `1e-8`, and the inner objective tolerance
+//! `1e-12` are the named constants below. Experiment: `-- --move-limit 0.05`; the smaller move box makes
+//! SLP take more iterations.
 //!
 //! Limits: a finite iteration limit can stop a search before the minimum. One start illustrates each
 //! mechanism; it does not rank the methods in general. "Feasible" in this lesson refers to the
@@ -131,13 +132,23 @@ struct Settings {
     relative_move_limit: bool,
 }
 
+/// Usage text of `--help`: the first sentence of the file header and the lesson options with their defaults.
+const HELP_USAGE: &str = "Compare five constrained searches on the Rosenbrock valley cut by `x1 <= 0.5`.\n\n\
+    --initial-design X1,X2        Start in [0, 1.5]^2 with x1 < 0.5 (default 0.1,0.5)\n\
+    --max-iterations N            Limit of every outer loop and inner search, positive (default 30)\n\
+    --move-limit M                Initial and largest SLP move limit, finite and positive (default 0.5)\n\
+    --relative-move-limit         Scale the SLP move box by max(|x_i|, 1) instead of the bound width";
+
 /// Read the command words `arguments` (the process arguments without the program name).
 ///
 /// The run options go to the returned [`RunOptions`]; `--initial-design X1,X2`, `--max-iterations N`,
 /// `--move-limit M`, and the flag `--relative-move-limit` set the lesson. Output: the run options (no
-/// folder yet) and the checked settings. Errors: an input error for an unknown option, a missing
-/// value, or a value outside its domain.
-fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOptions, Settings)> {
+/// folder yet) and the checked settings; `None` after `--help` or `-h`, which prints the options and
+/// starts no run. Errors: an input error for an unknown option, a missing value, or a value outside its
+/// domain.
+fn parse_arguments(
+    arguments: impl IntoIterator<Item = String>,
+) -> Result<Option<(RunOptions, Settings)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
         Capabilities {
@@ -159,6 +170,11 @@ fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOp
         if flag == "--relative-move-limit" {
             settings.relative_move_limit = true;
             continue;
+        }
+        if flag == "--help" || flag == "-h" {
+            // The help text prints before a run starts, so no run folder records it.
+            println!("{}", run.help_text(HELP_USAGE));
+            return Ok(None);
         }
         let text = inputs
             .next()
@@ -216,7 +232,7 @@ fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOp
             }
         }
     }
-    Ok((run, settings))
+    Ok(Some((run, settings)))
 }
 
 /// Run five constrained searches on the cut Rosenbrock valley and compare their checked results.
@@ -224,7 +240,9 @@ fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOp
 /// The searches use no random numbers. The lesson returns a numerical error when one of the checks of
 /// the module documentation fails.
 fn main() -> Result<()> {
-    let (run, settings) = parse_arguments(std::env::args().skip(1))?;
+    let Some((run, settings)) = parse_arguments(std::env::args().skip(1))? else {
+        return Ok(());
+    };
     let max_iterations = settings.max_iterations;
     // Every options record is built and checked before the run folder opens.
     let slp_options = SequentialOptions {

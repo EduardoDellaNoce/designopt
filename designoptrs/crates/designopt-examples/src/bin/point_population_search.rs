@@ -71,7 +71,7 @@
 //! library default is 0.2). The population sizes and the genetic and differential-evolution rates are
 //! the named constants below. Experiments: `-- --seed 7` draws other numbers;
 //! `-- --inertia 0.95 --cognitive 0.9 --social 1.9` runs the unstable swarm; `-- --velocity-bound 0.2`
-//! uses the library velocity limit.
+//! uses the library velocity limit. `--help` lists the options.
 //!
 //! Limits: a finite iteration limit can stop a search before the minimum; one seed shows one outcome and
 //! does not rank the methods in general. "Feasible" in this lesson refers to the bounds of the
@@ -154,12 +154,25 @@ fn number(flag: &str, text: &str, domain: impl Fn(f64) -> bool, rule: &str) -> R
         .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires {rule}, not {text}")))
 }
 
+/// Usage text of `--help`: the first sentence of the file header and the lesson options with their defaults.
+const HELP_USAGE: &str = "Compare three population searches on the Himmelblau function with its four minima.\n\n\
+    --initial-design X1,X2        Design in the first population, two finite values in [-4, 4]^2 (default -3,0)\n\
+    --seed N                      Seed of every search, a nonnegative integer (default 4)\n\
+    --max-iterations N            Generation limit of every search, positive (default 30)\n\
+    --inertia W                   Swarm inertia, finite and nonnegative (default 0.7298)\n\
+    --cognitive C1                Swarm cognitive coefficient, finite, nonnegative, at most 1e150 (default 1.49618)\n\
+    --social C2                   Swarm social coefficient, finite, nonnegative, at most 1e150 (default 1.49618)\n\
+    --velocity-bound FRACTION     Swarm velocity limit as a fraction of the box width, positive (default 0.125)";
+
 /// Read the command words `arguments` (the process arguments without the program name).
 ///
 /// The run options go to the returned [`RunOptions`]; the lesson options of the module documentation
-/// set the settings. Output: the run options (no folder yet) and the checked settings. Errors: an
-/// input error for an unknown option, a missing value, or a value outside its domain.
-fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOptions, Settings)> {
+/// set the settings. Output: the run options (no folder yet) and the checked settings; `None` after
+/// `--help` or `-h`, which prints the options and starts no run. Errors: an input error for an unknown
+/// option, a missing value, or a value outside its domain.
+fn parse_arguments(
+    arguments: impl IntoIterator<Item = String>,
+) -> Result<Option<(RunOptions, Settings)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
         Capabilities {
@@ -184,6 +197,11 @@ fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOp
     while let Some(flag) = inputs.next() {
         if run.accept(&flag, &mut inputs)? {
             continue;
+        }
+        if flag == "--help" || flag == "-h" {
+            // The help text prints before a run starts, so no run folder records it.
+            println!("{}", run.help_text(HELP_USAGE));
+            return Ok(None);
         }
         let text = inputs
             .next()
@@ -241,7 +259,7 @@ fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOp
             }
         }
     }
-    Ok((run, settings))
+    Ok(Some((run, settings)))
 }
 
 /// Run three population searches on the Himmelblau function and compare their checked results.
@@ -249,7 +267,9 @@ fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(RunOp
 /// The wells that the searches reach are random outcomes. The lesson returns a numerical error only
 /// when a returned design lies outside the box.
 fn main() -> Result<()> {
-    let (run, settings) = parse_arguments(std::env::args().skip(1))?;
+    let Some((run, settings)) = parse_arguments(std::env::args().skip(1))? else {
+        return Ok(());
+    };
     let population = |population_size: usize| PopulationOptions {
         population_size,
         max_iterations: settings.max_iterations,

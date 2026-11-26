@@ -28,7 +28,7 @@
 //! chose the design of that iteration.
 //!
 //! Options: `--no-show` keeps the viewer closed. `--no-save` writes no file. `--output DIRECTORY` creates the run
-//! folder below DIRECTORY instead of `RESULTS`.
+//! folder below DIRECTORY instead of `RESULTS`. `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -76,6 +76,10 @@ fn number_or_unavailable(value: Option<f64>) -> String {
     or_unavailable(value.map(|value| format_general(value, 6)))
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Read the retained decision records of four optimizers on problems with known answers.";
+
 /// Print selected decisions of each method. The numbers come from retained records, not from re-running a method.
 ///
 /// The Bayesian result is random evidence, not an analytic check, so the lesson prints the known minima beside it
@@ -84,14 +88,18 @@ fn number_or_unavailable(value: Option<f64>) -> String {
 /// these calls lie outside the solver counts.
 fn main() -> Result<()> {
     // The lesson always retains history, so it has no `--diagnostics` option.
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: false,
             figures: true,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let bounds = PointBounds::new(array![-2.0, -2.0], array![2.0, 2.0])?;
     let start = array![1.5, 1.5];
 

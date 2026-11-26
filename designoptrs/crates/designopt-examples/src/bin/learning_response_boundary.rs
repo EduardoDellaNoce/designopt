@@ -2,6 +2,7 @@
 //! From `designoptrs`: `cargo run -p designopt-examples --bin learning_response_boundary -- --diagnostics`.
 //! A plain run saves its console lines and `learned_boundary.svg` in a new run folder below `RESULTS`,
 //! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
+//! `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,18 +18,26 @@ use ndarray::{Array2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str = "Add native model observations near an uncertain \
+     requirement boundary and retain explicit learning work.";
+
 /// Learn the dimensionless response `y=x^2` on `[-1, 1]`, with the requirement `y <= 0.25`.
 /// Three initial observations and six one-row updates use at most nine expensive response rows.
 /// The exact acceptable interval is `[-0.5, 0.5]`. Acquisition scores guide learning and do not certify classification.
 fn main() -> Result<()> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: true,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let domain = DesignBox::new(array![-1.0], array![1.0])?;
     let initial = array![[-1.0], [0.0], [1.0]];
     let mut strategy = LimitCandidateStrategy {

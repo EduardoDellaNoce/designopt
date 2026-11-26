@@ -159,6 +159,7 @@ Options after the Cargo argument separator `--` change one default each:
 | `--output DIRECTORY` | Every lesson | Create the run folder below `DIRECTORY` instead of `RESULTS`. |
 | `--fast-first-run` | Tutorials 03, 04, 05, 07, 08, 09, and 10, and the continuous-area, bead-slide, movable-node truss, and UAV product-family studies | Run the smaller budget of a first run; `--help` of each binary states it. |
 | `--figure-formats LIST` | Lessons with figures | Save each figure in the comma-separated formats of LIST: `svg` (default), or `svg,png` in a build with the Cargo feature `figure-export`, which adds a PNG copy at 1.5 raster pixels per SVG pixel. The list must include `svg`, because the figure index shows the SVG files. `pdf` is a known name that no build writes: no PDF converter matches the SVG renderer, so it is an input error that names the missing PDF backend. |
+| `--help`, `-h` | Every lesson | Print the usage text and the accepted options, and start no run. |
 
 For example, this command creates `RESULTS/my-box/tutorial_02_box_solution_space/YYYY-MM-DD_HH-MM-SS`:
 

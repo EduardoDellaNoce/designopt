@@ -44,7 +44,7 @@
 //! and both samples of components 1 and 2 over their product box) in a new run folder
 //! `RESULTS/product_sampling_comparison/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens the figure index.
 //! Options: `--no-show` saves without opening the index; `--no-save` writes no file; `--output DIRECTORY` replaces
-//! `RESULTS`.
+//! `RESULTS`. `--help` lists the options.
 //!
 //! Interactive path. Change `NUMBER_SAMPLES` or `SEED` and compare the measured counts with the expected counts.
 //! Build regions with a smaller acceptance and watch the joint count grow with the product of the acceptance
@@ -516,6 +516,10 @@ fn draw_comparison(comparison: &ProductSamplingComparison) -> Result<SvgPlot> {
     svg_grid(&[disk_panel, product_panel], 2)
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Compare the individual and the all-feasible sampler of a product of component regions.";
+
 /// Compare the two product samplers, print their counts, check them, and save one figure.
 ///
 /// Reference results: the expected work for 200 designs is about 1155 component proposals (and as many membership
@@ -530,13 +534,17 @@ fn draw_comparison(comparison: &ProductSamplingComparison) -> Result<SvgPlot> {
 /// samplers, and the figure; a `Numerical` error when a sampler stops early or a self-check of `check_comparison`
 /// fails.
 fn main() -> Result<()> {
-    let mut run = RunOptions::from_env(
+    let Some(mut run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: false,
             figures: true,
         },
-    )?;
+        USAGE,
+    )?
+    else {
+        return Ok(());
+    };
     // The DesignOptPy counterpart displays INFO records. No library call of this lesson writes one today.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;

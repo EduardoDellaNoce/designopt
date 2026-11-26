@@ -6,7 +6,7 @@
 //! A plain run saves `Console Output.txt` into a new run folder
 //! `RESULTS/application_uav_seed_search/YYYY-MM-DD_HH-MM-SS` below the current folder. The example draws no figure.
 //! `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
-//! The options can come in any order.
+//! The options can come in any order. `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,6 +23,7 @@ use ndarray::{Axis, Slice};
 /// Check each product's stored start, apply at most 60 local BFGS SQP iterations when it fails, and report independent qualification.
 /// A missing seed is an incomplete local search, not proof of infeasibility. All model units follow the component guide.
 /// The catalogues are read before the run folder is created, so an invalid folder creates no run folder.
+/// `--help` prints the options and starts no run.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
@@ -36,6 +37,19 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     while let Some(argument) = arguments.next() {
         if run.accept(&argument, &mut arguments)? {
             continue;
+        }
+        if argument == "--help" || argument == "-h" {
+            // The help text prints before a run starts, so no run folder records it.
+            println!(
+                "{}",
+                run.help_text(
+                    "Independently qualify and repair stored quadrotor product starts with the component \
+                     catalogues.\n\n\
+                     --catalogue-folder DIRECTORY  Read the five component facet files of DIRECTORY (default: the \
+                     bundled catalogue)"
+                )
+            );
+            return Ok(());
         }
         if argument != "--catalogue-folder" {
             return Err(format!(

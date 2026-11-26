@@ -468,6 +468,18 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
 - No PDF copy: no `svg2pdf` release matches the `resvg` 0.50 renderer of `designopt-plotting` (see its changelog).
   DesignOptPy saves PNG and PDF by default. Result signal: none; a run without the option saves the same files.
 
+### Command-line options of the lessons
+
+- **Breaking:** `RunOptions::from_env(name, capabilities, usage)` takes the usage text of the lesson and returns
+  `Option`: `--help` or `-h` prints the usage and the accepted common options and starts no run. New
+  `RunOptions::help_text`. The 24 lessons that call `from_env` pass the first sentence of their file header. The eight
+  lessons with their own parser and no help (`application_uav_seed_search`, `bayesian_point_optimization`,
+  `pareto_search_demo`, `point_constrained_search`, `point_gradient_search`, `point_population_search`,
+  `point_progress_views`, and `population_progress_views`) also accept `--help` and `-h`: each prints its usage, its
+  lesson options with their defaults, and the common lines of `help_text`. Before, these lessons rejected `--help` as
+  an unknown option (exit code 1). The test `every_lesson_prints_its_help_and_starts_no_run` runs every binary of
+  `src/bin` with `--help`.
+
 ### Point-optimization lessons (breaking)
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`

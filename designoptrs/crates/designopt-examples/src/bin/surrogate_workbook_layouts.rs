@@ -31,6 +31,7 @@
 //! header text becomes data row 0, which holds no number, so the diagnostics flag row 0.
 //!
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
+//! `--help` lists the options.
 //! The lesson draws no figure and no random number.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
@@ -117,6 +118,10 @@ fn print_read(
     );
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Read paired design and measure data from a one-sheet and a two-sheet workbook.";
+
 /// Read the bundled workbooks in both layouts and with a wrong header choice, and print each read.
 ///
 /// Reference result: the first two reads give equal design and measure matrices, because both files hold the same
@@ -124,13 +129,17 @@ fn print_read(
 /// `invalid_design_rows` and `invalid_measure_rows` are `[0]` and its `complete_rows` are `[1, 2, 3, 4, 5]`.
 /// The binary returns a numerical error when one of these checks fails. The checks cover only the bundled files.
 fn main() -> Result<()> {
-    let mut run = RunOptions::from_env(
+    let Some(mut run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: false,
             figures: false,
         },
-    )?;
+        USAGE,
+    )?
+    else {
+        return Ok(());
+    };
     // The DesignOptPy counterpart displays INFO records, so library records at INFO appear here too.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;

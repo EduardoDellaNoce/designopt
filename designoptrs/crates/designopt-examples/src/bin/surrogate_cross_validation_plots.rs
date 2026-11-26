@@ -33,9 +33,9 @@
 //!   training range while the others stay at their training means, and draws the predicted measure. A section does not
 //!   show interactions away from that point. The linear model reports no prediction uncertainty, so no band is drawn.
 //!
-//! Add `--no-show` to keep the viewer closed, or `--no-save` to write no file. The lesson uses seed 4 of a `ChaCha8Rng`
-//! for the data and seed 4 for the fold shuffle, the seed of the DesignOptPy lesson. Native seeds do not reproduce NumPy
-//! samples, so the printed values differ from the DesignOptPy run.
+//! Add `--no-show` to keep the viewer closed, or `--no-save` to write no file. `--help` lists the options.
+//! The lesson uses seed 4 of a `ChaCha8Rng` for the data and seed 4 for the fold shuffle, the seed of the DesignOptPy
+//! lesson. Native seeds do not reproduce NumPy samples, so the printed values differ from the DesignOptPy run.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -86,6 +86,10 @@ fn metrics_view(metrics: &RegressionMetrics) -> RegressionMetricsView<'_> {
     }
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Cross-validate an affine model of noisy data and draw the data, fold, and section views.";
+
 /// Generate the noisy affine data, cross-validate a linear model, print the tables, and draw the three views.
 ///
 /// Reference result: every fitted slope lies within about 1 of its true value (the slope standard errors are about 0.1
@@ -93,13 +97,17 @@ fn metrics_view(metrics: &RegressionMetrics) -> RegressionMetricsView<'_> {
 /// numerical error when a slope error exceeds 1.0. The intercepts are not checked, and the fold metrics are estimates
 /// for unseen designs inside the box only.
 fn main() -> Result<()> {
-    let mut run = RunOptions::from_env(
+    let Some(mut run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: false,
             figures: true,
         },
-    )?;
+        USAGE,
+    )?
+    else {
+        return Ok(());
+    };
     // The DesignOptPy counterpart displays INFO records, so the cross-validation fold records appear here too.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;

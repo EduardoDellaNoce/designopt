@@ -44,6 +44,7 @@
 //! evaluates fewer.
 //!
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
+//! `--help` lists the options.
 //! The lesson draws no figure. It uses seed 6 of a `ChaCha8Rng`, the seed of the DesignOptPy lesson. Native seeds do not
 //! reproduce NumPy samples, so the printed designs differ from the DesignOptPy run.
 
@@ -113,6 +114,10 @@ fn largest_prediction_error(model: &PolynomialSurrogate, designs: &Array2<f64>) 
         .fold(0.0, |largest: f64, value| largest.max(value.abs())))
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Propose new designs with the two line-search samplers, alone and inside top-down learning.";
+
 /// Fit the quadratic surrogate, call both line-search samplers, and train top-down with the limit sampler.
 ///
 /// Reference result: the surrogate is exact for this response, so the predicted response of each direct proposal
@@ -122,13 +127,17 @@ fn largest_prediction_error(model: &PolynomialSurrogate, designs: &Array2<f64>) 
 /// other than one design, or when the evaluation count leaves `[12, 16]`. The exploration membership and fallback are
 /// printed evidence, not checks.
 fn main() -> Result<()> {
-    let mut run = RunOptions::from_env(
+    let Some(mut run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: false,
             figures: false,
         },
-    )?;
+        USAGE,
+    )?
+    else {
+        return Ok(());
+    };
     // The DesignOptPy counterpart displays INFO records, so the records of the top-down rounds appear here too.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;

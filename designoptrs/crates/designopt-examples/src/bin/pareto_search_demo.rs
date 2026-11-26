@@ -19,8 +19,9 @@
 //! Options (each checked before the run folder opens): `--seed N` (default 1, a nonnegative integer),
 //! `--max-iterations N` (generation limit, default 100, a nonnegative integer), and
 //! `--population-size N` (default 40, at least 2). They set all three searches, as the keywords of the
-//! DesignOptPy `pareto_search_demo`; the targets stay 0.8 and 0.82. Native seeds do not reproduce the
-//! NumPy draws of DesignOptPy, so the archives differ; the front checks hold for every seed.
+//! DesignOptPy `pareto_search_demo`; the targets stay 0.8 and 0.82. `--help` lists the options. Native
+//! seeds do not reproduce the NumPy draws of DesignOptPy, so the archives differ; the front checks hold
+//! for every seed.
 //! Experiment: `-- --max-iterations 200` moves the archive closer to the front and fills its gaps.
 //! "Feasible" in this lesson refers to the constraint and the bounds of the optimization problem only.
 
@@ -71,11 +72,12 @@ fn search_record(demo: &ParetoDemoResult) -> Value {
 ///
 /// The run options go to the returned [`RunOptions`]; `--seed`, `--max-iterations`, and
 /// `--population-size` set the seed and the demo settings. Output: the run options (no folder yet),
-/// the seed, and the settings, already validated. Errors: an input error for an unknown option, a
-/// missing value, a value that is not a nonnegative integer, or a population size below two.
+/// the seed, and the settings, already validated; `None` after `--help` or `-h`, which prints the options
+/// and starts no run. Errors: an input error for an unknown option, a missing value, a value that is not a
+/// nonnegative integer, or a population size below two.
 fn parse_arguments(
     arguments: impl IntoIterator<Item = String>,
-) -> Result<(RunOptions, u64, ParetoDemoOptions)> {
+) -> Result<Option<(RunOptions, u64, ParetoDemoOptions)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
         Capabilities {
@@ -89,6 +91,19 @@ fn parse_arguments(
     while let Some(flag) = inputs.next() {
         if run.accept(&flag, &mut inputs)? {
             continue;
+        }
+        if flag == "--help" || flag == "-h" {
+            // The help text prints before a run starts, so no run folder records it.
+            println!(
+                "{}",
+                run.help_text(
+                    "Search a constrained two-objective problem whose Pareto front and hypervolume are known.\n\n\
+                     --seed N                      Seed of the three searches (default 1)\n\
+                     --max-iterations N            Generation limit of each search (default 100)\n\
+                     --population-size N           Population size of each search, at least 2 (default 40)"
+                )
+            );
+            return Ok(None);
         }
         let text = inputs
             .next()
@@ -119,7 +134,7 @@ fn parse_arguments(
         }
     }
     options.validate()?;
-    Ok((run, seed, options))
+    Ok(Some((run, seed, options)))
 }
 
 /// Run the default search and the two target experiments, print their checks, draw two figures, and
@@ -127,7 +142,9 @@ fn parse_arguments(
 ///
 /// The searches are random evidence, so no check of this lesson returns an error.
 fn main() -> Result<()> {
-    let (run, seed, options) = parse_arguments(std::env::args().skip(1))?;
+    let Some((run, seed, options)) = parse_arguments(std::env::args().skip(1))? else {
+        return Ok(());
+    };
     let out = run.start()?;
     let started = Instant::now();
     let mut searches = Vec::new();

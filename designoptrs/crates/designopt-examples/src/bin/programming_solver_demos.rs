@@ -5,7 +5,7 @@
 //! `sequential_quadratic_programming.svg`, and `moving_asymptotes.svg`), and `Results.json` (one
 //! checked-run record per solve, `point_lessons::point_run_record`) in a new run folder below
 //! `RESULTS`, then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to
-//! write no file.
+//! write no file. `--help` lists the options.
 //!
 //! The module `designopt_examples::programming_solver_demos` holds the five problems, their
 //! derivations, and one demo function per solver. Each demo calls one solver and checks the returned
@@ -208,6 +208,10 @@ fn reference_failure(summary: &PointRunSummary) -> Option<String> {
     })
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Solve five small programs with hand-derived solutions: LP, QP, SLP, SQP, and MMA.";
+
 /// Run the five demos and their four experiments, print every check, and draw five dashboards.
 ///
 /// Every default run must reach its hand-derived reference within `1e-6` as a useful completion, and
@@ -216,14 +220,18 @@ fn reference_failure(summary: &PointRunSummary) -> Option<String> {
 /// run has no options; the method label of each record names its experiment knob) and one checked-run
 /// record per solve.
 fn main() -> Result<()> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: false,
             figures: true,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let started = Instant::now();
     let mut failures: Vec<String> = Vec::new();
 

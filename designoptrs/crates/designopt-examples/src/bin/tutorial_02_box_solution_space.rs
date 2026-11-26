@@ -3,6 +3,7 @@
 //! A plain run saves its console lines, `box_validation.svg`, `sphere_box.svg`, `sphere_projection.svg`, the sphere
 //! convergence views in `sphere_metrics/`, and `Results.json` in a new run folder below `RESULTS`, then opens the
 //! figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
+//! `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -56,6 +57,10 @@ fn sphere_distance(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     DesignEvaluation::new(deficits, Array2::zeros((samples.nrows(), 0)))
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str = "Grow and trim a box inside a disk and a box inside a sphere \
+     of good designs, and compare each with its analytic reference.";
+
 /// Search a box in the unit disk and a box in the radius-5 sphere, then compare both with their analytic references.
 ///
 /// Part 1, the disk: a design `[x1, x2]` is good when `x1^2 + x2^2 <= 1`. The search starts at the origin in
@@ -89,13 +94,17 @@ fn sphere_distance(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
 /// retains the history of both searches for `Results.json`; retention never changes a search.
 fn main() -> Result<()> {
     let started = Instant::now();
-    let mut run = RunOptions::from_env(
+    let Some(mut run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: true,
         },
-    )?;
+        USAGE,
+    )?
+    else {
+        return Ok(());
+    };
     // The DesignOptPy counterpart displays INFO records, so the SSO iteration records appear live here too.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;

@@ -115,6 +115,8 @@ pub struct Capabilities {
 /// - `--output DIRECTORY` uses DIRECTORY instead of `RESULTS` as the parent of the run folder.
 /// - `--figure-formats LIST` saves each figure in the comma-separated formats of LIST (see
 ///   [`RunOptions::figure_formats`]).
+/// - `--help` or `-h` prints the usage text and the accepted options ([`RunOptions::help_text`]) and starts no
+///   run. [`RunOptions::from_env`] reads it; a lesson with its own parser reads it itself.
 ///
 /// `--no-save` and `--output` both choose where the run saves, so a run accepts only one of them, once.
 /// [`RunOptions::start`] then creates the run folder and returns the [`RunOutput`] of the run.
@@ -298,10 +300,71 @@ impl RunOptions {
         Ok(self)
     }
 
+    /// Return the help text of this lesson: `usage`, an empty line, and one line for each common option that the
+    /// lesson accepts.
+    ///
+    /// Input: `usage`, the text that names the lesson, for example the first sentence of its file header. A lesson
+    /// with its own options ends `usage` with an empty line and one line for each of its options, so its options
+    /// come before the common ones.
+    ///
+    /// Output: the text without a final line break. The option lines follow the order and the words of the options
+    /// table of the README: `--diagnostics` (only with the capability `diagnostics`), `--no-show` (only with
+    /// figures), `--no-save`, `--output DIRECTORY`, `--figure-formats LIST` (only with figures), and `--help, -h`.
+    /// Each option fills a column of 30 characters before its effect. So the text offers exactly the common options
+    /// that [`RunOptions::accept`] takes for this lesson, and the help words.
+    pub fn help_text(&self, usage: &str) -> String {
+        let mut options = Vec::new();
+        if self.capabilities.diagnostics {
+            options.push((
+                "--diagnostics",
+                "Retain optional algorithm evidence and print selected records",
+            ));
+        }
+        if self.capabilities.figures {
+            options.push((
+                "--no-show",
+                "Save the run folder and index.html, but do not open the viewer",
+            ));
+        }
+        options.push(("--no-save", "Write no file. Without files, nothing opens"));
+        options.push((
+            "--output DIRECTORY",
+            "Create the run folder below DIRECTORY instead of RESULTS",
+        ));
+        if self.capabilities.figures {
+            options.push((
+                "--figure-formats LIST",
+                "Save each figure in the formats of LIST: svg (default), or svg,png with the figure-export feature",
+            ));
+        }
+        options.push(("--help, -h", "Print this text and start no run"));
+        let mut text = format!("{usage}\n");
+        for (option, effect) in options {
+            text.push_str(&format!("\n{option:<29} {effect}"));
+        }
+        text
+    }
+
     /// Read the process arguments of the lesson `name`, which has no options of its own.
-    /// Return the options, or an input error for an option outside `capabilities`. No file is created.
-    pub fn from_env(name: &str, capabilities: Capabilities) -> Result<Self> {
-        Self::new(name, capabilities).parse(std::env::args_os().skip(1))
+    ///
+    /// Inputs: `name`, the run name (lessons pass `env!("CARGO_BIN_NAME")`); `capabilities`, the common options that
+    /// the lesson uses; `usage`, the first lines of the help text (see [`RunOptions::help_text`]).
+    ///
+    /// Output: `Ok(None)` when any process word is `--help` or `-h`. The function then prints
+    /// [`help_text(usage)`](Self::help_text) to standard output and checks no other word, so a help request never
+    /// starts a run, even beside an unknown word. The help prints before a run starts, so no run folder records it.
+    /// Otherwise `Ok(Some(options))` with the options of [`RunOptions::parse`].
+    ///
+    /// Errors: the input errors of [`RunOptions::parse`], for example an option outside `capabilities`. No file is
+    /// created.
+    pub fn from_env(name: &str, capabilities: Capabilities, usage: &str) -> Result<Option<Self>> {
+        let options = Self::new(name, capabilities);
+        let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+        if words.iter().any(|word| word == "--help" || word == "-h") {
+            println!("{}", options.help_text(usage));
+            return Ok(None);
+        }
+        options.parse(words).map(Some)
     }
 
     /// Start the run: create the run folder, copy the archive files, open the console record, install the

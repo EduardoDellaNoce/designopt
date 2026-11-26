@@ -1,6 +1,7 @@
 //! Find a satisfying adjustment across disconnected physically feasible intervals using an explicit global search policy.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin global_compensation -- --diagnostics`.
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
+//! `--help` lists the options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -31,18 +32,26 @@ fn disconnected_model(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> 
     DesignEvaluation::new(performance, physical)
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str = "Find a satisfying adjustment across disconnected physically \
+     feasible intervals using an explicit global search policy.";
+
 /// Keep `a=0`, start at `b=0.15`, then test a declared global initial population spanning two physical basins.
 /// Every trial passes through the owned compensation objective. Final verification is fresh because noisy repeats are explicitly enabled.
 /// Population size and search budgets change discovery cost and can change solution quality. They do not certify global completeness.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: false,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let mut options = GlobalCompensationOptions {
         initial_population: Some(array![[0.15], [0.35], [0.6], [0.8]]),
         seed: 42,

@@ -33,6 +33,7 @@
 //! square do not establish accuracy outside it.
 //!
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
+//! `--help` lists the options.
 //! The lesson draws no figure. It uses seed 5 of a `ChaCha8Rng` for the designs and seed 5 for the initial network
 //! weights, the seed of the DesignOptPy lesson. Native seeds do not reproduce NumPy samples, so the printed values differ
 //! from the DesignOptPy run.
@@ -81,6 +82,10 @@ fn rmse(prediction: &Array2<f64>, truth: &Array2<f64>) -> f64 {
         .sqrt()
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str = "Compare a fixed regression formula with a \
+     cascade-forward network on a response with a cross term.";
+
 /// Fit the formula and the network to the same data and print their test errors.
 ///
 /// Reference result: the formula test RMSE scatters around the population bound `1/12`, and the network test RMSE lies
@@ -88,13 +93,17 @@ fn rmse(prediction: &Array2<f64>, truth: &Array2<f64>) -> f64 {
 /// bound lies above 0.057 with a margin of five standard deviations) or when the network does not beat the formula.
 /// The checks hold on the unit square only and say nothing about extrapolation.
 fn main() -> Result<()> {
-    let mut run = RunOptions::from_env(
+    let Some(mut run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: false,
             figures: false,
         },
-    )?;
+        USAGE,
+    )?
+    else {
+        return Ok(());
+    };
     // The DesignOptPy counterpart displays INFO records, so library records at INFO appear here too.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;

@@ -3,7 +3,7 @@
 //! From `designoptrs`: `cargo run -p designopt-examples --bin steepest_descent -- --diagnostics`.
 //! A plain run saves its console lines, `point_history.svg`, and the result dashboard `dashboard.svg`
 //! in a new run folder below `RESULTS`, then opens the figure index. Add `--no-show` to keep the
-//! viewer closed, or `--no-save` to write no file.
+//! viewer closed, or `--no-save` to write no file. `--help` lists the options.
 //!
 //! Read tutorial 01 first. Tutorial 06 continues with point optimization: it compares the minimization
 //! of a distance with the minimization of a performance score.
@@ -25,6 +25,10 @@ use designopt_point::{
 };
 use ndarray::{Array1, Array2, ArrayView1, array};
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str = "Minimize a convex quadratic with steepest descent \
+     and a line search, and inspect a budget-limited search.";
+
 /// Minimize squared distance to `[1, -2]` in finite dimensionless bounds.
 /// Print convergence, feasibility, stationarity evidence, and actual work separately.
 /// The search starts at `[4, 3]` in `[-5, 5]^2` and allows 40 iterations, as the Python lesson does.
@@ -32,14 +36,18 @@ use ndarray::{Array1, Array2, ArrayView1, array};
 /// A saved run also draws the result dashboard from the retained trajectory; its grid and gradient
 /// probes are extra objective calls, which the lesson counts and prints.
 fn main() -> Result<()> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: true,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let bounds = PointBounds::new(array![-5.0, -5.0], array![5.0, 5.0])?;
     let mut objective =
         |point: ArrayView1<'_, f64>| Ok((point[0] - 1.0).powi(2) + (point[1] + 2.0).powi(2));

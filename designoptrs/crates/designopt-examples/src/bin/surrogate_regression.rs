@@ -2,6 +2,7 @@
 //! From `designoptrs`: `cargo run -p designopt-examples --bin surrogate_regression -- --diagnostics`.
 //! A plain run saves its console lines and `surrogate_validation.svg` in a new run folder below `RESULTS`,
 //! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
+//! `--help` lists the options.
 //!
 //! Read tutorials 01 and 02 first. Tutorial 03 continues with surrogate models: it trains a surrogate of a
 //! three-variable distance by two-stage active learning and checks its labels.
@@ -18,18 +19,26 @@ use designopt_surrogate::{
 };
 use ndarray::Array2;
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Fit two native response models and validate them at points excluded from training.";
+
 /// Approximate a cubic spring force on displacements from -0.1 to 0.1 metres.
 /// Print root-mean-square prediction errors in newtons. Save the validation figure unless `--no-save` is given.
 /// The spring law is `F = 1000*x + 10000*x^3`. It is a teaching model without hysteresis or rate effects.
 fn main() -> Result<()> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: true,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let training = Array2::from_shape_fn((9, 1), |(row, _)| -0.1 + row as f64 * 0.025);
     let force = training.mapv(|x| 1000.0 * x + 10000.0 * x.powi(3));
     let validation = Array2::from_shape_fn((8, 1), |(row, _)| -0.0875 + row as f64 * 0.025);

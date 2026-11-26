@@ -1,7 +1,8 @@
 //! Recover the coefficients of a known affine and a known quadratic polynomial from probes.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin coefficient_extraction`.
 //! A plain run saves `Console Output.txt` and `coefficients.json` in a new run folder below `RESULTS`.
-//! The lesson draws no figure. Add `--no-save` to write no file. The lesson has no options of its own:
+//! The lesson draws no figure. Add `--no-save` to write no file. `--help` lists the options.
+//! The lesson has no options of its own:
 //! both extractors use the default probes (center at the origin, unit steps, retained probe evidence).
 //!
 //! Problem: two callbacks evaluate known polynomials of four variables. The lesson recovers their coefficients
@@ -90,6 +91,10 @@ fn print_probes(out: &RunOutput, evidence: &CoefficientRecoveryEvidence) {
     );
 }
 
+/// Usage line of `--help`: the first sentence of the file header.
+const USAGE: &str =
+    "Recover the coefficients of a known affine and a known quadratic polynomial from probes.";
+
 /// Recover both polynomials from probes, print the models, and archive them.
 ///
 /// Reference result (exact up to rounding): affine `linear = [[-1, 2, -3, 4]]`, `constant = [-5]`, 5 probe rows;
@@ -98,14 +103,18 @@ fn print_probes(out: &RunOutput, evidence: &CoefficientRecoveryEvidence) {
 /// differs from its expected value by more than `1e-9`. Limits: the probes interpolate; they do not prove that a
 /// callback is a polynomial of degree two.
 fn main() -> Result<()> {
-    let out = RunOptions::from_env(
+    let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: false,
             figures: false,
         },
+        USAGE,
     )?
-    .start()?;
+    else {
+        return Ok(());
+    };
+    let out = run.start()?;
     let options = CoefficientProbeOptions::default();
     let mut affine_function = affine_example;
     let affine =
