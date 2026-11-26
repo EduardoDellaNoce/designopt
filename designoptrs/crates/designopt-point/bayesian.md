@@ -95,10 +95,13 @@ the halving from iteration 2; it returns `current` for a constant schedule.
 
 With the improvement `I = current_best - mean - exploration` and the latent deviation `s`:
 
-- expected improvement `EI = I Phi(I / s) + s phi(I / s)` for `s > 0`, and `max(I, 0)` for `s = 0`;
+- expected improvement `EI = max(I Phi(I / s) + s phi(I / s), 0)` for `s > 0`, and `max(I, 0)` for `s = 0`;
 - probability of improvement `PI = Phi(I / s)` for `s > 0`, and 1 for `I > 0` else 0 for `s = 0`.
 
 `Phi(z) = 0.5 erfc(-z / sqrt(2))` keeps full relative accuracy in both tails, and `phi(z) = exp(-z^2 / 2) / sqrt(2 pi)`.
+The exact expected improvement is nonnegative. For `z = I / s` below about -37, its two terms are subnormal numbers
+of almost equal size and opposite sign, and their rounded sum can be a tiny negative number (`-1.24e-322` at
+`z = -38.4`). The clamp at zero changes only such a result, which is smaller than the rounding error of the two terms.
 A tiny deviation gives `z = +-inf` and the deterministic limit without NaN. The built-in acquisitions use latent
 uncertainty, which excludes observation noise; the records report `acquisition_uncertainty_kind: Some(Latent)`.
 A custom acquisition declares no uncertainty kind (`None`).

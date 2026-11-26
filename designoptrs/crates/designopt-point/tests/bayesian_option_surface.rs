@@ -540,6 +540,20 @@ fn rational_quadratic_correlation_keeps_its_limits_for_extreme_shapes() {
 }
 
 #[test]
+/// Expected improvement is exactly zero where its two Gaussian terms cancel in the far tail. The
+/// prediction has the mean 38.4 and the deviation 1, and the incumbent is 0 without exploration,
+/// so the improvement is -38.4 and the standardized improvement is `z = -38.4`.
+///
+/// Regression: the terms `I Phi(z)` and `s phi(z)` cancel to the negative subnormal `-1.24e-322`,
+/// so a run whose acquisition search meets such a candidate stops with an `Evaluation` error and
+/// the Bayesian frame views reject the grid score.
+fn expected_improvement_is_zero_where_its_far_tail_terms_cancel() {
+    let points = Array2::zeros((1, 1));
+    let scores = expected_improvement(points.view(), &TrainingMean(38.4), 0.0, 0.0).unwrap();
+    assert_eq!(scores[0], 0.0, "expected improvement {:e}", scores[0]);
+}
+
+#[test]
 /// A run whose bounds fix every variable completes: the only design is already observed, so the
 /// run stops with `NoFeasibleStep` after one record with one output at the fixed design.
 ///
