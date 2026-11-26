@@ -701,6 +701,31 @@ fn box_region_outline_is_its_rectangle() -> Result<()> {
     Ok(())
 }
 
+/// A positive step too small for the grid limit gives an input error, not a panic.
+///
+/// Fixture: the box region `[0, 1]^2` inside `[-1, 2]^2`, with the steps `1e-5` (a grid above the
+/// limit), `1e-30` (a segment count above `usize::MAX`), and the smallest subnormal step (an infinite
+/// reciprocal).
+///
+/// Regression: the saturated segment count overflowed the node arithmetic and panicked before the
+/// grid-limit check.
+#[test]
+fn tiny_outline_step_is_an_input_error() -> Result<()> {
+    let bounds = DesignBox::new(array![-1.0, -1.0], array![2.0, 2.0])?;
+    let candidate = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;
+    let region = Region::BoundingBox(BoundingBoxRegion::from_box(bounds, candidate).unwrap());
+    for step in [1e-5, 1e-30, f64::from_bits(1)] {
+        assert!(
+            matches!(
+                region_outline_2d(&region, step),
+                Err(DesignOptError::InvalidInput(_))
+            ),
+            "step {step}"
+        );
+    }
+    Ok(())
+}
+
 /// The slice of a one-coordinate box region is one interval at the box bounds.
 ///
 /// Fixture: the box region `[0.25, 0.75]` inside `[0, 1]`, step 0.001 (one grid step is 0.0005).

@@ -67,7 +67,8 @@
 - Add `sso_figures::region_outline_2d(region, step_size)`: the outline polylines of a two-coordinate candidate region
   from a classified grid over its plot envelope, with one outside node beyond each side, the label-consistent scores of
   `candidate_slice`, and `contours_2d`. The bead and ellipse figures draw two-coordinate regions with it and reuse
-  `region_slice` for one and three coordinates. Tests: `box_region_outline_is_its_rectangle` and
+  `region_slice` for one and three coordinates. A step whose grid exceeds the node limit, however small, is an input
+  error. Tests: `box_region_outline_is_its_rectangle`, `tiny_outline_step_is_an_input_error`, and
   `box_region_interval_is_its_bounds`.
 
 ### Two-ellipse requirement spaces

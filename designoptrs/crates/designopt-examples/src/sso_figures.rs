@@ -751,18 +751,19 @@ pub fn region_outline_2d(region: &Region, step_size: f64) -> Result<Vec<Vec<[f64
         return Ok(Vec::new());
     }
     // The grid of `candidate_slice`: ceil(1/step) segments per axis, and one padding node per side.
-    let segments = (1.0 / step_size).ceil() as usize;
-    let nodes = segments + 1;
-    let padded = nodes + 2;
+    // The node count is checked in floating point before the conversion to `usize`: a tiny step
+    // gives a segment count above `usize::MAX`, which the conversion saturates, and the node
+    // arithmetic would then overflow. Below the limit, the floating-point count is exact.
+    let segments = (1.0 / step_size).ceil();
     let limits = FieldLimits::default();
-    if padded
-        .checked_mul(padded)
-        .is_none_or(|count| count > limits.max_nodes)
-    {
+    if (segments + 3.0) * (segments + 3.0) > limits.max_nodes as f64 {
         return Err(invalid(
             "region_outline_2d grid exceeds one million nodes; increase step_size",
         ));
     }
+    let segments = segments as usize;
+    let nodes = segments + 1;
+    let padded = nodes + 2;
     let axis = |dimension: usize| -> Vec<f64> {
         let spacing = widths[dimension] / segments as f64;
         let mut coordinates = Vec::with_capacity(padded);
