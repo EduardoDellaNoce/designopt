@@ -285,6 +285,7 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `application_examples/truss_movable_node_solution_spaces.py` | more than 1100 (estimate) | about 14 | very long |
 | `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
 | `application_examples/uav_product_family.py` | about 3000 | about 19 | very long |
+| `application_examples/truss_bar_property_solution_spaces.py` | more than 15000 (estimate) | about 80 | very long |
 | `research_studies/product_family_scaling.py` | about 1.6 | none | short |
 | `research_studies/uav_compensation_benchmark.py` | about 150 (one run) | about 3.5 | long |
 
@@ -292,7 +293,6 @@ The research-study rows come from a later session (2026-11-26) with a heavier an
 the reference run took 3.2 s to 11 s there. Each value is the shortest run of the study divided by the shortest
 of 16 reference runs of the same session: the shortest of nine or more runs for the short study and the fast first run,
 and one run for the default drone study. Read them as rough ratios.
-| `application_examples/truss_bar_property_solution_spaces.py` | more than 15000 (estimate) | about 80 | very long |
 
 The rows of `surrogate_regression.py` and `steepest_descent.py` were measured on 2026-11-25: the shortest of two runs each,
 between three runs of the reference on the same computer under heavy load.
