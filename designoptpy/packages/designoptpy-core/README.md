@@ -248,6 +248,8 @@ A trusted range or a measure index needs the model of its group. A default row h
 So a range or an index without its model is an input error, raised at construction after the format checks, in this order:
 `"performance_trusted_range requires a performance model"`, `"feasibility_trusted_range requires a feasibility model"`,
 `"performance_measure_index requires a performance model"`, and `"feasibility_measure_index requires a feasibility model"`.
+The example [`surrogate_mapping_equivalence.py`](../../examples/simple_examples/surrogate_mapping_equivalence.py) installs a fitted linear surrogate as the performance model of a `SurrogateMapping`.
+The mapping response equals the direct model prediction exactly, because both run the same model arithmetic; the mapping only moves arrays.
 
 `CallableMapping`, `FixedVariableMapping`, and `SurrogateMapping` are frozen.
 A field cannot be reassigned after construction, so the construction checks hold for every call.

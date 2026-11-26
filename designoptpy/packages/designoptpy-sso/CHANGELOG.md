@@ -600,6 +600,12 @@
   the search reported only the scored rows (`evaluations`), so the size of the retained-sample step and its candidates were unknown.
   A `known_designs` matrix with zero rows now gives an empty pool with zero counts; before, step 2 raised `ValueError` from an
   empty ranking, although an empty known-design input is documented as allowed.
+- Add `SearchDiagnostics.search_misses: int = 0`: the common-design searches of a family call that ended as a search miss,
+  neither a verified witness nor a proof of infeasibility. It is counted with `common_design_evaluations`, so
+  `common_design_evaluations - search_misses` is the number of conclusive searches. A reused miss (`reuse_search_misses`) is a
+  cache hit and does not count again; a search that an inner cancellation stopped without a witness counts. Before, the number
+  of unresolved searches was not reported, and no other field gives it: pruned supersets and, with `store_certificate_core`,
+  stored certificate cores enter the memo without a search. No other count, result, or stop reason changes.
 - Add `variant_score_policy: DeficitScoringPolicy | None = None` to `component_cumulative_score`, `CommonDesignOptions`,
   `component_product_family_constraints`, `optimize_component_product_family_exhaustive`,
   `optimize_component_product_family_metaheuristic`, and `optimize_component_product_family_metaheuristic_runs`. It sets the

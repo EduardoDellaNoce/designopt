@@ -355,3 +355,20 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `product_sampling_comparison.py` compares the proposal and membership-test counts of `sample_individual_feasible` and
   `sample_all_feasible` with their expected counts. The corner-removal lesson accepts designs within distance 4 of the origin by default:
   with radius 5, a batch of 50 samples in `[-3, 3]^3` holds almost never a rejected sample, so the lesson would show no trimming.
+- Add seven short lessons to `examples/simple_examples`. Each constructs its data, checks its results against an exact reference or
+  an invariant, and raises `RuntimeError` with the name of a failed check. Before, no example compared the clique policies, drew
+  shared-interval overlays or box-family designs, checked the assignment enumeration or the commonality frontier, or compared a
+  surrogate mapping with its model.
+  - `product_family_clique_policies.py`: the four clique policies on five constructed site families with a known minimum group count.
+    It prints the counters of each run (including `SearchDiagnostics.search_misses`) and saves `clique-policy-evidence.csv` in the run folder.
+  - `product_family_component_sharing.py`: commonality validation and assignment optimization of circular solution spaces, with the
+    proof of each bound box and the verification evidence of each candidate (figure `component_sharing.png`).
+  - `product_family_shared_intervals.py`: the greedy interval grouping and all 63 subsets of six intervals (figure `shared_intervals.png`).
+  - `product_family_box_optimization.py`: a two-component box family; every verified cost is compared with its analytic minimum
+    (figure `box_family_designs.png`).
+  - `product_family_restricted_assignments.py`: `restricted_assignment_schemes` against an exhaustive filter on random allowed sets.
+  - `product_family_commonality_frontier.py`: `increase_binary_cardinality` and the superset pruning of `validate_component_commonality`
+    on interval products, with a midpoint rule as the solver.
+  - `surrogate_mapping_equivalence.py`: a `SurrogateMapping` returns the direct predictions of its fitted linear surrogate exactly,
+    and the fit recovers the affine coefficients (figure `mapping_parity.png`).
+  The four lessons with figures accept `--no-show`, `show_figures`, and `keep_figures`.

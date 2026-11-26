@@ -2570,6 +2570,103 @@ def test_search_miss_is_searched_again_within_one_call() -> None:
     assert result.assignment.groups == (0, 0)
 
 
+def _nearest_site_score(samples: FloatArray, centers: FloatArray) -> FloatArray:
+    """Return the distance of each sample to its nearest accepted site, less ``1e-8``.
+
+    Parameters
+    ----------
+    samples : FloatArray
+        Finite design matrix of shape ``(n_samples, 1)``.
+    centers : FloatArray
+        Accepted site coordinates of one region, shape ``(n_sites,)``, at least one site.
+
+    Returns
+    -------
+    FloatArray
+        One score per row; a score at or below zero is inside, so only the sites are inside.
+    """
+    return np.min(np.abs(samples - centers[None, :]), axis=1) - 1e-8
+
+
+def _one_site_region(lower: float, upper: float, site: float) -> AnalyticalRegion:
+    """Return a one-dimensional region that accepts only ``site`` and retains it as a sample.
+
+    Parameters
+    ----------
+    lower, upper : float
+        Declared and sampling bounds of the region, ``lower <= site <= upper``.
+    site : float
+        The only accepted design, kept as a retained inside sample.
+
+    Returns
+    -------
+    AnalyticalRegion
+        Region whose common-design search with retained samples only can witness ``site`` alone.
+    """
+    centers = np.array([site])
+    return AnalyticalRegion(
+        Box([lower], [upper]),
+        score_function=_nearest_site_score,
+        score_parameters=(centers,),
+        sampling_bounds=Box([lower], [upper]),
+        definition=RegionDefinition(centers[:, None], np.array([True])),
+    )
+
+
+@pytest.mark.parametrize(
+    ("reuse", "expected_searches", "expected_misses", "expected_hits"),
+    [(False, 7, 2, 0), (True, 6, 1, 1)],
+)
+def test_search_misses_count_searches_without_witness_or_proof(
+    reuse: bool, expected_searches: int, expected_misses: int, expected_hits: int
+) -> None:
+    """``search_misses`` counts the actual searches that end with neither a witness nor a proof.
+
+    Parameters
+    ----------
+    reuse : bool
+        Value of ``CliqueSearchOptions.reuse_search_misses``.
+    expected_searches, expected_misses, expected_hits : int
+        Expected ``common_design_evaluations``, ``search_misses``, and ``cache_hits``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Region A accepts site 0.1 and region B site 0.9, both in bounds ``[0, 1]``; region C accepts
+    2.5 in ``[2, 3]``. The search checks only the retained sites. The automatic method selects
+    repeat search for three products. It searches the pairs AB, AC, and BC, then AB again as
+    the largest remaining subset, then the three singletons. AB has no common site, but its
+    common bounds ``[0, 1]`` prove nothing, so both AB searches are misses. AC and BC are
+    certified by empty common bounds, and the singletons are witnessed. With
+    ``reuse_search_misses``, the second AB query returns the stored miss as a cache hit, so it
+    is neither a new search nor a new miss.
+
+    Regression: a missed search is not counted, or a certified answer or a reused miss is counted
+    as a miss.
+    """
+    regions = [
+        _one_site_region(0.0, 1.0, 0.1),
+        _one_site_region(0.0, 1.0, 0.9),
+        _one_site_region(2.0, 3.0, 2.5),
+    ]
+    result = clique_compatible_groups(
+        regions,
+        common_design=CommonDesignOptions(
+            check_score_optimization=False, stop_when_existing_feasible=True
+        ),
+        options=CliqueSearchOptions(reuse_search_misses=reuse),
+    )
+    diagnostics = result.diagnostics
+    assert result.assignment.groups == (0, 1, 2)
+    assert diagnostics.common_design_evaluations == expected_searches
+    assert diagnostics.search_misses == expected_misses
+    assert diagnostics.cache_hits == expected_hits
+
+
 def test_repeated_grouping_calls_search_independently() -> None:
     """Nothing is reused across calls: a second call repeats every common-design search.
 
