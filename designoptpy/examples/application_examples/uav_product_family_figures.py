@@ -94,7 +94,8 @@ AXIS_LABELS: Final[dict[ComponentName, tuple[str, ...]]] = {
 }
 #: Color of each product (zero-based) and of each group (zero-based) of an assignment figure:
 #: the four item colors (blue, cyan, yellow, purple), then dark grey. None is green or red,
-#: which mark only good and bad designs.
+#: which mark only good and bad designs. The figure-data decoder of the results module admits
+#: at most ``MAXIMUM_PRODUCTS`` (five) products, one per color.
 PRODUCT_COLORS: Final[tuple[str, ...]] = (*ITEM_COLORS, NEUTRAL_COLOR)
 #: Display name, marker, color, and line style of each family search in the cost figure. The
 #: line styles are those of the kinds of space in the solution-space figures.

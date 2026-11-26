@@ -79,6 +79,11 @@ NO_FIGURE_DATA: Final = (
     "the results file holds no figure data; it describes a preview or an unfinished run"
 )
 
+#: Largest number of products in the figure data. The figures give each product, and each group
+#: of an assignment, its own color from the five ``PRODUCT_COLORS`` of the figure module. The
+#: study itself always has five products.
+MAXIMUM_PRODUCTS: Final = 5
+
 #: Run-history fields of both kinds of search, written field by field (P20 run-history contract).
 _COMMON_METRIC_FIELDS: Final[tuple[str, ...]] = (
     "phase",
@@ -1387,8 +1392,9 @@ def figure_data_from_mapping(mapping: Mapping[str, object]) -> UavFigureData:
     raises here, before a redraw creates its run folder. With ``n`` products and the width
     ``w`` of a component (the number of its design columns):
 
-    - ``products`` holds at least one name. ``columns`` are the design columns of the named
-      component in the quadrotor model, so ``w`` is 2 or 3 and matches the axis labels.
+    - ``products`` holds one to :data:`MAXIMUM_PRODUCTS` (five) names, one per product color.
+      ``columns`` are the design columns of the named component in the quadrotor model, so
+      ``w`` is 2 or 3 and matches the axis labels.
     - ``spaces`` holds ``n`` entries. Each box bound and each group bound or start has ``w``
       entries, and each polytope vertex has ``w`` coordinates. A 2-D polytope has one face (its
       outline), and a 3-D polytope at least one.
@@ -1402,7 +1408,8 @@ def figure_data_from_mapping(mapping: Mapping[str, object]) -> UavFigureData:
     """
     root = _Reader(mapping, "figure_data")
     products = tuple(item.text() for item in root.key("products").items())
-    if not products:
+    # Each product needs its own figure color.
+    if not 1 <= len(products) <= MAXIMUM_PRODUCTS:
         raise root.key("products").error()
     count = len(products)
     components: list[ComponentFigureData] = []

@@ -1493,21 +1493,94 @@ def _with_faceless_hull(component: ComponentFigureData) -> ComponentFigureData:
     return replace(component, catalogue_hull=Polytope(np.zeros((4, 2)), ()))
 
 
+def _in_frame(
+    change: Callable[[ComponentFigureData], ComponentFigureData],
+) -> Callable[[UavFigureData], UavFigureData]:
+    """Return the change of the figure data that changes only its component ``frame`` (index 1).
+
+    Parameters
+    ----------
+    change : callable
+        Change of one component, for example :func:`_with_short_box_bound`.
+
+    Returns
+    -------
+    callable
+        Function that returns a copy of the figure data with ``change`` applied to the
+        two-coordinate component ``frame``.
+    """
+
+    def changed(data: UavFigureData) -> UavFigureData:
+        """Return a copy of the figure data with its component ``frame`` changed.
+
+        Parameters
+        ----------
+        data : UavFigureData
+            Synthetic figure data.
+
+        Returns
+        -------
+        UavFigureData
+            Copy of ``data``; only the component at index 1 differs.
+        """
+        components = list(data.components)
+        components[1] = change(components[1])
+        return replace(data, components=tuple(components))
+
+    return changed
+
+
+def _with_six_products(data: UavFigureData) -> UavFigureData:
+    """Return the figure data with a sixth product, one more than the product colors.
+
+    Parameters
+    ----------
+    data : UavFigureData
+        Synthetic figure data with five products.
+
+    Returns
+    -------
+    UavFigureData
+        Copy of ``data`` with a sixth product name, a copy of the last product space in every
+        component, and the last group label repeated in every assignment. The group count and
+        every other length stay consistent, so only the product count is unsupported.
+    """
+    components = tuple(
+        replace(
+            component,
+            spaces=(*component.spaces, component.spaces[-1]),
+            families=tuple(
+                replace(
+                    family,
+                    assignments=tuple(
+                        replace(item, groups=(*item.groups, item.groups[-1]))
+                        for item in family.assignments
+                    ),
+                )
+                for family in component.families
+            ),
+        )
+        for component in data.components
+    )
+    return replace(data, products=(*data.products, "sixth"), components=components)
+
+
 @pytest.mark.parametrize(
     ("change", "key_path"),
     [
-        (_without_product_spaces, "figure_data.components[1].spaces"),
-        (_with_short_box_bound, "figure_data.components[1].spaces[0].box.lower"),
+        (_in_frame(_without_product_spaces), "figure_data.components[1].spaces"),
+        (_in_frame(_with_short_box_bound), "figure_data.components[1].spaces[0].box.lower"),
         (
-            _with_missing_group_bounds,
+            _in_frame(_with_missing_group_bounds),
             "figure_data.components[1].families[1].assignments[0].group_bounds",
         ),
-        (_with_faceless_hull, "figure_data.components[1].catalogue_hull.faces"),
+        (_in_frame(_with_faceless_hull), "figure_data.components[1].catalogue_hull.faces"),
+        (_with_six_products, "figure_data.products"),
     ],
 )
 def test_redraw_rejects_inconsistent_figure_data_before_it_creates_a_folder(
     tmp_path: Path,
-    change: Callable[[ComponentFigureData], ComponentFigureData],
+    change: Callable[[UavFigureData], UavFigureData],
     key_path: str,
 ) -> None:
     """A results file whose lengths or widths disagree raises with the key path and draws nothing.
@@ -1517,7 +1590,7 @@ def test_redraw_rejects_inconsistent_figure_data_before_it_creates_a_folder(
     tmp_path : pathlib.Path
         Folder of the results file and parent of the redraw folder.
     change : callable
-        Change of the two-coordinate component ``frame`` (index 1) of the synthetic figure data.
+        Change of the synthetic figure data.
     key_path : str
         Key path that the error must name.
 
@@ -1530,14 +1603,12 @@ def test_redraw_rejects_inconsistent_figure_data_before_it_creates_a_folder(
     -----
     Each change keeps every key and every value kind, so only the dependent lengths and widths
     reveal it: one product space per product, the component width for bounds, one entry per
-    group label for the group bounds, and one face for a 2-D polytope.
+    group label for the group bounds, one face for a 2-D polytope, and at most five products,
+    one per product color.
 
     Regression: such a file decodes, and the redraw creates its run folder before it fails with
     an ``IndexError`` or draws figures that do not match the products.
     """
-    data = synthetic_figure_data()
-    components = list(data.components)
-    components[1] = change(components[1])
     write_run_results(
         tmp_path,
         run_name="uav_product_family",
@@ -1545,7 +1616,7 @@ def test_redraw_rejects_inconsistent_figure_data_before_it_creates_a_folder(
         settings={},
         results={
             "status": "complete",
-            "figure_data": figure_data_mapping(replace(data, components=tuple(components))),
+            "figure_data": figure_data_mapping(change(synthetic_figure_data())),
         },
     )
     with pytest.raises(ValueError, match=f"malformed at {re.escape(key_path)}$"):
