@@ -97,7 +97,7 @@ fn arguments() -> Result<Option<(RunOptions, bool)>> {
                 println!(
                     "Tutorial 05: compensation box versus full-design box\n\n\
                      --fast-first-run   {FAST_FIRST_RUN_ITERATIONS} instead of {MAXIMUM_ITERATIONS} iterations per phase\n\
-                     --diagnostics      Also print the iteration records of both searches\n\
+                     --diagnostics      Print the witness-search work of the demonstration rows\n\
                      --no-show          Save the run folder, but do not open the figure index\n\
                      --no-save          Write no file\n\
                      --output DIRECTORY Create the run folder below DIRECTORY instead of RESULTS"
@@ -256,6 +256,20 @@ fn main() -> Result<()> {
         "Analytic check: x1^2 + x2^2 = {}; a witness exists exactly when this is at most 25.",
         squared.join(", ")
     );
+    if out.diagnostics()
+        && let Some(diagnostics) = evaluator.diagnostics()
+    {
+        for (row, sample) in diagnostics.samples.iter().enumerate() {
+            say!(
+                out,
+                "  Row {row}: {:?}; {} starts, {} solver refinements, {} model rows",
+                sample.status,
+                sample.attempted_starts,
+                sample.attempted_refinements,
+                sample.number_of_evaluations
+            );
+        }
+    }
     // The origin has the exact witness x3 = 0 with the distance 0, so its deficit is exactly -1.
     if !witness_found[0] || (deficits[0] + 1.0).abs() > 1e-12 {
         return Err(DesignOptError::Numerical(format!(

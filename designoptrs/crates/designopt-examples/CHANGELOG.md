@@ -55,8 +55,20 @@
   size of the DesignOptPy figure (720 x 700 pixels, so the two-column legend fits) and writes `Results.json`. The
   constants `MAXIMUM_OPTIMIZATIONS`, `MAXIMUM_CLOSEST`, and `WITNESS_MAXIMUM_ITERATIONS` (all `None`) set the
   witness limits. New options `--fast-first-run` (5 iterations per phase) and `--help`; the lesson now declares
-  figures, so it accepts `--no-show`. Its log threshold is `Info`, as its DesignOptPy script. `binary_arguments`
-  passes `--fast-first-run` to the qualification run.
+  figures, so it accepts `--no-show`, and `--diagnostics` prints the witness-search work of the demonstration rows.
+  Its log threshold is `Info`, as its DesignOptPy script. `binary_arguments` passes `--fast-first-run` to the
+  qualification run.
+- `tutorial_08_requirement_spaces` keeps its label table and adds the box search of DesignOptPy tutorial 08 under
+  each rule Omega0 to Omega3: performance requires the distance from `[-1, -1, -1]` at most 2 (deficit
+  `(d - 2)/2`), physical feasibility the distance from `[1, 1, 1]` at most 3 (deficit `(d - 3)/3`). Every rule
+  searches from `[0, 0, 0]` in `[-4, 4]^3` with 300 samples, 20 + 20 fixed iterations, end-only leanness, and the
+  seed 6 (common random numbers). One validation generator (seed 912) draws 10000 designs per box in rule order;
+  `label_evaluation` gives the acceptance and usefulness labels, and the table shows the sampled purity without a
+  reference, followed by the useful fraction of each box. A saved run writes the convergence views of each search
+  in `metrics/<rule>/`, `requirement_space_boxes.svg` (four 3-D panels with both balls, the box, and the initial
+  design), and `Results.json`. New options `--fast-first-run` (100 samples, 5 iterations per phase), `--help`,
+  `--diagnostics` (the iteration lines of each search), and `--no-show`; the log threshold is `Info`, as its
+  DesignOptPy script. `binary_arguments` passes `--fast-first-run` to the qualification run.
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
   and saves its progress frames, as the DesignOptPy lesson does. The new section calls
