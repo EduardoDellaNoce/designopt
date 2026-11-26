@@ -4,7 +4,7 @@
 //! Problem: a vehicle with two energy-absorbing structures hits a rigid wall. The design variables are the
 //! constant collapse forces `F1` and `F2` of the two structures, in newtons. The system parameters are the mass
 //! `m = 2000 kg`, the strokes `d1 = d2 = 0.3 m`, and the impact speed `v0 = 15.6 m/s`. The model
-//! [`crash_measures`](designopt_examples::crash_measures) returns three responses per design: the remaining energy
+//! [`crash_measures`] returns three responses per design: the remaining energy
 //! `m*v0^2/2 - (F1*d1 + F2*d2)` in joules, the peak acceleration `max(F1, F2)/m` in metres per second squared, and
 //! the deformation order `F1 - F2` in newtons. A good design meets all performance requirements: remaining energy at
 //! most 0, peak acceleration in `[0, 32*9.81] = [0, 313.92] m/s^2`, and order at most 0. The model has no physical

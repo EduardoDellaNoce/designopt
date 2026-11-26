@@ -151,14 +151,17 @@ The debug build is the build of `cargo run` and of the qualification behavior gr
 In the release build (`cargo run --release`), process start dominates the short lessons, so their multiples are between about 0.7 and 1.
 The behavior group runs the two UAV binaries with the bundled catalogue; the product-family study runs its `--preview` there.
 The debug multiple of the product-family study with `--fast-first-run` is not timed.
+The rewritten `application_crash` and `data_to_model_to_solution_space` were timed again in the debug build only, on a
+computer under varying load (two series of five runs; the data-to-model range spans both series), so their values are rougher.
 
 | Binary | Debug build | Release build |
 | --- | --- | --- |
 | tutorial_01_system_mapping, tutorial_04_multi_fidelity, tutorial_05_compensation, tutorial_06_point_optimization, tutorial_07_batch_analysis, tutorial_08_requirement_spaces, starting_recipes, population_search, global_compensation, application_beam_point, application_product_family, application_truss | about 0.1 to 0.2 | about 0.7 to 0.9 |
 | application_xray, learning_response_boundary, application_bead_descent, tutorial_09_component_solution_space | about 0.2 to 0.5 | about 0.8 to 1 |
-| truss_movable_nodes, application_crash, data_to_model_to_solution_space | about 0.5 to 0.8 | about 0.8 to 1 |
+| truss_movable_nodes, application_crash | about 0.5 to 0.8 | about 0.8 to 1 |
 | application_crash_workbook | about 0.9 | about 1.7 |
 | tutorial_02_box_solution_space (reference) | 1 | 1 |
+| data_to_model_to_solution_space (rewritten: workbooks, seed search, 4000-row box search, four figures) | about 1.1 to 1.5 | not timed |
 | tutorial_03_surrogate_model | about 1.7 | about 1.1 |
 | inspect_optimization_decisions (Bayesian section: 600 acquisition searches in six iterations) | about 3 | about 2 |
 | application_xray_stored_data | about 5 | about 5 |
