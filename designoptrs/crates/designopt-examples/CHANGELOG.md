@@ -47,6 +47,14 @@
   be false. The native simplex keeps its basis multipliers after a stopped run, so the one-pivot line prints them,
   where DesignOptPy prints `unavailable`. No `Results.json` yet: the shared results writer of the examples is not on this
   base. Result signal: none.
+- Add the lesson `pareto_search_demo` (module and binary), the port of the DesignOptPy lesson of the same name: Pareto
+  search on two squared distances with `x1 >= 0.25`, whose front `sqrt(f1) + sqrt(f2) = 1` and hypervolume
+  `EXACT_FRONT_HYPERVOLUME = 1251/1536` are known. `check_front` returns a `FrontCheck` (largest `|x2|`, largest
+  front residual, archive hypervolume up to `HYPERVOLUME_REFERENCE_POINT = [1, 1]`; `None` for an empty archive) and
+  matches the DesignOptPy reference vector `G105-front-checks.json`. `pareto_search_demo(&ParetoDemoOptions, seed)`
+  returns a `ParetoDemoResult` with the public Pareto status. The binary takes `--seed`, `--max-iterations`, and
+  `--population-size` (at least 2), runs the default search and the targets 0.8 and 0.82, and saves
+  `pareto_archive.svg` and `front_check.svg`. No `Results.json` yet, as above. Result signal: none.
 
 ### Two-ellipse requirement spaces
 

@@ -1,0 +1,155 @@
+//! Search a constrained two-objective problem whose Pareto front and hypervolume are known.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin pareto_search_demo`.
+//! A plain run saves its console lines, the archive view `pareto_archive.svg`, and the comparison with
+//! the analytical front `front_check.svg` of the default search in a new run folder below `RESULTS`,
+//! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no
+//! file.
+//!
+//! Problem: minimize `f1 = x1^2 + x2^2` and `f2 = (x1 - 1)^2 + x2^2` subject to `x1 >= 0.25` on
+//! `[-2, 2]^2`. The constrained front is `sqrt(f1) + sqrt(f2) = 1` from `[0.0625, 0.5625]` to `[1, 0]`,
+//! and its hypervolume up to `[1, 1]` is `1251/1536 = 0.814453`. The module
+//! `designopt_examples::pareto_search_demo` derives both and checks each archive against them.
+//!
+//! The lesson runs three searches with the same seed: the default search, a search with the
+//! hypervolume target 0.8 (reachable), and one with the target 0.82 (above the exact hypervolume, so
+//! unreachable). It prints one archive line per search, the target lines, one sentence on the targets,
+//! and the elapsed time. The archives are random evidence, not analytic checks, so the lesson returns
+//! no error for them.
+//!
+//! Options (each checked before the run folder opens): `--seed N` (default 1, a nonnegative integer),
+//! `--max-iterations N` (generation limit, default 100, a nonnegative integer), and
+//! `--population-size N` (default 40, at least 2). They set all three searches, as the keywords of the
+//! DesignOptPy `pareto_search_demo`; the targets stay 0.8 and 0.82. Native seeds do not reproduce the
+//! NumPy draws of DesignOptPy, so the archives differ; the front checks hold for every seed.
+//! Experiment: `-- --max-iterations 200` moves the archive closer to the front and fills its gaps.
+//! "Feasible" in this lesson refers to the constraint and the bounds of the optimization problem only.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::time::Instant;
+
+use designopt_core::{DesignOptError, Result};
+use designopt_examples::pareto_search_demo::{
+    ParetoDemoOptions, archive_line, front_check_svg, pareto_search_demo, target_line,
+};
+use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_plotting::{
+    ParetoArchiveData, ParetoArchivePlotOptions, PlotOptions, pareto_archive_svg,
+};
+use ndarray::Array2;
+
+/// Read the command words `arguments` (the process arguments without the program name).
+///
+/// The run options go to the returned [`RunOptions`]; `--seed`, `--max-iterations`, and
+/// `--population-size` set the seed and the demo settings. Output: the run options (no folder yet),
+/// the seed, and the settings, already validated. Errors: an input error for an unknown option, a
+/// missing value, a value that is not a nonnegative integer, or a population size below two.
+fn parse_arguments(
+    arguments: impl IntoIterator<Item = String>,
+) -> Result<(RunOptions, u64, ParetoDemoOptions)> {
+    let mut run = RunOptions::new(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: false,
+            figures: true,
+        },
+    );
+    let mut seed = 1;
+    let mut options = ParetoDemoOptions::default();
+    let mut inputs = arguments.into_iter();
+    while let Some(flag) = inputs.next() {
+        if run.accept(&flag, &mut inputs)? {
+            continue;
+        }
+        let text = inputs
+            .next()
+            .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))?;
+        let number = |text: &str| {
+            text.parse::<u64>().map_err(|_| {
+                DesignOptError::InvalidInput(format!(
+                    "{flag} requires a nonnegative integer, not {text}"
+                ))
+            })
+        };
+        match flag.as_str() {
+            "--seed" => seed = number(&text)?,
+            "--max-iterations" => {
+                options.max_iterations = usize::try_from(number(&text)?)
+                    .map_err(|_| DesignOptError::InvalidInput(format!("{flag} is too large")))?
+            }
+            "--population-size" => {
+                options.population_size = usize::try_from(number(&text)?)
+                    .map_err(|_| DesignOptError::InvalidInput(format!("{flag} is too large")))?
+            }
+            _ => {
+                return Err(DesignOptError::InvalidInput(format!(
+                    "unknown option {flag}; the lesson options are --seed, --max-iterations, and --population-size, and the run options are {}",
+                    run.accepted_options()
+                )));
+            }
+        }
+    }
+    options.validate()?;
+    Ok((run, seed, options))
+}
+
+/// Run the default search and the two target experiments, print their checks, and draw two figures.
+///
+/// The searches are random evidence, so no check of this lesson returns an error.
+fn main() -> Result<()> {
+    let (run, seed, options) = parse_arguments(std::env::args().skip(1))?;
+    let out = run.start()?;
+    let started = Instant::now();
+    let mut searches = Vec::new();
+    for hypervolume_target in [None, Some(0.8), Some(0.82)] {
+        let demo = pareto_search_demo(
+            &ParetoDemoOptions {
+                hypervolume_target,
+                ..options.clone()
+            },
+            seed,
+        )?;
+        say!(out, "{}", archive_line(&demo));
+        if let Some(line) = target_line(&demo) {
+            say!(out, "{line}");
+        }
+        searches.push(demo);
+    }
+    say!(
+        out,
+        "A target at most 1251/1536 can be reached; a larger target cannot, so that run ends by its generation limit or its stall test."
+    );
+    say!(
+        out,
+        "Elapsed time: {:.1} s.",
+        started.elapsed().as_secs_f64()
+    );
+    if out.folder().is_some() {
+        let default = &searches[0];
+        // The final population of the default search, a NaN row for a member without objectives.
+        let population = default.result.final_population.as_ref().map(|members| {
+            let mut objectives = Array2::from_elem((members.len(), 2), f64::NAN);
+            for (mut row, member) in objectives.rows_mut().into_iter().zip(members) {
+                if let Some(values) = &member.objectives {
+                    row.assign(values);
+                }
+            }
+            objectives
+        });
+        let archive = pareto_archive_svg(
+            &ParetoArchiveData {
+                pareto_designs: default.pareto_designs.view(),
+                pareto_objectives: default.pareto_objectives.view(),
+                final_population_objectives: population.as_ref().map(|matrix| matrix.view()),
+                lower_bounds: &[-2.0, -2.0],
+                upper_bounds: &[2.0, 2.0],
+            },
+            &ParetoArchivePlotOptions::default(),
+            &PlotOptions::default(),
+        )?;
+        out.write_svg("pareto_archive.svg", &archive)?;
+        out.write_svg("front_check.svg", &front_check_svg(default)?)?;
+    }
+    out.finish()
+}

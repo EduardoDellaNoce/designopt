@@ -41,6 +41,8 @@ pub mod crash_xray;
 // Two-ellipse requirement-space model of the performance and physical feasibility ellipses (P39).
 pub mod ellipses;
 pub mod global_compensation;
+// Pareto search lesson with a known constrained front and its exact hypervolume (P32).
+pub mod pareto_search_demo;
 // Independent check, comparison table, and comparison figures of the point-optimization lessons (P32).
 pub mod point_lessons;
 // Stage views of retained differential-evolution, genetic-algorithm, and particle-swarm runs.
