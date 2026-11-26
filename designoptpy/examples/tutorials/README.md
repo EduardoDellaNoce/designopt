@@ -53,8 +53,8 @@ Function options:
 - Other lessons expose their relevant model, training, calibration, solver, and case settings.
   The function docstrings define those settings.
   The defaults are the lesson configurations, and the problem constants stay fixed.
-- Tutorials 05, 08, 09, and 10 run longer than the other lessons. Each defines `FAST_FIRST_RUN` with smaller settings;
-  `run(**FAST_FIRST_RUN)` runs them. Smaller settings reduce work and can change solution quality.
+- Tutorials 04, 05, 08, 09, and 10 define `FAST_FIRST_RUN` with smaller settings; `run(**FAST_FIRST_RUN)` runs them.
+  Smaller settings reduce work and can change solution quality.
 
 Script options:
 
@@ -585,18 +585,19 @@ Pass `--no-save` to write no file, `--no-show` to open no figure window, and `--
 
 ### Relative run times
 
-Most lessons are short. Some are longer:
+Most lessons are short. Some take longer:
 
 - Tutorial 04 trains its surrogate with one million candidates per acquisition. `--fast-first-run` runs its short settings,
-  about one tenth of the default run.
-- Tutorials 05, 08, 09, and 10 run longer and have a fast first run, `--fast-first-run`, with smaller settings.
-- A saved run of tutorial 07 draws 61 figures. It took 80 s and 179 s in two saved runs on one development computer under heavy load,
-  and the batch itself took 34 s of it. `case_figures=False` skips the 54 case figures.
+  about one fifth of the default run.
+- Tutorials 05, 08, 09, and 10 also have a fast first run, `--fast-first-run`, with smaller settings.
+- A saved run of tutorial 07 draws 61 figures, and they take most of its run. `case_figures=False` skips the 54 case figures.
+  A run without a run folder draws no figure: the batch alone took about 6 s on the computer of the table.
 
 The table gives the time of one direct script run, `uv run python examples/tutorials/<file>`, as a multiple of the default Tutorial 02 run.
-Each run saved its run folder, figures, and results file. Scripts with figures ran with `--no-show`, so the times exclude the time a window stays open.
-The rows of tutorials 03, 04, 06, and 07 were measured on 2026-11-25: one run each, between three runs of the earlier Tutorial 02 on the
-same computer under heavy load. The other values are the shortest of three runs of each script on one development computer while other work ran on it.
+Each run saved its run folder with its figures and, where the lesson writes one, its results file.
+Scripts with figures ran with `--no-show`, so the times exclude the time a window stays open.
+The values are the shortest of three runs of each script, measured on 2026-11-26 on one development computer with little other load,
+with the Agg Matplotlib backend. The shortest Tutorial 02 run took 10.1 s.
 Each time includes the start of the interpreter and the imports, which are most of the work of the shortest lessons.
 Another computer or another load changes the times, so read the values as rough ratios.
 
@@ -604,15 +605,15 @@ Another computer or another load changes the times, so read the values as rough 
 | --- | --- | --- |
 | `tutorial_01_system_mapping.py` | about 0.05 | none |
 | `tutorial_02_box_solution_space.py` | 1 (reference) | none |
-| `tutorial_03_surrogate_model.py` | about 1 | none |
-| `tutorial_04_multi_fidelity.py` | about 4 | about 0.5 |
-| `tutorial_05_compensation.py` | about 0.6 | about 0.25 |
-| `tutorial_06_point_optimization.py` | about 0.4 | none |
-| `tutorial_07_batch_analysis.py` | about 7 | none |
-| `tutorial_08_requirement_spaces.py` | about 2.9 | about 2 |
-| `tutorial_09_component_solution_space.py` | about 5.2 | about 1.5 |
-| `tutorial_10_independent_replicates.py` | about 1.3 | about 0.45 |
-| `starting_recipes.py` | about 0.2 | none |
+| `tutorial_03_surrogate_model.py` | about 0.6 | none |
+| `tutorial_04_multi_fidelity.py` | about 2 | about 0.4 |
+| `tutorial_05_compensation.py` | about 0.65 | about 0.4 |
+| `tutorial_06_point_optimization.py` | about 0.35 | none |
+| `tutorial_07_batch_analysis.py` | about 2.9 | none |
+| `tutorial_08_requirement_spaces.py` | about 2.6 | about 1.5 |
+| `tutorial_09_component_solution_space.py` | about 2.4 | about 1.1 |
+| `tutorial_10_independent_replicates.py` | about 1.35 | about 0.45 |
+| `starting_recipes.py` | about 0.3 | none |
 
 Tutorial 02 draws the convergence views of two searches and three sphere figures, which take most of its run.
 A saved run of Tutorial 08 also saves 40 convergence views, ten per rule; they take most of its fast first run. `--no-save` skips them.

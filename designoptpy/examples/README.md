@@ -160,7 +160,9 @@ Some example studies are long; the [run-time table](#relative-run-times) compare
 
 - Each long study defines a module constant `FAST_FIRST_RUN` with small settings.
   Its module docstring shows the call.
-  The application studies with `FAST_FIRST_RUN` are `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, and `uav_product_family.py`.
+  The application studies with `FAST_FIRST_RUN` are `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`,
+  `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`,
+  and `uav_product_family.py`.
 - `uv run python <script> --fast-first-run` runs these small settings directly.
   Add `--no-save` and `--no-show` for a short run with no file and no window.
 - From Python, pass them in the form that the study defines.
