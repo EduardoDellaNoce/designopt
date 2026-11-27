@@ -419,7 +419,8 @@ Each component distribution and the X-Ray application has its own changelog:
   For three and two variables per element (the radius fixed at its middle) and each sample count, the study runs box, planar-trimming,
   and corner-removal searches from common random numbers, validates each region with independent draws, and prints one line per method.
   It saves `Summary.csv`, the region figures of each bar, the metric figures, and the comparison of each case, and shows the material,
-  truss, measure, and search-time figures. The default call (20 cases of the 12-bar spatial truss) is very long, the longest example;
+  truss, measure, and search-time figures. The default call (10 cases of the 12-bar spatial truss, 100 to 500 samples per iteration)
+  is very long, the longest example;
   `FAST_FIRST_RUN` and `--fast-first-run` run a reduced configuration: the 2-bar planar truss with 50 and 100 samples
   and 10 iterations per phase. A saved run also writes `Results.json` with the settings and the values of every case and method.
 - Add `application_examples.truss_movable_node_optimization.run`: the movable-node optimization lesson on a truss of `movable_node_truss_study`.

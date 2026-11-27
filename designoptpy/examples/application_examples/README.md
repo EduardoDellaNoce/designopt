@@ -213,8 +213,8 @@ The outer radius `r`, the wall thickness `t`, and the Young's modulus `E` of eac
 - Each case, one variable count and one sample count, runs the box, planar-trimming, and corner-removal searches from the same random numbers (common random numbers).
   The iterations, the growth rate, and the trimming passes come from the topology catalogue `designoptpy.truss.bar_property_truss_study`.
   Each returned region is checked with 1,000 independent validation draws.
-- The default study is the 12-bar spatial truss with three and then two variables per element and 100 to 1,000 samples in steps of 100:
-  20 cases with 200 iterations per phase. It is very long, the longest example; the [run-time table](../README.md#relative-run-times) gives an estimate.
+- The default study is the 12-bar spatial truss with three and then two variables per element and 100 to 500 samples in steps of 100:
+  10 cases with 200 iterations per phase. It is very long, the longest example; the [run-time table](../README.md#relative-run-times) gives an estimate.
 - After each case, `run()` prints the normalized measure of each method and one line per method with the termination reason, the validation purity, and its 95 percent Wilson interval.
 - Summary figures: `MaterialDensity`, `MaterialYieldStrength`, `Truss`, and for each variable count `VariablesPerElement-<k>/NormalizedMeasure` and `VariablesPerElement-<k>/SearchTime`.
 - With a run folder and `case_figures=True` (the default), each case also saves its case figures below `VariablesPerElement-<k>/Sample-<count>`:

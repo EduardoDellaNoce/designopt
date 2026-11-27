@@ -28,11 +28,11 @@ with the termination reason and the validation purity. It plots the material rel
 truss first and, after the sample counts of one variable count, the normalized measure and the
 search time of each method against the sample count. These are the summary figures.
 
-The default study has 2 variable counts and 10 sample counts of the 12-bar spatial truss, so it
-holds 20 cases with 200 iterations per phase. It is a very long run, the longest example; the
-README of the examples gives its cost relative to the other examples. A fast first run with the
-small settings of :data:`FAST_FIRST_RUN` is a reduced configuration: the 2-bar planar truss with
-50 and 100 samples and 10 iterations per phase, four cases in all::
+The default study has 2 variable counts and 5 sample counts (100 to 500) of the 12-bar spatial
+truss, so it holds 10 cases with 200 iterations per phase. It is a very long run, the longest
+example; the README of the examples gives its cost relative to the other examples. A fast first
+run with the small settings of :data:`FAST_FIRST_RUN` is a reduced configuration: the 2-bar
+planar truss with 50 and 100 samples and 10 iterations per phase, four cases in all::
 
     from examples.application_examples.truss_bar_property_solution_spaces import (
         FAST_FIRST_RUN,
@@ -358,7 +358,7 @@ def run(
     displacement_upper_factor: float = 1.1,
     requirement_space: RequirementSpace | str = "Omega1",
     variables_per_element: Sequence[VariablesPerElement] = (3, 2),
-    sample_counts: Sequence[int] = (100, 200, 300, 400, 500, 600, 700, 800, 900, 1000),
+    sample_counts: Sequence[int] = (100, 200, 300, 400, 500),
     maximum_iterations_per_phase: int | None = None,
     growth_rate: float | None = None,
     trimming_passes: TrimmingPassName | None = None,
@@ -426,7 +426,7 @@ def run(
         Nonempty selection without repeats; one block of cases per value, in the given order.
         ``3`` makes ``r, t, E`` of every bar free; ``2`` fixes every radius at the middle of
         ``radius_bounds`` and keeps ``t, E`` free.
-    sample_counts : sequence of int, default=(100, 200, ..., 1000)
+    sample_counts : sequence of int, default=(100, 200, 300, 400, 500)
         Nonempty positive samples per iteration in both phases, without repeats; one case per
         value, in the given order.
     maximum_iterations_per_phase : int or None, default=None
@@ -569,7 +569,7 @@ def run(
     reports validation draw count 0 and an unavailable purity. A search with zero iterations
     reports an unavailable measure. The default study is a very long run; on the default
     12-bar spatial truss, each case runs three searches of 200 iterations per phase with up to
-    1,000 samples.
+    500 samples.
 
     Output. While the run folder is open, it captures the console output of the whole process.
     The function therefore shows the summary figures only after the run folder closes. The

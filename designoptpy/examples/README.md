@@ -309,7 +309,7 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `application_examples/truss_movable_node_solution_spaces.py` | more than 1100 (estimate) | about 14 | very long |
 | `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
 | `application_examples/uav_product_family.py` | about 3000 | about 19 | very long |
-| `application_examples/truss_bar_property_solution_spaces.py` | more than 15000 (estimate) | about 80 | very long |
+| `application_examples/truss_bar_property_solution_spaces.py` | more than 7500 (estimate) | about 80 | very long |
 | `research_studies/component_ball_volume_fraction.py` | about 0.8 | none | short |
 | `research_studies/growth_rate_update_factors.py` | about 0.9 | none | short |
 | `research_studies/compensation_evaluation_order.py` | about 1.2 | none | short |
@@ -376,7 +376,7 @@ Their default values are estimates:
 - Movable-node solution spaces: the searches with 5 instead of 300 iterations per phase, scaled linearly to 300 iterations.
   The searches can slow down as their padding grows, and the truss figures and their rotating views add to that time.
 - Element properties: one earlier timed run of the default 12-bar truss with 50 and 100 samples and 20 iterations per phase (about 380),
-  scaled by the iteration count (200 instead of 20), the number of cases (20 instead of 4),
+  scaled by the iteration count (200 instead of 20), the number of cases (10 instead of 4),
   and the padding rows of each component iteration, which bound the work of one iteration from below. Larger sample counts add to that time.
 
 The three hollow-sphere rows come from one later session on a development computer, under heavy load from other work.
