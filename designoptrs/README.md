@@ -10,12 +10,11 @@ Python keeps its separate PyO3 conversion path. The adapters share native policy
 constrained callback applicability, and named counter evidence without a universal conversion layer.
 Language-specific array, object, metadata, and exception behavior stays in each host adapter.
 
-DesignOptRs is under active development. Feature parity with DesignOptPy, the Python implementation, is not yet established.
+DesignOptRs is under active development. DesignOptPy, the Python implementation, is the reference implementation.
 DesignOptPy implements the same methods in Python.
-The last alignment with DesignOptPy used repository commit `fe61e1b8669cb93d2516c9e2b9a7859c1d39e2c2`.
-Its split reference is `6ff130540d7e6ae49444d41c0bc13cf409e350ca`.
-The latest applicable source delta uses `dev-del` commit `d63fbe1dcdab1bb497a503b640faaad9188fbe67`.
-It aligns region policies, component trimming, truss conditioning, stored-observation X-Ray workflows, and public names.
+DesignOptRs ports confirmed DesignOptPy behavior through the checklist in [CONTRIBUTING.md](CONTRIBUTING.md#promote-a-designoptpy-behavior).
+DesignOptPy marks public items without a DesignOptRs counterpart as Experimental (`designoptpy/README.md`, section "Stability labels").
+Earlier alignments with DesignOptPy covered region policies, component trimming, truss conditioning, stored-observation X-Ray workflows, and public names.
 Option values and native result names have one spelling, usually hyphenated, and bindings report the native names unchanged. These names agree exactly with DesignOptPy: the Runge-Kutta methods such as `ForwardEuler` and `3/8Rule`, the distance names of SciPy such as `sqeuclidean` and `cityblock`, the Gaussian selectors `length_scale`, `signal`, `noise`, and `shape`, the requirement spaces `Omega0` to `Omega3`, and the line search kind `backtracking_search`. Point method names use the hyphenated spelling of DesignOptPy, such as `quasi-newton` and `slp`. Solver status and stop-reason values keep the underscores of DesignOptPy.
 Prepared conversion settings, row-wise box volumes, exact box trials, and separate trimming clocks remain in use.
 Each implemented method documents its algorithm, numerical domain, and result signals.
@@ -170,6 +169,7 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 Use the [local qualification guide](qualification.md) for separate behavior, static, package, Python, and GUI checks.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before a port: it explains how a confirmed DesignOptPy behavior moves to DesignOptRs.
 Qualification results belong under the repository's ignored `.artifacts` directory.
 The native examples need no Python environment. The X-Ray desktop interface is an explicit optional feature.
 

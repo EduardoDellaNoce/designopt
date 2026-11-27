@@ -66,8 +66,7 @@ JSON has no NaN, no infinity, and no marker for a missing value, so the file wri
 Counts are JSON integers, and measures are floats with a fraction or an exponent.
 The module `run_results` builds these values (`number`, `optional_number`, `numbers`, `matrix`, `unavailable`).
 The write replaces an earlier `Results.json` atomically, and `--no-save` writes nothing.
-DesignOptPy writes the same format; see "Run results files" in the DesignOptPy core guide
-([`designoptpy-core/README.md`](../../../designoptpy/packages/designoptpy-core/README.md#run-results-files)).
+DesignOptPy writes the same format; see `designoptpy/packages/designoptpy-core/README.md`, section "Run results files".
 The two implementations write equal parsed values for equal inputs, except `implementation`.
 The file holds no absolute path and no source text.
 `RunOutput::write_results_as(file_name, settings, results)` writes a file of the same format under another plain
