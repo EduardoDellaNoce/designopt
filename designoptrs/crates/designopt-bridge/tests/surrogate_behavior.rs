@@ -440,12 +440,14 @@ fn classifier_learning_reports_proposal_rounds() -> BridgeResult<()> {
 }
 
 /// The boundary-band selection keeps the native rule: the inclusive band selects three of five designs,
-/// the default minimum count of 20 widens the selection to every design, zero designs leave the largest
-/// deficit unavailable, and a nonpositive band is an input error with the native text.
+/// a vector of deficits is one requirement column, the default minimum count of 20 widens the selection
+/// to every design, zero designs leave the largest deficit unavailable, and a nonpositive band is an input
+/// error with the native text, reported before a deficit error.
 ///
 /// Fixture: the deficits -0.05, 0.2, -0.08, 0.1, -0.4 of the native rustdoc example.
-/// Regression: C, C++, and Julia callers cannot select the boundary-band designs of a local refit, or an
-/// unavailable largest deficit becomes a number.
+/// Regression: C, C++, and Julia callers cannot select the boundary-band designs of a local refit, a
+/// one-requirement vector fails although DesignOptPy accepts it, the first error differs from DesignOptPy,
+/// or an unavailable largest deficit becomes a number.
 #[test]
 fn boundary_band_selection_widens_to_the_minimum_count() -> BridgeResult<()> {
     let registry = Registry::standard();
@@ -454,10 +456,17 @@ fn boundary_band_selection_widens_to_the_minimum_count() -> BridgeResult<()> {
             .call("select_boundary_band", &arguments(vec![deficits], keywords))
             .map(|output| output.value)
     };
-    let deficits = rows(5, 1, vec![-0.05, 0.2, -0.08, 0.1, -0.4]);
+    let values = vec![-0.05, 0.2, -0.08, 0.1, -0.4];
+    let deficits = rows(5, 1, values.clone());
     let band = select(deficits.clone(), vec![("minimum_count", Value::UInt(2))])?;
     assert_eq!(
         field(&band, "is_selected").as_bool_array()?.1,
+        &[true, false, true, true, false]
+    );
+    let vector = Value::real_array(vec![5], values).expect("valid fixture shape");
+    let column = select(vector, vec![("minimum_count", Value::UInt(2))])?;
+    assert_eq!(
+        field(&column, "is_selected").as_bool_array()?.1,
         &[true, false, true, true, false]
     );
     assert_eq!(field(&band, "design_count").as_uint()?, 3);
@@ -465,7 +474,7 @@ fn boundary_band_selection_widens_to_the_minimum_count() -> BridgeResult<()> {
     assert!(!field(&band, "is_widened").as_bool()?);
     assert_eq!(field(&band, "band").as_real()?, 0.1);
 
-    let widened = select(deficits.clone(), vec![])?;
+    let widened = select(deficits, vec![])?;
     assert!(field(&widened, "is_widened").as_bool()?);
     assert_eq!(field(&widened, "design_count").as_uint()?, 5);
     assert_eq!(field(&widened, "minimum_count").as_uint()?, 20);
@@ -474,7 +483,8 @@ fn boundary_band_selection_widens_to_the_minimum_count() -> BridgeResult<()> {
     assert!(matches!(field(&empty, "largest_deficit"), Value::None));
     assert_eq!(field(&empty, "design_count").as_uint()?, 0);
 
-    let error = select(deficits, vec![("band", Value::Real(0.0))]).unwrap_err();
+    let nonfinite = Value::real_array(vec![1], vec![f64::NAN]).expect("valid fixture shape");
+    let error = select(nonfinite, vec![("band", Value::Real(0.0))]).unwrap_err();
     assert_eq!(error.kind, ErrorKind::InvalidInput);
     assert!(
         error.message.ends_with("band must be positive and finite"),

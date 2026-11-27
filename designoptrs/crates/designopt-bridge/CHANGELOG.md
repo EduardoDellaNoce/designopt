@@ -35,7 +35,9 @@ change; the result records gain the named keys.
 - surrogate: new operation `select_boundary_band(deficits, *, band=0.1, minimum_count=20)`. It selects the designs
   whose absolute deficit is at most `band` and widens the selection to the `minimum_count` designs nearest to a limit,
   and returns `{band, minimum_count, absolute_deficit, is_selected, design_count, largest_deficit, is_widened}`
-  (`largest_deficit` None without a selected design). Invalid inputs fail with the native texts.
+  (`largest_deficit` None without a selected design). `deficits` is a matrix with one row per design, or a vector as
+  one requirement column, as in DesignOptPy; another rank fails with `deficits must be a real array of shape
+  (n_samples,) or (n_samples, n_requirements)`. Invalid inputs fail with the native texts, the controls first.
 - point: `bayesian_optimization` options take `modeled_feasibility` (Boolean, default false), `max_model_fits` and
   `max_acquisition_rows` (positive integer or None, default None), and `warm_start_hyperparameters` (Boolean, default
   false). The two budgets stop a run with the new statuses `max_model_fits` and `max_acquisition_rows`, which are
