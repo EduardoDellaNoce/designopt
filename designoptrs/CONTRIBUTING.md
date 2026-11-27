@@ -227,8 +227,8 @@ so no fixed output can agree. Test its invariants instead, for example bounds, c
 
 DesignOptPy tests keep their own expected values.
 A DesignOptPy test whose fixture is the same case as a vector file names that file in its docstring.
-No DesignOptPy test reads the vector files, because the DesignOptPy source archive and its release checks
-contain only the `designoptpy` folder.
+No DesignOptPy test reads the vector files, because the DesignOptPy source archives and its release checks
+contain only files of the `designoptpy` folder.
 A DesignOptPy change that departs from a vector therefore fails only when a DesignOptPy test covers the same case.
 Follow [Change a promoted behavior](#change-a-promoted-behavior) for each change of a stable item.
 
@@ -263,7 +263,9 @@ An alias would add a second spelling that one implementation accepts and the oth
   (see [What each group establishes](qualification.md#what-each-group-establishes)).
 - Update the crate README: method, options, result signals, and numeric domain.
   Remove or correct any statement that DesignOptRs lacks the behavior.
-- No `xtask` group checks Markdown links. Check each changed link and heading fragment of a Markdown file yourself.
+- No `xtask` group checks the targets of Markdown links. Check each changed link and heading fragment yourself.
+  A fragment is the `#...` part of a link. It must match the GitLab heading anchor of its target
+  (`designoptpy/CONTRIBUTING.md`, section "Documentation", gives the steps that build an anchor).
 - Add an entry under `## Unreleased` of each changed crate and interface changelog. Follow the entry style of each file.
   Start the entry with "Result signal:" when an existing status, flag, or default changes.
 - When the promotion spans several crates, also add a `###` subsection under `## Unreleased` of the workspace
