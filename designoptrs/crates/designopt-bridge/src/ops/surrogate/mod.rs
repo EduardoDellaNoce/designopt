@@ -17,6 +17,8 @@ use value_conversion::*;
 
 mod acquisition;
 mod bayesian_learning;
+// Boundary-band selection of the training designs near a requirement limit.
+mod boundary_band;
 mod callback_surrogate;
 mod classifier;
 mod classifier_learning;
@@ -62,6 +64,7 @@ pub(crate) fn register(registry: &mut Registry) {
     classifier_learning::register(registry);
     bayesian_learning::register(registry);
     surrogate_validation::register(registry);
+    boundary_band::register(registry);
 }
 
 /// Describe one required positional argument in the typed public signature.

@@ -438,3 +438,48 @@ fn classifier_learning_reports_proposal_rounds() -> BridgeResult<()> {
     assert_eq!(field(&exhausted, "proposal_rounds").as_uint()?, 0);
     Ok(())
 }
+
+/// The boundary-band selection keeps the native rule: the inclusive band selects three of five designs,
+/// the default minimum count of 20 widens the selection to every design, zero designs leave the largest
+/// deficit unavailable, and a nonpositive band is an input error with the native text.
+///
+/// Fixture: the deficits -0.05, 0.2, -0.08, 0.1, -0.4 of the native rustdoc example.
+/// Regression: C, C++, and Julia callers cannot select the boundary-band designs of a local refit, or an
+/// unavailable largest deficit becomes a number.
+#[test]
+fn boundary_band_selection_widens_to_the_minimum_count() -> BridgeResult<()> {
+    let registry = Registry::standard();
+    let select = |deficits: Value, keywords: Vec<(&str, Value)>| {
+        registry
+            .call("select_boundary_band", &arguments(vec![deficits], keywords))
+            .map(|output| output.value)
+    };
+    let deficits = rows(5, 1, vec![-0.05, 0.2, -0.08, 0.1, -0.4]);
+    let band = select(deficits.clone(), vec![("minimum_count", Value::UInt(2))])?;
+    assert_eq!(
+        field(&band, "is_selected").as_bool_array()?.1,
+        &[true, false, true, true, false]
+    );
+    assert_eq!(field(&band, "design_count").as_uint()?, 3);
+    assert_eq!(field(&band, "largest_deficit").as_real()?, 0.1);
+    assert!(!field(&band, "is_widened").as_bool()?);
+    assert_eq!(field(&band, "band").as_real()?, 0.1);
+
+    let widened = select(deficits.clone(), vec![])?;
+    assert!(field(&widened, "is_widened").as_bool()?);
+    assert_eq!(field(&widened, "design_count").as_uint()?, 5);
+    assert_eq!(field(&widened, "minimum_count").as_uint()?, 20);
+
+    let empty = select(rows(0, 1, vec![]), vec![])?;
+    assert!(matches!(field(&empty, "largest_deficit"), Value::None));
+    assert_eq!(field(&empty, "design_count").as_uint()?, 0);
+
+    let error = select(deficits, vec![("band", Value::Real(0.0))]).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert!(
+        error.message.ends_with("band must be positive and finite"),
+        "{}",
+        error.message
+    );
+    Ok(())
+}

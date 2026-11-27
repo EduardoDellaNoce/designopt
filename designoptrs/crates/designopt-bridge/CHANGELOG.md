@@ -32,6 +32,10 @@ change; the result records gain the named keys.
   `trials`: one record per start in start order (`design`, `objective`, `converged`, `termination`,
   `reported_query_rows`, `iterations`, `status_codes`, `history`), the record form of the Bayesian workflow route.
   The record rows sum to `predictor_rows`, and the record iterations sum to `optimizer_iterations`.
+- surrogate: new operation `select_boundary_band(deficits, *, band=0.1, minimum_count=20)`. It selects the designs
+  whose absolute deficit is at most `band` and widens the selection to the `minimum_count` designs nearest to a limit,
+  and returns `{band, minimum_count, absolute_deficit, is_selected, design_count, largest_deficit, is_widened}`
+  (`largest_deficit` None without a selected design). Invalid inputs fail with the native texts.
 - point: `bayesian_optimization` options take `modeled_feasibility` (Boolean, default false), `max_model_fits` and
   `max_acquisition_rows` (positive integer or None, default None), and `warm_start_hyperparameters` (Boolean, default
   false). The two budgets stop a run with the new statuses `max_model_fits` and `max_acquisition_rows`, which are
