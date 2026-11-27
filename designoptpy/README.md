@@ -233,6 +233,7 @@ Where the label appears:
   A marker at the start of a parameter, attribute, or result field description covers that entry.
   A sentence in a parameter description can name one experimental option value.
 - In a component README, the first paragraph of the section that documents an experimental item starts with the same text.
+  When the section also documents stable items, the paragraph that introduces the experimental item starts with it.
   A table row ends its description with "Experimental.". A heading never carries the label, so links stay valid after a promotion.
 - Search the docstrings and READMEs for `Experimental:` to find every experimental item.
   No README keeps a list of them.

@@ -242,6 +242,8 @@ Marker format and placement:
 - For a parameter, attribute, or result field, the marker starts its description in `Parameters`, `Attributes`, or `Returns`.
   For one option value, a sentence in the parameter description names the value.
 - In a README, the first paragraph of the section that documents an experimental item starts with the same marker text.
+  When the section also documents stable items, the paragraph that introduces the experimental item starts with it instead,
+  so the marker does not cover the stable items.
   A table row appends "Experimental." to its description cell.
 - Never put the label in a heading.
   The fragment of a link derives from the heading text (see [Documentation](#documentation)), so a later promotion would break links.
