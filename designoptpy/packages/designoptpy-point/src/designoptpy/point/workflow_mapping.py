@@ -319,6 +319,9 @@ def optimize_quantities_of_interest(
     solver : str | SolverFunction
         Optimization solver invoked by the workflow. ``"pareto-search"`` raises ``ValueError``;
         use :func:`optimize_quantities_of_interest_pareto` for a mapped Pareto front.
+        The default is ``"scipy-minimize"``. Experimental: DesignOptRs has no counterpart of the
+        values ``"scipy-minimize"`` and ``"scipy-differential-evolution"``. Their contract can
+        change in DesignOptPy alone. The DesignOptRs default is the native ``"sqp"``.
     options : SolverOptions | None
         Options record of the selected solver, for example ``ScipyMinimizeOptions`` for the
         default ``"scipy-minimize"``. A custom solver receives the value unchanged. Solver
@@ -1022,6 +1025,9 @@ def optimize_performance_score(
         Positional or keyword arguments forwarded to the matching callback.
     solver : str | SolverFunction
         Optimization solver invoked by the workflow.
+        The default is ``"scipy-minimize"``. Experimental: DesignOptRs has no counterpart of the
+        values ``"scipy-minimize"`` and ``"scipy-differential-evolution"``. Their contract can
+        change in DesignOptPy alone. The DesignOptRs default is the native ``"sqp"``.
     options : SolverOptions | None
         Options record of the selected solver, for example ``ScipyMinimizeOptions`` for the
         default ``"scipy-minimize"``. A custom solver receives the value unchanged. Solver

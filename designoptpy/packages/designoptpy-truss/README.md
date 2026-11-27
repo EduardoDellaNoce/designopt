@@ -386,6 +386,7 @@ The angles give the viewpoint exactly only with equal axis scaling (`ax.set_aspe
 
 ### Research tuning values
 
+Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
 `truss_topology_tuning(name, *, study)` returns a `TrussTopologyTuning` record with three SSO settings of research runs on one library topology: `maximum_iterations_per_phase`, `growth_rate`, and `trimming_passes`.
 `study` is one of `TRUSS_TUNING_STUDIES` (type `TrussTuningStudy`):
 

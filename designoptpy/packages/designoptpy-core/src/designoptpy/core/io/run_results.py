@@ -3,6 +3,9 @@
 
 """Write and read the structured results file of a run folder, ``Results.json``.
 
+Experimental: the DesignOptRs counterpart is incomplete (lesson code in designopt-examples, no
+library component). This contract can change in DesignOptPy alone.
+
 A lesson or an example writes its settings and numerical outcomes into one strict JSON file
 in its run folder. The file has a fixed envelope: a schema name, the run name, the
 implementation, the elapsed time, and two objects, ``settings`` and ``results``. JSON has no
@@ -159,6 +162,9 @@ def write_run_results(
     file_name: str = RUN_RESULTS_FILE,
 ) -> Path:
     """Write a results file, by default ``Results.json``, into an existing run folder.
+
+    Experimental: the DesignOptRs counterpart is incomplete (lesson code in designopt-examples,
+    no library component). This contract can change in DesignOptPy alone.
 
     The function builds the whole document first. It then writes the text to a temporary file
     beside the destination and replaces the results file with it. A second call therefore
@@ -367,6 +373,9 @@ def read_run_results(
     path: str | Path, *, input_limits: InputLimits | None = None
 ) -> dict[str, RunResultsValue]:
     """Read a ``Results.json`` file and return its document with the tags decoded.
+
+    Experimental: the DesignOptRs counterpart is incomplete (lesson code in designopt-examples,
+    no library component). This contract can change in DesignOptPy alone.
 
     Parameters
     ----------

@@ -5,6 +5,7 @@ DesignOptPy selects design variables that meet requirements.
 **Solution Space Optimization (SSO)** searches for a region of acceptable designs.
 For example, a truss model predicts displacement, and requirements limit the permitted displacement.
 A sphere example teaches the same design-and-requirement workflow with a mathematical model.
+The example, tutorial, and research programs carry no [stability label](../README.md#stability-labels), because they are learning and research material, not library API; DesignOptRs has its own native lessons.
 
 ## Choose a starting example
 

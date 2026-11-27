@@ -863,6 +863,7 @@ A context manager controls setup and cleanup for a Python `with` block.
 
 ### Run archives
 
+Experimental: the DesignOptRs counterpart is incomplete (file archiving and console capture are lesson code in designopt-examples, no library component). This contract can change in DesignOptPy alone.
 `RunArchive` creates a unique results folder below `root/RESULTS`, copies selected input files, and can capture console output.
 
 - Pass `results_folder=path` for a direct destination: `path/folder_name/timestamp`.
@@ -879,6 +880,7 @@ A context manager controls setup and cleanup for a Python `with` block.
 
 ### Run results files
 
+Experimental: the DesignOptRs counterpart is incomplete (lesson code in designopt-examples, no library component). This contract can change in DesignOptPy alone.
 `write_run_results(folder, *, run_name, elapsed_seconds, settings, results)` writes the settings and the numerical outcomes of a run into `Results.json` (`RUN_RESULTS_FILE`) in an existing run folder.
 `read_run_results(path, *, input_limits=None)` reads such a file back.
 

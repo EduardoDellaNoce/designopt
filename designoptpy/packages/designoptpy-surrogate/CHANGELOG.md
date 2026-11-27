@@ -222,6 +222,12 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
   `FitMetadataPolicy` and `ModelSelectionPolicy` keep observation weights and row metadata with their rows.
 - Plots: `designoptpy.surrogate.plotting`, `designoptpy.surrogate.classifier_plotting`, and `designoptpy.surrogate.boundary_plotting`.
   The package root does not import Matplotlib.
+- Stability: `SklearnRegressorSurrogate` and `hyperparameter_search_surrogate` are Experimental, because DesignOptRs has
+  no scikit-learn adapter. Their docstrings and their paragraphs in the README section
+  "Model families and estimator adapters" carry the marker, and their contract can change in DesignOptPy alone.
+  The learner factories, `scipy_uncertainty_optimizer`, and `scipy_internal_acquisition_optimizer` carry no label:
+  DesignOptRs fills each role with a native algorithm, and each docstring names it. The workspace README section
+  "Stability labels" defines the labels.
 - Requirements: Python 3.12 to 3.14, `designoptpy-core`, NumPy, SciPy 1.12 or later, Matplotlib 3.11 or later, and scikit-learn.
   scikit-learn loads when a function first needs one of its models. The distribution has no optional extras.
 - Limits: with the default randomized search, a tuned factory costs about 251 estimator fits per output for every fit and update.

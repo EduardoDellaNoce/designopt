@@ -3,6 +3,8 @@
 
 """Call SciPy solvers and return common DesignOptPy result records.
 
+Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+
 The module translates bounds, constraints, termination codes, and derivative counts at the
 solver interface. Converting inputs and results between these interfaces makes each wrapper an
 adapter. Each adapter takes one typed options record, like every other point solver. Thus
@@ -88,6 +90,8 @@ _STATIONARITY_CHECKED_METHODS = frozenset(
 @dataclass(frozen=True, slots=True, eq=False)
 class ScipyMinimizeOptions(ImmutableArrayRecord):
     """Controls of :func:`scipy_minimize`.
+
+    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
 
     The options select the SciPy local method, its method-specific controls, optional analytic
     derivatives, and the retained history. ``solve(problem, "scipy-minimize", options=...)``
@@ -191,6 +195,8 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
 class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
     """Controls of :func:`scipy_differential_evolution`.
 
+    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+
     The options set the random generator, the SciPy keyword controls, and the retained generation
     history. ``solve(problem, "scipy-differential-evolution", options=...)`` takes this record.
 
@@ -271,6 +277,8 @@ def scipy_minimize(
     problem: OptimizationProblem, *, options: ScipyMinimizeOptions | None = None
 ) -> OptimizationResult:
     """Run ``scipy.optimize.minimize`` through the common result rules.
+
+    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
 
     The function requires one continuous starting design and a method that supports the supplied
     bounds and constraints. It converts the DesignOptPy residual groups to SciPy constraints, runs
@@ -566,6 +574,8 @@ def scipy_differential_evolution(
     problem: OptimizationProblem, *, options: ScipyDifferentialEvolutionOptions | None = None
 ) -> OptimizationResult:
     """Run SciPy differential evolution through the common result rules.
+
+    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
 
     Differential evolution (DE) is a population method. Each generation mixes the differences
     of population members into trial designs and keeps a trial when it improves its member.

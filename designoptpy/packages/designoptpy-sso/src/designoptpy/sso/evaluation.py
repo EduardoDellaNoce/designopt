@@ -1491,6 +1491,10 @@ def scipy_compensation_optimizer(
     Sequential Least Squares Programming (SLSQP) solves local quadratic approximations with
     linearized constraints.
 
+    DesignOptRs uses a native algorithm in this role: sequential quadratic programming,
+    ``SequentialCompensationOptimizer`` of ``designopt-sso``, the default of its
+    ``CompensationEvaluator``.
+
     Parameters
     ----------
     evaluate_b_space : callable

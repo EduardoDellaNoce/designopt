@@ -99,13 +99,18 @@ The record tells which observations of a caller's table entered the model, for e
 ### Model families and estimator adapters
 
 Built-in model families are `LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `GaussianProcessSurrogate`, and `CascadeForwardSurrogate`.
+
+Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
 An estimator is a Python object with fitting and prediction methods.
 `SklearnRegressorSurrogate` gives scikit-learn estimators the shared surrogate interface. This interface translation is the adapter pattern.
 It clones one estimator for each response column.
-The factories `kernel_surrogate`, `regression_tree_surrogate`, `ensemble_tree_surrogate`, `svm_regression_surrogate`, and `neural_network_surrogate` return it.
+
+The factories `kernel_surrogate`, `regression_tree_surrogate`, `ensemble_tree_surrogate`, `svm_regression_surrogate`, and `neural_network_surrogate` return a `SklearnRegressorSurrogate`.
 They accept `parameter_space`, `search_method`, and `search_options` for grid or randomized parameter search.
 By default (`parameter_space="auto"`), each factory tunes its estimator over a preset hyperparameter space.
 Each factory docstring lists its ranges.
+DesignOptRs uses native algorithms in the roles of these factories, not scikit-learn, and tunes them with `RegressionFactorySurrogate`.
+Each factory docstring names its native algorithm.
 
 Cost of the default search:
 
@@ -128,7 +133,8 @@ Other factories:
   Prediction maps the query rows to features in blocks of at most 64 MiB (`8 * n_components` bytes per row),
   so the feature memory of a large candidate pool does not grow with its row count.
 - For exact kernel ridge regression, wrap the scikit-learn estimator directly, for example `SklearnRegressorSurrogate(make_pipeline(StandardScaler(), KernelRidge(kernel="rbf")))`.
-- `hyperparameter_search_surrogate` wraps any estimator in the same search.
+- Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+  `hyperparameter_search_surrogate` wraps any estimator in the same search.
 - `stepwise_linear_surrogate` also returns `SklearnRegressorSurrogate`, without the search arguments.
   It is classical stepwise regression with partial F-tests.
   It starts from the constant model and adds or removes one linear or pairwise-interaction term per step (`p_enter=0.05`, `p_remove=0.10`, `upper="interactions"`).
@@ -528,6 +534,7 @@ Exploration routes seek high uncertainty or designs far from known observations 
 
 `train_bayesian_uncertainty` starts `batch_size` local searches for each output.
 The `UncertaintyOptimizer`, by default `scipy_uncertainty_optimizer`, maximizes that output's predictive standard deviation.
+In the role of `scipy_uncertainty_optimizer`, DesignOptRs uses a native algorithm: bounded coordinate pattern search (`optimize_acquisition`).
 `BayesianMeasureSelection` records the starts, optimized designs, scores, selected design, and optimizer result.
 The optimizer result keeps the evidence of every start in `optimizer_result.trials`: one single-design `AcquisitionOptimizationResult` per start, in start order,
 with the endpoint, the objective, and that start's own `converged`, `termination_reason`, `predictor_rows`, `optimizer_iterations`, and `status_codes`.
@@ -757,6 +764,7 @@ This removes the fixed cost of most model calls; `predictor_rows` still counts e
 The option is off by default, because a batched prediction can round differently from a one-row prediction, so designs and iteration counts can change in the last digits.
 The directional line optimizer divides each direction by its largest coordinate magnitude before its norm.
 This keeps huge and tiny finite directions on the same bounded search ray.
+In the role of `scipy_internal_acquisition_optimizer`, DesignOptRs uses a native algorithm: bounded coordinate pattern search (`native_internal_acquisition_optimizer`).
 
 The six regional samplers return a `CandidateSelection`: zero or one selected design and the evidence of its selection.
 Exploration samplers report `is_in_requested_region` and `used_region_fallback`. A fallback design lies outside the requested region.

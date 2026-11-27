@@ -149,6 +149,10 @@ def scipy_bounded_optimizer(
     It finds a local minimum, not a certified global minimum. Finite differences estimate
     derivatives from nearby values; complex-step mode uses a small imaginary perturbation.
 
+    DesignOptRs uses a native algorithm in this role: sequential quadratic programming,
+    ``ContinuousSearchMethod::SequentialQuadraticProgramming`` of ``designopt-sso``, the default
+    of its high-level family searches.
+
     Parameters
     ----------
     objective : ScalarObjective
