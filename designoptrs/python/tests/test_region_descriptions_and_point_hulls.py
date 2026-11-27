@@ -111,6 +111,28 @@ class PointHullBehavior(unittest.TestCase):
             compute_convex_hull([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]])
         self.assertEqual(getattr(caught.exception, "geometry_status", None), "degenerate")
 
+    def test_inward_hull_vertex_references_keep_the_normals_and_the_measure(self) -> None:
+        """Protect the face_point_preference keyword of find_convex_hull_facet_normal_inside.
+
+        With "vertex", each facet point is the first indexed vertex of its facet, and the normals, the facet
+        indices, and the measure equal those of the default "center". An unknown name raises before any hull
+        work, so collinear points (a degenerate hull) still give the name error.
+        Regression: the keyword is missing or ignored (the binding passes a fixed center), the vertex choice
+        changes the normals, or an invalid name reaches the hull construction.
+        """
+        points = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5]])
+        center = find_convex_hull_facet_normal_inside(points)
+        vertex = find_convex_hull_facet_normal_inside(points, face_point_preference="vertex")
+        np.testing.assert_array_equal(vertex["facet_points"], points[vertex["facet_indices"][:, 0]])
+        self.assertFalse(np.array_equal(vertex["facet_points"], center["facet_points"]))
+        np.testing.assert_array_equal(vertex["facet_indices"], center["facet_indices"])
+        np.testing.assert_array_equal(vertex["inward_normals"], center["inward_normals"])
+        self.assertEqual(vertex["measure"], center["measure"])
+        self.assertTrue(np.all(vertex["facet_offsets"] >= 0.0))
+        with self.assertRaisesRegex(ValueError, "^face_point_preference must be center or vertex$"):
+            find_convex_hull_facet_normal_inside(
+                [[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], face_point_preference="Vertex")  # type: ignore[arg-type]
+
 
 if __name__ == "__main__":
     unittest.main()

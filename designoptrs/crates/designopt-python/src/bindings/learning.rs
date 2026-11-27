@@ -472,6 +472,7 @@ fn classifier_result<'py>(
     result.set_item("evaluated_rows", record.evaluated_rows)?;
     result.set_item("model_fits", record.model_fits)?;
     result.set_item("completed_rounds", record.completed_rounds)?;
+    result.set_item("proposal_rounds", record.proposal_rounds)?;
     result.set_item("candidate_pools", record.candidate_pools)?;
     result.set_item("predictor_rows", record.predictor_rows)?;
     result.set_item("stop_reason", stop_reason(record.stop_reason))?;

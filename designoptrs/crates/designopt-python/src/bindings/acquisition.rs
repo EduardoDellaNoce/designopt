@@ -10,7 +10,7 @@ use designopt_surrogate::{
 use numpy::{IntoPyArray, PyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 
 /// Inclusive per-output response intervals. NaN endpoints disable the corresponding bound.
@@ -186,6 +186,12 @@ fn maximum_uncertainty<'py>(
 }
 
 /// Copy native coordinate-search results without inferring counts or global optimality.
+///
+/// Output keys: `designs`, `acquisition`, `converged`, `terminations` (kebab-case names), `predictor_rows`,
+/// `optimizer_iterations`, `objective_history` (None when not retained), and `trials`: one `SamplingOptimizationTrial`
+/// record per start (design row), in start order, with the native snake-case termination token
+/// (`"step_tolerance"`, `"iteration_limit"`, `"fixed_domain"`, `"not_refined"`). The trial rows sum to
+/// `predictor_rows` and the trial iterations sum to `optimizer_iterations`.
 pub(super) fn optimization_result<'py>(
     py: Python<'py>,
     record: &AcquisitionOptimizationResult,
@@ -213,6 +219,11 @@ pub(super) fn optimization_result<'py>(
     result.set_item("predictor_rows", record.predictor_rows)?;
     result.set_item("optimizer_iterations", record.optimizer_iterations)?;
     result.set_item("objective_history", &record.objective_history)?;
+    let trials = PyList::empty(py);
+    for trial in &record.trials {
+        trials.append(super::surrogate_optimal_sampling::trial_result(py, trial)?)?;
+    }
+    result.set_item("trials", trials)?;
     Ok(result)
 }
 

@@ -2558,8 +2558,8 @@ def verify_constrained_stationarity(objective: Callable[[FloatArray], float], po
     """Test first-order stationarity of one constrained design with the feasible-direction linear program and return the evidence."""
     ...
 
-from .contracts import AcquisitionOptimizer, BayesianAcquisition, BayesianIteration, BayesianOptimizationResult, BayesianOptions, BayesianPrediction, BayesianSampler, CombinedQuantityMapper, ExplorationUpdate, MappedOptimizationResult, MappedParetoResult, ModelTrainer, ParetoQuantitySolverOptions, QuantityEvaluationOptions, QuantityMapper, ResponseRetention, SolveOptions, SolveResult, SolverName, UncertaintyKind
-__all__ += ['solve', 'optimize_quantities_of_interest', 'optimize_quantities_of_interest_pareto', 'optimize_performance_score', 'BayesianSurrogate', 'bayesian_optimization']
+from .contracts import AcquisitionOptimizer, BayesianAcquisition, BayesianIteration, BayesianModel, BayesianOptimizationResult, BayesianOptions, BayesianPrediction, BayesianSampler, CombinedQuantityMapper, ExplorationUpdate, MappedOptimizationResult, MappedParetoResult, ModelTrainer, ParetoQuantitySolverOptions, QuantityEvaluationOptions, QuantityMapper, ResponseRetention, SolveOptions, SolveResult, SolverName, UncertaintyKind
+__all__ += ['solve', 'optimize_quantities_of_interest', 'optimize_quantities_of_interest_pareto', 'optimize_performance_score', 'BayesianSurrogate', 'FeasibilityModel', 'bayesian_optimization']
 
 def solve(objective: Objective | VectorizedObjective, initial_design: ArrayLike, bounds: PointBounds | DesignBox, *, solver: SolverName='sqp', options: SolveOptions | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, evaluation_budget: int | None=None, vectorized: bool=False, log_evaluations: bool=False, log_history_limit: int | None=None, return_best_feasible: bool=False, reuse_history_residuals: bool=True, refinement: SolverName | None=None, refinement_options: SolveOptions | None=None, feasible_start: FeasibleStartOptions | None=None, return_constraint_tolerance: float | None=None, constraint_backoff: float=0.0, backoff_tolerance: float | None=None) -> SolveResult:
     """Minimize an objective with one native solver and the workflow policies; details keep the native record."""
@@ -2583,6 +2583,24 @@ class BayesianSurrogate:
 
     def predict(self, points: ArrayLike, *, uncertainty_kind: UncertaintyKind='response') -> BayesianPrediction:
         """Return the predictive mean and nonnegative standard deviation of each design row."""
+        ...
+
+@final
+class FeasibilityModel:
+    """Probability of feasibility of one modeled-feasibility iteration: one model per inequality column; records hold it."""
+
+    def probability(self, points: ArrayLike) -> FloatArray:
+        """Return the probability of feasibility of each design row, values in [0, 1]."""
+        ...
+
+    @property
+    def inequality_models(self) -> list[BayesianSurrogate | BayesianModel]:
+        """Return the inequality models in column order."""
+        ...
+
+    @property
+    def tolerances(self) -> FloatArray:
+        """Return the finite nonnegative tolerance of each inequality column."""
         ...
 
 def bayesian_optimization(objective: Objective | VectorizedObjective, bounds: DesignBox, *, initial_design: ArrayLike | None=None, options: BayesianOptions | None=None, seed: int=0, vectorized: bool=False, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, sampling_function: BayesianSampler | None=None, acquisition_function: Literal['expected_improvement', 'probability_of_improvement'] | BayesianAcquisition | None=None, acquisition_optimizer: AcquisitionOptimizer | None=None, exploration_update: ExplorationUpdate | None=None, model_trainer: ModelTrainer | None=None, stop_callback: Callable[[BayesianIteration], bool] | None=None) -> BayesianOptimizationResult:
@@ -3388,8 +3406,8 @@ def find_facet_reference_point_normal(facet_vertices: ArrayLike, facet_indices: 
     """Return one reference point and one unit normal of arbitrary sign per supplied facet."""
     ...
 
-def find_convex_hull_facet_normal_inside(points: ArrayLike, *, geometry: GeometryWorkPolicy | None=None) -> InwardHullFacets:
-    """Return the hull facets with centers, inward unit normals, the measure, and the outward plane shifts."""
+def find_convex_hull_facet_normal_inside(points: ArrayLike, *, face_point_preference: Literal['center', 'vertex']='center', geometry: GeometryWorkPolicy | None=None) -> InwardHullFacets:
+    """Return the hull facets with reference points (centers or first vertices), inward unit normals, the measure, and the outward plane shifts."""
     ...
 
 def is_in_convex_hull_with_facet_normal(facet_points: ArrayLike, inward_normals: ArrayLike, query_points: ArrayLike, *, options: FacetMembershipOptions | None=None, variant_good: VariantScoreCallback | None=None, variant_bad: VariantScoreCallback | None=None) -> RegionClassification:
@@ -3629,7 +3647,7 @@ __all__ += ['sso_metric_views', 'sso_comparison_views', 'component_evolution_svg
 
 
 # Population stage views, Bayesian progress figures, and surrogate figures.
-from .contracts import BayesianFrame, BayesianHistory, ClassLabel, CrossValidationPlotOptions, ObjectiveGrid, PopulationStageData, PopulationStageHistory, PopulationStageOptions, ProgressFigure, ProgressHistory, ProgressPlotOptions, RegressionMetricsView, SectionPlotOptions, SectionPredictor
+from .contracts import BayesianAcquisitionKind, BayesianFrame, BayesianHistory, ClassLabel, CrossValidationPlotOptions, ObjectiveGrid, PopulationStageData, PopulationStageHistory, PopulationStageOptions, ProgressFigure, ProgressHistory, ProgressPlotOptions, RegressionMetricsView, SectionPlotOptions, SectionPredictor
 
 MAX_STAGE_PAIR_ROWS: int
 MAX_SWARM_PANELS: int
@@ -3660,6 +3678,10 @@ def bayesian_history_acquisition_points(history: BayesianHistory) -> FloatArray:
     """Return the [iteration, largest predicted improvement] points of the history view (NaN without scores)."""
     ...
 
+def bayesian_history_acquisition_series(history: BayesianHistory) -> list[tuple[BayesianAcquisitionKind, FloatArray]]:
+    """Return the [iteration, largest score] points of each score kind present, in the kind order of the history view."""
+    ...
+
 def bayesian_history_segments(points: ArrayLike) -> list[list[int]]:
     """Return the runs of finite rows with consecutive iteration numbers that the history view joins by lines."""
     ...
@@ -3688,4 +3710,14 @@ def classifier_training_scene(samples: ArrayLike, labels: ArrayLike, *, positive
     """Convert three-column classifier training designs into a scene with the two groups and the support vectors."""
     ...
 
-__all__ += ['MAX_STAGE_PAIR_ROWS', 'MAX_SWARM_PANELS', 'MAX_CONNECTED_GROUPS', 'STACK_TOLERANCE', 'population_stage_data', 'population_stage_svg', 'bayesian_frame_svg', 'bayesian_history_svg', 'bayesian_history_objective_points', 'bayesian_history_acquisition_points', 'bayesian_history_segments', 'bayesian_history_objective_axis_is_logarithmic', 'surrogate_sections_svg', 'top_down_iteration_progress_svg', 'cross_validation_svg', 'classifier_training_svg', 'classifier_training_scene']
+__all__ += ['MAX_STAGE_PAIR_ROWS', 'MAX_SWARM_PANELS', 'MAX_CONNECTED_GROUPS', 'STACK_TOLERANCE', 'population_stage_data', 'population_stage_svg', 'bayesian_frame_svg', 'bayesian_history_svg', 'bayesian_history_objective_points', 'bayesian_history_acquisition_points', 'bayesian_history_acquisition_series', 'bayesian_history_segments', 'bayesian_history_objective_axis_is_logarithmic', 'surrogate_sections_svg', 'top_down_iteration_progress_svg', 'cross_validation_svg', 'classifier_training_svg', 'classifier_training_scene']
+
+
+# Boundary-band selection of the training designs near a requirement limit.
+from .contracts import BoundaryBandSelection
+
+def select_boundary_band(deficits: ArrayLike, *, band: float=0.1, minimum_count: int=20) -> BoundaryBandSelection:
+    """Select the designs whose absolute deficit lies in an inclusive band, widened to the minimum count nearest to a limit."""
+    ...
+
+__all__ += ['select_boundary_band']

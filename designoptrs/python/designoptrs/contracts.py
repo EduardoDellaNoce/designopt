@@ -1723,7 +1723,7 @@ class CustomLineSearchGenerator(Protocol):
         """Close suspended requests; Python 3.13 and later may return the final selection."""
         ...
 CustomLineSearch: TypeAlias = Callable[[FloatArray, FloatArray, float], CustomLineSearchChoice | CustomLineSearchGenerator]
-OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'no_feasible_step', 'no_representable_progress', 'stalled', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected']
+OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'no_feasible_step', 'no_representable_progress', 'stalled', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected', 'max_model_fits', 'max_acquisition_rows']
 
 class AugmentedLagrangianOptions(TypedDict, total=False):
     """Describe checked native fields for AugmentedLagrangianOptions."""
@@ -2583,7 +2583,7 @@ class ConstrainedPatternSearchResult(TypedDict):
     history: list[ConstrainedPatternSearchIteration]
 
 if TYPE_CHECKING:
-    from ._native import BayesianSurrogate
+    from ._native import BayesianSurrogate, FeasibilityModel
 
 SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region']
 
@@ -2742,8 +2742,13 @@ class BayesianOptions(TypedDict, total=False):
     history_stride: int
     history_limit: int | None
     max_evaluations: int | None
+    modeled_feasibility: bool
+    max_model_fits: int | None
+    max_acquisition_rows: int | None
+    warm_start_hyperparameters: bool
 
 UncertaintyKind: TypeAlias = Literal['response', 'latent']
+BayesianAcquisitionKind: TypeAlias = Literal['acquisition', 'feasibility_weighted', 'feasibility']
 
 class BayesianPrediction(TypedDict):
     """Predictive mean and nonnegative standard deviation of each design row."""
@@ -2803,6 +2808,9 @@ class BayesianIteration(TypedDict):
     evaluation_offset: int
     acquisition_uncertainty_kind: UncertaintyKind | None
     training_sample_count: int | None
+    acquisition_kind: BayesianAcquisitionKind
+    predicted_feasibility: FloatArray | None
+    previous_feasibility_model: FeasibilityModel | None
 
 class BayesianOptimizationResult(TypedDict):
     """Return the best feasible observation. success needs a feasible objective-threshold stop."""
@@ -2834,6 +2842,8 @@ class BayesianOptimizationResult(TypedDict):
     training_sample_count: int | None
     final_reevaluated: bool | None
     initial_rng_state: ChaChaGeneratorState | None
+    model_fits: int
+    acquisition_rows: int
 
 BayesianSampler: TypeAlias = Callable[[FloatArray, FloatArray, int, int, Literal['initial', 'trial']], ArrayLike]
 BayesianAcquisition: TypeAlias = 'Callable[[FloatArray, BayesianSurrogate | BayesianModel, float, float], ArrayLike]'
@@ -3540,7 +3550,12 @@ _KeywordOptionT_contra = TypeVar('_KeywordOptionT_contra', contravariant=True)
 MetaheuristicOptionT = TypeVar('MetaheuristicOptionT')
 
 class LinearInequalities(TypedDict):
-    """Rows matrix @ x <= rhs: an outer linear description of physical feasibility for the linear-program test."""
+    """Rows matrix @ x <= rhs: hard linear requirements, or the physical description of the linear-program test."""
+    matrix: ArrayLike
+    rhs: ArrayLike
+
+class LinearEqualities(TypedDict):
+    """Rows matrix @ x = rhs: hard linear equality requirements, each within the feasibility tolerance."""
     matrix: ArrayLike
     rhs: ArrayLike
 
@@ -3577,6 +3592,8 @@ class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerO
     score_optimizer_options: dict[str, CommonOptimizerOptionT] | None
     check_with_linear_program: bool
     physical_linear_inequalities: LinearInequalities | None
+    linear_inequalities: LinearInequalities | None
+    linear_equalities: LinearEqualities | None
     variant_score_policy: DeficitScoringOptions
     variant_score_weights: ArrayLike | None
 
@@ -4144,6 +4161,8 @@ class PreparedFamilyAssignment(TypedDict):
     assignment: AssignmentScheme | Sequence[int]
     bounds: NotRequired[DesignBox | None]
     initial_design: NotRequired[ArrayLike | None]
+    linear_inequalities: NotRequired[LinearInequalities | None]
+    linear_equalities: NotRequired[LinearEqualities | None]
 
 class ComponentExternalWork(TypedDict, total=False):
     """Describe checked native fields for ComponentExternalWork."""
@@ -4932,6 +4951,7 @@ class AcquisitionOptimizationResult(TypedDict):
     predictor_rows: int
     optimizer_iterations: int
     objective_history: list[list[float]] | None
+    trials: list[SamplingOptimizationTrial]
 
 class CandidateSelection(TypedDict):
     """Describe checked native fields for CandidateSelection."""
@@ -5126,12 +5146,23 @@ class ClassifierActiveLearningResult(TypedDict):
     evaluated_rows: int
     model_fits: int
     completed_rounds: int
+    proposal_rounds: int
     candidate_pools: int
     predictor_rows: int
     stop_reason: LearningStopReason
     effective_options: EffectiveClassifierLearningOptions
     elapsed_seconds: float
     predicate: ClassificationPredicate
+
+class BoundaryBandSelection(TypedDict):
+    """Record which training designs a boundary-band refit selects; largest_deficit is None without a selected design."""
+    band: float
+    minimum_count: int
+    absolute_deficit: FloatArray
+    is_selected: BoolArray
+    design_count: int
+    largest_deficit: float | None
+    is_widened: bool
 
 UncertaintyValidationStatus: TypeAlias = Literal['observed-errors', 'no-errors-observed']
 
@@ -6307,7 +6338,7 @@ class XRayNumericChannelLayout(TypedDict):
 
 FamilyStopReason: TypeAlias = Literal['completed', 'evaluation-budget', 'cancelled']
 SampleRanking: TypeAlias = Literal['worst-case', 'cumulative']
-FamilyRejectionReason: TypeAlias = Literal['invalid-design', 'bounds', 'membership', 'invalid-nonlinear-residual', 'nonlinear-inequality', 'nonlinear-equality', 'invalid-cost']
+FamilyRejectionReason: TypeAlias = Literal['invalid-design', 'bounds', 'nonfinite-linear-residual', 'linear-inequality', 'linear-equality', 'membership', 'invalid-nonlinear-residual', 'nonlinear-inequality', 'nonlinear-equality', 'invalid-cost']
 
 class SubproblemCheck(TypedDict):
     """Retain an independently checked design and the first failed physical decision."""
@@ -6317,6 +6348,8 @@ class SubproblemCheck(TypedDict):
     cost: float | None
     inequality: list[float] | None
     equality: list[float] | None
+    linear_inequality: list[float] | None
+    linear_equality: list[float] | None
 
 class SubproblemEvidence(TypedDict):
     """Compare independently checked incumbent and solver candidates, including exact cost ties."""
@@ -6925,11 +6958,12 @@ class AcquisitionZeroTest(TypedDict):
     scale_label: str
 
 class BayesianAcquisitionPanel(TypedDict):
-    """Hold the acquisition name, optional abbreviation, optional values on the grid, and optional zero test of a frame."""
+    """Hold the acquisition name, optional abbreviation, optional values on the grid, optional zero test, and score kind of a frame."""
     name: str
     abbreviation: NotRequired[str | None]
     values: NotRequired[ArrayLike | None]
     zero_test: NotRequired[AcquisitionZeroTest | None]
+    acquisition_kind: NotRequired[BayesianAcquisitionKind | None]
 
 class BayesianFrame(TypedDict):
     """Hold one Bayesian progress frame: grid, mean, deviation, labels, optional objective curve, designs, and acquisition."""
@@ -6945,10 +6979,11 @@ class BayesianFrame(TypedDict):
     acquisition: BayesianAcquisitionPanel
 
 class BayesianHistoryRecord(TypedDict):
-    """Hold one retained Bayesian iteration as the history view reads it: number, incumbent, and candidate scores."""
+    """Hold one retained Bayesian iteration as the history view reads it: number, incumbent, candidate scores, and score kind."""
     iteration: int
     objective_value: float
     predicted_improvement: ArrayLike
+    acquisition_kind: NotRequired[BayesianAcquisitionKind | None]
 
 class BayesianHistory(TypedDict):
     """Hold the initial incumbent, the retained records, and the completed iteration count of a Bayesian run."""

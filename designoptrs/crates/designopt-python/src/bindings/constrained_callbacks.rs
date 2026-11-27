@@ -752,6 +752,8 @@ fn optimization_status_from_python(value: &Bound<'_, PyAny>) -> PyResult<Optimiz
         "stalled" => Ok(OptimizationStatus::Stalled),
         "stopped" => Ok(OptimizationStatus::Stopped),
         "numerical_error" => Ok(OptimizationStatus::NumericalError),
+        "max_model_fits" => Ok(OptimizationStatus::MaxModelFits),
+        "max_acquisition_rows" => Ok(OptimizationStatus::MaxAcquisitionRows),
         _ => Err(PyValueError::new_err("unknown native optimization status")),
     }
 }

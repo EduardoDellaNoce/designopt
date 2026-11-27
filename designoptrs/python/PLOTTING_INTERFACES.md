@@ -1445,6 +1445,7 @@ class BayesianAcquisitionPanel(TypedDict):
     abbreviation: NotRequired[str | None]
     values: NotRequired[ArrayLike | None]
     zero_test: NotRequired[AcquisitionZeroTest | None]
+    acquisition_kind: NotRequired[BayesianAcquisitionKind | None]
 
 class BayesianFrame(TypedDict):
     title: str
@@ -1462,6 +1463,7 @@ class BayesianHistoryRecord(TypedDict):
     iteration: int
     objective_value: float
     predicted_improvement: ArrayLike
+    acquisition_kind: NotRequired[BayesianAcquisitionKind | None]
 
 class BayesianHistory(TypedDict):
     initial_objective_value: float | None
@@ -1478,6 +1480,9 @@ def bayesian_history_objective_points(history: BayesianHistory) -> FloatArray:
     ...
 
 def bayesian_history_acquisition_points(history: BayesianHistory) -> FloatArray:
+    ...
+
+def bayesian_history_acquisition_series(history: BayesianHistory) -> list[tuple[BayesianAcquisitionKind, FloatArray]]:
     ...
 
 def bayesian_history_segments(points: ArrayLike) -> list[list[int]]:
@@ -1510,11 +1515,35 @@ Retention gaps (`history_stride`, `history_limit`) break both lines, and a recor
 the acquisition line. The best-objective panel uses a logarithmic axis when the finite values are positive and span
 more than two decades.
 
-The four helpers return what the history view draws: `bayesian_history_objective_points` (`[0, initial value]`, NaN for
+The five helpers return what the history view draws: `bayesian_history_objective_points` (`[0, initial value]`, NaN for
 None, then `[iteration, objective_value]` per record), `bayesian_history_acquisition_points` (`[iteration, largest
-score]`; NaN for a record without scores or with a NaN score), `bayesian_history_segments` (runs of finite rows whose
-iteration numbers differ by exactly one; a run of one row is drawn as a marker only), and
+score]`; NaN for a record without scores or with a NaN score), `bayesian_history_acquisition_series` (the
+`(kind, points)` pairs of the score kinds present, in the order `acquisition`, `feasibility_weighted`, `feasibility`,
+with the rows of `bayesian_history_acquisition_points` of each kind), `bayesian_history_segments` (runs of finite rows
+whose iteration numbers differ by exactly one; a run of one row is drawn as a marker only), and
 `bayesian_history_objective_axis_is_logarithmic`.
+
+Score kinds. Under modeled feasibility (`BayesianOptions["modeled_feasibility"]`), the stored score of an iteration is
+not the plain acquisition: it is the acquisition times the probability of feasibility (PF), or PF alone before a
+feasible observation exists. The optional key `acquisition_kind` of the acquisition panel and of each history record
+names that score: `"acquisition"` (the default when the key is absent or None), `"feasibility_weighted"`, or
+`"feasibility"`. Another text raises `ValueError`. A `bayesian_optimization` record holds the key, so `result["history"]`
+passes unchanged. A panel of kind `"feasibility_weighted"` uses the vertical label `A × PF` (`A` the abbreviation, or
+`acquisition` without one), the title `acquisition: <name> (<A>) × probability of feasibility (PF)` / `of the previous
+models; dotted line: selected design`, and the zero-note name `A × PF`. Give it the zero test of the acquisition: the
+objective scale still applies, because `EI × PF <= EI`. A panel of kind `"feasibility"` uses `probability of` /
+`feasibility`, the title `acquisition: probability of feasibility (PF); no feasible observation yet` with the same
+second line, and the zero-note name `probability of feasibility`. Give it the zero test
+`{"scale": 1.0, "scale_label": "scale"}`, because PF has the scale 1. `name` and `abbreviation` stay the acquisition of
+the run. The initial frame
+keeps the acquisition texts. Fill the values of such a panel with
+`record["previous_feasibility_model"].probability(grid)`, times the acquisition of `record["previous_surrogate"]` for
+kind `"feasibility_weighted"`, so the curve shows the score that the search optimized. When a history record has another
+kind than `"acquisition"`, the lower panel draws one purple series per kind present (circles for `"acquisition"`,
+diamonds for `"feasibility_weighted"`, squares for `"feasibility"`), and no line joins two kinds, because the kinds
+have different meanings and scales. The y label is `largest` / `search score`, the title is `largest search score among
+the candidates of each iteration` with a second line that names the score of each mark, and the legend lists one entry
+per kind present. Without such a record every text and mark stays as above.
 
 Theory: the previous model chose the new design, so the acquisition panel shows the acquisition of the previous model,
 while the upper panel shows the model updated with the new observation. The band is the central 95 % interval of a

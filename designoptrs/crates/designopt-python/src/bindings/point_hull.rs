@@ -163,8 +163,7 @@ fn py_find_facet_reference_point_normal(
     facet_indices: &Bound<'_, PyAny>,
     face_point_preference: &str,
 ) -> PyResult<Py<PyAny>> {
-    let preference = FacePointPreference::from_name(face_point_preference)
-        .ok_or_else(|| PyValueError::new_err("face_point_preference must be center or vertex"))?;
+    let preference = face_point_preference_from_name(face_point_preference)?;
     let indices = index_matrix(facet_indices, facet_vertices.0.ncols())?;
     to_python(
         py,
@@ -173,28 +172,44 @@ fn py_find_facet_reference_point_normal(
     )
 }
 
-/// Return the hull facets with centers, inward unit normals, and outward plane shifts.
+/// Return the hull facets with reference points, inward unit normals, and outward plane shifts.
 ///
-/// Inputs: `points` and the optional geometry work policy `geometry`, as for `compute_convex_hull`. Output:
-/// `{facet_points, inward_normals, facet_indices, measure, facet_offsets}`. Each offset is the nonnegative outward
-/// shift that keeps every input point inside its facet plane; for a valid hull it is at the rounding level.
-/// Errors: those of `compute_convex_hull`.
-#[pyfunction(name = "find_convex_hull_facet_normal_inside", signature = (points, *, geometry=None))]
+/// Inputs: `points` (one point per row) and the optional geometry work policy `geometry`, as for
+/// `compute_convex_hull`; `face_point_preference`, the reference point of each facet: `"center"` (default, the
+/// mean of the facet vertices) or `"vertex"` (the first indexed vertex, the row `points[facet_indices[f, 0]]`).
+/// Output: `{facet_points, inward_normals, facet_indices, measure, facet_offsets}`; `facet_points` hold the
+/// chosen reference points. Each offset is the nonnegative outward shift that keeps every input point inside its
+/// facet plane; for a valid hull it is at the rounding level. Normals, indices, and the measure do not depend on
+/// the choice. Offsets and the automatic tolerance of `is_in_convex_hull_with_facet_normal` use the reference
+/// point, so labels can differ between the choices only within the rounding allowance of a facet plane.
+/// Errors: `ValueError` for an unknown preference (checked before any hull work), and those of
+/// `compute_convex_hull`.
+#[pyfunction(
+    name = "find_convex_hull_facet_normal_inside",
+    signature = (points, *, face_point_preference="center", geometry=None)
+)]
 fn py_find_convex_hull_facet_normal_inside(
     py: Python<'_>,
     points: RealArray2,
+    face_point_preference: &str,
     geometry: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
+    let preference = face_point_preference_from_name(face_point_preference)?;
     let policy = geometry_options(geometry)?;
     to_python(
         py,
-        &find_convex_hull_facet_normal_inside(
-            points.as_array(),
-            FacePointPreference::Center,
-            &policy,
-        )
-        .map_err(region_error)?,
+        &find_convex_hull_facet_normal_inside(points.as_array(), preference, &policy)
+            .map_err(region_error)?,
     )
+}
+
+/// Read one exact facet reference-point name: `"center"` or `"vertex"`.
+///
+/// Output: the native `FacePointPreference`. Errors: `ValueError("face_point_preference must be center or
+/// vertex")` for another text; no case folding applies.
+fn face_point_preference_from_name(name: &str) -> PyResult<FacePointPreference> {
+    FacePointPreference::from_name(name)
+        .ok_or_else(|| PyValueError::new_err("face_point_preference must be center or vertex"))
 }
 
 /// Classify query rows against inward facet planes; optional Python scorers replace the built-in variant score.

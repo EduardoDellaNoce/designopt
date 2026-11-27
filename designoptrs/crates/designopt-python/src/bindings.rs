@@ -28,6 +28,7 @@ mod auxiliary_integration;
 mod batch;
 mod bayesian;
 mod bayesian_learning;
+mod boundary_band;
 mod callback_surrogate;
 mod classifier;
 mod classifier_learning;
@@ -585,6 +586,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     learning_workflow::register(module)?;
     scheduled_selectors::register(module)?;
     bayesian_learning::register(module)?;
+    boundary_band::register(module)?;
     programming::register(module)?;
     programming_callbacks::register(module)?;
     local_methods::register(module)?;

@@ -1,4 +1,4 @@
-"""Protect native acquisition, learning budgets, evaluation ledgers, and regional sampling evidence."""
+"""Protect native acquisition, learning budgets, evaluation ledgers, regional sampling evidence, and boundary-band selection."""
 
 from __future__ import annotations
 
@@ -13,12 +13,12 @@ from designoptrs import (
     CallbackSurrogate, Classifier, DesignBox, Prediction, ResponseLimits, Surrogate,
     expected_improvement, find_uncertainty_score, optimize_acquisition,
     sample_exploration_optimal_acquisition, sample_limit_optimal_acquisition,
-    sample_exploration_line_search, sample_limit_random,
+    sample_exploration_line_search, sample_limit_random, select_boundary_band,
     train_active, train_classifier_active, validate_uncertainty_threshold,
 )
 from designoptrs.contracts import (
-    EffectiveAcquisitionOptimizerOptions, SamplingOptimizationQuery, SamplingOptimizationReport,
-    UncertaintyScoreSearchOptions,
+    ClassifierActiveLearningOptions, ClassifierActiveLearningResult, EffectiveAcquisitionOptimizerOptions,
+    SamplingOptimizationQuery, SamplingOptimizationReport, UncertaintyScoreSearchOptions,
 )
 
 FloatArray = NDArray[np.float64]
@@ -530,6 +530,127 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         self.assertIsNotNone(result["objective_history"])
         with self.assertRaises(TypeError):
             expected_improvement(prediction, cast(int, True), 2.0)
+
+    def test_acquisition_search_keeps_one_trial_record_per_start(self) -> None:
+        """optimize_acquisition reports the evidence of each start in trials, in start order.
+
+        Fixture: the acquisition `1 - (x - 0.7)^2` on `[0, 1]` from the starts 0.1 and 0.9. Each record holds the
+        final row of its start and the negative final score; the record rows and iterations sum to the combined
+        counters. With `refined_starts=1`, the unrefined start reports `not_refined`, no convergence, one row, and
+        zero iterations.
+        Regression: the key `trials` is missing, the records are not in start order, or their work does not add
+        up to the combined counters.
+        """
+        def acquisition(samples: FloatArray) -> FloatArray:
+            """Return one parabola value per row, largest at 0.7."""
+            return 1.0 - (samples[:, 0] - 0.7) ** 2
+
+        result = optimize_acquisition(acquisition, DesignBox([0.0], [1.0]), [[0.1], [0.9]])
+        trials = result["trials"]
+        self.assertEqual(len(trials), 2)
+        for row, trial in enumerate(trials):
+            np.testing.assert_array_equal(trial["design"], result["designs"][row])
+            self.assertEqual(trial["objective"], -result["acquisition"][row])
+            self.assertEqual(trial["termination"], "step_tolerance")
+            self.assertIs(trial["converged"], True)
+            self.assertEqual(trial["status_codes"], [])
+            self.assertIsNone(trial["history"])
+        self.assertEqual(sum(trial["reported_query_rows"] or 0 for trial in trials), result["predictor_rows"])
+        self.assertEqual(sum(trial["iterations"] or 0 for trial in trials), result["optimizer_iterations"])
+        reduced = optimize_acquisition(acquisition, DesignBox([0.0], [1.0]), [[0.1], [0.9]],
+                                       options={"refined_starts": 1})
+        unrefined = reduced["trials"][0]
+        self.assertEqual(unrefined["termination"], "not_refined")
+        self.assertIsNone(unrefined["converged"])
+        self.assertEqual(unrefined["reported_query_rows"], 1)
+        self.assertEqual(unrefined["iterations"], 0)
+
+    def test_classifier_learning_counts_the_rounds_that_requested_proposals(self) -> None:
+        """train_classifier_active reports proposal_rounds, with and without a retained history.
+
+        Fixture: a logistic classifier on `[0, 1]` with the limit `x <= 0.5` and two resumed observations.
+        Three rounds without a stop give three proposal rounds, the history length. A budget of one evaluation
+        lets one round evaluate and prevents the next one, so that run reports one proposal round.
+        Regression: the key `proposal_rounds` is missing, or it counts a round that the budget prevented.
+        """
+        def evaluate(samples: FloatArray) -> FloatArray:
+            """Return the design as its response."""
+            return np.array(samples, dtype=float)
+
+        def run(options: ClassifierActiveLearningOptions) -> ClassifierActiveLearningResult:
+            """Run the classifier learning of the fixture with the given options."""
+            return train_classifier_active(Classifier("logistic"), evaluate, DesignBox([0.0], [1.0]),
+                                           ResponseLimits([-np.inf], [0.5]), initial_designs=[[0.0], [1.0]],
+                                           initial_measures=[[0.0], [1.0]], options=options, seed=4)
+
+        complete = run({"iterations": 3, "retain_history": True})
+        assert complete["history"] is not None
+        self.assertEqual(complete["proposal_rounds"], 3)
+        self.assertEqual(complete["proposal_rounds"], len(complete["history"]))
+        self.assertEqual(complete["completed_rounds"], 3)
+        budget = run({"iterations": 3, "max_evaluations": 1, "retain_history": False})
+        self.assertEqual(budget["stop_reason"], "evaluation-budget")
+        self.assertEqual(budget["proposal_rounds"], 1)
+        self.assertEqual(budget["completed_rounds"], 1)
+
+    def test_boundary_band_selection_widens_to_the_minimum_and_checks_controls_first(self) -> None:
+        """select_boundary_band returns the native record for column, vector, several-column, and empty deficits.
+
+        Fixture: five one-column deficits with the absolute values 0.05, 0.2, 0.08, 0.1, and 0.4. The inclusive band
+        0.1 holds three rows; a minimum of four widens the selection by the stable order of the absolute values. A
+        vector input is one column, and several columns use the absolute largest deficit of each row. Zero rows give
+        an empty mask and None. On a 64-bit platform, a count of 2**63 fits the native count. Invalid inputs raise
+        in the DesignOptPy order (band, then minimum_count, then the deficits) with its exception types and texts.
+        Regression: the function is missing, a keyword or a record key is lost at the binding, a vector input is
+        rejected or read as one row, the empty selection reports a number, a count above the int64 range is
+        rejected, a Boolean array is read as deficits, a minimum_count error hides a band error, or an error type
+        or text differs from DesignOptPy.
+        """
+        deficits = np.array([[-0.05], [0.2], [-0.08], [0.1], [-0.4]])
+        band = select_boundary_band(deficits, band=0.1, minimum_count=2)
+        self.assertEqual(set(band), {"band", "minimum_count", "absolute_deficit", "is_selected", "design_count",
+                                     "largest_deficit", "is_widened"})
+        np.testing.assert_array_equal(band["absolute_deficit"], [0.05, 0.2, 0.08, 0.1, 0.4])
+        self.assertEqual(band["is_selected"].dtype, np.bool_)
+        np.testing.assert_array_equal(band["is_selected"], [True, False, True, True, False])
+        self.assertEqual((band["band"], band["minimum_count"], band["design_count"]), (0.1, 2, 3))
+        self.assertEqual(band["largest_deficit"], 0.1)
+        self.assertIs(band["is_widened"], False)
+        widened = select_boundary_band(deficits[:, 0], band=0.1, minimum_count=4)
+        np.testing.assert_array_equal(widened["is_selected"], [True, True, True, True, False])
+        self.assertEqual((widened["design_count"], widened["largest_deficit"]), (4, 0.2))
+        self.assertIs(widened["is_widened"], True)
+        defaults = select_boundary_band(np.column_stack([deficits[:, 0], np.full(5, -1.0)]))
+        self.assertEqual((defaults["band"], defaults["minimum_count"], defaults["design_count"]), (0.1, 20, 5))
+        np.testing.assert_array_equal(defaults["absolute_deficit"], [0.05, 0.2, 0.08, 0.1, 0.4])
+        empty = select_boundary_band(np.zeros((0, 1)))
+        self.assertEqual((empty["is_selected"].shape, empty["design_count"]), ((0,), 0))
+        self.assertIsNone(empty["largest_deficit"])
+        self.assertIs(empty["is_widened"], True)
+        large = select_boundary_band([0.0], minimum_count=2**63)
+        self.assertEqual((large["minimum_count"], large["design_count"]), (2**63, 1))
+        for arguments, error, message in [
+            ({"band": 0.0}, ValueError, "^band must be positive and finite$"),
+            ({"band": 0.0, "minimum_count": -1}, ValueError, "^band must be positive and finite$"),
+            ({"band": 0.0, "minimum_count": 2.0}, ValueError, "^band must be positive and finite$"),
+            ({"band": True}, TypeError, "^band must be a real number$"),
+            ({"band": "0.1"}, TypeError, "^band must be a real number$"),
+            ({"minimum_count": 0}, ValueError, r"^minimum_count must be a positive integer; received 0$"),
+            ({"minimum_count": -1}, ValueError, r"^minimum_count must be a positive integer; received -1$"),
+            ({"minimum_count": 2.0}, TypeError, r"^minimum_count must be a positive integer; received float$"),
+            ({"minimum_count": True}, TypeError, r"^minimum_count must be a positive integer; received bool$"),
+        ]:
+            with self.subTest(arguments=arguments), self.assertRaisesRegex(error, message):
+                select_boundary_band([[np.nan]], **arguments)  # type: ignore[arg-type]
+        real_message = r"^deficits must be a real array of shape \(n_samples,\) or \(n_samples, n_requirements\)$"
+        for values, message in [
+            ([[np.nan]], "^deficits must be finite$"), ([[-np.inf]], "^deficits must be finite$"),
+            (np.zeros((2, 0)), "^deficits must have at least one requirement column$"),
+            (np.zeros((1, 1, 1)), real_message), ([True, False], real_message), ([1j], real_message),
+            (["0.1"], real_message),
+        ]:
+            with self.subTest(values=values), self.assertRaisesRegex(ValueError, message):
+                select_boundary_band(values)
 
     def test_native_response_learning_respects_resumed_data_budget_and_owned_evaluations(self) -> None:
         """Resumed observations consume no new physical rows; copied callback mutation leaves native bounded designs unchanged."""

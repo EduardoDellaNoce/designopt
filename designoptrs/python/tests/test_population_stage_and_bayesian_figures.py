@@ -7,7 +7,7 @@ import numpy as np
 
 from designoptrs import (
     MAX_STAGE_PAIR_ROWS, SvgPlot, bayesian_frame_svg, bayesian_history_acquisition_points,
-    bayesian_history_objective_axis_is_logarithmic, bayesian_history_objective_points,
+    bayesian_history_acquisition_series, bayesian_history_objective_axis_is_logarithmic, bayesian_history_objective_points,
     bayesian_history_segments, bayesian_history_svg, population_stage_data, population_stage_svg,
 )
 from designoptrs.contracts import (
@@ -153,6 +153,45 @@ class BayesianFigureBehavior(unittest.TestCase):
         self.assertTrue(bayesian_history_objective_axis_is_logarithmic(history))
         with self.assertRaisesRegex(ValueError, "missing plotting field: predicted_improvement"):
             bayesian_history_svg({**history, "records": [{"iteration": 1, "objective_value": 1.0}]})  # type: ignore[typeddict-item]
+
+    def test_bayesian_views_name_the_score_kind_of_modeled_feasibility(self) -> None:
+        """Protect the key `acquisition_kind` of the acquisition panel and of the history records.
+
+        A frame of kind "feasibility_weighted" labels its score `EI × PF`, and a frame of kind "feasibility" names
+        the probability of feasibility; the default frame keeps the plain acquisition label. A history with two
+        kinds draws one series per kind, in the kind order of the helper, under the label `search score`.
+        An unknown kind raises before drawing.
+        Regression: the binding keeps the fixed kind "acquisition", so a feasibility-weighted score is labeled
+        as the plain acquisition, or the series helper is missing.
+        """
+        weighted = bayesian_frame(initial=False)
+        weighted["acquisition"]["acquisition_kind"] = "feasibility_weighted"
+        weighted_svg = bayesian_frame_svg(weighted).svg
+        self.assertIn("EI \u00d7 PF", weighted_svg)
+        self.assertIn("probability of feasibility (PF)", weighted_svg)
+        feasibility = bayesian_frame(initial=False)
+        feasibility["acquisition"]["acquisition_kind"] = "feasibility"
+        self.assertIn("no feasible observation yet", bayesian_frame_svg(feasibility).svg)
+        plain_svg = bayesian_frame_svg(bayesian_frame(initial=False)).svg
+        self.assertNotIn("probability of feasibility", plain_svg)
+        records = [{"iteration": 1, "objective_value": 1.0, "predicted_improvement": np.array([0.5]),
+            "acquisition_kind": "feasibility"}, {"iteration": 2, "objective_value": 0.5,
+            "predicted_improvement": np.array([0.25, 0.75]), "acquisition_kind": "feasibility_weighted"},
+            {"iteration": 3, "objective_value": 0.25, "predicted_improvement": np.array([0.125]),
+            "acquisition_kind": "feasibility_weighted"}]
+        history: BayesianHistory = {"initial_objective_value": 2.0, "records": records, "n_iterations": 3}  # type: ignore[typeddict-item]
+        series = bayesian_history_acquisition_series(history)
+        self.assertEqual([kind for kind, _ in series], ["feasibility_weighted", "feasibility"])
+        np.testing.assert_array_equal(series[0][1], [[2.0, 0.75], [3.0, 0.125]])
+        np.testing.assert_array_equal(series[1][1], [[1.0, 0.5]])
+        history_svg = bayesian_history_svg(history)
+        assert_svg(self, history_svg)
+        self.assertIn("search score", history_svg.svg)
+        self.assertIn("largest-feasibility-weighted", history_svg.svg)
+        self.assertEqual([kind for kind, _ in bayesian_history_acquisition_series({**history, "records": records[:1]})],
+                         ["feasibility"])
+        with self.assertRaisesRegex(ValueError, "^acquisition_kind must be acquisition, feasibility_weighted, or feasibility$"):
+            bayesian_history_svg({**history, "records": [{**records[0], "acquisition_kind": "PF"}]})  # type: ignore[typeddict-item]
 
 
 if __name__ == "__main__":

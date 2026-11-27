@@ -427,7 +427,7 @@ moving asymptotes to 1,000. A supplied `common` record keeps the default of the 
 Penalty, barrier, and augmented-Lagrangian methods retain their explicit transformation controls.
 
 ```python
-OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'no_feasible_step', 'no_representable_progress', 'stalled', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected']
+OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'no_feasible_step', 'no_representable_progress', 'stalled', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected', 'max_model_fits', 'max_acquisition_rows']
 
 class InnerDifferentialEvolutionOptions(TypedDict, total=False):
     seed: int
@@ -2217,6 +2217,19 @@ class BayesianSurrogate:
     def predict(self, points: ArrayLike, *, uncertainty_kind: UncertaintyKind='response') -> BayesianPrediction:
         ...
 
+@final
+class FeasibilityModel:
+    def probability(self, points: ArrayLike) -> FloatArray:
+        ...
+    @property
+    def inequality_models(self) -> list[BayesianSurrogate | BayesianModel]:
+        ...
+    @property
+    def tolerances(self) -> FloatArray:
+        ...
+
+BayesianAcquisitionKind: TypeAlias = Literal['acquisition', 'feasibility_weighted', 'feasibility']
+
 def bayesian_optimization(objective: Objective | VectorizedObjective, bounds: DesignBox, *, initial_design: ArrayLike | None=None, options: BayesianOptions | None=None, seed: int=0, vectorized: bool=False, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, sampling_function: BayesianSampler | None=None, acquisition_function: Literal['expected_improvement', 'probability_of_improvement'] | BayesianAcquisition | None=None, acquisition_optimizer: AcquisitionOptimizer | None=None, exploration_update: ExplorationUpdate | None=None, model_trainer: ModelTrainer | None=None, stop_callback: Callable[[BayesianIteration], bool] | None=None) -> BayesianOptimizationResult:
     ...
 ```
@@ -2260,4 +2273,40 @@ incumbent at the iteration limit), `feasible`, `constraint_violation`, `message`
 `history`, the observations with their residuals, `constraint_tolerances`, `selected_observation_index`, the models,
 `initial_points`, `objective_threshold`, `constraint_tolerance`, `training_sample_count`, `final_reevaluated`, and
 `initial_rng_state`. Actual residuals decide feasibility; surrogate predictions never certify it. Models are None when
-`retain_surrogates` is false.
+`retain_surrogates` is false. The work counters `model_fits` (one fit is one call of the built-in fit or of
+`model_trainer` for one response column) and `acquisition_rows` (one row is one design at which the solver evaluates
+its search score) count the whole run.
+
+Four options add modeled feasibility, two work budgets, and warm starts. All keep the native defaults, so results do not
+change without them.
+- `modeled_feasibility` (default False) fits one model per inequality column at the start of each iteration and
+  searches without constraints and without constraint queries. The search score is the acquisition times the
+  probability of feasibility (PF) when a feasible observation exists, and PF alone otherwise. PF is the product over the
+  columns of `Phi((t_j - mu_j) / sigma_j)` with the latent prediction of each column model and the column tolerance
+  `t_j` (`constraint_tolerance` when set, else the residual tolerances). It needs inequality constraints only
+  (`ValueError("modeled_feasibility requires inequality constraints")`, `"... supports inequality constraints only"`) and
+  excludes `use_surrogate_constraints`. Each record names its score in `acquisition_kind` (`acquisition`,
+  `feasibility_weighted`, or `feasibility`), keeps PF at the candidates in `predicted_feasibility` (None without modeled
+  feasibility), and, with `retain_surrogates`, keeps its models in `previous_feasibility_model`, a `FeasibilityModel`.
+  `FeasibilityModel.probability(points)` gives PF of design rows with exactly the models and tolerances of that search, so
+  a frame can redraw the score that the search optimized. Theory: the product of the expected improvement and PF is the
+  expected feasible improvement (constrained expected improvement). It rewards designs that are likely feasible and
+  likely better, and it needs no feasible region. It assumes conditionally independent columns; actual residuals still
+  decide the incumbent.
+- `max_model_fits` (default None, positive when supplied) stops the run with status `max_model_fits` before an
+  iteration whose fits exceed the remaining fits. The initial fit is always allowed. A denied refit after the last
+  batch keeps the record with `surrogate=None` and `training_sample_count=None` and then stops.
+- `max_acquisition_rows` (default None, positive when supplied) stops the run with status `max_acquisition_rows` when no
+  row remains, or when a request exceeds the remaining rows; that iteration keeps no record and does not count.
+  Tradeoff: the search does not know its request count in advance, so the budget stops a search instead of shortening
+  it, and the work of the last iteration is lost.
+- `warm_start_hyperparameters` (default False) starts each built-in refit of a response at the fitted hyperparameters
+  of the previous fit of that response. It requires `fit_hyperparameters` and rejects a `model_trainer`. Tradeoff: the
+  likelihood search usually needs fewer evaluations, but it can stay near the previous optimum, so models, selected
+  designs, and work counts can change. A callable `acquisition_function` makes this binding fit every model through its
+  own trainer callback, so the call raises `ValueError("warm_start_hyperparameters is unavailable with a callable
+  acquisition_function: ...")` for that combination before any callback.
+
+The statuses `max_model_fits` and `max_acquisition_rows` report a work budget of the surrogate. They are neither a
+success nor a useful completion, and they are independent of the evaluation budget (`max_evaluations`). A custom inner
+solver of the constrained workflows may also return them.
