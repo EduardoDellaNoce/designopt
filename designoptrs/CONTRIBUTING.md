@@ -223,8 +223,10 @@ in the last places, because the math libraries can round elementary functions su
 A relative `1e-12` leaves a wide margin for that difference and still detects a changed formula.
 The bound does not hold in three cases, so the tolerance must then follow from the numerical domain of the behavior:
 
-- Cancellation: a sum or difference of nearly equal values of opposite sign loses relative accuracy,
-  and another operation order can change such a result completely.
+- Cancellation: in a sum of two values of opposite sign, or a difference of two values of the same sign,
+  with nearly equal magnitudes, the leading digits cancel.
+  The earlier rounding errors of the operands then form a large part of the result,
+  so the result loses relative accuracy, and another operation order can change it completely.
   For example, `(1e16 + -1e16) + 1.0` gives `1.0`, but `1e16 + (-1e16 + 1.0)` gives `0.0`.
   Compare such results with an absolute tolerance scaled to the magnitude of the terms, or keep the operation order.
 - Accumulation: a long sum or iteration adds one rounding error per step,
