@@ -271,3 +271,225 @@ fn svm_search_validation_rejects_an_unknown_method() -> BridgeResult<()> {
     );
     Ok(())
 }
+
+/// Own the native one-dimensional unit box `[0, 1]`.
+fn unit_bounds(registry: &Registry) -> BridgeResult<Value> {
+    Ok(Value::Object(
+        registry
+            .new_object(
+                "DesignBox",
+                &arguments(
+                    vec![
+                        Value::real_array(vec![1], vec![0.0])?,
+                        Value::real_array(vec![1], vec![1.0])?,
+                    ],
+                    vec![],
+                ),
+            )?
+            .object,
+    ))
+}
+
+/// Batch acquisition `-(x - 0.3)^2`: one finite score per design row, largest at `x = 0.3`.
+struct PeakAtThreeTenths;
+impl HostCallback for PeakAtThreeTenths {
+    /// Return one score per row of the sample matrix.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (shape, data) = args
+            .as_list()
+            .and_then(|values| values[0].as_real_array())
+            .map_err(|error| HostFailure::new(error.message))?;
+        let scores = data.iter().map(|x| -(x - 0.3) * (x - 0.3)).collect();
+        Value::real_array(vec![shape[0]], scores).map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// The acquisition search returns one per-start record per start, in start order: the records sum to the
+/// combined row and iteration counts, name the termination of their start in snake case, and an unrefined
+/// start reports one row, no iteration, and no convergence value.
+///
+/// Fixture: starts 0.1 and 0.9 on `[0, 1]` with `refined_starts = 1`, so only the start 0.1 is searched.
+/// Regression: the bridge drops the native `trials` of the acquisition result, so C, C++, and Julia callers
+/// lose the per-start optimizer evidence.
+#[test]
+fn acquisition_search_reports_one_trial_record_per_start() -> BridgeResult<()> {
+    let registry = Registry::standard();
+    let result = registry
+        .call(
+            "optimize_acquisition",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(PeakAtThreeTenths)),
+                    unit_bounds(&registry)?,
+                    rows(2, 1, vec![0.1, 0.9]),
+                ],
+                vec![(
+                    "options",
+                    Value::Record(vec![("refined_starts".into(), Value::UInt(1))]),
+                )],
+            ),
+        )?
+        .value;
+    let trials = field(&result, "trials").as_list()?;
+    assert_eq!(trials.len(), 2);
+    let mut rows_sum = 0;
+    let mut iterations_sum = 0;
+    let terminations = field(&result, "terminations").as_list()?;
+    for (trial, termination) in trials.iter().zip(terminations) {
+        rows_sum += field(trial, "reported_query_rows").as_uint()?;
+        iterations_sum += field(trial, "iterations").as_uint()?;
+        assert_eq!(
+            field(trial, "termination").as_text()?,
+            termination.as_text()?.replace('-', "_")
+        );
+    }
+    assert_eq!(rows_sum, field(&result, "predictor_rows").as_uint()?);
+    assert_eq!(
+        iterations_sum,
+        field(&result, "optimizer_iterations").as_uint()?
+    );
+    let unrefined = &trials[1];
+    assert_eq!(field(unrefined, "termination").as_text()?, "not_refined");
+    assert!(matches!(field(unrefined, "converged"), Value::None));
+    assert_eq!(field(unrefined, "reported_query_rows").as_uint()?, 1);
+    assert_eq!(field(unrefined, "iterations").as_uint()?, 0);
+    assert!(field(&trials[0], "converged").as_bool().is_ok());
+    Ok(())
+}
+
+/// Response `x - 0.5` of each design row: designs at or below 0.5 meet the upper limit 0.
+struct HalfResponse;
+impl HostCallback for HalfResponse {
+    /// Return the response matrix with the shape of the sample matrix.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (shape, data) = args
+            .as_list()
+            .and_then(|values| values[0].as_real_array())
+            .map_err(|error| HostFailure::new(error.message))?;
+        Value::real_array(shape.to_vec(), data.iter().map(|x| x - 0.5).collect())
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// The classifier active-learning result reports `proposal_rounds`: with a retained history it equals the
+/// history length and exceeds `completed_rounds` by at most one, and a budget that the initial designs exhaust
+/// gives zero rounds.
+///
+/// Fixture: the SVM classifier on `[0, 1]` with the response `x - 0.5`, the initial designs 0 and 1, three
+/// rounds of one design from pools of 20 rows, and `max_evaluations` 2 for the exhausted budget.
+/// Regression: the bridge drops the native counter of the classifier result, so C, C++, and Julia callers
+/// cannot tell the rounds that requested proposals from the completed rounds.
+#[test]
+fn classifier_learning_reports_proposal_rounds() -> BridgeResult<()> {
+    let registry = Registry::standard();
+    let run = |max_evaluations: Value| -> BridgeResult<Value> {
+        let classifier = registry
+            .new_object(
+                "Classifier",
+                &arguments(vec![Value::Text("svm".into())], vec![]),
+            )?
+            .object;
+        let limits = registry
+            .new_object(
+                "ResponseLimits",
+                &arguments(
+                    vec![
+                        Value::real_array(vec![1], vec![f64::NAN])?,
+                        Value::real_array(vec![1], vec![0.0])?,
+                    ],
+                    vec![],
+                ),
+            )?
+            .object;
+        Ok(registry
+            .call(
+                "train_classifier_active",
+                &arguments(
+                    vec![
+                        Value::Object(classifier),
+                        Value::Callback(CallbackCell::new(HalfResponse)),
+                        unit_bounds(&registry)?,
+                        Value::Object(limits),
+                    ],
+                    vec![
+                        ("initial_designs", rows(2, 1, vec![0.0, 1.0])),
+                        (
+                            "options",
+                            Value::Record(vec![
+                                ("iterations".into(), Value::UInt(3)),
+                                ("batch_size".into(), Value::UInt(1)),
+                                ("candidate_count".into(), Value::UInt(20)),
+                                ("retain_history".into(), Value::Bool(true)),
+                                ("max_evaluations".into(), max_evaluations),
+                            ]),
+                        ),
+                        ("seed", Value::UInt(4)),
+                    ],
+                ),
+            )?
+            .value)
+    };
+    let full = run(Value::None)?;
+    let rounds = field(&full, "proposal_rounds").as_uint()?;
+    let completed = field(&full, "completed_rounds").as_uint()?;
+    assert_eq!(rounds, field(&full, "history").as_list()?.len() as u64);
+    assert!(rounds >= 1 && rounds >= completed && rounds - completed <= 1);
+    let exhausted = run(Value::UInt(2))?;
+    assert_eq!(field(&exhausted, "proposal_rounds").as_uint()?, 0);
+    Ok(())
+}
+
+/// The boundary-band selection keeps the native rule: the inclusive band selects three of five designs,
+/// a vector of deficits is one requirement column, the default minimum count of 20 widens the selection
+/// to every design, zero designs leave the largest deficit unavailable, and a nonpositive band is an input
+/// error with the native text, reported before a deficit error.
+///
+/// Fixture: the deficits -0.05, 0.2, -0.08, 0.1, -0.4 of the native rustdoc example.
+/// Regression: C, C++, and Julia callers cannot select the boundary-band designs of a local refit, a
+/// one-requirement vector fails although DesignOptPy accepts it, the first error differs from DesignOptPy,
+/// or an unavailable largest deficit becomes a number.
+#[test]
+fn boundary_band_selection_widens_to_the_minimum_count() -> BridgeResult<()> {
+    let registry = Registry::standard();
+    let select = |deficits: Value, keywords: Vec<(&str, Value)>| {
+        registry
+            .call("select_boundary_band", &arguments(vec![deficits], keywords))
+            .map(|output| output.value)
+    };
+    let values = vec![-0.05, 0.2, -0.08, 0.1, -0.4];
+    let deficits = rows(5, 1, values.clone());
+    let band = select(deficits.clone(), vec![("minimum_count", Value::UInt(2))])?;
+    assert_eq!(
+        field(&band, "is_selected").as_bool_array()?.1,
+        &[true, false, true, true, false]
+    );
+    let vector = Value::real_array(vec![5], values).expect("valid fixture shape");
+    let column = select(vector, vec![("minimum_count", Value::UInt(2))])?;
+    assert_eq!(
+        field(&column, "is_selected").as_bool_array()?.1,
+        &[true, false, true, true, false]
+    );
+    assert_eq!(field(&band, "design_count").as_uint()?, 3);
+    assert_eq!(field(&band, "largest_deficit").as_real()?, 0.1);
+    assert!(!field(&band, "is_widened").as_bool()?);
+    assert_eq!(field(&band, "band").as_real()?, 0.1);
+
+    let widened = select(deficits, vec![])?;
+    assert!(field(&widened, "is_widened").as_bool()?);
+    assert_eq!(field(&widened, "design_count").as_uint()?, 5);
+    assert_eq!(field(&widened, "minimum_count").as_uint()?, 20);
+
+    let empty = select(rows(0, 1, vec![]), vec![])?;
+    assert!(matches!(field(&empty, "largest_deficit"), Value::None));
+    assert_eq!(field(&empty, "design_count").as_uint()?, 0);
+
+    let nonfinite = Value::real_array(vec![1], vec![f64::NAN]).expect("valid fixture shape");
+    let error = select(nonfinite, vec![("band", Value::Real(0.0))]).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert!(
+        error.message.ends_with("band must be positive and finite"),
+        "{}",
+        error.message
+    );
+    Ok(())
+}

@@ -1,7 +1,14 @@
 //! Exact typed result records from the owning native/PyO3 conversion contract.
+use super::surrogate_optimal_sampling::trial_result;
 use super::*;
 
 /// Copy native optimization_result evidence without changing unavailable fields or numerical status.
+///
+/// `trials` holds one per-start record per start row, in start order, in the record form of the workflow
+/// route (`trial_result`): `design`, `objective` (the negative final score), `converged` (None for an
+/// unrefined start), `termination` (snake-case token), `reported_query_rows`, `iterations`, an empty
+/// `status_codes`, and `history` None. The record rows sum to `predictor_rows` and the record iterations sum
+/// to `optimizer_iterations`. `terminations` keeps the kebab-case names of the same terminations.
 pub(in crate::ops::surrogate) fn optimization_result(
     record: &AcquisitionOptimizationResult,
 ) -> BridgeResult<Record> {
@@ -25,6 +32,11 @@ pub(in crate::ops::surrogate) fn optimization_result(
     result.set_item("predictor_rows", record.predictor_rows)?;
     result.set_item("optimizer_iterations", record.optimizer_iterations)?;
     result.set_item("objective_history", &record.objective_history)?;
+    let mut trials = List::new();
+    for trial in &record.trials {
+        trials.append(trial_result(trial)?)?;
+    }
+    result.set_item("trials", trials)?;
     Ok(result)
 }
 

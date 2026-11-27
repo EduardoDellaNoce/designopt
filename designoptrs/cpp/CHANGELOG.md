@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The native names and options of the third and fourth parity waves (`designoptrs/crates/designopt-bridge/CHANGELOG.md`)
+  reach C++ through the runtime operation metadata: the `face_point_preference` keyword of
+  `find_convex_hull_facet_normal_inside`, the hard linear rows of the common-design options and of the prepared family
+  assignments, `proposal_rounds` and the per-start `trials` of the surrogate results, the new operation
+  `select_boundary_band`, and the Bayesian study options, statuses, and records with the factory-only
+  `FeasibilityModel` class. No C++ source changes.
 - The native names, options, and operations of the first parity wave (`designoptrs/crates/designopt-bridge/CHANGELOG.md`) reach C++
   through the runtime operation metadata, including the breaking key renames, the record form of `objective_base_terms`, and
   the state record of convergence callbacks. `LBFGS::minimize_with_constraints` forwards host constraints, residual

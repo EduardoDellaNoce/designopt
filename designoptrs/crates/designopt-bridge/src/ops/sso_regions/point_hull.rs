@@ -105,24 +105,36 @@ fn hull(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     let policy = geometry_options(args.optional("geometry"))?;
     to_value(&compute_convex_hull(points.view(), &policy).map_err(region_error)?)
 }
+/// Read the optional `face_point_preference` keyword: `center` (default) or `vertex`.
+///
+/// Output: the native reference-point choice of a facet. Errors: `InvalidInput("face_point_preference must
+/// be center or vertex")` for another text, and a type error for a value that is not text.
+fn face_point_preference(args: &Args) -> BridgeResult<FacePointPreference> {
+    let name = default(args, "face_point_preference", String::from("center"))?;
+    FacePointPreference::from_name(&name)
+        .ok_or_else(|| BridgeError::invalid("face_point_preference must be center or vertex"))
+}
 /// Return one reference point and one unit normal per facet.
 fn references(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     let vertices = matrix(args.required("facet_vertices")?)?;
     let indices = index_matrix(args.required("facet_indices")?)?;
-    let name = default(args, "face_point_preference", String::from("center"))?;
-    let preference = FacePointPreference::from_name(&name)
-        .ok_or_else(|| BridgeError::invalid("face_point_preference must be center or vertex"))?;
+    let preference = face_point_preference(args)?;
     to_value(
         &find_facet_reference_point_normal(vertices.view(), indices.view(), preference)
             .map_err(region_error)?,
     )
 }
-/// Return the hull facets with centers, inward unit normals, and outward plane shifts.
+/// Return the hull facets with reference points, inward unit normals, and outward plane shifts.
+///
+/// `face_point_preference` selects the reference point of each facet: its center (default) or its first
+/// indexed vertex. The normals, the facet indices, and the measure do not depend on it; the reference points,
+/// the offsets, and the labels of queries within the rounding allowance of a facet plane can.
 fn inward(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     let points = matrix(args.required("points")?)?;
     let policy = geometry_options(args.optional("geometry"))?;
+    let preference = face_point_preference(args)?;
     to_value(
-        &find_convex_hull_facet_normal_inside(points.view(), FacePointPreference::Center, &policy)
+        &find_convex_hull_facet_normal_inside(points.view(), preference, &policy)
             .map_err(region_error)?,
     )
 }
@@ -201,10 +213,11 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "find_convex_hull_facet_normal_inside",
                 family: "sso_regions",
-                doc: "Return {facet_points, inward_normals, facet_indices, measure, facet_offsets}: facet centers, inward unit normals, the facets, the hull measure, and the nonnegative outward plane shift of each facet (rounding level for a valid hull).",
+                doc: "Return {facet_points, inward_normals, facet_indices, measure, facet_offsets}: the facet reference points, inward unit normals, the facets, the hull measure, and the nonnegative outward plane shift of each facet (rounding level for a valid hull). face_point_preference=center (default) gives the facet centers; vertex gives the first indexed vertex of each facet, the row points[facet_indices[f, 0]], so each plane passes exactly through an input row. The normals, facets, and measure do not depend on the choice; the offsets and the automatic membership tolerance use the reference points, so labels can differ only for queries within the rounding allowance of a facet plane.",
                 params: &[
                     p("points", RealArray),
                     k("geometry", Optional(&Record), "None"),
+                    k("face_point_preference", Text, "center"),
                 ],
                 run: inward,
             },

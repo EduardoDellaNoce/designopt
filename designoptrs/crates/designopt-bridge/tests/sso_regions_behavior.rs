@@ -1672,3 +1672,360 @@ fn component_trim_records_report_removed_exclusions() {
         }
     }
 }
+
+/// `find_convex_hull_facet_normal_inside` takes `face_point_preference`: `vertex` gives the first indexed vertex
+/// of each facet, the omitted default gives the facet center, both give the same normals, facets, and measure,
+/// and another name is an input error with the exact text.
+///
+/// Fixture: the unit square, whose four edge facets have exact centers.
+/// Regression: the bridge passes the center choice for every call, so C, C++, and Julia callers cannot select
+/// the vertex reference point, or an unknown name falls back to a default silently.
+#[test]
+fn inward_hull_takes_the_face_point_preference() {
+    let registry = Registry::standard();
+    let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let points =
+        Value::real_array(vec![4, 2], corners.iter().flatten().copied().collect()).expect("points");
+    let run = |keywords: Vec<(&str, Value)>| {
+        registry.call(
+            "find_convex_hull_facet_normal_inside",
+            &arguments(vec![points.clone()], keywords),
+        )
+    };
+    let center = run(vec![]).expect("center hull").value;
+    let vertex = run(vec![(
+        "face_point_preference",
+        Value::Text("vertex".into()),
+    )])
+    .expect("vertex hull")
+    .value;
+    for name in ["inward_normals", "facet_indices", "measure"] {
+        assert_eq!(
+            format!("{:?}", field(&vertex, name)),
+            format!("{:?}", field(&center, name)),
+            "{name}"
+        );
+    }
+    let (shape, indices) = field(&vertex, "facet_indices")
+        .as_index_array()
+        .expect("facets");
+    assert_eq!(shape, &[4, 2]);
+    let (_, vertex_points) = field(&vertex, "facet_points")
+        .as_real_array()
+        .expect("vertex references");
+    let (_, center_points) = field(&center, "facet_points")
+        .as_real_array()
+        .expect("center references");
+    for facet in 0..shape[0] {
+        let first = corners[indices[2 * facet] as usize];
+        let second = corners[indices[2 * facet + 1] as usize];
+        assert_eq!(&vertex_points[2 * facet..2 * facet + 2], &first);
+        let middle = [(first[0] + second[0]) / 2.0, (first[1] + second[1]) / 2.0];
+        assert_eq!(&center_points[2 * facet..2 * facet + 2], &middle);
+    }
+    let error = run(vec![(
+        "face_point_preference",
+        Value::Text("corner".into()),
+    )])
+    .expect_err("unknown reference point");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert_eq!(
+        error.message,
+        "face_point_preference must be center or vertex"
+    );
+}
+
+/// Own a one-dimensional `DesignBox` object `[lower, upper]`.
+fn interval(lower: f64, upper: f64) -> Value {
+    Value::Object(ObjectCell::new(
+        "DesignBox",
+        DesignBox::new(Array1::from_vec(vec![lower]), Array1::from_vec(vec![upper]))
+            .expect("interval"),
+    ))
+}
+
+/// Build the linear-row record `{matrix, rhs}` of `matrix * x <= rhs` or `matrix * x = rhs`.
+fn linear_rows(rows: usize, columns: usize, matrix: Vec<f64>, rhs: Vec<f64>) -> Value {
+    Value::Record(vec![
+        (
+            "matrix".into(),
+            Value::real_array(vec![rows, columns], matrix).expect("matrix"),
+        ),
+        (
+            "rhs".into(),
+            Value::real_array(vec![rhs.len()], rhs).expect("rhs"),
+        ),
+    ])
+}
+
+/// The hard linear rows of the common-design options reach the native search: an inequality row qualifies
+/// the known designs, an equality row gives the linear-program witness, and a record without `rhs` and rows of
+/// another width are input errors.
+///
+/// Fixture: cases L1 and L6 of the G342 reference vector: box regions `[0, 2]` and `[1, 3]` in the domain
+/// `[0, 4]` (common bounds `[1, 2]`), tolerance `1e-6`, no score search. L1: known designs 1.5, 1.2, 2.5 and
+/// the row `x <= 1.3` select 1.2 (`existing-design`, one pooled member row). L6: the row `x = 1.2` and the
+/// linear program give 1.2 (`linear-program`).
+/// Regression: the bridge rejects `linear_inequalities` or `linear_equalities` as unknown common-design
+/// options, so C, C++, and Julia callers cannot constrain the witness with linear rows.
+#[test]
+fn common_design_linear_rows_decide_the_witness() {
+    let registry = Registry::standard();
+    let regions = Value::List(
+        [(0.0, 2.0), (1.0, 3.0)]
+            .into_iter()
+            .map(|(lower, upper)| {
+                registry
+                    .call(
+                        "CandidateRegion.box_region",
+                        &arguments(vec![interval(0.0, 4.0), interval(lower, upper)], vec![]),
+                    )
+                    .expect("box region")
+                    .value
+            })
+            .collect(),
+    );
+    let search = |known: &[f64], extra: Vec<(&str, Value)>, linear_program: bool| {
+        let mut options = vec![
+            (
+                "known_designs".to_string(),
+                Value::List(
+                    known
+                        .iter()
+                        .map(|&value| Value::real_array(vec![1], vec![value]).expect("design"))
+                        .collect(),
+                ),
+            ),
+            ("check_existing_samples".into(), Value::Bool(false)),
+            ("check_score_optimization".into(), Value::Bool(false)),
+            (
+                "check_with_linear_program".into(),
+                Value::Bool(linear_program),
+            ),
+            ("feasibility_tolerance".into(), Value::Real(1e-6)),
+        ];
+        options.extend(
+            extra
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value)),
+        );
+        registry
+            .call(
+                "find_common_design",
+                &arguments(
+                    vec![regions.clone()],
+                    vec![("options", Value::Record(options))],
+                ),
+            )
+            .map(|output| output.value)
+    };
+    let design = |result: &Value| field(result, "design").as_real_array().expect("design").1[0];
+
+    let known = search(
+        &[1.5, 1.2, 2.5],
+        vec![(
+            "linear_inequalities",
+            linear_rows(1, 1, vec![1.0], vec![1.3]),
+        )],
+        false,
+    )
+    .expect("L1");
+    assert_eq!(
+        field(&known, "outcome").as_text().expect("outcome"),
+        "feasible"
+    );
+    assert_eq!(
+        field(&known, "reason").as_text().expect("reason"),
+        "existing-design"
+    );
+    assert_eq!(design(&known), 1.2);
+    assert_eq!(
+        field(field(&known, "diagnostics"), "pooled_member_rows")
+            .as_uint()
+            .expect("count"),
+        1
+    );
+
+    let program = search(
+        &[],
+        vec![("linear_equalities", linear_rows(1, 1, vec![1.0], vec![1.2]))],
+        true,
+    )
+    .expect("L6");
+    assert_eq!(
+        field(&program, "outcome").as_text().expect("outcome"),
+        "feasible"
+    );
+    assert_eq!(
+        field(&program, "reason").as_text().expect("reason"),
+        "linear-program"
+    );
+    assert!(
+        (design(&program) - 1.2).abs() <= 1e-9,
+        "{}",
+        design(&program)
+    );
+
+    let missing = Value::Record(vec![(
+        "matrix".into(),
+        Value::real_array(vec![1, 1], vec![1.0]).expect("matrix"),
+    )]);
+    let error =
+        search(&[], vec![("linear_inequalities", missing)], false).expect_err("rows without rhs");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert_eq!(error.message, "linear_inequalities needs rhs");
+    let error = search(
+        &[],
+        vec![(
+            "linear_equalities",
+            linear_rows(1, 2, vec![1.0, 1.0], vec![1.2]),
+        )],
+        false,
+    )
+    .expect_err("rows of another width");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert!(
+        error
+            .message
+            .ends_with("linear rows need one column per design coordinate"),
+        "{}",
+        error.message
+    );
+}
+
+/// Family cost of a packed design: the sum of its coordinates. The counter observes each call.
+struct DesignSum {
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for DesignSum {
+    /// Read the design vector that precedes the `AssignmentScheme` object and return its sum.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        let (_, design) = values[0]
+            .as_real_array()
+            .map_err(|error| HostFailure::new(error.message))?;
+        Ok(Value::Real(design.iter().sum()))
+    }
+}
+
+/// The prepared linear rows of a family assignment constrain its cost search and its verification; prepared
+/// rows of another packed width and linear rows in the common-design options are input errors before any cost.
+///
+/// Fixture: the box case of the G349 reference vector: two variant boxes `[0, 1]`, the cost `sum(design)`, the
+/// row `x >= 0.8` for the assignment `(0, 0)`, and the default sequential quadratic programming. The generated
+/// start 0.5 violates the row, so the incumbent check rejects it (`linear-inequality`, residual 0.3), and the
+/// proposal gives the cost 0.8.
+/// Regression: the bridge rejects `linear_inequalities` as an unknown prepared family field, or C, C++, and
+/// Julia callers lose the linear rejection reason and residuals of the check records.
+#[test]
+fn prepared_family_linear_rows_constrain_the_assignment_cost() {
+    let registry = Registry::standard();
+    let calls = Rc::new(Cell::new(0));
+    let family = |groups: Vec<u64>, rows: Value, options: Vec<(String, Value)>| {
+        let assignment = Value::index_array(vec![groups.len()], groups).expect("labels");
+        registry
+            .call(
+                "optimize_product_family",
+                &arguments(
+                    vec![Value::Callback(CallbackCell::new(DesignSum {
+                        calls: Rc::clone(&calls),
+                    }))],
+                    vec![
+                        (
+                            "boxes",
+                            Value::List(vec![interval(0.0, 1.0), interval(0.0, 1.0)]),
+                        ),
+                        (
+                            "prepared_assignments",
+                            Value::List(vec![Value::Record(vec![
+                                ("assignment".into(), assignment),
+                                ("linear_inequalities".into(), rows),
+                            ])]),
+                        ),
+                        ("options", Value::Record(options)),
+                        ("seed", Value::UInt(1)),
+                    ],
+                ),
+            )
+            .map(|output| output.value)
+    };
+    let retain = vec![("retain_candidates".to_string(), Value::Bool(true))];
+    let result = family(
+        vec![0, 0],
+        linear_rows(1, 1, vec![-1.0], vec![-0.8]),
+        retain.clone(),
+    )
+    .expect("family search with prepared rows");
+    let candidates = field(&result, "candidates").as_list().expect("candidates");
+    let shared = candidates
+        .iter()
+        .find(|candidate| {
+            field(candidate, "assignment")
+                .as_object()
+                .and_then(|object| {
+                    object.with::<designopt_sso::family::AssignmentScheme, _>(|assignment| {
+                        Ok(assignment.groups() == [0, 0])
+                    })
+                })
+                .expect("assignment object")
+        })
+        .expect("candidate (0, 0)");
+    let cost = field(shared, "cost").as_real().expect("cost");
+    assert!((cost - 0.8).abs() <= 1e-6, "{cost}");
+    let evidence = field(shared, "evidence");
+    assert_eq!(
+        field(evidence, "source").as_text().expect("source"),
+        "candidate"
+    );
+    let incumbent = field(evidence, "incumbent");
+    assert_eq!(
+        field(incumbent, "rejection_reason")
+            .as_text()
+            .expect("reason"),
+        "linear-inequality"
+    );
+    // A native `Vec<f64>` residual field becomes a list of reals.
+    let residual = field(incumbent, "linear_inequality")
+        .as_list()
+        .expect("linear residuals");
+    assert_eq!(residual.len(), 1);
+    let residual = residual[0].as_real().expect("residual");
+    assert!((residual - 0.3).abs() <= 1e-12, "{residual}");
+
+    calls.set(0);
+    let error = family(
+        vec![0, 1],
+        linear_rows(1, 1, vec![1.0], vec![0.5]),
+        retain.clone(),
+    )
+    .expect_err("one column for a packed width of two");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert!(
+        error.message.ends_with(
+            "prepared assignment linear rows need finite coefficients, one right-hand side per row, and one column per packed design coordinate"
+        ),
+        "{}",
+        error.message
+    );
+    let mut common = retain;
+    common.push((
+        "common_design".into(),
+        Value::Record(vec![(
+            "linear_inequalities".into(),
+            linear_rows(1, 1, vec![1.0], vec![0.5]),
+        )]),
+    ));
+    let error = family(vec![0, 0], Value::None, common).expect_err("common-design rows");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert!(
+        error.message.ends_with(
+            "set linear rows per assignment in PreparedFamilyAssignment; the common-design search of a family takes none"
+        ),
+        "{}",
+        error.message
+    );
+    assert_eq!(calls.get(), 0);
+}
