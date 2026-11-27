@@ -1029,7 +1029,8 @@ The priority is:
 2. `no-valid-sample`: the returned region has no supporting evaluated evidence (see below).
 3. `consolidation-complete`: the last evaluated consolidation batch met `consolidation_purity`, also with fixed consolidation iterations. This is a sampled purity certificate, not a convergence of the geometry.
 4. `exploration-converged`: exploration converged in a run without a consolidation phase.
-5. `work-limit` or `geometry-unavailable` (Python only): a work budget or unavailable geometry stopped the run, or a trimming search was incomplete.
+5. `work-limit` or `geometry-unavailable`: a work budget or unavailable geometry stopped the run, or a trimming search was incomplete.
+   A box run reports only `work-limit`, after its pass cap stopped a trimming search.
 6. `evaluation-limit`, `consolidation-evaluation-limit`, and `exploration-evaluation-limit`: the total cap and the phase caps (see [Convergence and stopping](#convergence-and-stopping)).
 7. `iteration-limit`: no other reason applies.
 

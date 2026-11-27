@@ -327,6 +327,9 @@ This distribution provides point optimization: the search for one best design. I
 - Retained history: `history_stride` and `history_limit` limit saved records. They do not reduce the model work.
   Plots of histories and populations are in `designoptpy.point.plotting`. Benchmark functions are in `designoptpy.point.benchmarks`.
 - Optional extras: `symbolic` (SymPy, for exact symbolic coefficient extraction) and `all`.
+- Stability: `extract_program_coefficients_symbolic` is Experimental, because DesignOptRs has no counterpart. Its docstring
+  and its paragraph in the README section "Recover coefficients from callbacks" carry the marker, and its contract can
+  change in DesignOptPy alone. The workspace README section "Stability labels" defines the labels.
 - Requirements: Python 3.12 to 3.14, `designoptpy-core`, NumPy, SciPy 1.12 or later, and Matplotlib 3.11 or later.
 - Limits: only the LP and QP solvers certify infeasibility.
 - **Breaking:** `SimplexOptions.save_tableau` is replaced by `retain_tableau` (default True) and `history_limit` (default None).

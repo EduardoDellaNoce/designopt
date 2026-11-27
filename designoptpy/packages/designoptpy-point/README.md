@@ -1311,6 +1311,7 @@ Final check of the callback wrappers:
 - A residual passes within `tolerance * (1 + |b| + |A| @ |x|)` with the solver tolerance, so a design that the coefficient solver accepts is not rejected for rounding alone.
 - A violation sets `feasible=False` and `success=False` and replaces `OPTIMAL` by `INFEASIBLE`. A pass keeps the solver `feasible` value.
 
+Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
 `extract_program_coefficients_symbolic(objective, inequality_constraints, equality_constraints, n_dimension, *, programming="linear")` is the exact route.
 
 - It calls each callback once with a `(1, n_dimension)` array of real SymPy symbols and differentiates the expanded expressions.

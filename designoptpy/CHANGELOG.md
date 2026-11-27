@@ -15,6 +15,13 @@ Each component distribution and the X-Ray application has its own changelog:
   No alias keeps the old names. The component folders are `packages/designoptpy-*` and `apps/designoptpy-xray`.
 - Umbrella: `designoptpy` contains no code of its own. It installs `designoptpy-core[all]`, `designoptpy-point[all]`,
   `designoptpy-surrogate`, `designoptpy-sso`, `designoptpy-truss`, and `designoptpy-xray`. It declares no extras.
+- Stability labels: a public item of the five library distributions without a complete DesignOptRs counterpart is marked
+  Experimental, and an unmarked public item is stable. The marker is a paragraph that starts with `Experimental:` directly
+  after the docstring summary line and at the start of the README section that documents the item. The README section
+  "Stability labels" defines the labels and their scope, and the `CONTRIBUTING.md` section "Stability labels and promotion"
+  states who adds and removes a marker. The component changelogs name the marked items. Examples, the X-Ray application, and
+  the tooling carry no label. Limit: the first labeling compared the public names and selected behaviors of both
+  implementations; it does not prove that every unmarked item agrees with DesignOptRs in every option and result field.
 - Examples (`examples/`, MIT OR Apache-2.0 license, not published): ten numbered tutorials with bounded starting recipes,
   mathematical examples and benchmark studies, and physical applications.
   The applications cover trusses, bars with varying area, a bead slide, car crashes, springs, beams, an X-Ray session,
