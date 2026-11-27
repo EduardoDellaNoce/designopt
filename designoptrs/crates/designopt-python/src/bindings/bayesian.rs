@@ -335,8 +335,11 @@ impl PyFeasibilityModel {
     /// Return the probability of feasibility of each design row, values in `[0, 1]`.
     ///
     /// `points` holds one design per row, shape (n_points, n_variables). Each column model gives its latent
-    /// prediction. Errors: `RuntimeError` for a prediction that is not one finite mean and one finite
-    /// nonnegative deviation per row, and the original exception of a Python model.
+    /// prediction. Errors: `ValueError("mean and standard_deviation must be aligned finite vectors")` for a
+    /// Python model prediction with unequal mean and deviation lengths, a NaN or infinite value, or a negative
+    /// deviation; `RuntimeError("feasibility models must predict one finite mean and one finite nonnegative
+    /// deviation per row")` for aligned vectors with another length than the number of rows of `points`; and
+    /// the original exception that the `predict` call of a Python model or the read of its reply raised.
     fn probability<'py>(
         &self,
         py: Python<'py>,

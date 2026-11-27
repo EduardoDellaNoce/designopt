@@ -599,10 +599,12 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         Fixture: five one-column deficits with the absolute values 0.05, 0.2, 0.08, 0.1, and 0.4. The inclusive band
         0.1 holds three rows; a minimum of four widens the selection by the stable order of the absolute values. A
         vector input is one column, and several columns use the absolute largest deficit of each row. Zero rows give
-        an empty mask and None. Invalid controls raise before the deficits are read.
+        an empty mask and None. On a 64-bit platform, a count of 2**63 fits the native count. Invalid inputs raise
+        in the DesignOptPy order (band, then minimum_count, then the deficits) with its exception types and texts.
         Regression: the function is missing, a keyword or a record key is lost at the binding, a vector input is
-        rejected or read as one row, the empty selection reports a number, or an error type or text differs from
-        the native and DesignOptPy texts.
+        rejected or read as one row, the empty selection reports a number, a count above the int64 range is
+        rejected, a Boolean array is read as deficits, a minimum_count error hides a band error, or an error type
+        or text differs from DesignOptPy.
         """
         deficits = np.array([[-0.05], [0.2], [-0.08], [0.1], [-0.4]])
         band = select_boundary_band(deficits, band=0.1, minimum_count=2)
@@ -625,19 +627,27 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         self.assertEqual((empty["is_selected"].shape, empty["design_count"]), ((0,), 0))
         self.assertIsNone(empty["largest_deficit"])
         self.assertIs(empty["is_widened"], True)
+        large = select_boundary_band([0.0], minimum_count=2**63)
+        self.assertEqual((large["minimum_count"], large["design_count"]), (2**63, 1))
         for arguments, error, message in [
             ({"band": 0.0}, ValueError, "^band must be positive and finite$"),
-            ({"band": True}, TypeError, "Boolean"),
+            ({"band": 0.0, "minimum_count": -1}, ValueError, "^band must be positive and finite$"),
+            ({"band": 0.0, "minimum_count": 2.0}, ValueError, "^band must be positive and finite$"),
+            ({"band": True}, TypeError, "^band must be a real number$"),
+            ({"band": "0.1"}, TypeError, "^band must be a real number$"),
             ({"minimum_count": 0}, ValueError, r"^minimum_count must be a positive integer; received 0$"),
             ({"minimum_count": -1}, ValueError, r"^minimum_count must be a positive integer; received -1$"),
-            ({"minimum_count": 2.0}, TypeError, "integer"),
+            ({"minimum_count": 2.0}, TypeError, r"^minimum_count must be a positive integer; received float$"),
+            ({"minimum_count": True}, TypeError, r"^minimum_count must be a positive integer; received bool$"),
         ]:
             with self.subTest(arguments=arguments), self.assertRaisesRegex(error, message):
                 select_boundary_band([[np.nan]], **arguments)  # type: ignore[arg-type]
+        real_message = r"^deficits must be a real array of shape \(n_samples,\) or \(n_samples, n_requirements\)$"
         for values, message in [
             ([[np.nan]], "^deficits must be finite$"), ([[-np.inf]], "^deficits must be finite$"),
             (np.zeros((2, 0)), "^deficits must have at least one requirement column$"),
-            (np.zeros((1, 1, 1)), r"^deficits must be a real array of shape \(n_samples,\) or \(n_samples, n_requirements\)$"),
+            (np.zeros((1, 1, 1)), real_message), ([True, False], real_message), ([1j], real_message),
+            (["0.1"], real_message),
         ]:
             with self.subTest(values=values), self.assertRaisesRegex(ValueError, message):
                 select_boundary_band(values)

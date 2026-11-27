@@ -1445,7 +1445,7 @@ class BayesianAcquisitionPanel(TypedDict):
     abbreviation: NotRequired[str | None]
     values: NotRequired[ArrayLike | None]
     zero_test: NotRequired[AcquisitionZeroTest | None]
-    acquisition_kind: NotRequired[BayesianAcquisitionKind]
+    acquisition_kind: NotRequired[BayesianAcquisitionKind | None]
 
 class BayesianFrame(TypedDict):
     title: str
@@ -1463,7 +1463,7 @@ class BayesianHistoryRecord(TypedDict):
     iteration: int
     objective_value: float
     predicted_improvement: ArrayLike
-    acquisition_kind: NotRequired[BayesianAcquisitionKind]
+    acquisition_kind: NotRequired[BayesianAcquisitionKind | None]
 
 class BayesianHistory(TypedDict):
     initial_objective_value: float | None

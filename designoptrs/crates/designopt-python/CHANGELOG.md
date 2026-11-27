@@ -30,8 +30,10 @@
 - New function `select_boundary_band` (`bindings/boundary_band.rs`, the topic name of the bridge operation) calls
   `designopt_surrogate::select_boundary_band` and returns the `BoundaryBandSelection` record through the direct `serde`
   serializer, so `absolute_deficit` and `is_selected` arrive as NumPy arrays and `largest_deficit` as None or a float.
-  It checks the controls with `BoundaryBandOptions::validate` before it reads the deficits, reads a one-dimensional
-  input as one requirement column, and reports a negative `minimum_count` with the native text of a count below one.
+  Its argument readers check `band` (type, then value), then `minimum_count` (the DesignOptPy `validate_integer`
+  texts; read through a built-in integer and then `usize`, so no `i64` limit applies), and then the NumPy data type and
+  rank of `deficits` (Boolean arrays are rejected), all with the DesignOptPy texts and before the native call checks
+  the columns and finiteness. A one-dimensional input is one requirement column.
 - **Breaking.** `history_xy_svg(line=...)` reads its value through `HistoryLine::from_name`: `"line"` (default, was
   `"straight"`), `"stairs"` (was `"step"`), and `"stem"`. No alias; another name raises
   `ValueError("history line must be line, stairs, or stem")`.

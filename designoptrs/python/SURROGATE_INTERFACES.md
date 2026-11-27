@@ -1744,13 +1744,18 @@ their row order, and the band rows are always among the selected rows. The resul
 dictionary: the requested `band` and `minimum_count`, `absolute_deficit` (one value per row, in `[0, inf)`),
 `is_selected` (one Boolean per row), `design_count`, `largest_deficit` (the largest selected absolute deficit; None
 without a selected row, which happens only for zero rows), and `is_widened`. Zero rows are valid: the mask is empty,
-`design_count` is 0, and `is_widened` is True. The controls are checked first: a Boolean, fractional, or nonscalar
-control raises `TypeError`, and `ValueError("band must be positive and finite")` or `ValueError("minimum_count must
-be a positive integer; received 0")` reports an invalid value. Deficits of another rank raise `ValueError("deficits
-must be a real array of shape (n_samples,) or (n_samples, n_requirements)")`; zero columns and NaN or infinite
-deficits raise `ValueError("deficits must have at least one requirement column")` and `ValueError("deficits must be
-finite")`. A signed infinite deficit marks a rejected design or a design without an active requirement, so it has no
-distance from a limit.
+`design_count` is 0, and `is_widened` is True. Every check runs before any work, in the DesignOptPy order and with
+its texts. `band` must be a Python or NumPy integer or float, not a Boolean (`TypeError("band must be a real
+number")`), and positive and finite (`ValueError("band must be positive and finite")`). `minimum_count` must be a
+Python or NumPy integer, not a Boolean or a float such as `2.0` (`TypeError("minimum_count must be a positive
+integer; received float")`), and at least one (`ValueError("minimum_count must be a positive integer; received
+0")`). The native count is a `usize`, so a count above `2**64 - 1` on 64-bit platforms raises `OverflowError`, where
+DesignOptPy accepts every Python integer. `deficits` must have a real NumPy number type and rank one or two: a
+Boolean, complex, text, or object array, or another rank, raises `ValueError("deficits must be a real array of shape
+(n_samples,) or (n_samples, n_requirements)")`, so True and False are never read as deficits of one and zero. Zero
+columns and NaN or infinite deficits raise `ValueError("deficits must have at least one requirement column")` and
+`ValueError("deficits must be finite")`. A signed infinite deficit marks a rejected design or a design without an
+active requirement, so it has no distance from a limit.
 
 Theory: a predicted label depends only on the predicted boundaries, where the prediction crosses a limit. A
 least-squares fit gives every design the same weight, also the designs far from every limit, so a model that cannot

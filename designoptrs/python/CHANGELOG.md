@@ -79,9 +79,13 @@
   `min(minimum_count, n_samples)` designs nearest to a limit when fewer lie in the band, for a boundary-band (local)
   refit. `deficits` has shape `(n_samples,)` or `(n_samples, n_requirements)` and must be finite. The record holds
   `band`, `minimum_count`, `absolute_deficit`, `is_selected`, `design_count`, `largest_deficit` (None without a
-  selected design), and `is_widened`, the names of DesignOptPy `select_boundary_band`. Invalid controls raise before
-  the deficits are read (`ValueError("band must be positive and finite")`, `ValueError("minimum_count must be a
-  positive integer; received <value>")`). No existing result changes.
+  selected design), and `is_widened`, the names of DesignOptPy `select_boundary_band`. Every check runs before any
+  work, in the DesignOptPy order and with its exception types and texts: `band` (`TypeError("band must be a real
+  number")`, `ValueError("band must be positive and finite")`), then `minimum_count` (the `validate_integer` texts
+  `"minimum_count must be a positive integer; received <type name or value>"`), then the deficit data type and rank
+  (`ValueError("deficits must be a real array of shape (n_samples,) or (n_samples, n_requirements)")`, also for
+  Boolean arrays), columns, and finiteness. `minimum_count` takes every count up to `2**64 - 1` on 64-bit platforms
+  (the native `usize`); a larger count raises `OverflowError`. No existing result changes.
 - Family diagnostics (`FamilyDiagnostics`) gain `search_misses`: the common-design searches of a call that ended as a
   search miss, neither a verified witness nor a proof of infeasibility. A reused miss counts in `cache_hits` instead. The
   key comes from the native record; `contracts.py` and `SSO_INTERFACES.md` list it after `common_design_searches`.
