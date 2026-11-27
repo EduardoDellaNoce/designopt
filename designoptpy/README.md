@@ -200,6 +200,51 @@ from designoptpy.point import Bounds, OptimizationProblem, solve
 from designoptpy.sso import BoxSsoOptions, optimize_box
 ```
 
+## Stability labels
+
+Each public item of the five library distributions is Stable or Experimental.
+The label tells whether DesignOptRs, the Rust implementation in the `designoptrs` folder of the repository, shares the behavior.
+
+- **Stable**: DesignOptRs has a counterpart, and DesignOptRs tests check the agreement.
+  A counterpart is a public item of a DesignOptRs library component with the same behavior under the shared names:
+  the option names and values, the result field names, and the status values.
+  The library components are the native numerical crates. The interfaces to other languages and the native lesson programs do not count.
+  The tests compare with reference vectors, which are recorded DesignOptPy inputs and outputs, or check invariants for random behavior.
+  Stable does not promise that the interface never changes.
+  It promises that DesignOptPy and DesignOptRs change it together, with changelog entries in both.
+- **Experimental**: DesignOptRs has no counterpart, or the counterpart is incomplete: an option, a field, or a value is missing.
+  The contract can change in DesignOptPy alone.
+  All quality rules still apply: correct mathematics, truthful result signals, documentation, and behavior tests.
+  The label does not say whether DesignOptRs will take over the item.
+
+Theory: DesignOptPy is the reference implementation for learning, research, and experimentation.
+DesignOptRs is the stable, fast implementation, and it takes over confirmed DesignOptPy behavior.
+A shared behavior must change in both implementations at the same time, so a stable item changes only in a coordinated change.
+An experimental item has no such tie, so its contract can follow new research results in DesignOptPy first.
+
+Where the label appears:
+
+- An unmarked public item is stable. Only experimental items carry a marker.
+- The docstring of an experimental item has a paragraph directly after its summary line, so `help()` shows it.
+  The paragraph is one of two texts:
+  - `Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.`
+  - `Experimental: the DesignOptRs counterpart is incomplete (<what is missing>). This contract can change in DesignOptPy alone.`
+- A module docstring marker covers every public name of the module. A class marker covers its members.
+  A marker at the start of a parameter, attribute, or result field description covers that entry.
+  A sentence in a parameter description can name one experimental option value.
+- In a component README, the first paragraph of the section that documents an experimental item starts with the same text.
+  A table row ends its description with "Experimental.". A heading never carries the label, so links stay valid after a promotion.
+- Search the docstrings and READMEs for `Experimental:` to find every experimental item.
+  No README keeps a list of them.
+
+Scope:
+
+- Labels apply to the public API of `designoptpy-core`, `designoptpy-point`, `designoptpy-surrogate`, `designoptpy-sso`, and `designoptpy-truss`.
+- The example, tutorial, and research programs in `examples/`, the X-Ray application, the workspace tooling,
+  and private names (names that start with an underscore) carry no label.
+  They hold no importable contract that DesignOptRs mirrors.
+- The DesignOptRs documentation carries no label.
+
 ## Module map
 
 This table names the module that owns each responsibility.
@@ -267,7 +312,7 @@ uv run python run_all_tests.py --fail-on-skips
 ```
 
 Each run keeps its reports in a new `.artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/` folder.
-[CONTRIBUTING.md](CONTRIBUTING.md) explains component ownership, test rules, local checks, security checks, and the release process.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains component ownership, test rules, stability labels, local checks, security checks, and the release process.
 
 DesignOptPy is licensed under the MIT OR Apache-2.0 license.
 Each library and the application identify MIT OR Apache-2.0 in their own `LICENSE-MIT`, `LICENSE-APACHE`, and project metadata.
