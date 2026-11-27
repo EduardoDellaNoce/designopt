@@ -1441,6 +1441,8 @@ class _AutoSearchRegressor(_DeferredRegressor):
 class SklearnRegressorSurrogate:
     """Wrap one cloned scikit-learn regressor per output measure.
 
+    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+
     Parameters
     ----------
     estimator : scikit-learn regressor
@@ -1943,6 +1945,8 @@ def hyperparameter_search_surrogate(
 ) -> SklearnRegressorSurrogate:
     """Wrap an estimator in cross-validated grid or randomized model search.
 
+    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+
     Bare parameter names are accepted when they identify one unique nested
     pipeline parameter, so ``{"C": [...]}`` works for the standardized
     support-vector factory without exposing scikit-learn's generated step name.
@@ -2085,6 +2089,10 @@ def regression_tree_surrogate(
 ) -> SklearnRegressorSurrogate:
     """Create a scikit-learn decision-tree regression surrogate.
 
+    DesignOptRs uses a native algorithm in this role: the weighted squared-error regression tree
+    ``RegressionTreeSurrogate`` of ``designopt-surrogate``. Its ``RegressionFactorySurrogate``
+    tunes this tree as the ``Tree`` family.
+
     Parameters
     ----------
     parameter_space : mapping, "auto", or None, default="auto"
@@ -2148,6 +2156,10 @@ def ensemble_tree_surrogate(
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
     """Create a random-forest ensemble regression surrogate.
+
+    DesignOptRs uses a native algorithm in this role: the bootstrap average of weighted
+    squared-error trees ``EnsembleTreeSurrogate`` of ``designopt-surrogate``. Its
+    ``RegressionFactorySurrogate`` tunes this ensemble as the ``Ensemble`` family.
 
     Parameters
     ----------
@@ -2222,6 +2234,11 @@ def kernel_surrogate(
     The learner standardizes the designs, maps them to random Fourier features of a
     Gaussian kernel, and fits a linear epsilon-insensitive support-vector regression
     (SVR).
+
+    DesignOptRs uses a native algorithm in this role: Gaussian random Fourier features with a
+    native epsilon-insensitive linear regression, ``RandomFeatureKernelSurrogate`` of
+    ``designopt-surrogate``. Its ``RegressionFactorySurrogate`` tunes this learner as the
+    ``Kernel`` family.
 
     Parameters
     ----------
@@ -2315,6 +2332,10 @@ def svm_regression_surrogate(
 ) -> SklearnRegressorSurrogate:
     """Create a standardized support-vector regression surrogate.
 
+    DesignOptRs uses a native algorithm in this role: sequential minimal optimization of the
+    epsilon-insensitive dual, ``SupportVectorSurrogate`` of ``designopt-surrogate``. Its
+    ``RegressionFactorySurrogate`` tunes this learner as the ``Svm`` family.
+
     Parameters
     ----------
     parameter_space : mapping, "auto", or None, default="auto"
@@ -2390,6 +2411,11 @@ def neural_network_surrogate(
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
     """Create a standardized multilayer-perceptron regression surrogate.
+
+    DesignOptRs uses a native algorithm in this role: a network trained by native
+    limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates, ``NeuralNetworkSurrogate``
+    of ``designopt-surrogate``. Its ``RegressionFactorySurrogate`` tunes this network as the
+    ``Network`` family.
 
     Parameters
     ----------

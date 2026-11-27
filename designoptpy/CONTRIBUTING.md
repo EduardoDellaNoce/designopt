@@ -229,7 +229,8 @@ The [workspace README](README.md#stability-labels) states what the labels Stable
 and which public items carry a label.
 
 A new public item stays in DesignOptPy until it is confirmed and promoted.
-Until then it is Experimental.
+Until then it is Experimental, unless the README scope places it outside both labels,
+for example a host-language infrastructure name.
 
 Marker format and placement:
 

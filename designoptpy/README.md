@@ -224,7 +224,8 @@ An experimental item has no such tie, so its contract can follow new research re
 
 Where the label appears:
 
-- An unmarked public item is stable. Only experimental items carry a marker.
+- An unmarked public item is stable, except for the names that the scope below places outside both labels.
+  Only experimental items carry a marker.
 - The docstring of an experimental item has a paragraph directly after its summary line, so `help()` shows it.
   The paragraph is one of two texts:
   - `Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.`
@@ -244,6 +245,17 @@ Scope:
 - The example, tutorial, and research programs in `examples/`, the X-Ray application, the workspace tooling,
   and private names (names that start with an underscore) carry no label.
   They hold no importable contract that DesignOptRs mirrors.
+- Host-language infrastructure names are outside both labels, so they carry no marker.
+  This group holds the NumPy array aliases and coercion helpers, the validation predicates, the record base classes,
+  the typing Protocols, the exception classes, `ConsoleLogging`, the clock and format helpers,
+  and the Matplotlib figure, style, and color helpers.
+  These names adapt the algorithms to Python, and they carry no behavior that DesignOptRs mirrors.
+  Each implementation provides these services in the idiom of its own language.
+- A third-party adapter that a caller selects or passes is Experimental when DesignOptRs has no counterpart.
+  Examples are the SciPy point solvers and `SklearnRegressorSurrogate`.
+  A default inner optimizer or a scikit-learn learner factory is outside both labels
+  when DesignOptRs fills the same role with a native algorithm.
+  Its docstring names that native algorithm. The results of the two implementations can differ, because the algorithms differ.
 - The DesignOptRs documentation carries no label.
 
 ## Module map

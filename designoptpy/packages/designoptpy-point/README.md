@@ -105,8 +105,8 @@ This selection is dispatch. Each bundled solver has one name. Case and underscor
 | `sampling` with explicit `points` | In-box by default; explicit outside sweep (outside rows infeasible) | Best feasible sample | Yes, projected | Scalar or scalarized | Every evaluated row, at most `max_evaluations` |
 | `pareto-search` | Finite box | Feasible archive | Yes | Vector | Population and archive |
 | `bayesian` | Finite box | Feasibility-aware acquisition and selection | No | Scalar | Fitted surrogate and evaluated points |
-| `scipy-minimize` | Method-dependent | Method-dependent | No | Scalar | Callback iterations |
-| `scipy-differential-evolution` | Finite box | Supported SciPy constraints | Yes | Scalar | Callback iterations |
+| `scipy-minimize` | Method-dependent | Method-dependent | No | Scalar | Callback iterations. Experimental. |
+| `scipy-differential-evolution` | Finite box | Supported SciPy constraints | Yes | Scalar | Callback iterations. Experimental. |
 
 Integer-capable solvers project integer variables before every evaluation. Continuous-only solvers reject integer metadata.
 Dispatch rejects unsupported bound or constraint capabilities before objective evaluation.
@@ -136,7 +136,12 @@ Its reciprocal approximations use the coefficients of Svanberg (2007) with `MmaO
 - For a larger `H * w**2`, raise `raa0` or multiply the objective values by a positive factor below one.
   A linear change of design units leaves `H * w**2` unchanged and does not help.
 
-Every bundled solver takes one options record. The two SciPy adapters use these records from [`adapters.py`](src/designoptpy/point/adapters.py).
+Every bundled solver takes one options record.
+
+Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+This marker covers the two SciPy adapters: the solver names `scipy-minimize` and `scipy-differential-evolution`, the functions `scipy_minimize` and `scipy_differential_evolution`, and their options records.
+DesignOptRs has no SciPy adapter. Its default point solver is the native `sqp`, the closest analog of SciPy SLSQP.
+The two SciPy adapters use these records from [`adapters.py`](src/designoptpy/point/adapters.py).
 The package root exports the adapter functions `scipy_minimize` and `scipy_differential_evolution`, but not these two records; import them with `from designoptpy.point.adapters import ScipyMinimizeOptions, ScipyDifferentialEvolutionOptions`:
 
 - `ScipyMinimizeOptions(method="SLSQP", scipy_options={...}, gradient=..., hessian=..., history_limit=..., retain_backend_result=True, stationarity=StationarityOptions(), reuse_constraint_residuals=True)`.

@@ -323,6 +323,10 @@ def scipy_internal_acquisition_optimizer(
 ) -> AcquisitionOptimizationResult:
     """Optimize a scalar acquisition within box and optional constraints.
 
+    DesignOptRs uses a native algorithm in this role: bounded coordinate pattern search,
+    ``native_internal_acquisition_optimizer`` of ``designopt-surrogate``, the default of its
+    optimal-acquisition samplers.
+
     Parameters
     ----------
     acquisition : callable

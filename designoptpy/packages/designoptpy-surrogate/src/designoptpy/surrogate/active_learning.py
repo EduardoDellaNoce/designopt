@@ -249,6 +249,10 @@ def scipy_uncertainty_optimizer(
 ) -> AcquisitionOptimizationResult:
     """Maximize an acquisition independently from every supplied start.
 
+    DesignOptRs uses a native algorithm in this role: bounded coordinate pattern search,
+    ``optimize_acquisition`` of ``designopt-surrogate``, the default search of its
+    ``BayesianUncertaintyStrategy``.
+
     Parameters
     ----------
     acquisition : callable
