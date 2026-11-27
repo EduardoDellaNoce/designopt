@@ -38,8 +38,10 @@ fn deficit_rows(value: &Value) -> BridgeResult<Array2<f64>> {
 /// the band; `minimum_count` (default 20), the positive smallest number of selected designs. Output: the record
 /// `{band, minimum_count, absolute_deficit, is_selected, design_count, largest_deficit, is_widened}`;
 /// `largest_deficit` is None without a selected design. Errors: the native `InvalidInput` texts and the rank
-/// error of `deficit_rows`. The controls are checked before the deficits, as in DesignOptPy and in the native
-/// function, so every interface reports the same first error for the same invalid call.
+/// error of `deficit_rows`. The registry checks the declared kind of every argument (a real array, a real, and an
+/// unsigned integer) before this function runs, so a kind error of any argument comes first. The values of the
+/// controls are then checked before the deficits, as in DesignOptPy and in the native function, so a call with
+/// arguments of the declared kinds reports the same first error in every interface.
 fn select_boundary_band(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     let defaults = BoundaryBandOptions::default();
     let options = BoundaryBandOptions {
@@ -59,7 +61,7 @@ pub(super) fn register(registry: &mut Registry) {
     operation(
         registry,
         "select_boundary_band",
-        "Select the training designs whose absolute deficit lies in a band, for a boundary-band (local) refit. deficits: finite requirement deficits, one row per design and at least one column, or a vector as one column (a deficit at or below zero satisfies its requirement). The absolute deficit of a row is |max_j d_ij|; a row is selected when it is at most band (inclusive, finite positive, default 0.1). When fewer than minimum_count (positive, default 20) rows lie in the band, the selection widens to the min(minimum_count, n) rows of smallest absolute deficit (stable order). Return {band, minimum_count, absolute_deficit, is_selected, design_count, largest_deficit (None without a selected row), is_widened}. Errors are checked in the order band, minimum_count, deficits. A wide band admits far designs again; a small minimum count can leave the refit underdetermined.",
+        "Select the training designs whose absolute deficit lies in a band, for a boundary-band (local) refit. deficits: finite requirement deficits, one row per design and at least one column, or a vector as one column (a deficit at or below zero satisfies its requirement). The absolute deficit of a row is |max_j d_ij|; a row is selected when it is at most band (inclusive, finite positive, default 0.1). When fewer than minimum_count (positive, default 20) rows lie in the band, the selection widens to the min(minimum_count, n) rows of smallest absolute deficit (stable order). Return {band, minimum_count, absolute_deficit, is_selected, design_count, largest_deficit (None without a selected row), is_widened}. A kind error of any argument comes first (the registry checks the declared kinds); the values are then checked in the order band, minimum_count, deficits. A wide band admits far designs again; a small minimum count can leave the refit underdetermined.",
         const {
             &[
                 required("deficits", ParamKind::RealArray),

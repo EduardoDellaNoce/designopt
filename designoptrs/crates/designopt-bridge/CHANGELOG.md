@@ -37,7 +37,8 @@ change; the result records gain the named keys.
   and returns `{band, minimum_count, absolute_deficit, is_selected, design_count, largest_deficit, is_widened}`
   (`largest_deficit` None without a selected design). `deficits` is a matrix with one row per design, or a vector as
   one requirement column, as in DesignOptPy; another rank fails with `deficits must be a real array of shape
-  (n_samples,) or (n_samples, n_requirements)`. Invalid inputs fail with the native texts, the controls first.
+  (n_samples,) or (n_samples, n_requirements)`. Invalid inputs fail with the native texts: a kind error of any argument first,
+  then the values of the controls before the deficits.
 - point: `bayesian_optimization` options take `modeled_feasibility` (Boolean, default false), `max_model_fits` and
   `max_acquisition_rows` (positive integer or None, default None), and `warm_start_hyperparameters` (Boolean, default
   false). The two budgets stop a run with the new statuses `max_model_fits` and `max_acquisition_rows`, which are
