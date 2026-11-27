@@ -6,6 +6,32 @@
 
 ## Unreleased
 
+- `find_convex_hull_facet_normal_inside` passes the keyword `face_point_preference` (`"center"` default, `"vertex"`)
+  through `FacePointPreference::from_name` to the native function, which replaced its fixed `FacePointPreference::Center`.
+  `find_facet_reference_point_normal` shares the reader and its message `face_point_preference must be center or vertex`.
+- The common-design options reader accepts `linear_inequalities` and `linear_equalities` (`{matrix, rhs}` or None), and
+  the prepared family input reader accepts the same two keys (`PreparedFamilyAssignment::linear_inequalities` and
+  `linear_equalities`). One reader `linear_rows` serves them and `physical_linear_inequalities`, with the message
+  `<name> needs matrix` or `<name> needs rhs`. The rejection reasons and the `SubproblemCheck` residuals reach Python
+  through `serde` without binding code.
+- The classifier learning result sets `proposal_rounds`, and the acquisition search result sets `trials` through the
+  `SamplingOptimizationTrial` copy of the optimal-sampling bindings.
+- The Bayesian options reader and its echo accept `modeled_feasibility`, `max_model_fits`, `max_acquisition_rows`, and
+  `warm_start_hyperparameters`; the iteration record sets `acquisition_kind`, `predicted_feasibility`, and
+  `previous_feasibility_model`, and the result sets `model_fits` and `acquisition_rows`. New class `FeasibilityModel`
+  (read-only, unsendable, no constructor) wraps the native `FeasibilityModel` with the Python form of each model and the
+  exception channel of the call, so `probability` re-raises the original exception of a Python model. A warm start with a
+  callable acquisition and no `model_trainer` raises `ValueError` before any callback, because the binding installs its
+  own trainer for that acquisition and the native solver warm-starts only its built-in fit.
+- `optimization_status_from_python` accepts `max_model_fits` and `max_acquisition_rows`.
+- The Bayesian plot readers parse `acquisition_kind` through `BayesianScoreKind::from_name` and replace the compile-only
+  `BayesianScoreKind::Acquisition`. New function `bayesian_history_acquisition_series` returns
+  `BayesianHistory::acquisition_series`.
+- New function `select_boundary_band` (`bindings/boundary_band.rs`, the topic name of the bridge operation) calls
+  `designopt_surrogate::select_boundary_band` and returns the `BoundaryBandSelection` record through the direct `serde`
+  serializer, so `absolute_deficit` and `is_selected` arrive as NumPy arrays and `largest_deficit` as None or a float.
+  It checks the controls with `BoundaryBandOptions::validate` before it reads the deficits, reads a one-dimensional
+  input as one requirement column, and reports a negative `minimum_count` with the native text of a count below one.
 - **Breaking.** `history_xy_svg(line=...)` reads its value through `HistoryLine::from_name`: `"line"` (default, was
   `"straight"`), `"stairs"` (was `"step"`), and `"stem"`. No alias; another name raises
   `ValueError("history line must be line, stairs, or stem")`.

@@ -1403,6 +1403,14 @@ Numerical coordinate-search completion establishes local termination, not global
 The other rows keep their start and start score with termination `not-refined`, and `converged` describes the searched starts.
 The Bayesian workflow applies the same rule after one batched start score. Optimal sampling rejects the option.
 Tradeoff: a low-scored start can lead to the largest maximum, so the reduced search can miss it.
+`optimize_acquisition` also keeps one `trials` record (`SamplingOptimizationTrial`) per start, in start order: the final
+row of the start (`design`), its negative final score (`objective`), `converged` (False at the iteration limit, None
+for an unrefined start), the snake-case `termination` token (`step_tolerance`, `iteration_limit`, `fixed_domain`, or
+`not_refined`), the rows of that start (`reported_query_rows`: one row of the start-scoring call plus its poll rows),
+and its `iterations`; `status_codes` is empty and `history` is None. The trial rows sum to `predictor_rows`, and the
+trial iterations sum to `optimizer_iterations`, so the combined fields keep their meaning. `terminations` keeps the
+kebab-case names, so one record holds both spellings of one termination. The Bayesian uncertainty strategy of
+`train_active` merges the records of every output in output-major order, the order of its `designs`.
 
 ```python
 OptimizationDirection: TypeAlias = Literal['minimize', 'maximize']
@@ -1424,6 +1432,7 @@ class AcquisitionOptimizationResult(TypedDict):
     predictor_rows: int
     optimizer_iterations: int
     objective_history: list[list[float]] | None
+    trials: list[SamplingOptimizationTrial]
 
 class CandidateSelection(TypedDict):
     designs: FloatArray
@@ -1595,6 +1604,11 @@ A zero factor ranks boundary proximity alone. A positive factor adds that multip
 `strategy="bayesian-uncertainty"` evaluates the novel refined maximum of each output, in output order, within the evaluation budget.
 It does not rank deviations across outputs, because the outputs can have different units and scales.
 No row cap applies, so it rejects `batch_size`. Its `effective_options["batch_size"]` keeps the unused default of one.
+`train_classifier_active` reports `proposal_rounds`: the rounds that passed the evaluation-budget check and drew their
+first candidate pool, also a final round without a novel candidate (its retry pool belongs to that round), with or
+without a retained history. With `retain_history`, it equals the history length. `completed_rounds` counts the rounds
+that evaluated designs and refitted, so `proposal_rounds - completed_rounds` is 0 or 1. `candidate_pools` counts every
+drawn pool, retry pools included.
 DesignOptPy `train_bayesian_uncertainty` and `train_bayesian_workflow` use the same rule.
 No callback receives a borrowed native array. Returned arrays are copied before native use.
 
@@ -1701,6 +1715,7 @@ class ClassifierActiveLearningResult(TypedDict):
     evaluated_rows: int
     model_fits: int
     completed_rounds: int
+    proposal_rounds: int
     candidate_pools: int
     predictor_rows: int
     stop_reason: LearningStopReason
@@ -1712,6 +1727,61 @@ def train_active(model: Surrogate | CallbackSurrogate, evaluate: ResponseEvaluat
     ...
 
 def train_classifier_active(classifier: Classifier, evaluate: ResponseEvaluator, bounds: DesignBox, limits: ResponseLimits, *, initial_designs: ArrayLike | None=None, initial_measures: ArrayLike | None=None, options: ClassifierActiveLearningOptions | None=None, seed: int=0) -> ClassifierActiveLearningResult:
+    ...
+```
+
+### Boundary-band refit
+
+`select_boundary_band(deficits, *, band=0.1, minimum_count=20)` selects the training designs that lie near a
+requirement limit, so that a second fit can use only them. `deficits` holds the finite requirement deficits of the
+evaluated training designs, one row per design: shape `(n_samples,)` for one requirement, or
+`(n_samples, n_requirements)` with at least one column. A deficit at or below zero satisfies its requirement; take
+the deficits of the finite training rows from `measure_to_deficit`. The absolute deficit of a row is `|max_j d_ij|`,
+the absolute value of its largest deficit. A row is selected when its absolute deficit is at most `band` (an inclusive
+band; finite and positive). When fewer than `minimum_count` rows lie in the band (a positive integer), the selection
+widens to the `min(minimum_count, n_samples)` rows of smallest absolute deficit. A stable order keeps equal values in
+their row order, and the band rows are always among the selected rows. The result is a `BoundaryBandSelection`
+dictionary: the requested `band` and `minimum_count`, `absolute_deficit` (one value per row, in `[0, inf)`),
+`is_selected` (one Boolean per row), `design_count`, `largest_deficit` (the largest selected absolute deficit; None
+without a selected row, which happens only for zero rows), and `is_widened`. Zero rows are valid: the mask is empty,
+`design_count` is 0, and `is_widened` is True. The controls are checked first: a Boolean, fractional, or nonscalar
+control raises `TypeError`, and `ValueError("band must be positive and finite")` or `ValueError("minimum_count must
+be a positive integer; received 0")` reports an invalid value. Deficits of another rank raise `ValueError("deficits
+must be a real array of shape (n_samples,) or (n_samples, n_requirements)")`; zero columns and NaN or infinite
+deficits raise `ValueError("deficits must have at least one requirement column")` and `ValueError("deficits must be
+finite")`. A signed infinite deficit marks a rejected design or a design without an active requirement, so it has no
+distance from a limit.
+
+Theory: a predicted label depends only on the predicted boundaries, where the prediction crosses a limit. A
+least-squares fit gives every design the same weight, also the designs far from every limit, so a model that cannot
+follow the response everywhere trades boundary accuracy for small residuals far away. A refit on the selected designs
+is a weighted least-squares fit with weight one inside the band and zero outside it, a *local fit*: it spends the shape
+of the model on the region that decides the labels. With several requirements, a design is good exactly when its
+largest deficit is at most zero, so the absolute largest deficit is the normalized distance from the predicted label
+change of the worst-case requirement. The minimum count keeps the refit well determined: with too few designs a
+least-squares fit can pass through every design, and its shape between them is arbitrary. A wide band admits far
+designs again. Every step (absolute value, row maximum, stable sort, maximum) is exact in floating point, so the
+outputs are exact functions of the inputs. DesignOptPy `designoptpy.surrogate.select_boundary_band` has the same rule,
+keywords, and record fields; its record is a frozen record object, while this function returns a dictionary.
+
+The two-stage recipe: run the first stage with `first = train_active(...)`; convert its training measures with
+`deficits, _ = measure_to_deficit(first["measures"], lower_limit=..., upper_limit=...)`; call
+`selection = select_boundary_band(deficits)`; then run the second stage with a fresh model of the same kind and
+`initial_designs=first["design_samples"][selection["is_selected"]]` and
+`initial_measures=first["measures"][selection["is_selected"]]`. The second run fits the fresh model to the selected
+rows (resumed observations use no evaluation budget) and continues active learning from it.
+
+```python
+class BoundaryBandSelection(TypedDict):
+    band: float
+    minimum_count: int
+    absolute_deficit: FloatArray
+    is_selected: BoolArray
+    design_count: int
+    largest_deficit: float | None
+    is_widened: bool
+
+def select_boundary_band(deficits: ArrayLike, *, band: float=0.1, minimum_count: int=20) -> BoundaryBandSelection:
     ...
 ```
 

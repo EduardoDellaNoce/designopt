@@ -1065,6 +1065,10 @@ class LinearInequalities(TypedDict):
     matrix: ArrayLike
     rhs: ArrayLike
 
+class LinearEqualities(TypedDict):
+    matrix: ArrayLike
+    rhs: ArrayLike
+
 class PolyhedralEvidence(TypedDict):
     outcome: Literal["interior", "empty", "undecided", "not-applicable"]
     point: FloatArray | None
@@ -1096,6 +1100,8 @@ class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerO
     score_optimizer_options: dict[str, CommonOptimizerOptionT] | None
     check_with_linear_program: bool
     physical_linear_inequalities: LinearInequalities | None
+    linear_inequalities: LinearInequalities | None
+    linear_equalities: LinearEqualities | None
     variant_score_policy: DeficitScoringOptions
     variant_score_weights: ArrayLike | None
 
@@ -1445,6 +1451,8 @@ class SubproblemCheck(TypedDict):
     cost: float | None
     inequality: list[float] | None
     equality: list[float] | None
+    linear_inequality: list[float] | None
+    linear_equality: list[float] | None
 
 class SubproblemEvidence(TypedDict):
     source: Literal['candidate', 'incumbent', 'none']
@@ -1489,6 +1497,25 @@ Conflicting nondefault common and family tolerances are rejected.
 Variant constraints return inequalities only.
 Complete-family constraints receive the packed design and assignment, returning inequalities or separate inequality/equality vectors.
 NaN residuals are invalid. Positive infinity rejects; negative infinity disables an inequality.
+
+Hard linear rows. `CommonDesignOptions` takes `linear_inequalities` (`{"matrix": A, "rhs": b}`, the rows `A @ x <= b`)
+and `linear_equalities` (`{"matrix": E, "rhs": e}`, the rows `E @ x = e`); both default to None. They are requirements
+of every witness of `find_common_design` and of the grouping functions that take `common_options`, with the one allowance
+`feasibility_tolerance`: an inequality residual `a x - b` passes at most the tolerance, an absolute equality residual
+`|e_row x - e|` passes at most the tolerance, and a nonfinite residual rejects the design. They qualify the known designs
+and the retained samples (`pooled_member_rows` counts only rows that pass them), reach the score search as solver rows,
+and enter the linear-program test before `physical_linear_inequalities`. The independent checks of the start and the
+proposal apply, in this order: a finite design of the bound width, the exact bounds, the linear rows, membership, the
+nonlinear residuals, and the cost. A failing point records the rejection reason `"nonfinite-linear-residual"`,
+`"linear-inequality"`, or `"linear-equality"`, and `SubproblemCheck` keeps the residual vectors in `linear_inequality`
+and `linear_equality` (None for an absent group or a check that stopped earlier). The native call rejects a nonfinite
+entry or another right-hand side count than rows (`"linear rows need finite coefficients and one right-hand side per
+row"`) and another column count than the region width (`"linear rows need one column per design coordinate"`) as
+`ValueError`, before any search. `physical_linear_inequalities` stays a description of the physical constraint for the
+linear program only. Theory: one allowance in every step keeps one feasibility claim, so every returned witness meets
+the rows within `feasibility_tolerance`, and an `"empty"` certificate covers the same rows with the same allowance.
+A row whose product overflows, such as `[1.7e308, -1.7e308]` at `[2, 1.5]`, gives `inf - inf = NaN` and rejects the
+point: the rule is conservative.
 
 The start and final proposal receive independent original-residual, membership, and cost checks.
 In a family assignment solve with `reuse_evaluated_costs` (the default), the cost of a check comes from the
@@ -1947,6 +1974,8 @@ class PreparedFamilyAssignment(TypedDict):
     assignment: AssignmentScheme | Sequence[int]
     bounds: NotRequired[DesignBox | None]
     initial_design: NotRequired[ArrayLike | None]
+    linear_inequalities: NotRequired[LinearInequalities | None]
+    linear_equalities: NotRequired[LinearEqualities | None]
 ```
 
 An optimizer receives a copied finite box, one start, effective controls, physical tolerance, and a native unsigned seed.
@@ -1958,6 +1987,17 @@ Original generator creation, send, close, and parsing exceptions retain identity
 Interrupted queries keep completed native work and close the generator without fabricated feedback.
 
 Prepared assignments must be unique and canonical.
+A prepared assignment can hold hard linear rows of its packed design: `linear_inequalities` and `linear_equalities`
+(`{"matrix", "rhs"}`, one column per packed coordinate, the component width times the number of groups). The solver of
+that assignment receives them as solver rows, and the checks of the start and the proposal apply them after the exact
+bounds and before membership, with the family `feasibility_tolerance` and the reasons and residual fields of
+`CommonDesignOptions`. Rows that exclude every checked point give a search miss (`design=None`, cost `inf`), never a
+certificate, so a family can end with `final_status="search-miss"` but not `"certified-infeasible"` because of them.
+Rows with nonfinite entries, another right-hand side count, or another column count raise `ValueError` before any
+solve. The family searches take linear rows only per assignment: `options["common_design"]` with `linear_inequalities`
+or `linear_equalities` raises `ValueError`, because rows in the group witness search alone would let a certified
+infeasible group refer to requirements that the cost check does not apply. One family has one set of linear
+requirements.
 A supplied box bypasses witness preparation but still obeys declared product domains and original membership checks.
 An omitted box derives from native geometry. An omitted start uses verified evidence or the midpoint.
 Call-local memo answers retain conclusive summaries in insertion order.
@@ -2285,7 +2325,7 @@ These counters do not describe private work inside a custom whole-trimmer callba
 def describe_geometry(region: CandidateRegion, *, geometry: GeometryWorkPolicy | None = None) -> GeometryDescription: ...
 def compute_convex_hull(points: ArrayLike, *, geometry: GeometryWorkPolicy | None = None) -> ConvexHullFacets: ...
 def find_facet_reference_point_normal(facet_vertices: ArrayLike, facet_indices: ArrayLike, *, face_point_preference: Literal["center", "vertex"] = "center") -> FacetReferences: ...
-def find_convex_hull_facet_normal_inside(points: ArrayLike, *, geometry: GeometryWorkPolicy | None = None) -> InwardHullFacets: ...
+def find_convex_hull_facet_normal_inside(points: ArrayLike, *, face_point_preference: Literal["center", "vertex"] = "center", geometry: GeometryWorkPolicy | None = None) -> InwardHullFacets: ...
 def is_in_convex_hull_with_facet_normal(facet_points: ArrayLike, inward_normals: ArrayLike, query_points: ArrayLike, *, options: FacetMembershipOptions | None = None, variant_good: VariantScoreCallback | None = None, variant_bad: VariantScoreCallback | None = None) -> RegionClassification: ...
 def is_in_convex_hull_linear_programming(hull_points: ArrayLike, query_points: ArrayLike, *, options: LinearProgrammingMembershipOptions | None = None, geometry: GeometryWorkPolicy | None = None) -> LinearProgrammingMembership: ...
 # New keywords of existing functions:
@@ -2374,6 +2414,14 @@ order is not part of the contract. Points of affine rank below `d` raise `Runtim
 `find_facet_reference_point_normal` returns one reference point (the facet center, or with `face_point_preference="vertex"`
 the first indexed vertex) and one unit normal of arbitrary sign per facet. `find_convex_hull_facet_normal_inside` turns every
 normal into the hull and returns `facet_offsets`, the nonnegative outward plane shifts that keep every input point inside.
+Its `face_point_preference` selects the same reference point: `"center"` (default) or `"vertex"` (the row
+`points[facet_indices[f, 0]]`), returned in `facet_points`. Another text raises `ValueError` before any hull work.
+Both choices name a point on the same facet plane, so the normals, the facet indices, and the measure do not change.
+The offsets and the automatic tolerance of `is_in_convex_hull_with_facet_normal` use the reference point, so labels can
+differ between the choices only for queries within the rounding allowance of a facet plane. A vertex is an input row,
+so the plane passes exactly through it; a center lies in the middle of the facet, so nearby queries have smaller
+distances to it. Pass the range of `points` as `coordinate_range` to keep the automatic tolerance independent of the
+range of the reference points.
 `is_in_convex_hull_with_facet_normal` labels a query inside when it passes every facet within the tolerance: `tolerance`
 (None, the default, selects an automatic tolerance from the floating-point spacing of each projection), `facet_offset`
 (the offsets above), `coordinate_range` (the width of the automatic tolerance), `scoring` (a region scoring record), and

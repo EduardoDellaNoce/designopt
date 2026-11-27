@@ -252,7 +252,9 @@ Its `details` keep the native record of the solver.
 `optimize_quantities_of_interest`, `optimize_quantities_of_interest_pareto`, and `optimize_performance_score` optimize
 quantities of a bottom-up mapping, or the deficit score of an evaluator, with the same solver selection.
 `bayesian_optimization` minimizes an expensive objective with a Gaussian-process surrogate and optional Python
-samplers, acquisitions, acquisition optimizers, model trainers, and stop callbacks.
+samplers, acquisitions, acquisition optimizers, model trainers, and stop callbacks. Its options add modeled
+feasibility (the acquisition weighted by the probability of feasibility of `FeasibilityModel`), model-fit and
+acquisition-row budgets with their own statuses, and warm-started hyperparameter fits.
 See [the solver selection workflow](OPTIMIZATION_INTERFACES.md#solver-selection-workflow) for the options records and the result records.
 
 ## Native mappings and sampling

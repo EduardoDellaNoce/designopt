@@ -15,6 +15,11 @@
 //! request protocol of the derivative providers: it yields design vectors and receives the negative
 //! acquisition, or yields `("constraints", design)` and receives `ConstraintResiduals`, and it returns the
 //! design or the output record. The native solver then counts every request as it counts its own.
+//!
+//! Modeled feasibility (`modeled_feasibility`) records its feasibility models in
+//! `previous_feasibility_model` as a `FeasibilityModel` object. Its `probability` method gives the
+//! probability of feasibility of design rows with the models of that iteration, so a caller can redraw
+//! the exact score that the search optimized.
 
 use super::constrained::PyConstraintResiduals;
 use super::{
@@ -24,14 +29,14 @@ use super::{
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_point::bayesian::{
     AcquisitionFunction, AcquisitionOptimizerOutput, AcquisitionProblem, BayesianCallbacks,
-    BayesianIteration, BayesianOptimizationResult, BayesianOptions, GaussianBasis, GaussianKernel,
-    GaussianProcess, GaussianProcessPrediction, SamplingPhase, SurrogateModel, UncertaintyKind,
-    bayesian_optimization_with_callbacks,
+    BayesianIteration, BayesianOptimizationResult, BayesianOptions, FeasibilityModel,
+    GaussianBasis, GaussianKernel, GaussianProcess, GaussianProcessPrediction, SamplingPhase,
+    SurrogateModel, UncertaintyKind, bayesian_optimization_with_callbacks,
 };
 use designopt_point::constrained::{ConstraintTolerances, NonlinearConstraints};
 use designopt_point::population::PopulationProblem;
 use ndarray::{Array1, ArrayView1, ArrayView2};
-use numpy::IntoPyArray;
+use numpy::{IntoPyArray, PyArray1};
 use pyo3::exceptions::{PyStopIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -54,7 +59,8 @@ fn uncertainty_kind(name: &str) -> PyResult<UncertaintyKind> {
 /// `rational_quadratic_alpha`, `kernel_length_scale`, `signal_variance`, `noise`, `fit_hyperparameters`,
 /// `noise_standard_deviation_lower_bound`, `hyperparameter_max_iterations`, `acquisition_max_iterations`,
 /// `max_training_samples`, `reevaluate_final_candidate`, `retain_surrogates`, `retain_trial_points`,
-/// `history_stride`, `history_limit`, `max_evaluations`). The call owns the run ledger, so the record has no
+/// `history_stride`, `history_limit`, `max_evaluations`, `modeled_feasibility`, `max_model_fits`,
+/// `max_acquisition_rows`, `warm_start_hyperparameters`). The call owns the run ledger, so the record has no
 /// `evaluation_ledger`. Output: the native options. Unknown keys raise
 /// `ValueError("unknown bayesian option: <name>")`; the native solver validates the values.
 pub(super) fn bayesian_options(
@@ -106,6 +112,10 @@ pub(super) fn bayesian_options(
             "history_stride" => options.history_stride = value_of(&value)?,
             "history_limit" => options.history_limit = value_of(&value)?,
             "max_evaluations" => options.max_evaluations = value_of(&value)?,
+            "modeled_feasibility" => options.modeled_feasibility = value_of(&value)?,
+            "max_model_fits" => options.max_model_fits = value_of(&value)?,
+            "max_acquisition_rows" => options.max_acquisition_rows = value_of(&value)?,
+            "warm_start_hyperparameters" => options.warm_start_hyperparameters = value_of(&value)?,
             _ => {
                 return Err(PyValueError::new_err(format!(
                     "unknown bayesian option: {name}"
@@ -166,6 +176,13 @@ fn options_to_python<'py>(
     item.set_item("history_stride", options.history_stride)?;
     item.set_item("history_limit", options.history_limit)?;
     item.set_item("max_evaluations", options.max_evaluations)?;
+    item.set_item("modeled_feasibility", options.modeled_feasibility)?;
+    item.set_item("max_model_fits", options.max_model_fits)?;
+    item.set_item("max_acquisition_rows", options.max_acquisition_rows)?;
+    item.set_item(
+        "warm_start_hyperparameters",
+        options.warm_start_hyperparameters,
+    )?;
     Ok(item)
 }
 
@@ -267,11 +284,87 @@ impl SurrogateModel for PythonSurrogate {
 /// Weak registry of the models that the trainer of one call produced.
 ///
 /// Python models keep their Python object; native fits keep the shared model. The registry holds no
-/// strong reference, so it never extends the life of a model that the solver dropped.
+/// strong reference, so it never extends the life of a model that the solver dropped. `errors` is the
+/// exception channel of the Python models of the call; a `FeasibilityModel` keeps it to re-raise the
+/// exception of a Python model after the call.
 #[derive(Default)]
 pub(super) struct ModelRegistry {
     python: Vec<Weak<PythonSurrogate>>,
     native: Vec<Weak<dyn SurrogateModel>>,
+    errors: Rc<RefCell<Option<PyErr>>>,
+}
+
+/// Probability of feasibility of one modeled-feasibility iteration: one model per inequality column.
+///
+/// Behavior: `BayesianIteration["previous_feasibility_model"]` holds it when `retain_surrogates` is true
+/// and `modeled_feasibility` is on; it has no constructor. `probability(points)` returns the probability of
+/// feasibility (PF) of design rows `(n, d)` as `n` values in `[0, 1]`. `inequality_models` holds the
+/// models in column order (the caller's `model_trainer` objects, or `BayesianSurrogate` objects of native
+/// fits), and `tolerances` the finite nonnegative column tolerances.
+///
+/// Theory: for column `j` with latent mean `mu_j`, latent deviation `sigma_j`, and tolerance `t_j`, the
+/// column probability is `Phi((t_j - mu_j) / sigma_j)` with the standard normal distribution function
+/// `Phi`; a zero deviation gives the indicator `mu_j <= t_j`. PF is the product over the columns, which
+/// assumes conditionally independent columns. The solver computed its search score with this record, so
+/// PF redraws that score exactly; it guides a search and never certifies feasibility. The models are
+/// shared, not copied, so the object stays on the creating Python thread.
+#[pyclass(name = "FeasibilityModel", unsendable, module = "designoptrs")]
+pub(super) struct PyFeasibilityModel {
+    inner: FeasibilityModel,
+    models: Vec<Py<PyAny>>,
+    errors: Rc<RefCell<Option<PyErr>>>,
+}
+
+impl PyFeasibilityModel {
+    /// Keep a native feasibility model with the Python form of each model and the call's error channel.
+    fn new(py: Python<'_>, model: &FeasibilityModel, registry: &ModelRegistry) -> PyResult<Self> {
+        Ok(Self {
+            inner: model.clone(),
+            models: model
+                .inequality_models
+                .iter()
+                .map(|inner| registry.shared(py, inner))
+                .collect::<PyResult<_>>()?,
+            errors: Rc::clone(&registry.errors),
+        })
+    }
+}
+
+#[pymethods]
+impl PyFeasibilityModel {
+    /// Return the probability of feasibility of each design row, values in `[0, 1]`.
+    ///
+    /// `points` holds one design per row, shape (n_points, n_variables). Each column model gives its latent
+    /// prediction. Errors: `RuntimeError` for a prediction that is not one finite mean and one finite
+    /// nonnegative deviation per row, and the original exception of a Python model.
+    fn probability<'py>(
+        &self,
+        py: Python<'py>,
+        points: RealArray2,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        match self.inner.probability(points.as_array()) {
+            Ok(values) => Ok(values.into_pyarray(py)),
+            Err(error) => match self.errors.borrow_mut().take() {
+                Some(python_error) => Err(python_error),
+                None => Err(native_error(error)),
+            },
+        }
+    }
+
+    /// Return the inequality models in column order: the caller's objects or `BayesianSurrogate` objects.
+    #[getter]
+    fn inequality_models(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        self.models
+            .iter()
+            .map(|model| model.clone_ref(py))
+            .collect()
+    }
+
+    /// Return a copy of the finite nonnegative tolerance of each inequality column.
+    #[getter]
+    fn tolerances<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.tolerances.to_owned().into_pyarray(py)
+    }
 }
 
 impl ModelRegistry {
@@ -355,6 +448,10 @@ fn optimizer_output_to_python<'py>(
 }
 
 /// Copy one retained iteration record; models become Python objects through the registry.
+///
+/// `acquisition_kind` names the score of `predicted_improvement` (`acquisition`, `feasibility_weighted`, or
+/// `feasibility`). `predicted_feasibility` holds the probability of feasibility at the candidates, or None
+/// without modeled feasibility. `previous_feasibility_model` is a `FeasibilityModel`, or None.
 fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &BayesianIteration,
@@ -415,14 +512,31 @@ fn iteration_to_python<'py>(
             .map(UncertaintyKind::as_str),
     )?;
     item.set_item("training_sample_count", record.training_sample_count)?;
+    item.set_item("acquisition_kind", record.acquisition_kind.as_str())?;
+    item.set_item(
+        "predicted_feasibility",
+        record
+            .predicted_feasibility
+            .as_ref()
+            .map(|values| values.to_owned().into_pyarray(py)),
+    )?;
+    item.set_item(
+        "previous_feasibility_model",
+        record
+            .previous_feasibility_model
+            .as_ref()
+            .map(|model| PyFeasibilityModel::new(py, model, registry))
+            .transpose()?,
+    )?;
     Ok(item)
 }
 
 /// Copy a Bayesian optimization result with every native field; models become Python objects.
 ///
 /// Inputs: the native result and the registry of the call (an empty registry for a `solve` phase, whose
-/// models are all native). Output: the `BayesianOptimizationResult` dictionary. `objective_value`,
-/// `initial_objective_value`, `feasible`, and `constraint_violation` stay None where no observation exists.
+/// models are all native). Output: the `BayesianOptimizationResult` dictionary, with the work counters
+/// `model_fits` and `acquisition_rows`. `objective_value`, `initial_objective_value`, `feasible`, and
+/// `constraint_violation` stay None where no observation exists.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &BayesianOptimizationResult,
@@ -501,6 +615,8 @@ pub(super) fn result_to_python<'py>(
     item.set_item("constraint_tolerance", result.constraint_tolerance)?;
     item.set_item("training_sample_count", result.training_sample_count)?;
     item.set_item("final_reevaluated", result.final_reevaluated)?;
+    item.set_item("model_fits", result.model_fits)?;
+    item.set_item("acquisition_rows", result.acquisition_rows)?;
     item.set_item(
         "initial_rng_state",
         super::regions::to_python(py, &result.initial_rng_state)?,
@@ -747,8 +863,22 @@ fn bayesian_optimization<'py>(
             "residual tolerances require constraints",
         ));
     }
+    // A callable acquisition receives the registered object of each model, so this binding then fits
+    // every model through its own trainer callback (see `install_trainer`). The native solver keeps warm
+    // starts for its built-in fit only, so it cannot warm-start these fits.
+    if settings.warm_start_hyperparameters
+        && custom_acquisition.is_some()
+        && model_trainer.is_none()
+    {
+        return Err(PyValueError::new_err(
+            "warm_start_hyperparameters is unavailable with a callable acquisition_function: designoptrs fits the models of a callable acquisition through a trainer callback, and a trainer owns its fitting policy",
+        ));
+    }
     let errors = Rc::new(RefCell::new(None));
-    let registry = RefCell::new(ModelRegistry::default());
+    let registry = RefCell::new(ModelRegistry {
+        errors: Rc::clone(&errors),
+        ..ModelRegistry::default()
+    });
     let mut scalar = super::point::PythonObjective {
         py,
         callable: &objective,
@@ -981,6 +1111,7 @@ fn bayesian_optimization<'py>(
 /// Register the Bayesian workflow and its model class.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyBayesianSurrogate>()?;
+    module.add_class::<PyFeasibilityModel>()?;
     module.add_function(wrap_pyfunction!(bayesian_optimization, module)?)?;
     Ok(())
 }

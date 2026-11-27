@@ -1,6 +1,6 @@
 //! Native family preparation and owned generator solver requests with independent final verification.
 
-use super::family::PyAssignmentScheme;
+use super::family::{PyAssignmentScheme, linear_rows};
 use super::regions::to_python;
 use super::scalars::checked_extract;
 use super::{PyDesignBox, RealArray1, RealArray2, callback_failure, native_error};
@@ -225,7 +225,14 @@ impl AssignmentMetaheuristic for PythonMetaheuristic<'_, '_> {
     }
 }
 
-/// Parse canonical prepared assignments with optional checked bounds and finite starts; native code resolves their dimensions.
+/// Parse canonical prepared assignments with optional checked bounds, finite starts, and hard linear rows.
+///
+/// Input: None or a sequence of mappings, each with `assignment` (an `AssignmentScheme` or canonical labels) and the
+/// optional `bounds` (`DesignBox` or None), `initial_design` (vector or None), `linear_inequalities`, and
+/// `linear_equalities` (`{matrix, rhs}` or None; `linear_rows`). Every field acts on the packed design of the
+/// assignment, so the linear rows have one column per packed coordinate. Native code resolves the dimensions and
+/// checks the rows before any solve. Output: the prepared map keyed by assignment. Errors: `ValueError` for a
+/// missing assignment, an unknown field (`unknown prepared family field: <name>`), or a repeated assignment.
 pub(super) fn prepared_assignments(
     values: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<BTreeMap<AssignmentScheme, PreparedFamilyAssignment>> {
@@ -262,6 +269,14 @@ pub(super) fn prepared_assignments(
                         } else {
                             Some(value.extract::<RealArray1>()?.0)
                         }
+                    }
+                    "linear_inequalities" => {
+                        prepared.linear_inequalities = linear_rows(&value, "linear_inequalities")?
+                            .map(|(matrix, rhs)| LinearInequalities { matrix, rhs })
+                    }
+                    "linear_equalities" => {
+                        prepared.linear_equalities = linear_rows(&value, "linear_equalities")?
+                            .map(|(matrix, rhs)| LinearEqualities { matrix, rhs })
                     }
                     name => {
                         return Err(PyValueError::new_err(format!(

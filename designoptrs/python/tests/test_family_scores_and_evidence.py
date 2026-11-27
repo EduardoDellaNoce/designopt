@@ -15,7 +15,7 @@ from designoptrs import (
     AssignmentScheme, CandidateRegion, DesignBox, enumerate_assignment_schemes, find_common_design,
     optimize_product_family,
 )
-from designoptrs.contracts import CommonDesignOptions, FamilyMetaheuristicReport
+from designoptrs.contracts import CommonDesignOptions, FamilyMetaheuristicReport, PreparedFamilyAssignment
 
 FloatArray = NDArray[np.float64]
 
@@ -201,6 +201,84 @@ class FamilyScoresAndEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "metaheuristic needs assignment_search custom"):
             optimize_product_family(cost, boxes=boxes, metaheuristic=first_label,
                                     options={"assignment_search": "exhaustive"})
+
+    def test_common_design_linear_rows_reach_the_search_and_its_checks(self) -> None:
+        """The common-design options take hard linear rows, and the checks report them with the shared names.
+
+        Fixture: the regions `[0, 2]` and `[1, 3]` of the domain `[0, 4]` (common bounds `[1, 2]`), no known design,
+        no linear program, and the row `x <= 1.1`. The score search keeps its proposal inside the row; the start, the
+        bound midpoint 1.5, is rejected with `"linear-inequality"` and the residual 0.4. Rows of another width and a
+        row record without `rhs` are input errors before any search.
+        Regression: the keys `linear_inequalities` and `linear_equalities` are unknown options or are ignored, the
+        new rejection reason or the residual fields do not reach Python, or a malformed row reaches the search.
+        """
+        domain = DesignBox([0.0], [4.0])
+        regions = [CandidateRegion.box_region(domain, DesignBox([0.0], [2.0])),
+                   CandidateRegion.box_region(domain, DesignBox([1.0], [3.0]))]
+        options: CommonDesignOptions[float, float] = {
+            "check_existing_samples": False, "check_with_linear_program": False,
+            "linear_inequalities": {"matrix": [[1.0]], "rhs": [1.1]},
+        }
+        result = find_common_design(regions, options=options, seed=3)
+        self.assertEqual(result["outcome"], "feasible")
+        assert result["design"] is not None and result["evidence"] is not None
+        self.assertLessEqual(float(result["design"][0]), 1.1 + 1e-6)
+        incumbent = result["evidence"]["incumbent"]
+        assert incumbent is not None and incumbent["linear_inequality"] is not None
+        np.testing.assert_array_equal(incumbent["design"], [1.5])
+        self.assertEqual(incumbent["rejection_reason"], "linear-inequality")
+        self.assertAlmostEqual(incumbent["linear_inequality"][0], 0.4, places=12)
+        self.assertIsNone(incumbent["linear_equality"])
+        equality = find_common_design(regions, options={
+            "check_existing_samples": False, "check_with_linear_program": False,
+            "linear_equalities": {"matrix": [[1.0]], "rhs": [1.25]}}, seed=3)
+        assert equality["design"] is not None
+        self.assertAlmostEqual(float(equality["design"][0]), 1.25, delta=1e-6)
+        with self.assertRaisesRegex(ValueError, "^linear rows need one column per design coordinate$"):
+            find_common_design(regions, options={"linear_equalities": {"matrix": [[1.0, 2.0]], "rhs": [1.0]}})
+        with self.assertRaisesRegex(ValueError, "^linear_inequalities needs rhs$"):
+            find_common_design(regions, options={"linear_inequalities": {"matrix": [[1.0]]}})  # type: ignore[typeddict-item]
+
+    def test_prepared_linear_rows_constrain_their_assignment_only(self) -> None:
+        """Prepared family inputs take hard linear rows of the packed design; common-design rows are rejected.
+
+        Fixture: the reference case of the native family tests: two variant boxes `[0, 1]`, the cost `sum(design)`,
+        the row `x >= 0.8` for the shared assignment `[0, 0]`, and `x0 + x1 >= 1.2` for `[0, 1]`. The shared
+        assignment costs 0.8 and is the best; its start 0.5 is rejected with the residual 0.3. Linear rows in
+        `options["common_design"]` and a prepared row of another packed width raise before any solve.
+        Regression: the prepared keys are unknown fields or are ignored, the rows of one assignment reach another,
+        or a family search silently accepts common-design rows.
+        """
+        boxes = [DesignBox([0.0], [1.0]), DesignBox([0.0], [1.0])]
+        prepared: list[PreparedFamilyAssignment] = [
+            {"assignment": [0, 0], "linear_inequalities": {"matrix": [[-1.0]], "rhs": [-0.8]}},
+            {"assignment": AssignmentScheme([0, 1]), "linear_inequalities": {"matrix": [[-1.0, -1.0]], "rhs": [-1.2]}},
+        ]
+
+        def cost(design: FloatArray, assignment: AssignmentScheme) -> float:
+            """Return the sum of the packed design."""
+            del assignment
+            return float(np.sum(design))
+
+        result = optimize_product_family(cost, boxes=boxes, prepared_assignments=prepared,
+                                         options={"retain_candidates": True})
+        best = result["best"]
+        assert best is not None and best["cost"] is not None and result["candidates"] is not None
+        self.assertEqual(best["assignment"].groups, [0, 0])
+        self.assertAlmostEqual(best["cost"], 0.8, delta=1e-6)
+        incumbent = best["evidence"]["incumbent"]
+        assert incumbent is not None and incumbent["linear_inequality"] is not None
+        self.assertEqual(incumbent["rejection_reason"], "linear-inequality")
+        self.assertAlmostEqual(incumbent["linear_inequality"][0], 0.3, places=12)
+        separate = [entry for entry in result["candidates"] if entry["assignment"].groups == [0, 1]]
+        assert separate[0]["cost"] is not None
+        self.assertGreaterEqual(separate[0]["cost"], 1.2 - 1e-6)
+        with self.assertRaisesRegex(ValueError, "^set linear rows per assignment in PreparedFamilyAssignment"):
+            optimize_product_family(cost, boxes=boxes, options={
+                "common_design": {"linear_inequalities": {"matrix": [[1.0]], "rhs": [1.0]}}})
+        with self.assertRaisesRegex(ValueError, "^prepared assignment linear rows need finite coefficients"):
+            optimize_product_family(cost, boxes=boxes, prepared_assignments=[
+                {"assignment": [0, 0], "linear_equalities": {"matrix": [[1.0, 1.0]], "rhs": [1.0]}}])
 
 
 if __name__ == "__main__":

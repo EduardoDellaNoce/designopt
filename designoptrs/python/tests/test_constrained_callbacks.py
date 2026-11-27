@@ -14,7 +14,7 @@ from designoptrs import (
 from designoptrs.contracts import (
     ActiveSetOptions, ConstrainedCallbacks, ConstrainedMethod, ConstrainedOptions,
     ConstrainedOptimizationResult, ConvergenceState, CustomInnerSelection, CustomLineSearchSelection,
-    FloatArray, InfeasibilityCandidate, ProgramResult, SimplexOptions,
+    FloatArray, InfeasibilityCandidate, OptimizationStatus, ProgramResult, SimplexOptions,
 )
 
 
@@ -293,6 +293,32 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
                 lambda point: ConstraintResiduals([point[0] - 0.5]), [0.25],
                 DesignBox([0.0], [1.0]), inequality_tolerances=[0.0], callbacks={"gradient": failed})
         self.assertIs(context.exception, sentinel)
+
+    def test_custom_inner_results_keep_the_surrogate_budget_statuses(self) -> None:
+        """A custom inner optimizer may report the two surrogate work-budget statuses, and the record keeps them.
+
+        Fixture: the recovery of `x <= 0.5` from 0.9 with one custom inner step to 0.0 that reports the status.
+        Regression: the binding status parser rejects `max_model_fits` or `max_acquisition_rows` as unknown
+        native statuses, or maps them to another status. An unknown status still raises.
+        """
+        def reporting(status: str) -> Callable[[FloatArray, PointBounds, int | None], CustomInnerSelection]:
+            """Return an inner optimizer that steps to 0.0 and reports `status`."""
+            def inner(point: FloatArray, bounds: PointBounds, budget: int | None) -> CustomInnerSelection:
+                """Return the fixture step without a probe."""
+                del point, bounds, budget
+                return {"point": np.array([0.0]), "status": cast(OptimizationStatus, status), "n_iterations": 0,
+                    "message": "fixture surrogate budget"}
+            return inner
+
+        for status in ("max_model_fits", "max_acquisition_rows"):
+            result = find_feasible_start(lambda point: ConstraintResiduals([point[0] - 0.5]), [0.9],
+                DesignBox([0.0], [1.0]), inequality_tolerances=[0.0], options={"random_restarts": 0},
+                callbacks={"inner_optimizer": reporting(status)})
+            self.assertEqual(result["inner_results"][0]["status"], status)
+        with self.assertRaisesRegex(ValueError, "^unknown native optimization status$"):
+            find_feasible_start(lambda point: ConstraintResiduals([point[0] - 0.5]), [0.9],
+                DesignBox([0.0], [1.0]), inequality_tolerances=[0.0], options={"random_restarts": 0},
+                callbacks={"inner_optimizer": reporting("max_rows")})
 
     def test_standalone_reciprocal_models_preserve_tristate_success_and_validate_free_coordinates(self) -> None:
         """Unknown custom success stays unavailable; standalone fixed-coordinate models are invalid."""

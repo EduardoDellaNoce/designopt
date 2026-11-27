@@ -41,6 +41,47 @@
 
 ## Unreleased
 
+- `find_convex_hull_facet_normal_inside` accepts `face_point_preference` (`"center"` default, `"vertex"`): the reference
+  point of each facet in `facet_points`, the first indexed vertex with `"vertex"`. Another text raises
+  `ValueError("face_point_preference must be center or vertex")` before any hull work. Normals, indices, and the measure
+  do not change; results do not change by default.
+- `CommonDesignOptions` accepts `linear_inequalities` (`LinearInequalities`, `{matrix, rhs}`: `matrix @ x <= rhs`) and
+  `linear_equalities` (the new `LinearEqualities` record: `matrix @ x = rhs`), both default None: hard linear rows of every
+  common-design witness within `feasibility_tolerance`, checked after the bounds and before membership, and given to the
+  linear-program test before `physical_linear_inequalities`. Invalid rows raise the native `ValueError` texts. Result
+  signal: `FamilyRejectionReason` gains `"nonfinite-linear-residual"`, `"linear-inequality"`, and `"linear-equality"`, and
+  `SubproblemCheck` gains `linear_inequality` and `linear_equality` (residual lists or None). Results do not change without
+  rows.
+- `PreparedFamilyAssignment` accepts `linear_inequalities` and `linear_equalities` (`{matrix, rhs}` on the packed design of
+  the assignment, default None) for `optimize_product_family` and `optimize_product_family_runs`. Rows that exclude every
+  checked point give a search miss, never a certificate. The family searches reject linear rows in
+  `options["common_design"]` with the native `ValueError`, so one family has one set of linear requirements.
+- Result signal: `ClassifierActiveLearningResult` gains `proposal_rounds` (rounds that requested proposals, also a final
+  round without a novel candidate), and `AcquisitionOptimizationResult` gains `trials` (one `SamplingOptimizationTrial`
+  per start, in start order; their rows and iterations sum to `predictor_rows` and `optimizer_iterations`). The other
+  fields do not change.
+- `BayesianOptions` accepts `modeled_feasibility` (default False), `max_model_fits` and `max_acquisition_rows` (positive
+  integers, default None), and `warm_start_hyperparameters` (default False); results do not change by default. Result
+  signal: `OptimizationStatus` gains `"max_model_fits"` and `"max_acquisition_rows"` (also accepted from a custom inner
+  solver), `BayesianOptimizationResult` gains `model_fits` and `acquisition_rows`, and `BayesianIteration` gains
+  `acquisition_kind` (`BayesianAcquisitionKind`: `"acquisition"`, `"feasibility_weighted"`, `"feasibility"`),
+  `predicted_feasibility`, and `previous_feasibility_model`. The new class `FeasibilityModel` (no constructor) holds the
+  inequality models and tolerances of one iteration, and `probability(points)` gives the probability of feasibility.
+  `warm_start_hyperparameters` with a callable `acquisition_function` and no `model_trainer` raises `ValueError`, because
+  the binding then fits the models through its own trainer callback.
+- `bayesian_frame_svg` and `bayesian_history_svg` read the optional key `acquisition_kind` of the acquisition panel and of
+  each history record (absent or None: `"acquisition"`; another text raises `ValueError("acquisition_kind must be
+  acquisition, feasibility_weighted, or feasibility")`) and name a feasibility-weighted score truthfully. Add
+  `bayesian_history_acquisition_series(history)`: the `(kind, points)` pairs of the score kinds present. Figures do not
+  change for records of kind `"acquisition"`.
+- Add `select_boundary_band(deficits, *, band=0.1, minimum_count=20)` and the `BoundaryBandSelection` record: the
+  training designs whose absolute largest deficit is at most `band` (inclusive), widened to the
+  `min(minimum_count, n_samples)` designs nearest to a limit when fewer lie in the band, for a boundary-band (local)
+  refit. `deficits` has shape `(n_samples,)` or `(n_samples, n_requirements)` and must be finite. The record holds
+  `band`, `minimum_count`, `absolute_deficit`, `is_selected`, `design_count`, `largest_deficit` (None without a
+  selected design), and `is_widened`, the names of DesignOptPy `select_boundary_band`. Invalid controls raise before
+  the deficits are read (`ValueError("band must be positive and finite")`, `ValueError("minimum_count must be a
+  positive integer; received <value>")`). No existing result changes.
 - Family diagnostics (`FamilyDiagnostics`) gain `search_misses`: the common-design searches of a call that ended as a
   search miss, neither a verified witness nor a proof of infeasibility. A reused miss counts in `cache_hits` instead. The
   key comes from the native record; `contracts.py` and `SSO_INTERFACES.md` list it after `common_design_searches`.

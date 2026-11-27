@@ -8,13 +8,25 @@ import unittest
 
 import numpy as np
 
-from designoptrs import BayesianSurrogate, ConstraintResiduals, DesignBox, bayesian_optimization
+from designoptrs import BayesianSurrogate, ConstraintResiduals, DesignBox, FeasibilityModel, bayesian_optimization
 from designoptrs.contracts import (
     AcquisitionOptimizerOutput, BayesianConstraintTolerances, BayesianIteration, BayesianOptions,
     BayesianPrediction, FloatArray, UncertaintyKind,
 )
 
 SMALL: BayesianOptions = {"max_iterations": 3, "initial_evaluations": 4, "trial_batch_size": 3}
+MODELED: BayesianOptions = {"modeled_feasibility": True, "constraint_tolerance": 0.0, "initial_evaluations": 2,
+                            "max_iterations": 4, "trial_batch_size": 4}
+
+
+def bowl(point: FloatArray) -> float:
+    """Return (x - 0.5)^2 + 0.03, minimal at the infeasible x = 0.5."""
+    return float((point[0] - 0.5) ** 2 + 0.03)
+
+
+def ring(point: FloatArray) -> ConstraintResiduals:
+    """Return the inequality 0.04 - (x - 0.5)^2 <= 0: feasible at a distance of at least 0.2 from 0.5."""
+    return ConstraintResiduals([0.04 - (point[0] - 0.5) ** 2])
 
 
 def parabola(point: FloatArray) -> float:
@@ -33,6 +45,22 @@ class MeanModel:
         """Return the constant mean and unit deviation for each row."""
         rows = np.asarray(points).shape[0]
         return {"mean": np.full(rows, self.level), "standard_deviation": np.ones(rows), "uncertainty_kind": uncertainty_kind}
+
+
+class FeasibilityModelFailure(Exception):
+    """The fixture exception of a caller model that fails after the run."""
+
+
+class SwitchModel(MeanModel):
+    """A mean model that raises FeasibilityModelFailure once its class switch is on."""
+
+    failing = False
+
+    def predict(self, points: FloatArray, *, uncertainty_kind: UncertaintyKind = "response") -> BayesianPrediction:
+        """Return the mean prediction, or raise when the switch is on."""
+        if SwitchModel.failing:
+            raise FeasibilityModelFailure("caller model failed")
+        return super().predict(points, uncertainty_kind=uncertainty_kind)
 
 
 class BayesianOptimizationBehavior(unittest.TestCase):
@@ -163,6 +191,120 @@ class BayesianOptimizationBehavior(unittest.TestCase):
                 parabola, DesignBox([0.0], [1.0]), options=SMALL,
                 acquisition_optimizer=lambda start, bounds, tolerances: "design",  # type: ignore[arg-type, return-value]
             )
+
+    def test_modeled_feasibility_records_its_score_kind_and_feasibility_models(self) -> None:
+        """Modeled feasibility names the score of each record and keeps the models that computed it.
+
+        Fixture: the bowl objective with the ring constraint, the two infeasible starts 0.45 and 0.55, zero
+        tolerance, and four iterations. The first record seeks feasibility (kind "feasibility"), so its score is
+        the probability of feasibility (PF) itself. In every record, `FeasibilityModel.probability` at the
+        candidates gives exactly `predicted_feasibility`, so a frame can redraw the score of the search. Each
+        iteration fits one objective and one constraint model. With a caller `model_trainer`, the record keeps
+        the caller objects, and `probability` re-raises the original exception of a caller model after the run.
+        Regression: the option key is unknown, a record field or the counters are lost at the binding, the models
+        do not reproduce the stored PF, or an exception of a caller model becomes a generic RuntimeError.
+        """
+        result = bayesian_optimization(bowl, DesignBox([0.0], [1.0]), initial_design=[[0.45], [0.55]],
+                                       options=MODELED, constraints=ring, seed=41)
+        history = result["history"]
+        self.assertEqual(len(history), result["n_iterations"])
+        self.assertEqual(history[0]["acquisition_kind"], "feasibility")
+        self.assertTrue({record["acquisition_kind"] for record in history} <= {"feasibility", "feasibility_weighted"})
+        for record in history:
+            feasibility = record["predicted_feasibility"]
+            model = record["previous_feasibility_model"]
+            assert feasibility is not None and model is not None
+            self.assertIsInstance(model, FeasibilityModel)
+            self.assertEqual(feasibility.shape, (record["candidate_points"].shape[0],))
+            self.assertTrue(np.all((feasibility >= 0.0) & (feasibility <= 1.0)))
+            np.testing.assert_array_equal(model.probability(record["candidate_points"]), feasibility)
+            np.testing.assert_array_equal(model.tolerances, [0.0])
+            self.assertIsInstance(model.inequality_models[0], BayesianSurrogate)
+        np.testing.assert_array_equal(history[0]["predicted_improvement"], history[0]["predicted_feasibility"])
+        self.assertEqual(result["model_fits"], 1 + 2 * result["n_iterations"])
+        self.assertGreater(result["acquisition_rows"], 0)
+        plain = bayesian_optimization(parabola, DesignBox([0.0], [1.0]), options=SMALL, seed=2)
+        self.assertTrue(all(record["acquisition_kind"] == "acquisition" for record in plain["history"]))
+        self.assertTrue(all(record["predicted_feasibility"] is None for record in plain["history"]))
+        self.assertTrue(all(record["previous_feasibility_model"] is None for record in plain["history"]))
+
+        trained: list[SwitchModel] = []
+
+        def trainer(points: FloatArray, values: FloatArray, options: BayesianOptions) -> SwitchModel:
+            """Fit the mean model, check the echoed options, and record the model."""
+            self.assertIs(options["modeled_feasibility"], True)
+            self.assertIsNone(options["max_model_fits"])
+            trained.append(SwitchModel(values))
+            return trained[-1]
+
+        caller = bayesian_optimization(bowl, DesignBox([0.0], [1.0]), initial_design=[[0.45], [0.55]],
+                                       options={**MODELED, "max_iterations": 1}, constraints=ring, seed=41,
+                                       model_trainer=trainer)
+        model = caller["history"][0]["previous_feasibility_model"]
+        assert model is not None
+        self.assertTrue(any(model.inequality_models[0] is fit for fit in trained))
+        SwitchModel.failing = True
+        try:
+            with self.assertRaises(FeasibilityModelFailure):
+                model.probability([[0.2]])
+        finally:
+            SwitchModel.failing = False
+        with self.assertRaisesRegex(ValueError, "^modeled_feasibility requires inequality constraints$"):
+            bayesian_optimization(bowl, DesignBox([0.0], [1.0]), options=MODELED)
+
+    def test_surrogate_work_budgets_stop_with_their_own_statuses(self) -> None:
+        """The model-fit and acquisition-row budgets stop a run with their own statuses and counters.
+
+        Fixture: the modeled-feasibility run of the previous test. Three model fits allow the initial fit and one
+        iteration, then `max_model_fits` stops the run. Five acquisition rows cannot finish the first search, so
+        `max_acquisition_rows` stops it without a record. Neither status is a success or a useful completion.
+        A zero budget is an input error.
+        Regression: a budget key is unknown, a status is not reported or reads as another status, or a counter
+        exceeds its budget.
+        """
+        fits = bayesian_optimization(bowl, DesignBox([0.0], [1.0]), initial_design=[[0.45], [0.55]],
+                                     options={**MODELED, "max_model_fits": 3}, constraints=ring, seed=41)
+        self.assertEqual(fits["status"], "max_model_fits")
+        self.assertEqual(fits["model_fits"], 3)
+        self.assertFalse(fits["success"])
+        self.assertFalse(fits["useful_completion"])
+        rows = bayesian_optimization(bowl, DesignBox([0.0], [1.0]), initial_design=[[0.45], [0.55]],
+                                     options={**MODELED, "max_acquisition_rows": 5}, constraints=ring, seed=41)
+        self.assertEqual(rows["status"], "max_acquisition_rows")
+        self.assertLessEqual(rows["acquisition_rows"], 5)
+        self.assertEqual(rows["n_iterations"], 0)
+        self.assertEqual(rows["history"], [])
+        self.assertFalse(rows["useful_completion"])
+        with self.assertRaisesRegex(ValueError, "^max_model_fits must be positive when supplied$"):
+            bayesian_optimization(parabola, DesignBox([0.0], [1.0]), options={"max_model_fits": 0})
+
+    def test_warm_started_fits_run_with_the_builtin_fit_only(self) -> None:
+        """warm_start_hyperparameters reaches the native fit; the two fits that own their policy reject it.
+
+        A default run accepts the warm start. A caller `model_trainer` owns its fitting policy, so the native
+        solver rejects the combination. A callable acquisition without a trainer makes the binding fit every model
+        through its own trainer callback, so the binding rejects that combination before any callback.
+        Regression: the key is unknown, the warm start is silently ignored with a callable acquisition, or the
+        error names a model_trainer that the caller did not supply.
+        """
+        calls: list[int] = []
+
+        def counted(point: FloatArray) -> float:
+            """Count the objective calls and return the parabola."""
+            calls.append(1)
+            return parabola(point)
+
+        warm = bayesian_optimization(parabola, DesignBox([0.0], [1.0]),
+                                     options={**SMALL, "warm_start_hyperparameters": True}, seed=2)
+        self.assertEqual(warm["n_iterations"], 3)
+        self.assertEqual(warm["model_fits"], 1 + warm["n_iterations"])
+        with self.assertRaisesRegex(ValueError, "^warm_start_hyperparameters applies to the built-in model fit"):
+            bayesian_optimization(counted, DesignBox([0.0], [1.0]), options={"warm_start_hyperparameters": True},
+                                  model_trainer=lambda points, values, options: MeanModel(values))
+        with self.assertRaisesRegex(ValueError, "^warm_start_hyperparameters is unavailable with a callable acquisition_function"):
+            bayesian_optimization(counted, DesignBox([0.0], [1.0]), options={"warm_start_hyperparameters": True},
+                                  acquisition_function=lambda points, model, best, exploration: np.ones(len(points)))
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

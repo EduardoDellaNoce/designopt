@@ -232,7 +232,36 @@ fn continuous_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Contin
     Ok(options)
 }
 
+/// Copy optional linear rows `{matrix, rhs}`: `matrix @ x <= rhs` for inequality rows, `matrix @ x = rhs` for
+/// equality rows.
+///
+/// Input: None (no rows) or a mapping with the real `matrix` (one row per linear row, one column per design
+/// coordinate) and the real vector `rhs` (one right-hand side per row), and the option name for the error text.
+/// Output: the copied `(matrix, rhs)` pair, or None. The native validation checks finiteness, the right-hand side
+/// count, and the width. Errors: `ValueError("<name> needs matrix")` or `"... needs rhs"` for a missing field,
+/// `TypeError` for a value that is not a mapping, and the array-reader error for a field that is not a real array.
+pub(super) fn linear_rows(
+    value: &Bound<'_, PyAny>,
+    name: &str,
+) -> PyResult<Option<(Array2<f64>, Array1<f64>)>> {
+    if value.is_none() {
+        return Ok(None);
+    }
+    let rows = value.cast::<PyDict>()?;
+    let field = |key: &str| {
+        rows.get_item(key)?
+            .ok_or_else(|| PyValueError::new_err(format!("{name} needs {key}")))
+    };
+    Ok(Some((
+        field("matrix")?.extract::<RealArray2>()?.0,
+        field("rhs")?.extract::<RealArray1>()?.0,
+    )))
+}
+
 /// Parse CommonDesignOptions overrides with strict controls and unchanged omitted native defaults.
+///
+/// The keys `physical_linear_inequalities`, `linear_inequalities`, and `linear_equalities` take a `{matrix, rhs}`
+/// mapping or None (`linear_rows`). Unknown keys raise `ValueError("unknown common_options option: <name>")`.
 fn common_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CommonDesignOptions> {
     let mut options = CommonDesignOptions::default();
     if let Some(dictionary) = dictionary {
@@ -280,22 +309,17 @@ fn common_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CommonDesi
                     options.check_with_linear_program = checked_extract(&value)?
                 }
                 "physical_linear_inequalities" => {
-                    options.physical_linear_inequalities = if value.is_none() {
-                        None
-                    } else {
-                        let rows = value.cast::<PyDict>()?;
-                        let field = |name: &str| {
-                            rows.get_item(name)?.ok_or_else(|| {
-                                PyValueError::new_err(format!(
-                                    "physical_linear_inequalities needs {name}"
-                                ))
-                            })
-                        };
-                        Some(designopt_sso::family::LinearInequalities {
-                            matrix: field("matrix")?.extract::<super::RealArray2>()?.0,
-                            rhs: field("rhs")?.extract::<RealArray1>()?.0,
-                        })
-                    }
+                    options.physical_linear_inequalities =
+                        linear_rows(&value, "physical_linear_inequalities")?
+                            .map(|(matrix, rhs)| LinearInequalities { matrix, rhs })
+                }
+                "linear_inequalities" => {
+                    options.linear_inequalities = linear_rows(&value, "linear_inequalities")?
+                        .map(|(matrix, rhs)| LinearInequalities { matrix, rhs })
+                }
+                "linear_equalities" => {
+                    options.linear_equalities = linear_rows(&value, "linear_equalities")?
+                        .map(|(matrix, rhs)| LinearEqualities { matrix, rhs })
                 }
                 name => {
                     return Err(PyValueError::new_err(format!(
