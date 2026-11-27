@@ -88,6 +88,9 @@ A convergence callback of `optimize_gradient` and of the constrained methods rec
 A custom `acquisition_function` of `bayesian_optimization` uses `point.surrogate_prediction` with a design matrix
 or `{points, uncertainty_kind}` and receives `{mean, standard_deviation, uncertainty_kind}` from the model fitted before
 that acquisition. The native solver lends the model only for that call, so a scope service, not an object, carries it.
+With `modeled_feasibility`, a retained iteration record holds `previous_feasibility_model`, a factory-only `FeasibilityModel`
+object. Its `probability` method returns the probability of feasibility of design rows with the formula of the search,
+so a host that redraws the score of an iteration uses the values that the search used.
 The `evaluation` merit record of the gradient, L-BFGS, trust-region, and domain population operations takes host callbacks:
 `scalarizer` maps objective rows to one value per row, and the penalties and the barrier map a one-row residual matrix to a matrix of the same shape.
 

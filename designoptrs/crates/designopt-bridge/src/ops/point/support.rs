@@ -903,6 +903,8 @@ impl FromValue for designopt_point::OptimizationStatus {
             "stalled" => Ok(Self::Stalled),
             "stopped" => Ok(Self::Stopped),
             "numerical_error" => Ok(Self::NumericalError),
+            "max_model_fits" => Ok(Self::MaxModelFits),
+            "max_acquisition_rows" => Ok(Self::MaxAcquisitionRows),
             _ => Err(BridgeError::invalid("unknown native optimization status")),
         }
     }

@@ -8,7 +8,7 @@ use crate::*;
 use designopt_core::DesignBox;
 use designopt_regions::CandidateRegion;
 use designopt_sso::family::*;
-use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -63,7 +63,33 @@ fn continuous_options(dictionary: Option<&Value>) -> BridgeResult<ContinuousSear
     Ok(options)
 }
 
+/// Read optional linear rows `{matrix, rhs}`: `matrix * x <= rhs` or `matrix * x = rhs`.
+///
+/// Input: the value of the option key `name`. None gives None (no rows). A record holds `matrix`, a real
+/// matrix with one row per inequality or equality and one column per design coordinate, and `rhs`, a real
+/// vector with one right-hand side per row. Output: the copied matrix and right-hand sides. The native
+/// options check finiteness, the row count, and the column count before any search.
+/// Errors: `InvalidInput("<name> needs matrix")` or `"<name> needs rhs"` for a missing or None field, and
+/// the kind errors of a value that is not a real matrix or vector.
+pub(super) fn linear_rows(
+    value: &Value,
+    name: &str,
+) -> BridgeResult<Option<(Array2<f64>, Array1<f64>)>> {
+    if matches!(value, Value::None) {
+        return Ok(None);
+    }
+    let field = |key: &str| {
+        setting(Some(value), key)?
+            .ok_or_else(|| BridgeError::invalid(format!("{name} needs {key}")))
+    };
+    Ok(Some((read(field("matrix")?)?, vector(field("rhs")?)?)))
+}
+
 /// Read common_options inputs with strict typed values and unchanged native defaults.
+///
+/// `physical_linear_inequalities` describe the physical constraint for the linear program only.
+/// `linear_inequalities` and `linear_equalities` are hard requirements of every witness within
+/// `feasibility_tolerance` (see `linear_rows` for the record form).
 fn common_options(dictionary: Option<&Value>) -> BridgeResult<CommonDesignOptions> {
     let mut options = CommonDesignOptions::default();
     if let Some(dictionary) = dictionary {
@@ -101,18 +127,17 @@ fn common_options(dictionary: Option<&Value>) -> BridgeResult<CommonDesignOption
                 "search" => options.search = continuous_options(Some(value))?,
                 "check_with_linear_program" => options.check_with_linear_program = read(value)?,
                 "physical_linear_inequalities" => {
-                    options.physical_linear_inequalities = if matches!(value, Value::None) {
-                        None
-                    } else {
-                        Some(designopt_sso::family::LinearInequalities {
-                            matrix: read(setting(Some(value), "matrix")?.ok_or_else(|| {
-                                BridgeError::invalid("physical_linear_inequalities needs matrix")
-                            })?)?,
-                            rhs: vector(setting(Some(value), "rhs")?.ok_or_else(|| {
-                                BridgeError::invalid("physical_linear_inequalities needs rhs")
-                            })?)?,
-                        })
-                    }
+                    options.physical_linear_inequalities =
+                        linear_rows(value, "physical_linear_inequalities")?
+                            .map(|(matrix, rhs)| LinearInequalities { matrix, rhs })
+                }
+                "linear_inequalities" => {
+                    options.linear_inequalities = linear_rows(value, "linear_inequalities")?
+                        .map(|(matrix, rhs)| LinearInequalities { matrix, rhs })
+                }
+                "linear_equalities" => {
+                    options.linear_equalities = linear_rows(value, "linear_equalities")?
+                        .map(|(matrix, rhs)| LinearEqualities { matrix, rhs })
                 }
                 name => {
                     return Err(BridgeError::invalid(format!(
@@ -1494,7 +1519,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "find_common_design",
                 family: "sso_regions",
-                doc: "Find a shared native design with authoritative membership and independent final verification. Callback options records append to positional callback arguments. Optimizer scope evaluate takes a raw sample matrix and returns trial records or None when admission stops.",
+                doc: "Find a shared native design with authoritative membership and independent final verification. Callback options records append to positional callback arguments. Optimizer scope evaluate takes a raw sample matrix and returns trial records or None when admission stops. options.linear_inequalities and options.linear_equalities ({matrix, rhs}, default None; one column per design coordinate) are hard rows A x <= b and E x = e of every witness within feasibility_tolerance: they qualify the known designs and retained rows, reach the score solver as residual columns, decide each check after the bounds and before membership (rejection reasons nonfinite-linear-residual, linear-inequality, linear-equality; residuals in linear_inequality and linear_equality of the check record), and enter the linear program before physical_linear_inequalities, which only describe the physical constraint.",
                 params: &[
                     p("regions", List),
                     k("options", Optional(&Record), "None"),
@@ -1511,7 +1536,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "group_regions",
                 family: "sso_regions",
-                doc: "Group native regions by explicit clique search or random coverage. Random sampling can change grouping quality; native default clique search stays unchanged.",
+                doc: "Group native regions by explicit clique search or random coverage. Random sampling can change grouping quality; native default clique search stays unchanged. common_options takes the options of find_common_design, with its hard linear rows; a finder witness that violates them is an evaluation error.",
                 params: &[
                     p("regions", List),
                     k("method", Text, "clique-auto"),
@@ -1531,7 +1556,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "validate_component_commonality",
                 family: "sso_regions",
-                doc: "Validate cardinality-frontier native commonality patterns, retaining conclusive and unresolved evidence.",
+                doc: "Validate cardinality-frontier native commonality patterns, retaining conclusive and unresolved evidence. common_options takes the options of find_common_design, with its hard linear rows.",
                 params: &[
                     p("regions", List),
                     o("patterns", Any, "None"),
@@ -1550,7 +1575,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "optimize_product_family",
                 family: "sso_regions",
-                doc: "Optimize native packed family costs with separate group inequalities and complete-family residual channels. High-level native local constrained defaults stay unchanged. Final native checks qualify every host proposal. options.assignment_search is exhaustive (default), {genetic: {...}}, or custom. A metaheuristic callback selects custom (another explicit search is an input error) and replaces the outer search: it is called once as metaheuristic(lower_bounds, upper_bounds[, metaheuristic_options]) with index arrays of n - 1 zeros and [1, ..., n - 1] for n products, asks for the cost of one label vector with the scope service sso_regions.assignment_cost(labels) -> real (n - 1 reduced labels inside the bounds or n full labels; +inf for an assignment without a verified design or after a budget or cancellation stop; invalid labels fail the request and the call), and returns {assignment_values, output=None}. The result then reports selected_assignment (an AssignmentScheme) and metaheuristic_output; both are None for the built-in searches.",
+                doc: "Optimize native packed family costs with separate group inequalities and complete-family residual channels. High-level native local constrained defaults stay unchanged. Final native checks qualify every host proposal. options.assignment_search is exhaustive (default), {genetic: {...}}, or custom. A metaheuristic callback selects custom (another explicit search is an input error) and replaces the outer search: it is called once as metaheuristic(lower_bounds, upper_bounds[, metaheuristic_options]) with index arrays of n - 1 zeros and [1, ..., n - 1] for n products, asks for the cost of one label vector with the scope service sso_regions.assignment_cost(labels) -> real (n - 1 reduced labels inside the bounds or n full labels; +inf for an assignment without a verified design or after a budget or cancellation stop; invalid labels fail the request and the call), and returns {assignment_values, output=None}. The result then reports selected_assignment (an AssignmentScheme) and metaheuristic_output; both are None for the built-in searches. prepared_assignments entries are {assignment, bounds=None, initial_design=None, linear_inequalities=None, linear_equalities=None} on the packed design of the assignment (one block of component coordinates per group); the linear rows ({matrix, rhs}) are hard requirements A x <= b and E x = e of that assignment within the family feasibility_tolerance: the solver receives them, the start and proposal checks apply them after the bounds, and rows that exclude every checked point give a search miss (cost +inf), never a certificate. options.common_design must hold no linear rows (input error), so one family has one set of linear requirements.",
                 params: &[
                     p("cost", Callback),
                     k("boxes", Optional(&List), "None"),
@@ -1579,7 +1604,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "optimize_product_family_runs",
                 family: "sso_regions",
-                doc: "Run one genetic family search per seed in one call. Later runs reuse the assignments that earlier runs solved, so they report fewer solves, more cache hits, and shorter times. Every solve must draw no random number: differential evolution and host optimizers, which receive a drawn seed, are input errors. Return one result per run.",
+                doc: "Run one genetic family search per seed in one call. Later runs reuse the assignments that earlier runs solved, so they report fewer solves, more cache hits, and shorter times. Every solve must draw no random number: differential evolution and host optimizers, which receive a drawn seed, are input errors. prepared_assignments, with their linear rows, act as in optimize_product_family. Return one result per run.",
                 params: &[
                     p("cost", Callback),
                     p("seeds", List),

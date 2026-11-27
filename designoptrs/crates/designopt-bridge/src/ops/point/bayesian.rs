@@ -9,7 +9,10 @@
 //! Theory: a custom acquisition needs the current model, but the native solver lends it only for one
 //! call. The bridge therefore gives the host the model as the scope service
 //! `point.surrogate_prediction`, which expires with the callback. Models that outlive a call (the
-//! records and the result) are shared reference-counted values, so they become objects.
+//! records and the result) are shared reference-counted values, so they become objects. The feasibility
+//! model of a modeled-feasibility iteration shares its inequality models with the record, so it becomes a
+//! `FeasibilityModel` object too; its `probability` method keeps one formula for the probability of
+//! feasibility in the search and in a host redraw.
 
 use super::support::*;
 use crate::{
@@ -18,9 +21,10 @@ use crate::{
 };
 use designopt_core::DesignBox;
 use designopt_point::bayesian::{
-    AcquisitionFunction, AcquisitionOptimizerOutput, BayesianCallbacks, BayesianIteration,
-    BayesianOptimizationResult, BayesianOptions, GaussianBasis, GaussianKernel, SamplingPhase,
-    SurrogateModel, UncertaintyKind, bayesian_optimization_with_callbacks,
+    AcquisitionFunction, AcquisitionOptimizerOutput, BayesianAcquisitionKind, BayesianCallbacks,
+    BayesianIteration, BayesianOptimizationResult, BayesianOptions, FeasibilityModel,
+    GaussianBasis, GaussianKernel, SamplingPhase, SurrogateModel, UncertaintyKind,
+    bayesian_optimization_with_callbacks,
 };
 use designopt_point::population::PopulationProblem;
 use ndarray::{Array1, Array2, ArrayView2};
@@ -50,7 +54,7 @@ impl FromValue for UncertaintyKind {
             .ok_or_else(|| BridgeError::invalid(format!("unknown uncertainty_kind: {name}")))
     }
 }
-value_name!(UncertaintyKind);
+value_name!(UncertaintyKind, BayesianAcquisitionKind);
 // The record omits `evaluation_ledger`: the bridge call owns the run ledger.
 option_record!(BayesianOptions, "bayesian" { max_iterations, initial_evaluations, trial_batch_size,
     evaluate_from_batch, initial_exploration, objective_threshold, constraint_tolerance,
@@ -58,7 +62,8 @@ option_record!(BayesianOptions, "bayesian" { max_iterations, initial_evaluations
     kernel_length_scale, signal_variance, noise, fit_hyperparameters,
     noise_standard_deviation_lower_bound, hyperparameter_max_iterations, acquisition_max_iterations,
     max_training_samples, reevaluate_final_candidate, retain_surrogates, retain_trial_points,
-    history_stride, history_limit, max_evaluations });
+    history_stride, history_limit, max_evaluations, modeled_feasibility, max_model_fits,
+    max_acquisition_rows, warm_start_hyperparameters });
 
 /// A fitted model of a run, shared with the native records.
 struct BayesianSurrogate(Rc<dyn SurrogateModel>);
@@ -70,6 +75,17 @@ impl ToValue for Rc<dyn SurrogateModel> {
             "BayesianSurrogate",
             BayesianSurrogate(Rc::clone(self)),
         ))
+    }
+}
+
+impl ToValue for FeasibilityModel {
+    /// Share the feasibility model of one iteration as a `FeasibilityModel` object.
+    ///
+    /// The object shares the inequality models with the record; only the tolerances are copied. Its
+    /// `probability` method gives the probability of feasibility with the native formula, so a host that
+    /// redraws a score uses the same values as the search.
+    fn value(&self) -> Value {
+        Value::Object(ObjectCell::new("FeasibilityModel", self.clone()))
     }
 }
 value_record!(AcquisitionOptimizerOutput {
@@ -96,7 +112,10 @@ value_record!(BayesianIteration {
     previous_best_value,
     evaluation_offset,
     acquisition_uncertainty_kind,
-    training_sample_count
+    training_sample_count,
+    acquisition_kind,
+    predicted_feasibility,
+    previous_feasibility_model
 });
 value_record!(BayesianOptimizationResult {
     point,
@@ -126,7 +145,9 @@ value_record!(BayesianOptimizationResult {
     constraint_tolerance,
     training_sample_count,
     final_reevaluated,
-    initial_rng_state
+    initial_rng_state,
+    model_fits,
+    acquisition_rows
 });
 
 /// Predict with one model: a design matrix, or `{points, uncertainty_kind}`.
@@ -193,6 +214,28 @@ fn surrogate_predict(object: &ObjectRef, args: &Args, _: &mut CallContext) -> Br
     };
     object.with::<BayesianSurrogate, _>(|model| predict(model.0.as_ref(), &input))
 }
+
+/// Return the probability of feasibility of design rows with a retained `FeasibilityModel` object.
+///
+/// Input: `points`, a real matrix with one design per row. Output: one value in `[0, 1]` per row, the
+/// product over the inequality columns of `Phi((t_j - mu_j) / sigma_j)` with the latent prediction of each
+/// column model (the indicator `mu_j <= t_j` for a zero deviation). It is the formula of the search, so the
+/// values at the candidates equal `predicted_feasibility` of the iteration record. Errors: a wrong kind and
+/// the native prediction errors.
+fn feasibility_probability(
+    object: &ObjectRef,
+    args: &Args,
+    _: &mut CallContext,
+) -> BridgeResult<Value> {
+    let points = Array2::<f64>::read(args.required("points")?)?;
+    object.with::<FeasibilityModel, _>(|model| Ok(model.probability(points.view())?.value()))
+}
+object_getter!(
+    feasibility_inequality_models,
+    FeasibilityModel,
+    inequality_models
+);
+object_getter!(feasibility_tolerances, FeasibilityModel, tolerances);
 
 /// Run native Bayesian optimization with the optional host collaborators of the call.
 fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
@@ -344,6 +387,35 @@ pub(super) fn register(registry: &mut Registry) {
             getters: &[] as &[Getter],
         })
         .expect("unique BayesianSurrogate class");
+    registry
+        .register_class(Class {
+            name: "FeasibilityModel",
+            doc: "Probability of feasibility of one modeled-feasibility iteration: one fitted model per inequality column and the column tolerances. Factory-only: the previous_feasibility_model of an iteration record holds it. The columns are assumed conditionally independent; the probability guides the search and does not certify feasibility.",
+            constructor: None,
+            methods: const {
+                &[Method {
+                    name: "probability",
+                    doc: "Return the probability of feasibility of each design row, in [0, 1]: the product over the columns of Phi((t_j - mu_j) / sigma_j) with the latent prediction of each column model, and the indicator mu_j <= t_j for a zero deviation. At the candidates of the iteration it equals predicted_feasibility.",
+                    params: const { &[p("points", K::RealArray)] },
+                    run: feasibility_probability,
+                }]
+            },
+            getters: const {
+                &[
+                    Getter {
+                        name: "inequality_models",
+                        doc: "The fitted inequality models in column order, as shared BayesianSurrogate objects.",
+                        get: feasibility_inequality_models,
+                    },
+                    Getter {
+                        name: "tolerances",
+                        doc: "Copied finite nonnegative tolerance of each column: a residual r is feasible when r <= tolerance.",
+                        get: feasibility_tolerances,
+                    },
+                ]
+            },
+        })
+        .expect("unique FeasibilityModel class");
     add(
         registry,
         "bayesian_optimization",
@@ -365,7 +437,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("stop_callback", K::Any, "None"),
             ]
         },
-        "Minimize an expensive objective on a finite DesignBox with Gaussian-process Bayesian optimization: evaluate initial_design (zero or more rows, at most initial_evaluations) plus sampled rows, then per iteration sample trial starts, run the native SQP acquisition search from each, and evaluate the best new candidates. The native Gaussian-process trainer fits every model. options are the BayesianOptions fields (defaults: max_iterations 30, initial_evaluations 10, trial_batch_size 100, evaluate_from_batch 1, initial_exploration 0.2, objective_threshold -inf, kernel squared_exponential, basis constant, max_evaluations None, ...; no evaluation_ledger). Constraints (ConstraintResiduals replies, tolerances, nonfinite_policy error) decide feasibility with actual residuals; reject is an input error. Host collaborators: sampling_function(lower, upper, count, seed, phase) -> rows (phase initial or trial); acquisition_function expected_improvement (default), probability_of_improvement, or a callback (designs, current_best, exploration) -> one finite nonnegative score per row, larger preferred, whose scope service point.surrogate_prediction(points or {points, uncertainty_kind}) -> {mean, standard_deviation, uncertainty_kind} queries the model fitted before this acquisition; exploration_update(initial, current, iteration) -> next offset, called from iteration 2 (default: halving); stop_callback(iteration record) -> True stops with stopped. Success requires a feasible objective-threshold stop; useful_completion also accepts a finite feasible incumbent at the iteration limit. Models are BayesianSurrogate objects (None when retain_surrogates is false). Native seeds do not reproduce NumPy samples.",
+        "Minimize an expensive objective on a finite DesignBox with Gaussian-process Bayesian optimization: evaluate initial_design (zero or more rows, at most initial_evaluations) plus sampled rows, then per iteration sample trial starts, run the native SQP acquisition search from each, and evaluate the best new candidates. The native Gaussian-process trainer fits every model. options are the BayesianOptions fields (defaults: max_iterations 30, initial_evaluations 10, trial_batch_size 100, evaluate_from_batch 1, initial_exploration 0.2, objective_threshold -inf, kernel squared_exponential, basis constant, max_evaluations None, ...; no evaluation_ledger). Constraints (ConstraintResiduals replies, tolerances, nonfinite_policy error) decide feasibility with actual residuals; reject is an input error. Host collaborators: sampling_function(lower, upper, count, seed, phase) -> rows (phase initial or trial); acquisition_function expected_improvement (default), probability_of_improvement, or a callback (designs, current_best, exploration) -> one finite nonnegative score per row, larger preferred, whose scope service point.surrogate_prediction(points or {points, uncertainty_kind}) -> {mean, standard_deviation, uncertainty_kind} queries the model fitted before this acquisition; exploration_update(initial, current, iteration) -> next offset, called from iteration 2 (default: halving); stop_callback(iteration record) -> True stops with stopped. Success requires a feasible objective-threshold stop; useful_completion also accepts a finite feasible incumbent at the iteration limit. Models are BayesianSurrogate objects (None when retain_surrogates is false). Study options: modeled_feasibility (default false; needs inequality constraints without equality rows and excludes use_surrogate_constraints) fits one model per inequality column at the start of each iteration and searches the acquisition times PF (PF alone before a feasible observation exists), where PF is the probability of feasibility, without constraint queries; actual residuals still decide the incumbent. max_model_fits and max_acquisition_rows (positive or None, default None) are work budgets of the surrogate, independent of max_evaluations; they stop the run with the statuses max_model_fits and max_acquisition_rows, which are neither successes nor useful completions. warm_start_hyperparameters (default false; needs fit_hyperparameters) starts each refit at the previous fitted values of the same response, so the likelihood search usually needs fewer evaluations, but models, selected designs, and counts can change. Records report acquisition_kind (acquisition, feasibility_weighted, or feasibility: the score in predicted_improvement), predicted_feasibility (PF of each candidate, None without modeled feasibility), and previous_feasibility_model (a FeasibilityModel object whose probability(points) redraws PF; None unless retain_surrogates and modeled_feasibility). Results report model_fits and acquisition_rows. Native seeds do not reproduce NumPy samples.",
         optimize,
     );
 }

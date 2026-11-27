@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+### Exposure of the third and fourth parity waves
+
+These entries expose native additions of the third and fourth parity waves. Results of existing calls do not
+change; the result records gain the named keys.
+
+- sso_regions: `find_convex_hull_facet_normal_inside` takes `face_point_preference` (text, default `center`):
+  `center` keeps the facet centers, `vertex` takes the first indexed vertex of each facet, the row
+  `points[facet_indices[f, 0]]`, as `facet_points`. The normals, facets, and measure do not change; the offsets and the
+  automatic membership tolerance use the reference points, so labels can differ only within the rounding allowance of
+  a facet plane. Another name fails with `face_point_preference must be center or vertex`.
+- sso_regions family: the common-design options of `find_common_design`, `group_regions`, and
+  `validate_component_commonality` take `linear_inequalities` and `linear_equalities` (records `{matrix, rhs}`,
+  default None): hard rows `A x <= b` and `E x = e` of every witness within `feasibility_tolerance`. They qualify the
+  known designs and retained rows, reach the score solver, decide each check after the bounds (the rejection reasons
+  `nonfinite-linear-residual`, `linear-inequality`, and `linear-equality`, with the residuals in `linear_inequality`
+  and `linear_equality` of each check record), and enter the linear program before `physical_linear_inequalities`. A
+  record without a field fails with `linear_inequalities needs matrix` (or `rhs`); the native checks reject other
+  widths and nonfinite rows. Through the serde route, the family diagnostics also report the native `search_misses`
+  of the third wave.
+- sso_regions family: each `prepared_assignments` entry of `optimize_product_family` and
+  `optimize_product_family_runs` takes `linear_inequalities` and `linear_equalities` (records `{matrix, rhs}`, default
+  None) on the packed design of its assignment. The assignment solver receives them, and the start and proposal checks
+  apply them with the family `feasibility_tolerance`; rows that exclude every checked point give a search miss with
+  cost `+inf`. Linear rows in `options.common_design` of a family search are an input error.
+- surrogate: the result of `train_classifier_active` reports `proposal_rounds`: the rounds that passed the budget check
+  and drew a candidate pool, 0 or 1 more than `completed_rounds`.
+- surrogate: the result of `optimize_acquisition`, and every `optimizer_result` of a candidate selection, reports
+  `trials`: one record per start in start order (`design`, `objective`, `converged`, `termination`,
+  `reported_query_rows`, `iterations`, `status_codes`, `history`), the record form of the Bayesian workflow route.
+  The record rows sum to `predictor_rows`, and the record iterations sum to `optimizer_iterations`.
+- point: `bayesian_optimization` options take `modeled_feasibility` (Boolean, default false), `max_model_fits` and
+  `max_acquisition_rows` (positive integer or None, default None), and `warm_start_hyperparameters` (Boolean, default
+  false). The two budgets stop a run with the new statuses `max_model_fits` and `max_acquisition_rows`, which are
+  neither successes nor useful completions. Iteration records report `acquisition_kind` (`acquisition`,
+  `feasibility_weighted`, or `feasibility`), `predicted_feasibility`, and `previous_feasibility_model`, a factory-only
+  `FeasibilityModel` object with the method `probability(points)` and the getters `inequality_models` and
+  `tolerances`; results report `model_fits` and `acquisition_rows`. The `solve` workflow passes the same options.
+- point: host solver records (the `inner_optimizer` result of the penalty, barrier, augmented-Lagrangian, and
+  feasible-start methods) accept the statuses `max_model_fits` and `max_acquisition_rows`.
+
 ### Follow-up fixes of the parity waves (result signal)
 
 - Result signal: `optimize_constrained` with `method="penalty"` or `"barrier"` starts the `common` record from the native

@@ -3,7 +3,7 @@
 //! Solver callbacks request evaluate with a raw sample-major real matrix.
 //! Native work admission and final qualification stay authoritative.
 
-use super::family::assignment;
+use super::family::{assignment, linear_rows};
 use super::shared::*;
 use crate::ops::evidence::to_value;
 use crate::*;
@@ -238,7 +238,14 @@ impl AssignmentMetaheuristic for HostMetaheuristic {
         })
     }
 }
-/// Parse canonical prepared assignments, optional checked bounds, and finite starts for native dimension validation.
+/// Parse canonical prepared assignments with optional bounds, starts, and hard linear rows.
+///
+/// Each list entry is a record `{assignment, bounds=None, initial_design=None, linear_inequalities=None,
+/// linear_equalities=None}`. Every field acts on the packed design of the assignment (one block of component
+/// coordinates per group). The linear rows use the record form `{matrix, rhs}` of the common-design options:
+/// `A x <= b` and `E x = e`, checked with the family `feasibility_tolerance`. Native validation checks the
+/// widths, the finiteness, and the row counts before any solve. Errors: a repeated assignment, an unknown
+/// field (`unknown prepared family field: <name>`), and the errors of the field readers.
 pub(super) fn prepared_assignments(
     values: Option<&Value>,
 ) -> BridgeResult<BTreeMap<AssignmentScheme, PreparedFamilyAssignment>> {
@@ -258,6 +265,14 @@ pub(super) fn prepared_assignments(
                         }
                     }
                     "initial_design" => prepared.initial_design = read(value)?,
+                    "linear_inequalities" => {
+                        prepared.linear_inequalities = linear_rows(value, "linear_inequalities")?
+                            .map(|(matrix, rhs)| LinearInequalities { matrix, rhs })
+                    }
+                    "linear_equalities" => {
+                        prepared.linear_equalities = linear_rows(value, "linear_equalities")?
+                            .map(|(matrix, rhs)| LinearEqualities { matrix, rhs })
+                    }
                     name => {
                         return Err(BridgeError::invalid(format!(
                             "unknown prepared family field: {name}"

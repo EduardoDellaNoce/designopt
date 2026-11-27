@@ -1898,3 +1898,176 @@ fn retained_quasi_newton_inner_results_have_one_method_key() {
         }
     }
 }
+
+/// Run `bayesian_optimization` on the squared norm over `[-1, 2]` with the constraint `x >= 0.5` and modeled
+/// feasibility, a small budget, and extra option entries.
+fn modeled_feasibility_run(
+    registry: &Registry,
+    extra: Vec<(&str, Value)>,
+) -> Result<Value, BridgeError> {
+    let mut options = vec![
+        ("max_iterations", Value::UInt(2)),
+        ("initial_evaluations", Value::UInt(3)),
+        ("trial_batch_size", Value::UInt(2)),
+        ("acquisition_max_iterations", Value::UInt(5)),
+        ("hyperparameter_max_iterations", Value::UInt(5)),
+        ("modeled_feasibility", Value::Bool(true)),
+    ];
+    options.extend(extra);
+    registry
+        .call(
+            "bayesian_optimization",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(Objective {
+                        calls: Rc::new(Cell::new(0)),
+                        fail: false,
+                    })),
+                    design_box(registry, -1.0, 2.0),
+                ],
+                vec![
+                    ("options", record(options)),
+                    ("seed", Value::UInt(4)),
+                    ("constraints", Value::Callback(CallbackCell::new(LowerHalf))),
+                ],
+            ),
+        )
+        .map(|output| output.value)
+}
+
+/// Modeled feasibility runs through the bridge: each record names its score kind and keeps the probability of
+/// feasibility of its candidates and a `FeasibilityModel` object whose `probability` gives the same values; the
+/// result counts model fits and acquisition rows; and each work budget stops the run with its own status,
+/// which is not a success.
+///
+/// Fixture: one inequality column, two candidates per iteration, two iterations; the budgets are one model fit
+/// (the initial fit uses it, so the first iteration cannot fit its feasibility model) and one acquisition row
+/// (the first acquisition search needs more).
+/// Regression: C, C++, and Julia callers cannot set the study options, lose `acquisition_kind`,
+/// `predicted_feasibility`, `previous_feasibility_model`, `model_fits`, or `acquisition_rows`, or receive
+/// another status than the native budget stop.
+#[test]
+fn bayesian_modeled_feasibility_reports_kinds_feasibility_and_work_budgets() {
+    let registry = Registry::standard();
+    let output = modeled_feasibility_run(&registry, vec![]).expect("modeled feasibility");
+    let history = required(&output, "history").as_list().unwrap();
+    assert!(!history.is_empty());
+    for iteration in history {
+        let kind = required(iteration, "acquisition_kind").as_text().unwrap();
+        assert!(
+            matches!(kind, "feasibility" | "feasibility_weighted"),
+            "{kind}"
+        );
+        let (shape, feasibility) = required(iteration, "predicted_feasibility")
+            .as_real_array()
+            .unwrap();
+        assert_eq!(shape, &[2]);
+        assert!(feasibility.iter().all(|value| (0.0..=1.0).contains(value)));
+        let model = required(iteration, "previous_feasibility_model")
+            .as_object()
+            .unwrap();
+        let probability = registry
+            .call_method(
+                model,
+                "probability",
+                &arguments(
+                    vec![required(iteration, "candidate_points").clone()],
+                    vec![],
+                ),
+            )
+            .unwrap()
+            .value;
+        for (redrawn, stored) in probability
+            .as_real_array()
+            .unwrap()
+            .1
+            .iter()
+            .zip(feasibility)
+        {
+            assert!((redrawn - stored).abs() <= 1e-12, "{redrawn} {stored}");
+        }
+        let tolerances = registry
+            .call_method(model, "tolerances", &arguments(vec![], vec![]))
+            .unwrap()
+            .value;
+        assert_eq!(tolerances.as_real_array().unwrap().0, &[1]);
+        let models = registry
+            .call_method(model, "inequality_models", &arguments(vec![], vec![]))
+            .unwrap()
+            .value;
+        assert_eq!(models.as_list().unwrap().len(), 1);
+    }
+    assert!(required(&output, "model_fits").as_uint().unwrap() > 0);
+    assert!(required(&output, "acquisition_rows").as_uint().unwrap() > 0);
+    for name in ["max_model_fits", "max_acquisition_rows"] {
+        let output = modeled_feasibility_run(&registry, vec![(name, Value::UInt(1))])
+            .unwrap_or_else(|error| panic!("{name}: {}", error.message));
+        assert_eq!(required(&output, "status").as_text().unwrap(), name);
+        assert!(!required(&output, "success").as_bool().unwrap(), "{name}");
+        assert!(
+            !required(&output, "useful_completion").as_bool().unwrap(),
+            "{name}"
+        );
+    }
+}
+
+/// Host inner optimizer of a penalty method that returns its start with a fixed status name.
+struct FixedStatusInner {
+    status: &'static str,
+}
+impl HostCallback for FixedStatusInner {
+    /// Return `{point, status, n_iterations, message}` with the start point `[point, bounds, budget][0]`.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let point = args.as_list().unwrap()[0].clone();
+        Ok(record(vec![
+            ("point", point),
+            ("status", Value::Text(self.status.into())),
+            ("n_iterations", Value::None),
+            ("message", Value::Text("fixed status".into())),
+        ]))
+    }
+}
+
+/// A host inner optimizer may report the surrogate work-budget statuses `max_model_fits` and
+/// `max_acquisition_rows`: the retained custom inner result keeps them, and an unknown name is an input error.
+///
+/// Regression: the bridge status parser of host solver records lacks the two statuses of the Bayesian work
+/// budgets, so a C, C++, or Julia solver that reports them fails with `unknown native optimization status`.
+#[test]
+fn custom_inner_results_keep_the_surrogate_budget_statuses() {
+    let registry = Registry::standard();
+    let run = |status: &'static str| {
+        constrained_square(
+            &registry,
+            "penalty",
+            Value::Callback(CallbackCell::new(LowerLimit)),
+            vec![
+                (
+                    "options",
+                    record(vec![(
+                        "common",
+                        record(vec![("max_iterations", Value::UInt(1))]),
+                    )]),
+                ),
+                (
+                    "callbacks",
+                    record(vec![(
+                        "inner_optimizer",
+                        Value::Callback(CallbackCell::new(FixedStatusInner { status })),
+                    )]),
+                ),
+            ],
+        )
+    };
+    for status in ["max_model_fits", "max_acquisition_rows"] {
+        let output = run(status).unwrap_or_else(|error| panic!("{status}: {}", error.message));
+        let history = required(&output, "history").as_list().unwrap();
+        assert!(!history.is_empty(), "{status}");
+        let inner = required(&history[0], "inner_result");
+        assert_eq!(required(inner, "method").as_text().unwrap(), "custom");
+        assert_eq!(required(inner, "status").as_text().unwrap(), status);
+    }
+    let error = run("budget_spent").expect_err("unknown status");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert_eq!(error.message, "unknown native optimization status");
+}
