@@ -216,11 +216,23 @@ Tolerance:
 - A looser tolerance needs its reason in the description,
   for example an equivalent algorithm with a different factorization.
 
-Theory: each floating-point operation rounds its result by at most half a unit in the last place,
-a relative error of about `1.1e-16` for a double-precision value.
-The same formula in another operation order therefore differs by a few such errors.
+Theory: each floating-point operation rounds its result by at most half a unit in the last place.
+For a normal finite double-precision result, that is a relative error of at most about `1.1e-16`.
+When both implementations evaluate the same formula in the same operation order, their results can still differ
+in the last places, because the math libraries can round elementary functions such as `exp` differently.
 A relative `1e-12` leaves a wide margin for that difference and still detects a changed formula.
-A different factorization rounds at other steps, and the problem condition can enlarge those differences.
+The bound does not hold in three cases, so the tolerance must then follow from the numerical domain of the behavior:
+
+- Cancellation: a sum or difference of nearly equal values of opposite sign loses relative accuracy,
+  and another operation order can change such a result completely.
+  For example, `(1e16 + -1e16) + 1.0` gives `1.0`, but `1e16 + (-1e16 + 1.0)` gives `0.0`.
+  Compare such results with an absolute tolerance scaled to the magnitude of the terms, or keep the operation order.
+- Accumulation: a long sum or iteration adds one rounding error per step,
+  and the condition of the problem can enlarge the total.
+- Underflow: a result below the normal range keeps fewer significant bits, down to zero,
+  so its relative error can reach 1. Compare such values with an absolute tolerance.
+
+A different factorization rounds at other steps, so it needs the same reasoning.
 
 Random behavior has no reference vector. Native ChaCha8 seeds do not reproduce NumPy draws,
 so no fixed output can agree. Test its invariants instead, for example bounds, counts, and result signals.
