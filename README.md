@@ -18,7 +18,7 @@ LICENSE-MIT, LICENSE-APACHE, NOTICE, and quality checks.
 | Numerical basis | NumPy, SciPy, and Matplotlib; scikit-learn for surrogate models | Native Rust kernels with no Python runtime |
 | Other languages | Python only | Python through PyO3; Julia and C++17 through one C application binary interface (ABI) |
 | Box X-Ray | Desktop application with PySide6 and Matplotlib | Headless engine and an optional native desktop interface |
-| Status | Reference implementation for names, defaults, and result signals | Under active development; feature parity with DesignOptPy is not yet established |
+| Status | Reference implementation for names, defaults, and result signals; public items without a DesignOptRs counterpart are marked Experimental | Under active development; ports confirmed DesignOptPy behavior through the [promotion checklist](designoptrs/CONTRIBUTING.md#promote-a-designoptpy-behavior) |
 | Start here | [Example navigation guide](designoptpy/examples/README.md) | [Native tutorials and applications](designoptrs/crates/designopt-examples/README.md) |
 
 ## Choose an implementation
@@ -49,7 +49,8 @@ Read [`AGENTS.md`](AGENTS.md) for the shared rules. Then read the development gu
 implementation you change:
 
 - DesignOptPy: [`designoptpy/CONTRIBUTING.md`](designoptpy/CONTRIBUTING.md)
-- DesignOptRs: [`designoptrs/README.md`](designoptrs/README.md#development) and
+- DesignOptRs: [`designoptrs/CONTRIBUTING.md`](designoptrs/CONTRIBUTING.md),
+  [`designoptrs/README.md`](designoptrs/README.md#development), and
   [`designoptrs/qualification.md`](designoptrs/qualification.md)
 
 Record each behavior change in the CHANGELOG of the implementation that owns it.
