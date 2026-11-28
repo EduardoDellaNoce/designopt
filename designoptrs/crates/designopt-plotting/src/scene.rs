@@ -334,17 +334,26 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// above it one axis name (16 pixels). Beside the box, the tick labels and axis names are
 /// horizontal text, so the room that they need there is their width, measured with the text
 /// width estimate of the crate. When this text comes closer than 8 pixels to the left or right
-/// figure edge, or passes the data area toward a color key, the view is laid out again: the box
-/// shrinks to the width that the widest data area keeps after the text on both sides, and gets
-/// the same pixel room below and above (58 and 16 pixels at the default sizes). The new layout is
-/// drawn at exactly the scale chosen from the measured text, never at a larger scale than the
-/// first layout, so the box never grows, and an edge too short for ticks and a name (under 40
-/// pixels) does not get them back; its text is measured and checked again, up to three new
-/// layouts. The figure can then become lower, as for any wide content. The text does not shrink
-/// the box below 80 pixels of width (a box that the data height keeps narrower keeps its width),
-/// so text that is wider than the figure still passes its edge. A view whose text fits keeps the
-/// first layout. Explicit `options.x_limits` or `options.y_limits` keep the first layout too.
-/// Which edge carries a name depends on the camera azimuth, so a long name can sit on either side.
+/// figure edge, or passes the data area toward a color key, the view is laid out again. The box
+/// shrinks to the width that the widest data area keeps after the text on both sides, in the
+/// first of four stages whose text fits: (1) one-line names and a box of at least 80 pixels of
+/// width; (2) each name that contains a space on two lines, broken at its last space; (3) also the
+/// name of an axis that runs mostly vertically on the screen turned to read upward along its
+/// edge, as the label of a vertical 2D axis, so it is one label size wide; (4) the names of
+/// stage 3 with a box below 80 pixels, down to the width at which an axis would lose its ticks
+/// and name (an edge under 40 pixels). When no stage fits, stage 4 stays and the text passes its
+/// limits. The box gets the same pixel room below and above (58 and 16 pixels at the default
+/// sizes, and one name line more, 19.2 pixels, for two-line names). The new layout is drawn at
+/// exactly the scale chosen from the measured text, never at a larger scale than the first
+/// layout, so the box never grows, and an edge too short for ticks and a name does not get them
+/// back; its text is measured and checked again, up to three new layouts. The figure can then
+/// become lower, as for any wide content. With names such as `Mass of four [g]` and the default
+/// text sizes, the 480 x 480, 420 x 460, 420 x 360, and 640 x 396 figures need at most stage 3 at
+/// the tested camera angles, with and without a color key. A view whose text fits keeps the first
+/// layout. Explicit `options.x_limits` or `options.y_limits` keep the first layout too. Which edge
+/// carries a name depends on the camera azimuth, so a long name can sit on either side. Edges
+/// whose screen places differ by less than 1e-6 pixel tie, so the edge that carries a name does
+/// not depend on rounding (see `draw_box_axes`).
 /// Painter sorting uses the mean depth of a triangle and the midpoint of a segment; a marker at a
 /// segment end sorts just after the nearest segment it joins, so a node lies on its members. Dashed
 /// segments are references: they come first, and those behind the center of the data box are
@@ -1152,20 +1161,23 @@ pub(crate) fn render_scene(
     let mut canvas = Canvas::new(options, x, y, &decor)?;
     // The box axes lie under the data, outside the clipped data group, so labels stay whole.
     if box_axes {
-        let box_axes_on = |canvas: &Canvas| {
-            draw_box_axes(canvas.text, &axes, camera, &|p: [f64; 3]| {
+        // `names` is the form of the axis names (see `NameForm`).
+        let box_axes_on = |canvas: &Canvas, names: NameForm| {
+            draw_box_axes(canvas.text, &axes, camera, names, &|p: [f64; 3]| {
                 let q = project(p);
                 canvas.point(q[0], q[1])
             })
         };
-        let (mut box_svg, mut text) = box_axes_on(&canvas);
+        let mut names = NameForm::OneLine;
+        let (mut box_svg, mut text) = box_axes_on(&canvas, names);
         // Beside the box, the tick labels and axis names are horizontal text, so the room that
         // they need there is their width. The first layout takes its room from text heights, so
-        // a long axis name can pass the figure edge. `fit_box_text` checks the drawn text and returns
-        // the ranges of a new layout when the text does not fit; a view whose text fits keeps
-        // its layout. The text of each new layout is measured and checked again at its final
-        // scale, with the edges that it draws; after three new layouts the last one stays.
-        // Explicit limits and the shared scale of a turn frame keep the first layout.
+        // a long axis name can pass the figure edge. `fit_box_text` checks the drawn text and
+        // returns the ranges of a new layout and the form of its names when the text does not
+        // fit; a view whose text fits keeps its layout. The text of each new layout is measured
+        // and checked again at its final scale, with the edges that it draws; after three new
+        // layouts the last one stays. Explicit limits and the shared scale of a turn frame keep
+        // the first layout.
         if !turn_frame && options.x_limits.is_none() && options.y_limits.is_none() {
             let key = decor.colorbar.is_some();
             let fit_box_text = |canvas: &Canvas, (text_left, text_right): (f64, f64)| {
@@ -1189,70 +1201,110 @@ pub(crate) fn render_scene(
                 let reserve_left = SCENE_MARGIN - TEXT_EDGE;
                 let reserve_right = if key { 0.0 } else { right_margin - TEXT_EDGE };
                 // The projected box, and the text widths past its left and right ends at
-                // `scale` pixels per projected unit. The box text layout depends only on screen
-                // distances, so a plain scaled map measures it.
+                // `scale` pixels per projected unit, with the names in the form `names`. The box
+                // text layout depends only on screen distances, so a plain scaled map measures it.
                 let box_x = extent(corners.iter().map(|&c| project(c)[0]));
                 let box_y = extent(corners.iter().map(|&c| project(c)[1]));
-                let reach = |scale: f64| {
-                    let (_, text) = draw_box_axes(canvas.text, &axes, camera, &|p: [f64; 3]| {
-                        let q = project(p);
-                        (q[0] * scale, -q[1] * scale)
-                    });
+                let (box_width, box_height) = (box_x.high - box_x.low, box_y.high - box_y.low);
+                let reach = |scale: f64, names: NameForm| {
+                    let (_, text) =
+                        draw_box_axes(canvas.text, &axes, camera, names, &|p: [f64; 3]| {
+                            let q = project(p);
+                            (q[0] * scale, -q[1] * scale)
+                        });
                     text.map_or((0.0, 0.0), |(low, high)| {
                         (box_x.low * scale - low, high - box_x.high * scale)
                     })
                 };
                 // The new scale never exceeds the current one, so the box never grows and no
-                // edge that is shorter than 40 pixels now (and so has no name) can get one. It
-                // also leaves the box its exact room below and above (`side` and `top` pixels)
-                // in the current data height, at least 60 pixels of box height.
+                // edge that is shorter than 40 pixels now (and so has no ticks and name) gets
+                // them. An edge that has them now keeps them: the four edges along axis i
+                // project to one length, and `draw_box_axes` labels them while that length is at
+                // least 40 pixels, so the scale stays at or above 40 pixels over the length of
+                // every labeled axis (`keep`).
                 let current = canvas.width / (canvas.x.high - canvas.x.low);
-                let tallest = (canvas.height - (side + top)).max(60.0) / (box_y.high - box_y.low);
-                let mut scale = current.min(tallest);
-                // The box gets the width that the widest data area keeps after the room for the
-                // text on both sides, at least 80 pixels (a box that is narrower already keeps
-                // its width). A smaller box moves names at edge
-                // midpoints closer to the box ends and can drop an edge below 40 pixels, so the
-                // text is measured again at each new scale until the scale stays (a fixed-point
-                // iteration from above).
-                let (mut left, mut right) = (0.0, 0.0);
-                for _ in 0..8 {
-                    let (reach_left, reach_right) = reach(scale);
-                    left = (reach_left - reserve_left).max(0.0);
-                    right = (reach_right - reserve_right).max(0.0);
-                    let fitted =
-                        scale.min((widest - left - right).max(80.0) / (box_x.high - box_x.low));
-                    if fitted == scale {
-                        break;
+                let keep = (0..3)
+                    .filter_map(|i| {
+                        let (p, q) = (project(corners[0]), project(corners[1 << i]));
+                        let length = (q[0] - p[0]).hypot(q[1] - p[1]);
+                        (length * current >= 40.0).then(|| 40.0 / length * (1.0 + 1e-9))
+                    })
+                    .fold(0.0, f64::max);
+                // Four stages, each narrower than the one before: one-line names with a box of
+                // at least 80 pixels of width; two-line names with that box; two-line names and
+                // turned names of the axes that run mostly vertically, with that box; the same
+                // names with the smallest box that keeps every labeled axis. A box that is
+                // narrower already keeps its width. The first stage whose text fits gives the
+                // layout; when none fits, the last one does.
+                let stages = [
+                    (NameForm::OneLine, 80.0),
+                    (NameForm::TwoLines, 80.0),
+                    (NameForm::TwoLinesTurned, 80.0),
+                    (NameForm::TwoLinesTurned, 0.0),
+                ];
+                let last = stages.len() - 1;
+                for (stage, (names, smallest_box)) in stages.into_iter().enumerate() {
+                    let floor = (smallest_box / box_width).max(keep);
+                    // A second name line can sit below the box, so it gets one line step more.
+                    let bottom = side
+                        + if names == NameForm::OneLine {
+                            0.0
+                        } else {
+                            NAME_LINE_STEP * canvas.text.label
+                        };
+                    // The room below and above the box (`bottom` and `top` pixels) stays in the
+                    // current data height, with at least 60 pixels of box height.
+                    let tallest = (canvas.height - (bottom + top)).max(60.0) / box_height;
+                    let mut scale = current.min(tallest);
+                    // The box gets the width that the widest data area keeps after the room for
+                    // the text on both sides, down to `floor`. A smaller box moves names at edge
+                    // midpoints closer to the box ends, so the text is measured again at each
+                    // new scale until the scale stays (a fixed-point iteration from above).
+                    let (mut left, mut right) = (0.0, 0.0);
+                    for _ in 0..8 {
+                        let (reach_left, reach_right) = reach(scale, names);
+                        left = (reach_left - reserve_left).max(0.0);
+                        right = (reach_right - reserve_right).max(0.0);
+                        let fitted = scale.min(((widest - left - right) / box_width).max(floor));
+                        if fitted == scale {
+                            break;
+                        }
+                        scale = fitted;
                     }
-                    scale = fitted;
+                    if box_width * scale + left + right > widest + 1e-6 && stage < last {
+                        continue;
+                    }
+                    // Ranges that the canvas draws at `scale` exactly. The x range fills the
+                    // widest data area: the box and the `free` pixels beside it. Each side gets
+                    // its text room and half of the rest; when the text does not fit even at the
+                    // last stage, each side gives up half of the shortfall, and the text passes
+                    // its limit by that much. The y range with the room below and above fits the
+                    // data height. With one screen scale, the canvas takes the smaller of the two
+                    // scales that the ranges allow, so the width sets it, and the drawn text is
+                    // the measured text.
+                    let free = (widest - box_width * scale).max(0.0);
+                    let room_left = (left + (free - left - right) / 2.0).clamp(0.0, free);
+                    return Some((
+                        Axis {
+                            low: box_x.low - room_left / scale,
+                            high: box_x.high + (free - room_left) / scale,
+                        },
+                        Axis {
+                            low: box_y.low - bottom / scale,
+                            high: box_y.high + top / scale,
+                        },
+                        names,
+                    ));
                 }
-                // Ranges that the canvas draws at `scale` exactly. The x range fills the widest
-                // data area: the box and the `free` pixels beside it. Each side gets its text
-                // room and half of the rest; when the text and the smallest box do not fit, each
-                // side gives up half of the shortfall, and the text passes its limit by that
-                // much. The y range with the room below and above fits the data height. With one
-                // screen scale, the canvas takes the smaller of the two scales that the ranges
-                // allow, so the width sets it, and the drawn text is the measured text.
-                let free = (widest - (box_x.high - box_x.low) * scale).max(0.0);
-                let room_left = (left + (free - left - right) / 2.0).clamp(0.0, free);
-                Some((
-                    Axis {
-                        low: box_x.low - room_left / scale,
-                        high: box_x.high + (free - room_left) / scale,
-                    },
-                    Axis {
-                        low: box_y.low - side / scale,
-                        high: box_y.high + top / scale,
-                    },
-                ))
+                unreachable!("the last stage returns")
             };
             for _ in 0..3 {
-                let Some((x, y)) = text.and_then(|text| fit_box_text(&canvas, text)) else {
+                let Some((x, y, form)) = text.and_then(|text| fit_box_text(&canvas, text)) else {
                     break;
                 };
                 canvas = Canvas::new(options, x, y, &decor)?;
-                (box_svg, text) = box_axes_on(&canvas);
+                names = form;
+                (box_svg, text) = box_axes_on(&canvas, names);
             }
         }
         canvas.svg.push_str("</g>");
@@ -1643,6 +1695,27 @@ const SCENE_MARGIN: f64 = 24.0;
 /// view, in pixels. The count note also starts 8 pixels from the left figure edge.
 const TEXT_EDGE: f64 = 8.0;
 
+/// Distance between the two lines of an axis name that a scene view breaks at its last space, in
+/// label font sizes (19.2 pixels at the default 16-pixel label size).
+const NAME_LINE_STEP: f64 = 1.2;
+
+/// The form in which [`draw_box_axes`] writes the axis names of a scene box. A view whose text
+/// does not fit beside the box tries the forms in this order; each needs less width than the one
+/// before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NameForm {
+    /// Each name on one horizontal line (the first layout).
+    OneLine,
+    /// Each name that contains a space on two horizontal lines, broken at its last space; the
+    /// second line sits [`NAME_LINE_STEP`] label sizes below the first, and a power-of-ten factor
+    /// ends it. Other names keep one line.
+    TwoLines,
+    /// As `TwoLines`, but the name of an axis that runs mostly vertically on the screen turns to
+    /// read upward along its edge, on one line, as the label of a vertical 2D axis does. Its
+    /// width on the screen is then one label size instead of its length.
+    TwoLinesTurned,
+}
+
 /// Draw the numerical scale of a scene on its bounding box (the box of the data extents).
 ///
 /// Each box edge is a thin grey line. For each original axis with a nonzero extent whose screen
@@ -1660,7 +1733,8 @@ const TEXT_EDGE: f64 = 8.0;
 ///
 /// Inputs: the text sizes and interpreter `sizes` (tick numbers take `sizes.axes`, the root group
 /// size, and axis names `sizes.label`); the box `axes`; the `camera` (axis names and
-/// `normalize_axes`); and `screen`, the map from a point of the original coordinates to its
+/// `normalize_axes`); `names`, the form of the axis names (see [`NameForm`]); and `screen`, the
+/// map from a point of the original coordinates to its
 /// screen position in pixels. The layout uses only distances between screen positions, so any
 /// map with one scale in both directions and the screen y axis pointing down gives the same
 /// placement, shifted.
@@ -1671,6 +1745,7 @@ fn draw_box_axes(
     sizes: FigureText,
     axes: &[Axis; 3],
     camera: &Camera3d,
+    names: NameForm,
     screen: &dyn Fn([f64; 3]) -> (f64, f64),
 ) -> (String, Option<(f64, f64)>) {
     if axes.iter().all(|a| a.low == a.high) {
@@ -1721,6 +1796,7 @@ fn draw_box_axes(
         out: (f64, f64),
         anchor: &'static str,
         length: f64,
+        horizontal: bool,
     }
     let mut chosen_edges: Vec<Chosen> = Vec::new();
     for (i, axis) in axes.iter().enumerate() {
@@ -1738,19 +1814,24 @@ fn draw_box_axes(
         if length < 40.0 {
             continue;
         }
-        let horizontal = dx.abs() >= dy.abs();
+        // An edge at 45 degrees on the screen counts as horizontal. The 1e-6-pixel tolerance
+        // keeps that rule when rounding makes one side of an exact 45-degree edge longer.
+        let horizontal = dx.abs() >= dy.abs() - 1e-6;
         let midpoint = |e: &BoxEdge| ((e.1.0 + e.2.0) / 2.0, (e.1.1 + e.2.1) / 2.0);
         // Lowest edge on the screen (largest screen y), or leftmost edge (smallest screen x).
+        // Edges within 1e-6 pixel of the extreme tie, and the last of them wins, so the choice
+        // does not depend on the rounding of the screen map: edges that lie on one screen line
+        // in exact arithmetic, such as two edges of a face seen edge-on, differ only by rounding,
+        // in either direction.
+        let place = |e: &BoxEdge| {
+            let m = midpoint(e);
+            if horizontal { m.1 } else { -m.0 }
+        };
+        let extreme = edges.iter().map(place).fold(f64::NEG_INFINITY, f64::max);
         let edge = *edges
             .iter()
-            .max_by(|e, f| {
-                let (m, n) = (midpoint(e), midpoint(f));
-                if horizontal {
-                    m.1.total_cmp(&n.1)
-                } else {
-                    n.0.total_cmp(&m.0)
-                }
-            })
+            .rev()
+            .find(|e| place(e) >= extreme - 1e-6)
             .expect("four edges");
         let middle = midpoint(&edge);
         let (mut ox, mut oy) = (middle.0 - center.0, middle.1 - center.1);
@@ -1774,6 +1855,7 @@ fn draw_box_axes(
             out: (ox, oy),
             anchor,
             length,
+            horizontal,
         });
     }
     // Tick labels of all axes. Each axis takes the finest nice step whose own labels do not
@@ -1908,6 +1990,8 @@ fn draw_box_axes(
         factors[chosen.axis] = ticks.factor.clone();
     }
     let mut widest = [0.0f64; 3];
+    // Left end of the drawn tick labels of each axis, for a turned name.
+    let mut leftmost = [f64::INFINITY; 3];
     // Horizontal extent of the written text: a text with the start anchor begins at its x, one
     // with the end anchor ends there, and a middle-anchored text is centered on it.
     let mut extent: Option<(f64, f64)> = None;
@@ -1972,34 +2056,69 @@ fn draw_box_axes(
         .unwrap();
         let width = text_width(&label.text, sizes.axes);
         widest[label.axis] = widest[label.axis].max(width);
+        leftmost[label.axis] = leftmost[label.axis].min(label.center - label.half);
         cover(label.x, width, anchor);
     }
     for chosen in &chosen_edges {
         let i = chosen.axis;
         let (ox, oy) = chosen.out;
         let anchor = chosen.anchor;
-        let mut name = sizes.markup(&camera.axis_labels[i]);
-        if let Some(factor) = &factors[i] {
-            name = format!("{name} {factor}");
-        }
+        let label = &camera.axis_labels[i];
         // The axis name sits beyond the tick labels: further out for labels beside the edge.
-        let reach = 14.0
-            + sizes.axes
-            + if anchor == "middle" {
-                4.0
-            } else {
-                widest[i] * ox.abs()
+        let beside = 14.0 + sizes.axes + widest[i] * ox.abs();
+        let reach = if anchor == "middle" {
+            14.0 + sizes.axes + 4.0
+        } else {
+            beside
+        };
+        if names == NameForm::TwoLinesTurned && !chosen.horizontal {
+            // A turned name reads upward along its edge, as the label of a vertical 2D axis: it
+            // is centered on the height of its edge, and its right side (the descenders, a
+            // quarter of the label size below the baseline) keeps 6 pixels left of its edge and
+            // of the tick labels of its axis. Its width on the screen is one label size.
+            let right = leftmost[i].min(chosen.edge.1.0).min(chosen.edge.2.0) - 6.0;
+            let (base, y) = (right - 0.25 * sizes.label, chosen.middle.1);
+            let mut name = sizes.markup(label);
+            if let Some(factor) = &factors[i] {
+                name = format!("{name} {factor}");
+            }
+            write!(
+                text,
+                "<text x=\"{base:.2}\" y=\"{y:.2}\" font-size=\"{}\" text-anchor=\"middle\" transform=\"rotate(-90 {base:.2} {y:.2})\">{name}</text>",
+                sizes.label
+            )
+            .unwrap();
+            cover(right - sizes.label, sizes.label, "start");
+        } else {
+            // A name on two lines breaks at its last space; a power-of-ten factor ends the last
+            // line.
+            let two_lines = names != NameForm::OneLine;
+            let mut lines: Vec<String> = match label.rsplit_once(' ') {
+                Some((first, last))
+                    if two_lines && !first.trim().is_empty() && !last.trim().is_empty() =>
+                {
+                    vec![sizes.markup(first.trim_end()), sizes.markup(last)]
+                }
+                _ => vec![sizes.markup(label)],
             };
-        let x = chosen.middle.0 + ox * reach;
-        write!(
-            text,
-            "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\" text-anchor=\"{anchor}\">{name}</text>",
-            x,
-            chosen.middle.1 + oy * reach + 5.0 + oy.max(0.0) * 6.0,
-            sizes.label
-        )
-        .unwrap();
-        cover(x, text_width(&name, sizes.label), anchor);
+            if let Some(factor) = &factors[i] {
+                let last = lines.last_mut().expect("a name has a line");
+                *last = format!("{last} {factor}");
+            }
+            let x = chosen.middle.0 + ox * reach;
+            let y = chosen.middle.1 + oy * reach + 5.0 + oy.max(0.0) * 6.0;
+            for (k, line) in lines.iter().enumerate() {
+                write!(
+                    text,
+                    "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\" text-anchor=\"{anchor}\">{line}</text>",
+                    x,
+                    y + k as f64 * NAME_LINE_STEP * sizes.label,
+                    sizes.label
+                )
+                .unwrap();
+                cover(x, text_width(line, sizes.label), anchor);
+            }
+        }
         let (p, q) = (chosen.edge.1, chosen.edge.2);
         write!(ticks_path, "M{:.2},{:.2}L{:.2},{:.2}", p.0, p.1, q.0, q.1).unwrap();
     }

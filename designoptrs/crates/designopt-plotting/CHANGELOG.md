@@ -15,9 +15,22 @@
   figure can become lower. The new layout is drawn at exactly the scale chosen from the measured text, and that
   scale is never larger than the scale of the first layout: the box never grows, and an edge that was too short for
   ticks and a name (under 40 pixels) does not get them back. The text of the new layout is measured and checked
-  again, up to three new layouts. The text does not shrink the box below 80 pixels of width (a box that the data
-  height keeps narrower keeps its width), so text that is wider than the figure still passes its edge. The camera
-  azimuth decides which edge carries each name, so the check covers both sides.
+  again, up to three new layouts. The camera azimuth decides which edge carries each name, so the check covers both
+  sides.
+- When the names do not fit beside a box of 80 pixels of width, the new layout writes them more compactly, in the
+  first of these stages that fits: each name with a space on two lines, broken at its last space (one name line,
+  19.2 pixels at the default sizes, more room below the box); then also the name of an axis that runs mostly
+  vertically on the screen turned to read upward along its edge, like the label of a vertical 2D axis; then the same
+  names with a box below 80 pixels, down to the width at which an axis would lose its ticks and name. Before, the box
+  kept 80 pixels and long names on one line passed the figure edge or crossed the color key, for example in 480 x 480
+  and 420 x 460 truss diagnostics seen from the side (elevation 0). With names such as "Mass of four [g]" and the
+  default text sizes, every name now lies inside the 480 x 480, 420 x 460, 420 x 360, and 640 x 396 figures at the
+  tested camera angles, with and without a color key, and these figures need at most the turned names. Two-line and
+  turned names appear only in views that are laid out again.
+- The edge that carries the ticks and name of an axis no longer depends on rounding: edges whose screen places differ
+  by less than 1e-6 pixel tie (the last one wins, as for exact ties), and an edge at 45 degrees on the screen counts
+  as horizontal also when rounding makes one side longer. Rounding could pick another edge before, in views at camera
+  angles such as azimuth 90 degrees, where two edges lie on one screen line. Result signal: none.
   A view whose text fits keeps its layout byte for byte; of the figures of `application_uav_product_family`, only
   the propeller assignment views and the motor, battery, and propeller solution-spaces grids change. Explicit
   `x_limits` or `y_limits` and the frames of `azimuth_rotation_frame` and `azimuth_rotation_gif` keep the first
