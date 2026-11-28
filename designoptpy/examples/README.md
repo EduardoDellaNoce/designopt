@@ -87,8 +87,9 @@ A script run and a plain function call print, save, and show the same output.
   It also holds the saved figures and copied input data, such as the X-Ray workbook or the case table of tutorial 07.
 - Each saved figure is a PNG file at 200 dots per inch (a full-width figure is 1280 pixels wide), sometimes with PDF or SVG copies,
   and an editable figure file `<name>.pickle.gz` with the same name.
-  `designoptpy.core.plotting.load_figure("<name>.pickle.gz")` opens that file again as a live Matplotlib figure: show it with `plt.show()`,
-  rotate a three-dimensional view with the mouse or `view_init`, change titles or limits, and save it again.
+  `designoptpy.core.plotting.load_figure("<name>.pickle.gz")` opens that file again as a live Matplotlib figure: show it with `plt.show()`
+  (inside `plt.rc_context(figure_style())`, so three-dimensional tick labels keep their font), rotate a three-dimensional view with the mouse
+  or `view_init`, change titles or limits, and save it again.
   Load only files that you made or trust, because loading a pickle can run code; loading needs the same Matplotlib version,
   and mouse handlers and slider widgets are not stored
   (see [Editable figure files](../packages/designoptpy-core/README.md#editable-figure-files)).

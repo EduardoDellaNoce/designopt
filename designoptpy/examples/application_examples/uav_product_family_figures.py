@@ -823,7 +823,7 @@ def _draw_assignments(
         Relative output folder of the component.
     options : UavFigureOptions
         Display settings; ``figure_size`` scales the figure (default ``(4.8, 4.8)`` inches, a
-        square for the three-dimensional view).
+        square, for three coordinates and ``(6.4, 5.0)`` inches for two).
 
     Returns
     -------
@@ -865,7 +865,9 @@ def _draw_assignments(
             continue
         labels = candidate.groups
         number_of_groups = max(labels) + 1
-        figure = sink.new(*_size(*figure_size("square"), options))
+        # A three-dimensional view is square. A two-coordinate view keeps 6.4 by 5.0 inches: its
+        # axes have different units, and its legend of up to nine entries lies inside them.
+        figure = sink.new(*_size(*(figure_size("square") if width == 3 else (6.4, 5.0)), options))
         axes = _new_axes(figure, 1, 1, 1, width)
         for product in range(len(products)):
             color = PRODUCT_COLORS[labels[product]]

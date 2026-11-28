@@ -40,9 +40,10 @@ view and a two-dimensional view whose two axes have the same scale. Figures whos
 their panel count or a physical aspect, such as a projection matrix or a truss drawing to
 scale, keep their own sizes.
 
-Every saved raster image (PNG, JPEG, or TIFF) has :data:`RASTER_DPI` pixels per inch of
-figure size, so a full-width figure is 1280 pixels wide. Vector files (PDF, SVG, and EPS) have
-no resolution.
+The save functions of :mod:`designoptpy.core.plotting.figures` write raster images (PNG,
+JPEG, or TIFF) with :data:`RASTER_DPI` pixels per inch of figure size, so a full-width figure
+is 1280 pixels wide. Vector files (PDF, SVG, and EPS) have no resolution. Animation frames and
+GIF rotations keep their own resolution settings.
 """
 
 from __future__ import annotations
@@ -69,7 +70,7 @@ GOLDEN_RATIO: Final[float] = (1.0 + math.sqrt(5.0)) / 2.0
 """The golden ratio, (1 + sqrt(5)) / 2 = 1.6180339887..., the side ratio of the golden shapes."""
 
 RASTER_DPI: Final[int] = 200
-"""Resolution of every saved raster image in dots (pixels) per inch (DPI) of figure size.
+"""Resolution of the saved raster images in dots (pixels) per inch (DPI) of figure size.
 
 At 200 DPI a full-width figure (6.4 inches) is 1280 pixels wide and a single-column figure
 (3.4 inches) 680 pixels wide. Text, lines, and markers have sizes in points (1/72 inch), so the

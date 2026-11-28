@@ -715,7 +715,7 @@ Figures:
 - `UavFamilyOptions.figures` holds the display settings, a `UavFigureOptions` record:
     - `figure_size=None` (default) keeps the default sizes. `figure_size=(W, H)` sets the cost figure to `W` by `H` inches and scales every other figure in proportion:
       each width by `W / 6.4` and each height by `H / 3.955`. The defaults are 12.6 by 8.0 inches (solution spaces of a two-coordinate component),
-      8.4 by 14.6 (three coordinates), 6.4 by 3.955 (cost, a golden landscape), 4.8 by 4.8 (one assignment, a square), 4.0 inches per panel by 4.0 (run distributions),
+      8.4 by 14.6 (three coordinates), 6.4 by 3.955 (cost, a golden landscape), 4.8 by 4.8 (one assignment of three coordinates, a square; 6.4 by 5.0 for two), 4.0 inches per panel by 4.0 (run distributions),
       and 6.4 by 3.955 (evaluation counts). The text scales with the figures: its base size is `12 * min(W / 6.4, H / 3.955)` points, so `(3.2, 2.2)` gives 6-point text.
       Matplotlib leaves the axis labels of 3-D axes out of the figure layout, so at a fixed text size they would reach the legend or the next tile of a reduced figure.
       Markers and line widths keep their point sizes. The SSO convergence views keep their own sizes.

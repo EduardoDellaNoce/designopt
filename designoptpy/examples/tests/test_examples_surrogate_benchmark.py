@@ -1228,7 +1228,8 @@ def test_more_than_three_coordinates_get_the_comparison_only(tmp_path: Path) -> 
     Notes
     -----
     The panels show at most three design coordinates, so the results and the snapshot figures
-    are not drawn. The comparison figure reads no design.
+    are not drawn. The comparison figure reads no design; it is saved as a PNG file and an
+    editable figure file.
 
     Regression: results or snapshots drawn for unplottable dimensions.
     """
@@ -1236,7 +1237,10 @@ def test_more_than_three_coordinates_get_the_comparison_only(tmp_path: Path) -> 
         _line_record(width=4), save_folder=tmp_path, case_figures=True, keep_figures=False
     )
     assert figures == ()
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["fixture-run-1.png"]
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "fixture-run-1.pickle.gz",
+        "fixture-run-1.png",
+    ]
 
 
 def test_invalid_output_index_or_missing_save_folder_raises() -> None:

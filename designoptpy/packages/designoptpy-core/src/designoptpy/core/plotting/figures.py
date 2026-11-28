@@ -758,6 +758,11 @@ def load_figure(path: str | Path) -> Figure:
     a figure can draw wrongly or fail. The file is not for long-term storage: keep the data
     and the plotting script for that. Event callbacks, such as connected mouse handlers or
     slider widgets, are not stored. An animation is not a figure and is not stored.
+
+    Matplotlib creates some artists, such as the tick labels of three-dimensional axes, each
+    time the figure draws, with the Matplotlib settings (rcParams) active then. A reloaded
+    DesignOptPy figure therefore draws exactly as saved inside
+    ``plt.rc_context(figure_style())``; outside it, such labels take the default font.
     """
     source = Path(path)
     with gzip.open(source, "rb") as stream, warnings.catch_warnings():

@@ -863,12 +863,13 @@ A context manager controls setup and cleanup for a Python `with` block.
 
 #### Resolution
 
-Every saved raster image (PNG, JPEG, TIFF) has `RASTER_DPI = 200` pixels per inch of figure size.
+The save functions write raster images (PNG, JPEG, TIFF) with `RASTER_DPI = 200` pixels per inch of figure size.
 `save_figure` uses it as its `dpi` default, and `save_print_figure` uses it for `resolution=None`; `resolution=0` keeps the figure DPI.
 A full-width figure (6.4 inches) is therefore 1280 pixels wide, and a single-column figure (3.4 inches) 680 pixels wide.
 Text, lines, and markers have sizes in points (1/72 inch), so the resolution changes only the sharpness, not the layout.
 Vector files (PDF, SVG, EPS) have no resolution.
 The SSO and point plotting functions save through `save_figure`, so they use the same resolution.
+Animation frames (`AnimationOptions.dpi` of the point views) and GIF rotations keep their own resolution settings.
 Tradeoff: a 200-DPI PNG file is about 2.3 times the bytes of a 100-DPI file and takes about 80 ms more to write.
 
 #### Figure shapes
@@ -898,11 +899,12 @@ The file holds the whole Matplotlib figure, stored with Python's object serializ
 
 ```python
 import matplotlib.pyplot as plt
-from designoptpy.core.plotting import load_figure
+from designoptpy.core.plotting import figure_style, load_figure
 
 figure = load_figure("RESULTS/tutorial_02_box_solution_space/<timestamp>/sphere_box.pickle.gz")
 figure.axes[0].view_init(elev=20, azim=45)  # rotate a three-dimensional view
-plt.show()  # the mouse can rotate, zoom, and pan; every property can change
+with plt.rc_context(figure_style()):  # the settings that drew the figure
+    plt.show()  # the mouse can rotate, zoom, and pan; every property can change
 ```
 
 - `pickle_file=False` leaves the file out; the format name `"pickle"` in `formats` (or `print_format`) writes it also then.
@@ -914,6 +916,8 @@ plt.show()  # the mouse can rotate, zoom, and pan; every property can change
 - Loading needs DesignOptPy and the same Matplotlib version. The file stores the Matplotlib version, and `load_figure` warns when it differs from the installed one.
   Matplotlib does not support figures pickled by another version, so these files are not for long-term storage; keep the data and the plotting script for that.
 - Event callbacks (connected mouse handlers, slider widgets) are not stored. Animations are not figures and are not stored.
+- Matplotlib creates some artists, such as the tick labels of three-dimensional axes, each time a figure draws, with the settings active then.
+  Draw or save a reloaded figure inside `plt.rc_context(figure_style())` to reproduce it exactly; outside, those labels take the default font.
 - Size and time: about 25 KB for a typical two-dimensional figure and up to several megabytes for a dense three-dimensional surface; about 10 ms to write.
 
 DesignOptRs has no Matplotlib, so it has no counterpart of these files.

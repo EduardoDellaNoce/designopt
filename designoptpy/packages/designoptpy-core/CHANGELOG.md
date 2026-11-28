@@ -62,11 +62,12 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   not a library component. Their docstrings and the README sections "Run archives" and "Run results files" carry the
   marker, and their contract can change in DesignOptPy alone. The workspace README section "Stability labels" defines
   the labels.
-- Visible change: every saved raster image has 200 dots per inch (`RASTER_DPI`, new in
+- Visible change: the save functions write raster images with 200 dots per inch (`RASTER_DPI`, new in
   `designoptpy.core.plotting.style`). `save_figure` uses it as its `dpi` default (before 150), and `save_print_figure` uses it
   for `resolution=None` (before, the figure DPI, usually 100); `resolution=0` keeps the figure DPI. A full-width figure is
   therefore 1280 pixels wide instead of 640 to 960. Reason: images below about 600 pixels were too coarse to read.
-  Vector formats do not change. Tradeoff: a PNG file is about 2.3 times larger and takes about 80 ms more to write.
+  Vector formats, animation frames, and GIF rotations do not change. Tradeoff: a PNG file is about 2.3 times larger and
+  takes about 80 ms more to write.
 - Visible change: `figure_style` draws a golden landscape by default: 6.4 by 3.955 inches (before 6.4 by 4.8), and 3.4 by
   2.101 inches for `column="single"` (before 3.4 by 2.55). New `figure_size(shape, column="full")` returns the
   `"landscape"` (width / height = `GOLDEN_RATIO`, 1.6180339887), `"square"` (at most `SQUARE_SIDE_LIMIT`, 4.8 inches), and

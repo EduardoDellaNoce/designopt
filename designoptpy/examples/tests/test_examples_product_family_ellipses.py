@@ -436,7 +436,8 @@ def test_ellipse_family_run_folder_holds_record_and_figures(tmp_path: Path) -> N
 
     Notes
     -----
-    Only the exhaustive search runs, so the record has no heuristic or genetic entry, and the
+    Each figure has its PNG file and its editable figure file (``.pickle.gz``). Only the
+    exhaustive search runs, so the record has no heuristic or genetic entry, and the
     figures draw no artist of a disabled method. The reader decodes the infinity tag of a
     candidate without a verified design back to ``math.inf``, so the costs compare directly.
 
@@ -455,8 +456,11 @@ def test_ellipse_family_run_folder_holds_record_and_figures(tmp_path: Path) -> N
     assert {path.name for path in folder.iterdir()} == {
         "Console Output.txt",
         "ellipse_regions.png",
+        "ellipse_regions.pickle.gz",
         "family_designs.png",
+        "family_designs.pickle.gz",
         "exhaustive_costs.png",
+        "exhaustive_costs.pickle.gz",
         RUN_RESULTS_FILE,
     }
     document = read_run_results(folder / RUN_RESULTS_FILE)

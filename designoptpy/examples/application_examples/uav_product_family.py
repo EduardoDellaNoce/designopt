@@ -265,8 +265,9 @@ class UavFigureOptions:
         ``height / 3.955``, the default cost-figure size. ``None`` keeps the default sizes:
         solution spaces ``(12.6, 8.0)`` for a two-coordinate component and ``(8.4, 14.6)`` for
         a three-coordinate component, cost ``(6.4, 3.955)`` (a golden landscape), one
-        assignment ``(4.8, 4.8)`` (a square), run distributions ``(4.0 * panels, 4.0)``, and
-        compensation work counts ``(6.4, 3.955)``. Both numbers must be positive and finite.
+        assignment ``(4.8, 4.8)`` (a square) for three coordinates and ``(6.4, 5.0)`` for two,
+        run distributions ``(4.0 * panels, 4.0)``, and compensation work counts
+        ``(6.4, 3.955)``. Both numbers must be positive and finite.
         The text scales with the figures: for ``figure_size=(W, H)``, its base size is
         ``12 * scale`` points with ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 12
         points and ``(3.2, 2.2)`` gives 6 points. Reason: Matplotlib leaves the axis labels of
