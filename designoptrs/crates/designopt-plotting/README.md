@@ -866,9 +866,12 @@ It accepts at most one million triangles and 64 levels.
 These primitives support classifier samples and support markers (`classifier_training_scene`), spatial trajectories,
 hull facets, and candidate-region boundaries.
 `Camera3d` sets finite azimuth/elevation, original axis labels, and optional independent axis normalization.
-The default retains relative physical lengths. SVG screen axes state dimensionless camera coordinates.
-An orientation triad left of the scene identifies the original axes. Uniform screen scaling preserves projected shape.
-Screen coordinates are dimensionless, so scenes have no tick labels. A note states the camera.
+The default retains relative physical lengths. A scene has no screen axes; its numerical scale is the bounding box
+of the data, drawn as thin grey edges under the data. For each original axis with a nonzero extent, one box edge
+carries tick labels in the original units and the axis name from `Camera3d::axis_labels`: the lowest edge for an
+axis that runs mostly horizontally on the screen, the leftmost edge otherwise. Uniform screen scaling preserves
+projected shape. An edge whose projection is shorter than 40 pixels gets no ticks and no axis name, as in a view
+along that axis. A note states the camera angles and whether each axis is normalized separately.
 Triangles are shaded by their angle to the viewing direction. Dashed segments are drawn first and labels last.
 A label that would overlap an earlier label is left out; a note under the scene counts such labels,
 and they do not count in `plotted`.
@@ -878,6 +881,21 @@ ranges; the box then covers these ranges and the data, so figures of one design 
 the box to the data. `Scene3d::title` is an optional title of the scene, such as an evolution panel title;
 `scene3d_svg` writes it as the plot title. A figure has one title line, so a scene title together with a nonempty
 `PlotOptions::title` is an input error.
+The room for the box tick labels and axis names comes first from the text heights: 58 pixels below and beside the box
+and 16 pixels above it at the default sizes. Beside the box the text is horizontal, so it needs its width. When the
+text beside the box comes closer than 8 pixels to a side of the figure, or passes the data area toward a color key,
+`scene3d_svg` lays the view out again with a smaller box, so a long axis name such as `Mass of four [g]` stays inside
+the figure. The text also fits only when it lies between the top and the bottom of the figure and no axis name crosses
+a tick label or another name; each text line is measured as a box one font size high. An axis name that would cross
+one moves outward, away from the box, until it keeps 4 pixels clear. The box keeps at least 80 pixels of width while
+the names fit in one of three forms, tried in order: one line; two lines, broken at the space that keeps the wider line
+narrowest; two lines, with the name of a mostly vertical axis turned to read upward along its edge, like the label of a
+vertical 2D axis. When none fits, the box shrinks below 80 pixels, down to the width at which an axis would lose its
+ticks and name. The rooms below and above the box hold the measured text. The new layout is drawn at exactly the scale
+chosen from the measured text, never larger than the first one, and its text is checked again. At the figure sizes
+480 x 480, 420 x 460, 420 x 360, and 640 x 396, names as long as `Mass of all four propellers [g]` fit at the tested
+camera angles, with and without a color key. A view whose text fits keeps its layout; explicit `x_limits` or
+`y_limits` keep it too.
 Rendering uses parallel viewing rays, called orthographic projection.
 Mean-depth sorting approximates occlusion. Intersecting triangles can render with imperfect occlusion.
 Missing primitives are omitted and counted once. Combined primitive count, including labels, must fit `max_points`.
@@ -967,8 +985,9 @@ into [0, 360), so the last frame stops one step before the start view and a loop
 `camera_position` sets both start angles from a viewing direction; it cannot be combined with
 `initial_azimuth` or `elevation`. Otherwise these replace the angles of `camera`, and `None` keeps them.
 Every frame uses one fixed window: the sphere through the corners of the data bounding box, which no
-orthographic view leaves, with the tick-label room of `scene3d_svg`. So all frames of one turn have
-one scale and one root size. Each call renders one frame and keeps nothing, so memory does not depend
+orthographic view leaves, with the first tick-label room of `scene3d_svg`. So all frames of one turn have
+one scale and one root size. A frame is not laid out again for long text beside the box, as that would change its
+scale, so such a name can pass the figure edge in a turn. Each call renders one frame and keeps nothing, so memory does not depend
 on the frame count. `animation::write_frame_sequence` writes the frames with their manifest, and the run-folder
 index plays the folder with a frame slider.
 

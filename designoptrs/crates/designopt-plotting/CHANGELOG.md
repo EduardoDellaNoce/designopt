@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+### Room for the axis names beside a 3D box
+
+- `scene3d_svg` and the other 3D views keep the box tick labels and axis names beside the box inside the figure. The
+  room for this text came only from the text heights (58 pixels beside the box at the default sizes), but beside the
+  box the text is horizontal and needs its width: in the square 480 x 480 propeller views of the UAV product family
+  example, the axis name "Mass of four [g]" began about 35 pixels left of the figure edge, and in the 420-pixel panels
+  of its solution-spaces grids, "Mass [g]" and "Mass of four [g]" were cut off too. The view now measures the drawn
+  text with the crate's text width estimate. When the text comes closer than 8 pixels to the left or right figure
+  edge, or passes the data area toward a color key, the view is laid out again: the box shrinks to the width that the
+  widest data area keeps after the text on both sides, with 58 and 16 pixels of room below and above it, and the
+  figure can become lower. The new layout is drawn at exactly the scale chosen from the measured text, and that
+  scale is never larger than the scale of the first layout: the box never grows, and an edge that was too short for
+  ticks and a name (under 40 pixels) does not get them back. The text of the new layout is measured and checked
+  again, up to three new layouts. The camera azimuth decides which edge carries each name, so the check covers both
+  sides.
+- When the names do not fit beside a box of 80 pixels of width, the new layout writes them more compactly, in the
+  first of these stages that fits: each name with a space on two lines, broken at the space that keeps the wider line
+  narrowest ("Mass of" over "four [g]"); then also the name of an axis that runs mostly vertically on the screen turned
+  to read upward along its edge, like the label of a vertical 2D axis; then the same names with a box below 80 pixels,
+  down to the width at which an axis would lose its ticks and name. Before, the box kept 80 pixels and long names on
+  one line passed the figure edge or crossed the color key, for example in 480 x 480 and 420 x 460 truss diagnostics
+  seen from the side (elevation 0). Two-line and turned names appear only in views that are laid out again.
+- The box text fits only when it also lies between the top and the bottom of the figure and no axis name crosses a
+  tick label of any axis or another axis name. Each text line is measured as a box: the width from the text width
+  estimate, the height of one font size, turned with a turned name. An axis name whose box would cross one moves
+  outward, away from the box, in 2-pixel steps until it keeps 4 pixels clear (at most 200 pixels); a name that crosses
+  nothing keeps its place. The rooms below and above the box of a new layout hold the measured text (at least 58 and
+  16 pixels at the default sizes, 77 below with two-line names). Before, a turned name could cover the tick labels of
+  another axis (a turned "Pitch [inch]" over the tick "100" of the vertical axis in a 420 x 460 view at azimuth 55,
+  elevation 45) or leave the figure at the top (a turned "Mass of all four propellers [g]" in a 480 x 480 view at
+  azimuth 270, elevation 70), and the name of a floor axis that runs mostly vertically on the screen could sit on the
+  tick labels of the vertical axis, for example at azimuth 60, elevation 45. With names as
+  long as "Mass of all four propellers [g]" and the default text sizes, every name now lies inside the 480 x 480,
+  420 x 460, 420 x 360, and 640 x 396 figures at the tested camera angles, with and without a color key, and crosses
+  no tick label and no other name. A view whose first layout has a crossing name changes: the name moves.
+- The edge that carries the ticks and name of an axis no longer depends on rounding: edges whose screen places differ
+  by less than 1e-6 pixel tie, and the edge nearest the viewer wins, the one that a slightly higher or slightly turned
+  camera would show; an edge at 45 degrees on the screen counts as horizontal also when rounding makes one side
+  longer. Before, rounding could pick another edge in views such as azimuth 90 degrees, where two edges lie on one
+  screen line, and in a side view (elevation 0) the names of both floor axes could sit on each other, because the
+  tied edges that won put both names on one side. Result signal: none.
+  A view whose text fits keeps its layout byte for byte; of the figures of `application_uav_product_family`, only
+  the propeller assignment views and the motor, battery, and propeller solution-spaces grids change. Explicit
+  `x_limits` or `y_limits` and the frames of `azimuth_rotation_frame` and `azimuth_rotation_gif` keep the first
+  layout, so a frame of one turn keeps the scale of the others. Result signal: none (counts, notes, and colors do
+  not change).
+
 ### Staged figure files retry a short Windows refusal
 
 - `SvgPlot::write`, the PNG export, the GIF export, and `write_frame_sequence` (its backup move, its publication, and
