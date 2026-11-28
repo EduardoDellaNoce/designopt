@@ -269,21 +269,11 @@ fn draws_name(svg: &str, name: &str) -> bool {
             .any(|pair| format!("{} {}", pair[0], pair[1]) == name)
 }
 
-/// In a square 480 x 480 view at the default text sizes, the axis name "Mass of four [g]" beside
-/// the box lies inside the figure, and so do the two other axis names, without crossing tick
-/// labels or each other.
-///
-/// Fixture: the default camera angles (azimuth 35 degrees, elevation 25 degrees) with each axis
-/// normalized separately, the axis names of [`LONG_NAMES`], the points of [`corner_scene`], a
-/// title, and a legend of seven entries, as the propeller assignment views of the UAV example
-/// have. The vertical axis runs up the screen, so its name sits left of the leftmost box edge.
-/// Expected: all three names are drawn, and [`name_faults`] finds nothing.
-///
-/// Regression: the room beside the box came from the text heights (58 pixels at the default
-/// sizes), so the 115-pixel name "Mass of four [g]" began about 35 pixels left of the figure edge
-/// and was cut off.
-#[test]
-fn long_axis_name_beside_the_box_stays_inside_a_square_view() {
+/// Return the SVG of a view like the propeller assignment views of the UAV example: the points of
+/// [`corner_scene`], a title, and a legend of seven entries, drawn by `scene3d_svg` at the
+/// full-width square size (480 x 480 pixels) and the default text sizes, seen at the default
+/// camera angles (azimuth 35 degrees, elevation 25 degrees) by [`camera`] with `names`.
+fn assignment_view(names: [&str; 3]) -> String {
     let legend = (0..7)
         .map(|index| SceneLegendEntry {
             label: format!("Group {}: products", index + 1),
@@ -296,12 +286,66 @@ fn long_axis_name_beside_the_box_stays_inside_a_square_view() {
         title: "propeller, Box-shaped: groups [1, 2, 3, 4, 5]".into(),
         ..corner_scene()
     };
-    let camera = camera(35.0, 25.0, LONG_NAMES);
     let options = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
-    let svg = scene3d_svg(&scene, &camera, &options).unwrap().svg;
+    scene3d_svg(&scene, &camera(35.0, 25.0, names), &options)
+        .unwrap()
+        .svg
+}
+
+/// Return the `width` and `height` of the root `<svg>` element of `svg`: the saved figure size in
+/// pixels.
+fn saved_size(svg: &str) -> (f64, f64) {
+    let root = &svg[..svg.find('>').expect("root tag")];
+    (
+        number(root, "width").unwrap(),
+        number(root, "height").unwrap(),
+    )
+}
+
+/// In a square 480 x 480 view at the default text sizes, the axis name "Mass of four [g]" beside
+/// the box lies inside the figure, and so do the two other axis names, without crossing tick
+/// labels or each other.
+///
+/// Fixture: [`assignment_view`] with the axis names of [`LONG_NAMES`]. Each axis is normalized
+/// separately. The vertical axis runs up the screen, so its name sits left of the leftmost box
+/// edge. Expected: all three names are drawn, and [`name_faults`] finds nothing.
+///
+/// Regression: the room beside the box came from the text heights (58 pixels at the default
+/// sizes), so the 115-pixel name "Mass of four [g]" began about 35 pixels left of the figure edge
+/// and was cut off.
+#[test]
+fn long_axis_name_beside_the_box_stays_inside_a_square_view() {
+    let svg = assignment_view(LONG_NAMES);
     for name in LONG_NAMES {
         assert!(draws_name(&svg, name), "{name:?} is not drawn");
     }
+    let faults = name_faults(&svg, false);
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// A square view that is laid out again for its long axis names is saved at exactly its requested
+/// 480 x 480 pixels, the size of the same view with short names, and its names keep the rules of
+/// [`name_faults`].
+///
+/// Fixture: [`assignment_view`] with [`LONG_NAMES`] and, for reference, with the one-letter names
+/// "x", "y", and "z", which fit, so the reference keeps the first layout. Expected: the box of
+/// the long-name view is more than one pixel narrower than the reference box (the view is laid
+/// out again); both views are 480 x 480 pixels; [`name_faults`] finds nothing.
+///
+/// Regression: the canvas trimmed the empty bands above and below the smaller box of the new
+/// layout, so the view was saved at 480 x 470 pixels and lost its square shape.
+#[test]
+fn square_view_laid_out_again_keeps_its_requested_size() {
+    let reference = assignment_view(["x", "y", "z"]);
+    let svg = assignment_view(LONG_NAMES);
+    assert!(
+        box_width(&svg) < box_width(&reference) - 1.0,
+        "the view is not laid out again: its box is {:.2} pixels wide, the reference box {:.2}",
+        box_width(&svg),
+        box_width(&reference)
+    );
+    assert_eq!(saved_size(&reference), (480.0, 480.0));
+    assert_eq!(saved_size(&svg), (480.0, 480.0));
     let faults = name_faults(&svg, false);
     assert!(faults.is_empty(), "{faults:#?}");
 }

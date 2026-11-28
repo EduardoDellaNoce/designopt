@@ -892,7 +892,11 @@ the names fit in one of three forms, tried in order: one line; two lines, broken
 narrowest; two lines, with the name of a mostly vertical axis turned to read upward along its edge, like the label of a
 vertical 2D axis. When none fits, the box shrinks below 80 pixels, down to the width at which an axis would lose its
 ticks and name. The rooms below and above the box hold the measured text. The new layout is drawn at exactly the scale
-chosen from the measured text, never larger than the first one, and its text is checked again. At the figure sizes
+chosen from the measured text, never larger than the first one, and its text is checked again. The new layout keeps
+the figure size of the first layout: the smaller box and its text are centered in the data height of the first layout.
+The canvas therefore does not trim the empty bands above and below the smaller box, and a square view whose first
+layout fills the square stays square. The figure grows only when the text needs more height than a first layout that
+wide content made lower than `height`, and at most to `height`. At the figure sizes
 480 x 480, 420 x 460, 420 x 360, and 640 x 396, names as long as `Mass of all four propellers [g]` fit at the tested
 camera angles, with and without a color key. A view whose text fits keeps its layout; explicit `x_limits` or
 `y_limits` keep it too.
