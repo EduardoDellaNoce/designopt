@@ -1967,7 +1967,7 @@ pub fn fit_bayesian_model(
     let mut fit_options = options.fit_options();
     if let Some(previous) = previous {
         let Some(previous) = previous.gaussian_process() else {
-            return input_error("previous must be a GaussianProcess or None");
+            return input_error("previous must be a GaussianProcess or None.");
         };
         fit_options.length_scale = Some(previous.length_scale());
         fit_options.signal_variance = Some(previous.signal_variance());

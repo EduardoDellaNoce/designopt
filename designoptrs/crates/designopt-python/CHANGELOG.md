@@ -15,7 +15,7 @@
   applies to the built-in model fit; a model_trainer owns its fitting policy")` before any callback.
 - Add `fit_bayesian_model(points, values, options=None, *, previous=None) -> BayesianSurrogate`, the native built-in fit
   (`designopt_point::bayesian::fit_bayesian_model`). `previous` is None or the `BayesianSurrogate` of a native Gaussian
-  process; another object raises `TypeError("previous must be a GaussianProcess or None")`. A trainer that returns
+  process; another object raises `TypeError("previous must be a GaussianProcess or None.")`. A trainer that returns
   `fit_bayesian_model(points, values, options, previous=context["previous"])` reproduces the built-in warm-started run.
 - `BayesianSurrogate` gains the read-only properties `length_scale`, `signal_variance`, `noise`, and
   `rational_quadratic_alpha` (None for a model that is not a native Gaussian process; the shape is also None for another

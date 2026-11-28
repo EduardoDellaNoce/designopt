@@ -1203,7 +1203,7 @@ fn bayesian_optimization<'py>(
 /// The likelihood search usually needs fewer evaluations, but it can stay in the basin of the previous
 /// optimum, so the model can differ from a fit with the configured starts.
 ///
-/// Errors: `TypeError("previous must be a GaussianProcess or None")` for a `previous` that is not the
+/// Errors: `TypeError("previous must be a GaussianProcess or None.")` for a `previous` that is not the
 /// `BayesianSurrogate` of a native Gaussian process (for example a caller model); `ValueError` for an
 /// unknown option key, invalid options, or invalid training data; `RuntimeError` when the starting covariance
 /// is not positive definite.
@@ -1221,7 +1221,7 @@ fn fit_bayesian_model(
             Ok(surrogate) if surrogate.process().is_some() => Some(Rc::clone(&surrogate.model)),
             _ => {
                 return Err(PyTypeError::new_err(
-                    "previous must be a GaussianProcess or None",
+                    "previous must be a GaussianProcess or None.",
                 ));
             }
         },

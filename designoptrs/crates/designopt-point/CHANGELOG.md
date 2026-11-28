@@ -13,7 +13,7 @@
   `fit_bayesian_model(points, values, options, previous: Option<&dyn SurrogateModel>) -> Result<GaussianProcess>` is
   the built-in fit that the solver calls. A trainer that returns `fit_bayesian_model(points, values, options,
   context.previous.map(|model| model.as_ref()))` reproduces the built-in fit exactly, with and without warm starts.
-  `fit_bayesian_model` validates the options and returns `InvalidInput("previous must be a GaussianProcess or None")`
+  `fit_bayesian_model` validates the options and returns `InvalidInput("previous must be a GaussianProcess or None.")`
   for another model. The trait `SurrogateModel` gains the provided method `gaussian_process(&self) ->
   Option<&GaussianProcess>` (default `None`; `GaussianProcess` returns itself), so other implementers keep compiling.
 - Result-signal change: `warm_start_hyperparameters` with a `model_trainer` is accepted. Before, it returned

@@ -2338,7 +2338,7 @@ Custom model trainers:
   `BayesianSurrogate`. It reads the start values, `fit_hyperparameters`, `noise_standard_deviation_lower_bound`,
   `hyperparameter_max_iterations`, `kernel`, and `basis` from `options`. A `previous` `BayesianSurrogate` of a native
   Gaussian process replaces the start values with its fitted values (the shape only when both kernels are
-  `rational_quadratic`); another object raises `TypeError("previous must be a GaussianProcess or None")`. The previous
+  `rational_quadratic`); another object raises `TypeError("previous must be a GaussianProcess or None.")`. The previous
   values belong to the standardization of the previous rows, so the start lies near, not at, the previous optimum.
 - The trainer `lambda points, values, options, context: fit_bayesian_model(points, values, options,
   previous=context["previous"])` reproduces the built-in fit exactly, with and without warm starts. A trainer that wraps

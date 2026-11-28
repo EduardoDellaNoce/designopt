@@ -224,7 +224,7 @@ handle, `Rc<dyn SurrogateModel>`, to any model with `predict`.
   from `options`. A `previous` Gaussian process replaces the start values with its fitted values (the shape only when
   both kernels are rational quadratic). It reads `previous` through the provided trait method
   `SurrogateModel::gaussian_process`, which `GaussianProcess` overrides; another model is
-  `InvalidInput("previous must be a GaussianProcess or None")`.
+  `InvalidInput("previous must be a GaussianProcess or None.")`.
 - The trainer `|points, values, options, context| Ok(Rc::new(fit_bayesian_model(points, values, options,
   context.previous.map(|model| model.as_ref()))?))` reproduces the built-in fit exactly, with and without warm starts.
   A trainer that wraps or post-processes the Gaussian process keeps the warm start of the built-in fit in the same way.
