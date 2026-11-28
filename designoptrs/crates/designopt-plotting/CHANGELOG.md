@@ -12,11 +12,17 @@
   text with the crate's text width estimate. When the text comes closer than 8 pixels to the left or right figure
   edge, or passes the data area toward a color key, the view is laid out again: the box shrinks to the width that the
   widest data area keeps after the text on both sides, with 58 and 16 pixels of room below and above it, and the
-  figure can become lower. The camera azimuth decides which edge carries each name, so the check covers both sides.
+  figure can become lower. The new layout is drawn at exactly the scale chosen from the measured text, and that
+  scale is never larger than the scale of the first layout: the box never grows, and an edge that was too short for
+  ticks and a name (under 40 pixels) does not get them back. The text of the new layout is measured and checked
+  again, up to three new layouts. The text does not shrink the box below 80 pixels of width (a box that the data
+  height keeps narrower keeps its width), so text that is wider than the figure still passes its edge. The camera
+  azimuth decides which edge carries each name, so the check covers both sides.
   A view whose text fits keeps its layout byte for byte; of the figures of `application_uav_product_family`, only
-  the propeller assignment views and the motor, battery, and propeller solution-spaces grids change. Explicit `x_limits` or `y_limits` and the frames of `azimuth_rotation_frame` and
-  `azimuth_rotation_gif` keep the first layout, so a frame of one turn keeps the scale of the others. Result
-  signal: none (counts, notes, and colors do not change).
+  the propeller assignment views and the motor, battery, and propeller solution-spaces grids change. Explicit
+  `x_limits` or `y_limits` and the frames of `azimuth_rotation_frame` and `azimuth_rotation_gif` keep the first
+  layout, so a frame of one turn keeps the scale of the others. Result signal: none (counts, notes, and colors do
+  not change).
 
 ### Staged figure files retry a short Windows refusal
 

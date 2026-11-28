@@ -870,7 +870,8 @@ The default retains relative physical lengths. A scene has no screen axes; its n
 of the data, drawn as thin grey edges under the data. For each original axis with a nonzero extent, one box edge
 carries tick labels in the original units and the axis name from `Camera3d::axis_labels`: the lowest edge for an
 axis that runs mostly horizontally on the screen, the leftmost edge otherwise. Uniform screen scaling preserves
-projected shape. A note states the camera angles and whether each axis is normalized separately.
+projected shape. An edge whose projection is shorter than 40 pixels gets no ticks and no axis name, as in a view
+along that axis. A note states the camera angles and whether each axis is normalized separately.
 Triangles are shaded by their angle to the viewing direction. Dashed segments are drawn first and labels last.
 A label that would overlap an earlier label is left out; a note under the scene counts such labels,
 and they do not count in `plotted`.
@@ -884,7 +885,10 @@ The room for the box tick labels and axis names comes first from the text height
 and 16 pixels above it at the default sizes. Beside the box the text is horizontal, so it needs its width. When the
 text beside the box comes closer than 8 pixels to a side of the figure, or passes the data area toward a color key,
 `scene3d_svg` lays the view out again with a smaller box, so a long axis name such as `Mass of four [g]` stays inside
-a square view. A view whose text fits keeps its layout; explicit `x_limits` or `y_limits` keep it too.
+a square view. The new layout is drawn at exactly the scale chosen from the measured text, never larger than the
+first one, and its text is checked again. The text does not shrink the box below 80 pixels of width, so text wider
+than the figure still passes its edge. A view whose text fits keeps its layout; explicit `x_limits` or `y_limits` keep
+it too.
 Rendering uses parallel viewing rays, called orthographic projection.
 Mean-depth sorting approximates occlusion. Intersecting triangles can render with imperfect occlusion.
 Missing primitives are omitted and counted once. Combined primitive count, including labels, must fit `max_points`.

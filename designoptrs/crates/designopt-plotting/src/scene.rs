@@ -336,10 +336,15 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// width estimate of the crate. When this text comes closer than 8 pixels to the left or right
 /// figure edge, or passes the data area toward a color key, the view is laid out again: the box
 /// shrinks to the width that the widest data area keeps after the text on both sides, and gets
-/// the same pixel room below and above (58 and 16 pixels at the default sizes). The figure can
-/// then become lower, as for any wide content. A view whose text fits keeps the first layout.
-/// Explicit `options.x_limits` or `options.y_limits` keep the first layout too. Which edge
-/// carries a name depends on the camera azimuth, so a long name can sit on either side.
+/// the same pixel room below and above (58 and 16 pixels at the default sizes). The new layout is
+/// drawn at exactly the scale chosen from the measured text, never at a larger scale than the
+/// first layout, so the box never grows, and an edge too short for ticks and a name (under 40
+/// pixels) does not get them back; its text is measured and checked again, up to three new
+/// layouts. The figure can then become lower, as for any wide content. The text does not shrink
+/// the box below 80 pixels of width (a box that the data height keeps narrower keeps its width),
+/// so text that is wider than the figure still passes its edge. A view whose text fits keeps the
+/// first layout. Explicit `options.x_limits` or `options.y_limits` keep the first layout too.
+/// Which edge carries a name depends on the camera azimuth, so a long name can sit on either side.
 /// Painter sorting uses the mean depth of a triangle and the midpoint of a segment; a marker at a
 /// segment end sorts just after the nearest segment it joins, so a node lies on its members. Dashed
 /// segments are references: they come first, and those behind the center of the data box are
@@ -1158,7 +1163,8 @@ pub(crate) fn render_scene(
         // they need there is their width. The first layout takes its room from text heights, so
         // a long axis name can pass the figure edge. `fit_box_text` checks the drawn text and returns
         // the ranges of a new layout when the text does not fit; a view whose text fits keeps
-        // its layout. The new layout is checked again, as the text moves with the box.
+        // its layout. The text of each new layout is measured and checked again at its final
+        // scale, with the edges that it draws; after three new layouts the last one stays.
         // Explicit limits and the shared scale of a turn frame keep the first layout.
         if !turn_frame && options.x_limits.is_none() && options.y_limits.is_none() {
             let key = decor.colorbar.is_some();
@@ -1167,13 +1173,16 @@ pub(crate) fn render_scene(
                 let widest = canvas.width + 2.0 * (canvas.left - SCENE_MARGIN);
                 let right_margin = options.width as f64 - SCENE_MARGIN - widest;
                 // The text fits when it keeps `TEXT_EDGE` pixels inside the figure edge, and
-                // stays inside the data area on the side of a color key.
+                // stays inside the data area on the side of a color key. The 1e-6-pixel
+                // tolerance absorbs the rounding of a new layout that puts the text exactly there.
                 let right_limit = if key {
                     canvas.left + canvas.width
                 } else {
                     options.width as f64 - TEXT_EDGE
                 };
-                if (text_left >= TEXT_EDGE && text_right <= right_limit) || corners.is_empty() {
+                if (text_left >= TEXT_EDGE - 1e-6 && text_right <= right_limit + 1e-6)
+                    || corners.is_empty()
+                {
                     return None;
                 }
                 // How far the text may pass the widest data area on each side.
@@ -1193,23 +1202,44 @@ pub(crate) fn render_scene(
                         (box_x.low * scale - low, high - box_x.high * scale)
                     })
                 };
+                // The new scale never exceeds the current one, so the box never grows and no
+                // edge that is shorter than 40 pixels now (and so has no name) can get one. It
+                // also leaves the box its exact room below and above (`side` and `top` pixels)
+                // in the current data height, at least 60 pixels of box height.
+                let current = canvas.width / (canvas.x.high - canvas.x.low);
+                let tallest = (canvas.height - (side + top)).max(60.0) / (box_y.high - box_y.low);
+                let mut scale = current.min(tallest);
                 // The box gets the width that the widest data area keeps after the room for the
-                // text on both sides, at least 80 pixels, and never more than now. A smaller box
-                // moves names at edge midpoints closer to the box ends, so the scale repeats
-                // with the new text widths (a fixed-point iteration from above).
-                let mut scale = canvas.width / (canvas.x.high - canvas.x.low);
+                // text on both sides, at least 80 pixels (a box that is narrower already keeps
+                // its width). A smaller box moves names at edge
+                // midpoints closer to the box ends and can drop an edge below 40 pixels, so the
+                // text is measured again at each new scale until the scale stays (a fixed-point
+                // iteration from above).
                 let (mut left, mut right) = (0.0, 0.0);
-                for _ in 0..4 {
+                for _ in 0..8 {
                     let (reach_left, reach_right) = reach(scale);
                     left = (reach_left - reserve_left).max(0.0);
                     right = (reach_right - reserve_right).max(0.0);
-                    scale = scale.min((widest - left - right).max(80.0) / (box_x.high - box_x.low));
+                    let fitted =
+                        scale.min((widest - left - right).max(80.0) / (box_x.high - box_x.low));
+                    if fitted == scale {
+                        break;
+                    }
+                    scale = fitted;
                 }
-                // Below and above the box, the rooms of the first layout, now in exact pixels.
+                // Ranges that the canvas draws at `scale` exactly. The x range fills the widest
+                // data area: the box and the `free` pixels beside it. Each side gets its text
+                // room and half of the rest; when the text and the smallest box do not fit, each
+                // side gives up half of the shortfall, and the text passes its limit by that
+                // much. The y range with the room below and above fits the data height. With one
+                // screen scale, the canvas takes the smaller of the two scales that the ranges
+                // allow, so the width sets it, and the drawn text is the measured text.
+                let free = (widest - (box_x.high - box_x.low) * scale).max(0.0);
+                let room_left = (left + (free - left - right) / 2.0).clamp(0.0, free);
                 Some((
                     Axis {
-                        low: box_x.low - left / scale,
-                        high: box_x.high + right / scale,
+                        low: box_x.low - room_left / scale,
+                        high: box_x.high + (free - room_left) / scale,
                     },
                     Axis {
                         low: box_y.low - side / scale,
@@ -1217,7 +1247,7 @@ pub(crate) fn render_scene(
                     },
                 ))
             };
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let Some((x, y)) = text.and_then(|text| fit_box_text(&canvas, text)) else {
                     break;
                 };
