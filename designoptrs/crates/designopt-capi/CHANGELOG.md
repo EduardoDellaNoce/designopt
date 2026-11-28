@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### One matching rule for choice names
+
+- Choice names in `dopt_call`, `dopt_new`, and `dopt_call_method` arguments follow the choice-name rule of
+  `designopt_core::choice_names`: a user-supplied name matches a valid name when both are equal after the ASCII
+  letters `A` to `Z` are lowered and `_` is read as `-`; nothing else changes. The rule reaches the C interface through
+  the bridge; no C interface code changes. Result signal: none. Every name that was accepted before selects the same
+  choice and gives the same result; the rule only accepts more spellings.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
