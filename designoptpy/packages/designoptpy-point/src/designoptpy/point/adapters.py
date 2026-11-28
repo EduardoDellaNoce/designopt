@@ -68,8 +68,6 @@ _ADAPTER_DE_KEYWORDS = frozenset(
     {"args", "bounds", "callback", "constraints", "func", "integrality", "rng", "seed", "x0"}
 )
 
-# SciPy reports success for these methods also after a small objective or step change. Such a
-# stop is not an optimality test, so the adapter verifies first-order stationarity after it.
 # The scipy.optimize.minimize methods in the spelling of the SciPy documentation. SciPy itself
 # ignores letter case; ScipyMinimizeOptions stores these canonical spellings.
 _SCIPY_MINIMIZE_METHODS = (
@@ -89,6 +87,8 @@ _SCIPY_MINIMIZE_METHODS = (
     "trust-exact",
     "trust-krylov",
 )
+# SciPy reports success for these methods also after a small objective or step change. Such a
+# stop is not an optimality test, so the adapter verifies first-order stationarity after it.
 _STATIONARITY_CHECKED_METHODS = frozenset(
     {
         "slsqp",
