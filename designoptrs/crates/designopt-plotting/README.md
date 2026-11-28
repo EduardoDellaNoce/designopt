@@ -878,6 +878,11 @@ ranges; the box then covers these ranges and the data, so figures of one design 
 the box to the data. `Scene3d::title` is an optional title of the scene, such as an evolution panel title;
 `scene3d_svg` writes it as the plot title. A figure has one title line, so a scene title together with a nonempty
 `PlotOptions::title` is an input error.
+The room for the box tick labels and axis names comes first from the text heights: 58 pixels below and beside the box
+and 16 pixels above it at the default sizes. Beside the box the text is horizontal, so it needs its width. When the
+text beside the box comes closer than 8 pixels to a side of the figure, or passes the data area toward a color key,
+`scene3d_svg` lays the view out again with a smaller box, so a long axis name such as `Mass of four [g]` stays inside
+a square view. A view whose text fits keeps its layout; explicit `x_limits` or `y_limits` keep it too.
 Rendering uses parallel viewing rays, called orthographic projection.
 Mean-depth sorting approximates occlusion. Intersecting triangles can render with imperfect occlusion.
 Missing primitives are omitted and counted once. Combined primitive count, including labels, must fit `max_points`.
@@ -967,8 +972,9 @@ into [0, 360), so the last frame stops one step before the start view and a loop
 `camera_position` sets both start angles from a viewing direction; it cannot be combined with
 `initial_azimuth` or `elevation`. Otherwise these replace the angles of `camera`, and `None` keeps them.
 Every frame uses one fixed window: the sphere through the corners of the data bounding box, which no
-orthographic view leaves, with the tick-label room of `scene3d_svg`. So all frames of one turn have
-one scale and one root size. Each call renders one frame and keeps nothing, so memory does not depend
+orthographic view leaves, with the first tick-label room of `scene3d_svg`. So all frames of one turn have
+one scale and one root size. A frame is not laid out again for long text beside the box, as that would change its
+scale, so such a name can pass the figure edge in a turn. Each call renders one frame and keeps nothing, so memory does not depend
 on the frame count. `animation::write_frame_sequence` writes the frames with their manifest, and the run-folder
 index plays the folder with a frame slider.
 

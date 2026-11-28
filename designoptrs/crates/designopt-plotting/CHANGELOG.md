@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Room for the axis names beside a 3D box
+
+- `scene3d_svg` and the other 3D views keep the box tick labels and axis names beside the box inside the figure. The
+  room for this text came only from the text heights (58 pixels beside the box at the default sizes), but beside the
+  box the text is horizontal and needs its width: in the square 480 x 480 propeller views of the UAV product family
+  example, the axis name "Mass of four [g]" began about 35 pixels left of the figure edge, and in the 420-pixel panels
+  of its solution-spaces grids, "Mass [g]" and "Mass of four [g]" were cut off too. The view now measures the drawn
+  text with the crate's text width estimate. When the text comes closer than 8 pixels to the left or right figure
+  edge, or passes the data area toward a color key, the view is laid out again: the box shrinks to the width that the
+  widest data area keeps after the text on both sides, with 58 and 16 pixels of room below and above it, and the
+  figure can become lower. The camera azimuth decides which edge carries each name, so the check covers both sides.
+  A view whose text fits keeps its layout byte for byte; of the figures of `application_uav_product_family`, only
+  the propeller assignment views and the motor, battery, and propeller solution-spaces grids change. Explicit `x_limits` or `y_limits` and the frames of `azimuth_rotation_frame` and
+  `azimuth_rotation_gif` keep the first layout, so a frame of one turn keeps the scale of the others. Result
+  signal: none (counts, notes, and colors do not change).
+
 ### Staged figure files retry a short Windows refusal
 
 - `SvgPlot::write`, the PNG export, the GIF export, and `write_frame_sequence` (its backup move, its publication, and

@@ -9,7 +9,7 @@ use crate::diagnostic::{label_check, rgb};
 use crate::field::IsosurfaceData;
 use crate::frame::{Colorbar, Handle, LegendEntry, Shape, Ticks, marker_svg, text_width};
 use crate::style::{AXIS, BAD_COLOR, darker_color};
-use crate::{Axis, Canvas, Decor, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{Axis, Canvas, Decor, FigureText, PlotOptions, Result, SvgPlot, escape, invalid};
 use std::fmt::Write;
 
 /// Camera orientation and axis scaling for a three-dimensional scene.
@@ -328,6 +328,18 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// `options.interpreter` governs the markup of the axis names. The plot title is
 /// [`Scene3d::title`] or `options.title`; a figure has one title line, so setting both is an
 /// input error.
+///
+/// Room for the box text: the first layout reserves room from the text heights, below and beside
+/// the box a tick label, an axis name, and 28 pixels of gaps (58 pixels at the default sizes), and
+/// above it one axis name (16 pixels). Beside the box, the tick labels and axis names are
+/// horizontal text, so the room that they need there is their width, measured with the text
+/// width estimate of the crate. When this text comes closer than 8 pixels to the left or right
+/// figure edge, or passes the data area toward a color key, the view is laid out again: the box
+/// shrinks to the width that the widest data area keeps after the text on both sides, and gets
+/// the same pixel room below and above (58 and 16 pixels at the default sizes). The figure can
+/// then become lower, as for any wide content. A view whose text fits keeps the first layout.
+/// Explicit `options.x_limits` or `options.y_limits` keep the first layout too. Which edge
+/// carries a name depends on the camera azimuth, so a long name can sit on either side.
 /// Painter sorting uses the mean depth of a triangle and the midpoint of a segment; a marker at a
 /// segment end sorts just after the nearest segment it joins, so a node lies on its members. Dashed
 /// segments are references: they come first, and those behind the center of the data box are
@@ -507,7 +519,9 @@ pub struct AzimuthRotationFrame {
 ///
 /// Constant scale and size: every frame of the turn uses one fixed projected window instead of
 /// the fitted extent of its own view. The window is the range `[-R, R]` on both screen axes, with
-/// the room for the box tick labels that `scene3d_svg` adds. `R` is the radius of the sphere
+/// the first room for the box tick labels that `scene3d_svg` adds. A frame does not lay the view
+/// out again for text beside the box, as the scale would then change from frame to frame, so a
+/// long axis name beside the box can pass the figure edge. `R` is the radius of the sphere
 /// through the corners of the data bounding box (its circumscribed sphere), in the coordinates
 /// that the renderer projects. The camera note wraps as if its azimuth had its widest text. So
 /// every frame of one turn has the same root width and height, as a GIF or a frame slider needs.
@@ -1036,12 +1050,14 @@ pub(crate) fn render_scene(
         .map(|(low, high)| Axis { low, high })
         .unwrap_or_else(|| fitted(1));
     let span = (x.high - x.low).max(y.high - y.low);
-    // Room for the tick labels and axis names of the box. Labels sit below the box and beside
-    // it, so the bottom and the sides get a tick label, an axis name, and 28 pixels of gaps (58
-    // pixels at the default sizes), and the top one axis name (16 pixels).
+    // Room for the tick labels and axis names of the box, in pixels. Labels sit below the box
+    // and beside it, so the bottom and the sides get a tick label, an axis name, and 28 pixels of
+    // gaps (58 pixels at the default sizes), and the top one axis name (16 pixels). These are
+    // text heights: beside the box the text is horizontal and can need more room, which the
+    // layout checks after it draws the box (see `fit_box_text` below).
+    let side = options.axes_font_size + options.label_font_size + 28.0;
+    let top = options.label_font_size;
     if span > 0.0 {
-        let side = options.axes_font_size + options.label_font_size + 28.0;
-        let top = options.label_font_size;
         let available_width =
             options.width as f64 - 80.0 - if colorbar.is_some() { 110.0 } else { 0.0 };
         let available_height = (options.height as f64 - 160.0).max(100.0);
@@ -1125,14 +1141,92 @@ pub(crate) fn render_scene(
         note_wrap_text,
         pad: false,
         colorbar_max_height: Some(320.0),
-        left_margin: Some(24.0),
+        left_margin: Some(SCENE_MARGIN),
         ..Decor::default()
     };
     let mut canvas = Canvas::new(options, x, y, &decor)?;
     // The box axes lie under the data, outside the clipped data group, so labels stay whole.
     if box_axes {
+        let box_axes_on = |canvas: &Canvas| {
+            draw_box_axes(canvas.text, &axes, camera, &|p: [f64; 3]| {
+                let q = project(p);
+                canvas.point(q[0], q[1])
+            })
+        };
+        let (mut box_svg, mut text) = box_axes_on(&canvas);
+        // Beside the box, the tick labels and axis names are horizontal text, so the room that
+        // they need there is their width. The first layout takes its room from text heights, so
+        // a long axis name can pass the figure edge. `fit_box_text` checks the drawn text and returns
+        // the ranges of a new layout when the text does not fit; a view whose text fits keeps
+        // its layout. The new layout is checked again, as the text moves with the box.
+        // Explicit limits and the shared scale of a turn frame keep the first layout.
+        if !turn_frame && options.x_limits.is_none() && options.y_limits.is_none() {
+            let key = decor.colorbar.is_some();
+            let fit_box_text = |canvas: &Canvas, (text_left, text_right): (f64, f64)| {
+                // The widest data area: the canvas centers a narrower one between its margins.
+                let widest = canvas.width + 2.0 * (canvas.left - SCENE_MARGIN);
+                let right_margin = options.width as f64 - SCENE_MARGIN - widest;
+                // The text fits when it keeps `TEXT_EDGE` pixels inside the figure edge, and
+                // stays inside the data area on the side of a color key.
+                let right_limit = if key {
+                    canvas.left + canvas.width
+                } else {
+                    options.width as f64 - TEXT_EDGE
+                };
+                if (text_left >= TEXT_EDGE && text_right <= right_limit) || corners.is_empty() {
+                    return None;
+                }
+                // How far the text may pass the widest data area on each side.
+                let reserve_left = SCENE_MARGIN - TEXT_EDGE;
+                let reserve_right = if key { 0.0 } else { right_margin - TEXT_EDGE };
+                // The projected box, and the text widths past its left and right ends at
+                // `scale` pixels per projected unit. The box text layout depends only on screen
+                // distances, so a plain scaled map measures it.
+                let box_x = extent(corners.iter().map(|&c| project(c)[0]));
+                let box_y = extent(corners.iter().map(|&c| project(c)[1]));
+                let reach = |scale: f64| {
+                    let (_, text) = draw_box_axes(canvas.text, &axes, camera, &|p: [f64; 3]| {
+                        let q = project(p);
+                        (q[0] * scale, -q[1] * scale)
+                    });
+                    text.map_or((0.0, 0.0), |(low, high)| {
+                        (box_x.low * scale - low, high - box_x.high * scale)
+                    })
+                };
+                // The box gets the width that the widest data area keeps after the room for the
+                // text on both sides, at least 80 pixels, and never more than now. A smaller box
+                // moves names at edge midpoints closer to the box ends, so the scale repeats
+                // with the new text widths (a fixed-point iteration from above).
+                let mut scale = canvas.width / (canvas.x.high - canvas.x.low);
+                let (mut left, mut right) = (0.0, 0.0);
+                for _ in 0..4 {
+                    let (reach_left, reach_right) = reach(scale);
+                    left = (reach_left - reserve_left).max(0.0);
+                    right = (reach_right - reserve_right).max(0.0);
+                    scale = scale.min((widest - left - right).max(80.0) / (box_x.high - box_x.low));
+                }
+                // Below and above the box, the rooms of the first layout, now in exact pixels.
+                Some((
+                    Axis {
+                        low: box_x.low - left / scale,
+                        high: box_x.high + right / scale,
+                    },
+                    Axis {
+                        low: box_y.low - side / scale,
+                        high: box_y.high + top / scale,
+                    },
+                ))
+            };
+            for _ in 0..2 {
+                let Some((x, y)) = text.and_then(|text| fit_box_text(&canvas, text)) else {
+                    break;
+                };
+                canvas = Canvas::new(options, x, y, &decor)?;
+                (box_svg, text) = box_axes_on(&canvas);
+            }
+        }
         canvas.svg.push_str("</g>");
-        draw_box_axes(&mut canvas, &axes, camera, &project);
+        canvas.svg.push_str(&box_svg);
         canvas.svg.push_str("<g clip-path=\"url(#data)\">");
     }
     let mut draw = Vec::with_capacity(count + supports.len());
@@ -1511,6 +1605,14 @@ type SurfaceKey = ([u8; 3], u64);
 /// One box edge: the corner index of its low end and the screen points of both ends.
 type BoxEdge = (usize, (f64, f64), (f64, f64));
 
+/// Margin of a scene view between the left figure edge and its widest data area, in pixels.
+/// Without a color key, the canvas keeps the same margin on the right.
+const SCENE_MARGIN: f64 = 24.0;
+
+/// Least distance between the figure edge and the box tick labels and axis names of a scene
+/// view, in pixels. The count note also starts 8 pixels from the left figure edge.
+const TEXT_EDGE: f64 = 8.0;
+
 /// Draw the numerical scale of a scene on its bounding box (the box of the data extents).
 ///
 /// Each box edge is a thin grey line. For each original axis with a nonzero extent whose screen
@@ -1525,17 +1627,25 @@ type BoxEdge = (usize, (f64, f64), (f64, f64));
 /// for an axis that runs mostly vertically. Tick labels sit outside the box, along the direction
 /// from the box center to that edge. With
 /// `normalize_axes`, the ticks keep the original units, so they show the unequal scales.
+///
+/// Inputs: the text sizes and interpreter `sizes` (tick numbers take `sizes.axes`, the root group
+/// size, and axis names `sizes.label`); the box `axes`; the `camera` (axis names and
+/// `normalize_axes`); and `screen`, the map from a point of the original coordinates to its
+/// screen position in pixels. The layout uses only distances between screen positions, so any
+/// map with one scale in both directions and the screen y axis pointing down gives the same
+/// placement, shifted.
+/// Output: the SVG markup of the box, and the horizontal extent `(left, right)` of the written
+/// tick labels and axis names in screen pixels, from the [`text_width`] estimate and the text
+/// anchors; `None` when no text is written.
 fn draw_box_axes(
-    canvas: &mut Canvas,
+    sizes: FigureText,
     axes: &[Axis; 3],
     camera: &Camera3d,
-    project: &dyn Fn([f64; 3]) -> [f64; 3],
-) {
+    screen: &dyn Fn([f64; 3]) -> (f64, f64),
+) -> (String, Option<(f64, f64)>) {
     if axes.iter().all(|a| a.low == a.high) {
-        return;
+        return (String::new(), None);
     }
-    // Tick numbers take the axes size (the root group size) and axis names the label size.
-    let sizes = canvas.text;
     let corner = |c: usize| -> [f64; 3] {
         std::array::from_fn(|i| {
             if c >> i & 1 == 1 {
@@ -1544,10 +1654,6 @@ fn draw_box_axes(
                 axes[i].low
             }
         })
-    };
-    let screen = |p: [f64; 3]| {
-        let q = project(p);
-        canvas.point(q[0], q[1])
     };
     // All twelve edges: corner pairs that differ in one coordinate.
     let mut out = String::new();
@@ -1772,6 +1878,18 @@ fn draw_box_axes(
         factors[chosen.axis] = ticks.factor.clone();
     }
     let mut widest = [0.0f64; 3];
+    // Horizontal extent of the written text: a text with the start anchor begins at its x, one
+    // with the end anchor ends there, and a middle-anchored text is centered on it.
+    let mut extent: Option<(f64, f64)> = None;
+    let mut cover = |x: f64, width: f64, anchor: &str| {
+        let left = match anchor {
+            "start" => x,
+            "end" => x - width,
+            _ => x - width / 2.0,
+        };
+        let (low, high) = extent.unwrap_or((left, left + width));
+        extent = Some((low.min(left), high.max(left + width)));
+    };
     let mut count = [0usize; 3];
     let mut drawn: Vec<&TickLabel> = Vec::new();
     let mut used_corners: Vec<(f64, f64)> = Vec::new();
@@ -1822,7 +1940,9 @@ fn draw_box_axes(
             label.x, label.y, label.text
         )
         .unwrap();
-        widest[label.axis] = widest[label.axis].max(text_width(&label.text, sizes.axes));
+        let width = text_width(&label.text, sizes.axes);
+        widest[label.axis] = widest[label.axis].max(width);
+        cover(label.x, width, anchor);
     }
     for chosen in &chosen_edges {
         let i = chosen.axis;
@@ -1840,14 +1960,16 @@ fn draw_box_axes(
             } else {
                 widest[i] * ox.abs()
             };
+        let x = chosen.middle.0 + ox * reach;
         write!(
             text,
             "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\" text-anchor=\"{anchor}\">{name}</text>",
-            chosen.middle.0 + ox * reach,
+            x,
             chosen.middle.1 + oy * reach + 5.0 + oy.max(0.0) * 6.0,
             sizes.label
         )
         .unwrap();
+        cover(x, text_width(&name, sizes.label), anchor);
         let (p, q) = (chosen.edge.1, chosen.edge.2);
         write!(ticks_path, "M{:.2},{:.2}L{:.2},{:.2}", p.0, p.1, q.0, q.1).unwrap();
     }
@@ -1856,7 +1978,7 @@ fn draw_box_axes(
         "<path d=\"{ticks_path}\" stroke=\"{AXIS}\" stroke-width=\"1\" fill=\"none\"/>{text}"
     )
     .unwrap();
-    canvas.svg.push_str(&out);
+    (out, extent)
 }
 
 /// Seam stroke of a written face in pixels: a thin edge in the face color that closes the
@@ -2088,3 +2210,7 @@ fn transform([x, y, z]: [f64; 3], [ca, sa, ce, se]: [f64; 4]) -> [f64; 3] {
         ce * (ca * x + sa * y) + se * z,
     ]
 }
+
+#[cfg(test)]
+#[path = "../tests/private/scene_axis_name_room.rs"]
+mod scene_axis_name_room;
