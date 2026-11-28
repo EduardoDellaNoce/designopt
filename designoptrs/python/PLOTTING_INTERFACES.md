@@ -164,6 +164,10 @@ class SvgPlot:
     def skipped(self) -> int:
         ...
 
+    @property
+    def hidden_back_faces(self) -> int:
+        ...
+
     def write(self, path: str | PathLike[str]) -> None:
         ...
 
@@ -277,6 +281,12 @@ Contour extraction uses a fixed cell diagonal. Isosurfaces use six conforming te
 Ellipsoid centers have three finite real entries. Semi-axis vectors form a finite real 3-by-3 matrix.
 Scene rendering uses parallel viewing rays and approximate depth sorting.
 It does not certify occlusion or surface visibility. Independent axis normalization changes visual aspect ratios.
+`SvgPlot.plotted` counts every finite surface triangle, written or culled.
+A translucent face of a closed region surface that turns away from the viewer is not written (back-face culling).
+A nearer front face of the same closed surface always covers it, so the picture keeps no hole and the file is smaller.
+`SvgPlot.hidden_back_faces` counts these faces, and the count note names them; it is zero for other figures.
+Only closed candidate-region surfaces (`CandidateSliceData.closed_surface`) are culled. `Scene3d` caller triangles
+have no known winding, so both of their sides are drawn.
 Structural plots retain supplied undeformed geometry and optional deformed overlays.
 Response color keys state the plotted range. Missing responses omit their corresponding colored members.
 Counts describe members for structural plots, rather than auxiliary reference strokes or labels.
@@ -385,6 +395,10 @@ class CandidateSliceData:
     def faces(self) -> list[list[int]]:
         ...
 
+    @property
+    def closed_surface(self) -> bool:
+        ...
+
     def svg(self, *, options: PlotOptions | None=None, camera: Camera3d | None=None, variable_names: Sequence[str] | None=None) -> SvgPlot:
         ...
 
@@ -414,6 +428,11 @@ For very small adjacent positive scores, this can move a crossing by nearly one 
 Affine exactness requires unchanged, sign-consistent scores.
 Boundary-vertex bounds do not certify triangle interiors or features thinner than the grid.
 A planar three-dimensional envelope produces one sheet; a line or point produces no triangles.
+`closed_surface` is True when the returned faces form a closed surface with outward winding: every edge belongs to
+exactly two faces, which traverse it in opposite directions. The check is exact: the crossings in grid-edge identity
+form a closed surface, and no dropped repeat of a face winds against it.
+It is False for one and two dimensions, an empty surface, a planar sheet, and a region one grid layer thin whose two
+sides round to one plane in physical coordinates (that leaves one open sheet).
 Fixed geometry is not widened. The retained data renders without another membership call.
 Existing data-only contour/isosurface functions keep their separate interpolation and field limits.
 

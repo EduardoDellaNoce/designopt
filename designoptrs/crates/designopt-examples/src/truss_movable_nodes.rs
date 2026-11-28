@@ -18,9 +18,10 @@
 //!   corner-removal component solution spaces for up to three requirement studies, with optional
 //!   genetic-algorithm reference searches and independent validation draws.
 //! - The figures: [`movable_node_truss_figure`] draws a truss figure with its region layers, and
-//!   [`write_movable_node_figure`] saves it and, for a spatial truss, one camera turn as a frame
-//!   sequence (and a GIF file with the Cargo feature `gif-export`). [`movable_node_study_figures`]
-//!   gives the metric and comparison views of one study.
+//!   [`write_movable_node_figure`] saves it and, for a spatial truss, one camera turn: one GIF
+//!   file at half the figure size (Cargo feature `gif-export`, on by default), and also SVG frames
+//!   for a figure without region layers. [`movable_node_study_figures`] gives the metric and
+//!   comparison views of one study.
 //!
 //! The library prints nothing. The binaries `application_truss_movable_node_optimization` and
 //! `application_truss_movable_node_solution_spaces` print the lines that the progress callbacks
@@ -108,9 +109,9 @@ pub const ROTATION_INITIAL_AZIMUTH: f64 = 10.0;
 pub const ROTATION_DURATION: f64 = 5.0;
 /// Frame rate of a rotating view; with the duration, 150 frames.
 pub const ROTATION_FRAMES_PER_SECOND: f64 = 30.0;
-/// Frame step of the SVG rotation frames of a figure with region layers: every fifth of the 150
-/// frames is written (30 frames), because each frame holds every region triangle.
-pub const ROTATION_REGION_FRAME_STEP: usize = 5;
+/// Raster pixels per SVG pixel of the GIF turn of a spatial figure: half the figure size in each
+/// direction (1280 by 960 pixels for a 2560 by 1920 figure), a quarter of the pixels.
+pub const ROTATION_GIF_SCALE: f64 = 0.5;
 
 /// The validation generator starts from `(seed + 104729) mod 2^32` by default, apart from the
 /// search draws, which start from the seed itself.
@@ -2064,7 +2065,8 @@ pub struct MovableNodeTrussFigure {
     /// frames reuse, so every frame has the size of the static view.
     pub options: PlotOptions,
     /// True when the figure draws at least one region layer (the box, planar, or corner layer of
-    /// a study). [`write_movable_node_figure`] then writes every fifth SVG rotation frame.
+    /// a study). [`write_movable_node_figure`] then writes the rotation as one GIF file only, without
+    /// SVG frames.
     pub has_region_layers: bool,
 }
 
@@ -2089,7 +2091,7 @@ pub struct MovableNodeTrussFigure {
 /// from the default camera, with the axis labels `"x (mm)"`, `"y (mm)"`, `"z (mm)"` of
 /// `study.units.length`, and also returns the scene and the camera for the rotation. The figure
 /// records whether it draws a region layer (`has_region_layers`: a box, planar, or corner layer
-/// is given), which sets the written rotation frames.
+/// is given), which sets the format of the written rotation.
 ///
 /// Region slices: `sso_figures::region_slice` classifies each whole region on a grid over its plot
 /// envelope, with the step 0.01 (2D) or 0.05 (3D) of each envelope width. The 3D surfaces have no
@@ -2300,37 +2302,50 @@ pub fn movable_node_truss_figure(
 /// function writes nothing.
 ///
 /// Files: `<stem>.svg` through `RunOutput::write_svg`, which prints its `SVG:` line. For a spatial
-/// figure with `rotating_views`, the frame sequence `<stem>-rotation/` (SVG frames and
-/// `frames.json`), which the run-folder `index.html` plays with a slider from frame 0:
+/// figure with `rotating_views`, one camera turn of 150 frames:
 ///
-/// - a figure without region layers writes all 150 frames (`frame_0000.svg` to `frame_0149.svg`)
-///   for a slider at 30 frames per second and prints `Frames: <folder> (150 frames)`;
-/// - a figure with region layers (`has_region_layers`) writes every fifth frame
-///   ([`ROTATION_REGION_FRAME_STEP`]: `frame_0000.svg`, `frame_0005.svg`, ..., `frame_0145.svg`)
-///   for a slider at 6 frames per second, so one turn still plays in 5 seconds, and prints
-///   `Frames: <folder> (30 of 150 frames)`.
+/// - a figure without region layers writes the frame sequence `<stem>-rotation/` (`frame_0000.svg`
+///   to `frame_0149.svg` and `frames.json`), which the run-folder `index.html` plays with a slider
+///   at 30 frames per second from frame 0, and prints `Frames: <folder> (150 frames)`;
+/// - every spatial figure, with or without region layers, writes one looping GIF file `<stem>.gif`
+///   with all 150 frames at half the figure size ([`ROTATION_GIF_SCALE`]; 1280 by 960 pixels for a
+///   2560 by 1920 figure), with the delay `round(1000 / 30)` milliseconds (stored as 3 hundredths
+///   of a second). It prints `Rotation: rendering the 150 GIF frames of <stem>` before the first
+///   frame and `GIF: <path> (150 frames, <width>x<height> pixels)` after the file is published. The
+///   run-folder `index.html` shows the GIF, which plays by itself. For a figure with region layers
+///   (`has_region_layers`) the GIF is the only turn.
 ///
-/// With the Cargo feature `gif-export`, also `<stem>.gif` with all 150 frames (looping, the delay
-/// `round(1000 / 30)` milliseconds) and the line `GIF: <path>`. The paths keep the separator of
-/// the platform: each part of the stem is joined on its own.
+/// The GIF needs the Cargo feature `gif-export`, a default feature of this crate. A build without
+/// it (`--no-default-features`) writes no GIF, so a figure with region layers gets no turn and a
+/// figure without them gets the SVG frames only. The function prints nothing about this; the
+/// binaries print one note per run that names the feature.
+/// The paths keep the separator of the platform: each part of the stem is joined on its own.
 ///
 /// Rotation: the camera turns, not the structure. Frame `k` (zero-based, `k < 150`) views the scene
 /// from the azimuth `10 + 360 k / 150` degrees (wrapped into `[0, 360)`) at the static elevation,
 /// with one fixed scale for all frames (`azimuth_rotation_frame`), 5 seconds at 30 frames per
 /// second without a repeated end frame. The catalogue camera position is never passed to the
 /// rotation: it would replace the start azimuth, and an orthographic view has no camera distance.
-/// The written frames of a figure with region layers keep these azimuths, 12 degrees apart.
 ///
 /// Errors: the input and I/O errors of `write_svg`, of the frame writer, and of the GIF writer;
 /// an invalid stem (empty, or a part that is empty, `.`, or `..`).
 ///
 /// Limits: the frames come from the public scene renderer, which draws the bounding-box tick axes
 /// and draws no support triangles; the static 3D view hides the axes. So the static view and the
-/// frames differ in these respects. Every frame holds every region triangle, so one frame of a
-/// figure with large region surfaces can be several megabytes. The frame step cuts the disk use
-/// of such a sequence five times, and the slider moves in coarser steps; a sequence can still
-/// need more than a hundred megabytes. Pass `rotating_views: false` (`--no-rotating-views`) to
-/// skip the turns.
+/// frames differ in these respects. Every frame holds every region surface, so SVG frames of a
+/// figure with large region surfaces take several megabytes each, and 150 of them can take
+/// gigabytes. A GIF stores pixels instead, so its size does not grow with the triangle count.
+/// Tradeoff: a GIF frame holds at most 256 colors (NeuQuant quantization, see
+/// `designopt_plotting::animation`), its raster has half the resolution of the figure, and it
+/// cannot be stepped with a slider. In measured frames of a movable-node study figure, 0.15 % to
+/// 0.19 % of the pixels of the half-size raster changed by more than 8 of 255 levels against the
+/// lossless raster of the same size (0.06 % at the full size). Each GIF frame is rendered and
+/// quantized one after the other, so a turn of a figure with large region surfaces takes minutes:
+/// 221 s to 346 s per figure in a measured release run on a computer shared with other work. The
+/// GIF of a figure without region layers, whose frames hold only the truss, took 10 s to 39 s in
+/// a measured release run of the optimization lesson on `36-coordinate-spatial`; it comes in
+/// addition to the SVG frames. Pass `rotating_views: false` (`--no-rotating-views`) to skip the
+/// turns.
 pub fn write_movable_node_figure(
     out: &RunOutput,
     stem: &str,
@@ -2370,59 +2385,58 @@ pub fn write_movable_node_figure(
     let parent = run_folder.join(&folders);
     std::fs::create_dir_all(&parent)
         .map_err(|error| DesignOptError::Io(format!("create {}: {error}", parent.display())))?;
-    // A frame with region layers holds every region triangle, so that sequence keeps every fifth
-    // frame. Its slider plays a fifth of the rate, so one turn still lasts the rotation duration.
-    let (selected_frames, slider_rate) = if figure.has_region_layers {
-        (
-            Some(
-                (0..frame_count)
-                    .step_by(ROTATION_REGION_FRAME_STEP)
-                    .collect(),
-            ),
-            ROTATION_FRAMES_PER_SECOND / ROTATION_REGION_FRAME_STEP as f64,
-        )
-    } else {
-        (None, ROTATION_FRAMES_PER_SECOND)
-    };
-    let sequence = format!("{name}-rotation");
-    let written = write_frame_sequence(
-        &parent,
-        &sequence,
-        frame_count,
-        &AnimationOptions {
-            frames_per_second: slider_rate,
-            initial_frame: Some(0),
-            selected_frames,
-            slider_label: "frame".into(),
-            title: format!("{stem}: one camera turn"),
-        },
-        |frame| Ok(azimuth_rotation_frame(scene, camera, &rotation, &figure.options, frame)?.plot),
-    )?;
-    let count = written.frames.len();
-    let folder = parent.join(&sequence);
-    if count == frame_count {
+    if !figure.has_region_layers {
+        // Without region surfaces, a frame is small as SVG: all frames, played by the slider of
+        // the figure index at the rate of the turn.
+        let sequence = format!("{name}-rotation");
+        let written = write_frame_sequence(
+            &parent,
+            &sequence,
+            frame_count,
+            &AnimationOptions {
+                frames_per_second: ROTATION_FRAMES_PER_SECOND,
+                initial_frame: Some(0),
+                selected_frames: None,
+                slider_label: "frame".into(),
+                title: format!("{stem}: one camera turn"),
+            },
+            |frame| {
+                Ok(azimuth_rotation_frame(scene, camera, &rotation, &figure.options, frame)?.plot)
+            },
+        )?;
         out.say(format_args!(
-            "Frames: {} ({count} frames)",
-            folder.display()
-        ));
-    } else {
-        out.say(format_args!(
-            "Frames: {} ({count} of {frame_count} frames)",
-            folder.display()
+            "Frames: {} ({} frames)",
+            parent.join(&sequence).display(),
+            written.frames.len()
         ));
     }
+    // Every turn is also one GIF at half the figure size. A frame with region layers holds every
+    // region surface triangle, so for such a figure the GIF is the only turn: a raster frame does
+    // not grow with the triangle count.
     #[cfg(feature = "gif-export")]
     {
         let path = parent.join(format!("{name}.gif"));
-        designopt_plotting::azimuth_rotation_gif(
+        out.say(format_args!(
+            "Rotation: rendering the {frame_count} GIF frames of {stem}"
+        ));
+        let summary = designopt_plotting::azimuth_rotation_gif(
             scene,
             camera,
             &rotation,
             &figure.options,
-            None,
+            Some(&designopt_plotting::animation::GifOptions {
+                scale: ROTATION_GIF_SCALE,
+                ..Default::default()
+            }),
             &path,
         )?;
-        out.say(format_args!("GIF: {}", path.display()));
+        out.say(format_args!(
+            "GIF: {} ({} frames, {}x{} pixels)",
+            summary.path.display(),
+            summary.frame_count,
+            summary.width,
+            summary.height
+        ));
     }
     Ok(())
 }

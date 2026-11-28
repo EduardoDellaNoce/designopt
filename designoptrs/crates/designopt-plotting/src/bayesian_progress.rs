@@ -804,6 +804,7 @@ pub fn bayesian_frame_svg(
         svg,
         plotted,
         skipped,
+        hidden_back_faces: 0,
     })
 }
 
@@ -1362,6 +1363,7 @@ pub fn bayesian_history_svg(
         svg,
         plotted,
         skipped,
+        hidden_back_faces: 0,
     })
 }
 

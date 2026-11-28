@@ -386,5 +386,6 @@ fn gallery_svg(tiles: &[Tile<'_>], layout: Layout, height: u32) -> SvgPlot {
         svg,
         plotted,
         skipped: 0,
+        hidden_back_faces: 0,
     }
 }

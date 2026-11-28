@@ -120,6 +120,13 @@ pub struct Triangle3d {
     pub color: [u8; 3],
     /// Fill opacity within `[0,1]`.
     pub opacity: f64,
+    /// True when the triangle is a face of a closed surface with outward winding: the normal
+    /// `(points[1] - points[0]) × (points[2] - points[0])` points out of the enclosed volume. Set it
+    /// only for such faces, as [`crate::candidate_slice_scene`] does from
+    /// [`crate::CandidateSliceData::closed_surface`]. A translucent marked face that turns away
+    /// from the viewer is then not written (back-face culling, see [`scene3d_svg`]). False draws
+    /// both sides: open surfaces, sheets, and faces of unknown winding.
+    pub closed_surface: bool,
 }
 
 /// A text label anchored in the original three-dimensional coordinate system.
@@ -270,10 +277,12 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
             .iter()
             .position(|&level| level == triangle.level)
             .expect("every triangle level is listed");
+        // A level surface can end at the grid border, so it is not marked closed.
         scene.triangles.push(Triangle3d {
             points: triangle.points,
             color: color_of(index),
             opacity,
+            closed_surface: false,
         });
         for point in triangle.points {
             if top[index].is_none_or(|best| point[2] > best[2]) {
@@ -326,6 +335,29 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// sort and draw like solid segments.
 /// Intersecting triangles can have imperfect occlusion.
 /// No perspective, hidden-surface proof, or inferred numerical feasibility is claimed.
+///
+/// Translucent surfaces: the translucent triangles of one color and opacity form one surface. It
+/// is written as one group that carries the opacity, the shared stroke, and `fill` and `stroke`
+/// set to `currentColor`; each face writes only its shaded `color` and its vertices, rounded to
+/// 0.1 pixel and written as one move and two relative steps. Inside the group the faces are
+/// opaque and drawn far to near, with a stroke in the face color (0.4 pixel) that closes the
+/// anti-aliasing seams between neighbors. Opaque triangles are written one by one with the same
+/// path form and their full style.
+///
+/// Back-face culling: a translucent face with [`Triangle3d::closed_surface`] whose outward normal
+/// points away from the viewer (a back face) is not written, and the written faces of a closed
+/// surface take a 0.8-pixel seam stroke. Theory: a viewing ray that meets a closed surface enters it through a front face
+/// before it can reach a back face, and inside the group only the nearest face shows at each
+/// pixel, so a back face never shows. The back faces also filled the anti-aliasing seams of the
+/// front faces; the wider stroke closes them again and grows the silhouette by 0.2 pixel. About
+/// half of the faces of a closed surface are back faces, so culling about halves the size of its
+/// group.
+/// Faces of open surfaces and opaque faces are always written.
+///
+/// Counts: `plotted` counts every finite primitive, written or culled, and
+/// [`SvgPlot::hidden_back_faces`] counts the culled faces. The count note names the kinds, such as
+/// "shown: 64 points, 163 segments, 119880 surface triangles (53759 hidden back faces not drawn);
+/// omitted as nonfinite: 0"; without culled faces the parenthesis is left out.
 pub fn scene3d_svg(scene: &Scene3d, camera: &Camera3d, options: &PlotOptions) -> Result<SvgPlot> {
     render_scene(scene, camera, options, SceneRenderExtras::default())
 }
@@ -659,7 +691,9 @@ pub(crate) struct SceneRenderExtras {
     pub(crate) colorbar: Option<Colorbar>,
     /// Escaped note that follows the camera note. Default: empty, which adds nothing.
     pub(crate) extra_note: String,
-    /// Count note that replaces the note of the scene primitives. Default: none, which keeps it.
+    /// Count note that replaces the note of the scene primitives. When back faces are culled, the
+    /// renderer appends "; hidden back faces not drawn: N" to it. Default: none, which keeps the
+    /// note of the scene primitives.
     pub(crate) count_note: Option<String>,
     /// Font size of the scene labels in pixels, finite within (0,64]. The label overlap test
     /// uses it. Default: `None`, which is [`PlotOptions::text_font_size`], the size of annotation
@@ -736,7 +770,7 @@ impl Default for SceneRenderExtras {
 /// optional escaped note that follows the camera note, an optional count note that replaces the
 /// note of the scene primitives, the shared and the per-label text styles, the frame rule of an
 /// azimuth turn, support triangles, and the switch of the box axes. See [`scene3d_svg`] for the
-/// drawing rules.
+/// drawing rules, the back-face culling, and the counts.
 /// Support triangles do not enter the counts or the primitive limit; the caller counts them.
 pub(crate) fn render_scene(
     scene: &Scene3d,
@@ -1165,23 +1199,35 @@ pub(crate) fn render_scene(
             }
         }
     }
+    // Back-face culling (see `scene3d_svg`): a face of a closed surface whose outward normal
+    // points away from the viewer is covered by a nearer front face of the same surface, so it is
+    // counted but not written. The depth of a group still uses all its faces.
+    let mut hidden_back_faces = 0usize;
     for ((color, opacity), members) in surfaces {
         let nearest = members
             .iter()
             .flat_map(|&i| projected[i].expect("finite member").map(|v| v[2]))
             .fold(f64::NEG_INFINITY, f64::max);
-        let mut faces: Vec<([[f64; 3]; 3], f64)> = members
-            .iter()
-            .map(|&i| (projected[i].expect("finite member"), facing[i]))
-            .collect();
+        let mut faces: Vec<SurfaceFace> = Vec::with_capacity(members.len());
+        for &i in &members {
+            let q = projected[i].expect("finite member");
+            let closed = scene.triangles[i].closed_surface;
+            if closed && toward_viewer(&q) < 0.0 {
+                hidden_back_faces += 1;
+            } else {
+                faces.push((q, facing[i], closed));
+            }
+        }
         faces.sort_by(|a, b| {
             let depth = |q: &[[f64; 3]; 3]| q[0][2] + q[1][2] + q[2][2];
             depth(&a.0).total_cmp(&depth(&b.0))
         });
-        draw.push((
-            nearest,
-            Primitive::Surface(faces, color, f64::from_bits(opacity)),
-        ));
+        if !faces.is_empty() {
+            draw.push((
+                nearest,
+                Primitive::Surface(faces, color, f64::from_bits(opacity)),
+            ));
+        }
     }
     let shared_label = SceneLabelStyle {
         font_size: label_font_size,
@@ -1284,10 +1330,38 @@ pub(crate) fn render_scene(
             }
             Primitive::Surface(faces, color, opacity) => {
                 // The faces are opaque inside one translucent group, so shared edges leave no
-                // seams and overlapping faces of the same surface do not darken each other.
-                write!(canvas.svg, "<g opacity=\"{opacity:.3}\">").unwrap();
-                for (p, facing) in faces {
-                    face_svg(&mut canvas, p, *color, *facing);
+                // seams and overlapping faces of the same surface do not darken each other. The
+                // group carries the shared style; `currentColor` takes the `color` of each face.
+                // Faces of closed surfaces take the wider seam, because their back faces are
+                // culled; when the group mixes both kinds, those faces state their own width.
+                let group_seam = if faces.iter().all(|face| face.2) {
+                    CULLED_SEAM_WIDTH
+                } else {
+                    SEAM_WIDTH
+                };
+                write!(
+                    canvas.svg,
+                    "<g opacity=\"{opacity:.3}\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"{group_seam}\" stroke-linejoin=\"round\">"
+                )
+                .unwrap();
+                for (p, facing, closed) in faces {
+                    let d = face_path(&canvas, p);
+                    let seam = if *closed {
+                        CULLED_SEAM_WIDTH
+                    } else {
+                        SEAM_WIDTH
+                    };
+                    let width = if seam == group_seam {
+                        String::new()
+                    } else {
+                        format!(" stroke-width=\"{seam}\"")
+                    };
+                    write!(
+                        canvas.svg,
+                        "<path color=\"{}\" d=\"{d}\"{width}/>",
+                        shade(*color, *facing)
+                    )
+                    .unwrap();
                 }
                 canvas.svg.push_str("</g>");
             }
@@ -1373,42 +1447,62 @@ pub(crate) fn render_scene(
             .count()
         + projected.iter().flatten().count()
         + scene.labels.iter().filter(|l| finite(&l.position)).count();
-    let note = count_note.unwrap_or_else(|| {
-        let kinds = [
-            (
-                scene.points.iter().filter(|p| finite(&p.position)).count(),
-                "points",
-            ),
-            (
-                scene
-                    .lines
-                    .iter()
-                    .filter(|l| l.points.iter().all(finite))
-                    .count(),
-                "segments",
-            ),
-            (projected.iter().flatten().count(), "surface triangles"),
-            (
-                scene.labels.iter().filter(|l| finite(&l.position)).count() - hidden,
-                "labels",
-            ),
-        ];
-        let shown: Vec<String> = kinds
-            .iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, kind)| format!("{n} {kind}"))
-            .collect();
-        format!(
-            "shown: {}; omitted as nonfinite: {}",
-            if shown.is_empty() {
-                "nothing".to_string()
-            } else {
-                shown.join(", ")
-            },
-            count - finite_count
-        )
-    });
-    Ok(canvas.finish_with_note(&note, finite_count - hidden, count - finite_count))
+    // Culled back faces are counted as drawn surface triangles; the note adds how many of them
+    // the file leaves out.
+    let note = match count_note {
+        Some(note) if hidden_back_faces > 0 => {
+            format!("{note}; hidden back faces not drawn: {hidden_back_faces}")
+        }
+        Some(note) => note,
+        None => {
+            let triangles = projected.iter().flatten().count();
+            let kinds = [
+                (
+                    scene.points.iter().filter(|p| finite(&p.position)).count(),
+                    "points".to_string(),
+                ),
+                (
+                    scene
+                        .lines
+                        .iter()
+                        .filter(|l| l.points.iter().all(finite))
+                        .count(),
+                    "segments".to_string(),
+                ),
+                (
+                    triangles,
+                    if hidden_back_faces > 0 {
+                        format!(
+                            "surface triangles ({hidden_back_faces} hidden back faces not drawn)"
+                        )
+                    } else {
+                        "surface triangles".to_string()
+                    },
+                ),
+                (
+                    scene.labels.iter().filter(|l| finite(&l.position)).count() - hidden,
+                    "labels".to_string(),
+                ),
+            ];
+            let shown: Vec<String> = kinds
+                .iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, kind)| format!("{n} {kind}"))
+                .collect();
+            format!(
+                "shown: {}; omitted as nonfinite: {}",
+                if shown.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    shown.join(", ")
+                },
+                count - finite_count
+            )
+        }
+    };
+    let mut plot = canvas.finish_with_note(&note, finite_count - hidden, count - finite_count);
+    plot.hidden_back_faces = hidden_back_faces;
+    Ok(plot)
 }
 
 /// The identity of a translucent surface: its color and the bits of its opacity.
@@ -1765,19 +1859,75 @@ fn draw_box_axes(
     canvas.svg.push_str(&out);
 }
 
-/// Draw one projected face with a thin edge in its own color, which closes anti-aliasing seams.
+/// Seam stroke of a written face in pixels: a thin edge in the face color that closes the
+/// anti-aliasing seams between neighboring faces.
+const SEAM_WIDTH: f64 = 0.4;
+
+/// Seam stroke of a face of a closed surface whose back faces are culled, in pixels. The back
+/// faces no longer fill the seams, so the stroke reaches 0.4 pixel past each edge instead of 0.2.
+/// Of the tested widths 0.6, 0.8, 1.0, and 1.2 pixels, 0.8 changed the fewest pixels against the
+/// drawing with back faces.
+const CULLED_SEAM_WIDTH: f64 = 0.8;
+
+/// One translucent face of a surface group: projected vertices, facing (see [`smooth_facing`]),
+/// and whether it belongs to a closed surface whose back faces are culled.
+type SurfaceFace = ([[f64; 3]; 3], f64, bool);
+
+/// Draw one opaque projected face with its full style and the seam stroke in its own color.
+fn face_svg(canvas: &mut Canvas, p: &[[f64; 3]; 3], color: [u8; 3], facing: f64) {
+    let d = face_path(canvas, p);
+    let color = shade(color, facing);
+    write!(
+        canvas.svg,
+        "<path d=\"{d}\" fill=\"{color}\" stroke=\"{color}\" stroke-width=\"{SEAM_WIDTH}\" stroke-linejoin=\"round\"/>"
+    )
+    .unwrap();
+}
+
+/// Return the shaded face color as `#rrggbb`.
+///
 /// The color is darkened by the angle to the viewing direction: a face seen head-on keeps its
 /// color (`facing` of one); an edge-on face is darkened to 50 % (`facing` of zero). This is
 /// Lambert shading with the light at the viewer; it only aids depth perception.
-fn face_svg(canvas: &mut Canvas, p: &[[f64; 3]; 3], color: [u8; 3], facing: f64) {
-    let q = p.map(|q| canvas.point(q[0], q[1]));
-    let color = rgb(darker_color(color, 0.5 + 0.5 * facing));
-    write!(
-        canvas.svg,
-        "<path d=\"M{:.3},{:.3}L{:.3},{:.3}L{:.3},{:.3}Z\" fill=\"{color}\" stroke=\"{color}\" stroke-width=\"0.4\" stroke-linejoin=\"round\"/>",
-        q[0].0, q[0].1, q[1].0, q[1].1, q[2].0, q[2].1
+fn shade(color: [u8; 3], facing: f64) -> String {
+    rgb(darker_color(color, 0.5 + 0.5 * facing))
+}
+
+/// Return the SVG path data of one projected face, such as `M1255.7,860.9l-1.8,-1.3 0.1,0.7z`.
+///
+/// Input: the projected vertices. Output: one absolute move to the first vertex and two steps
+/// relative to the previous vertex, in canvas pixels on a 0.1-pixel grid. Each vertex is rounded
+/// to the grid first and the steps are differences of rounded positions, so a vertex moves by at
+/// most 0.05 pixel and a vertex shared by two faces stays at one position (no gap opens). The
+/// numbers use the shortest text of the rounded value, for example `1255.7`, `12`, or `-1.8`.
+fn face_path(canvas: &Canvas, p: &[[f64; 3]; 3]) -> String {
+    // Integer positions in tenths of a pixel; adding 0.0 turns a negative zero into zero.
+    let q = p.map(|v| {
+        let (x, y) = canvas.point(v[0], v[1]);
+        [(x * 10.0).round(), (y * 10.0).round()]
+    });
+    let t = |tenths: f64| tenths / 10.0 + 0.0;
+    format!(
+        "M{},{}l{},{} {},{}z",
+        t(q[0][0]),
+        t(q[0][1]),
+        t(q[1][0] - q[0][0]),
+        t(q[1][1] - q[0][1]),
+        t(q[2][0] - q[1][0]),
+        t(q[2][1] - q[1][1])
     )
-    .unwrap();
+}
+
+/// Return the component of the face normal toward the viewer, `(q1 - q0) × (q2 - q0)` along the
+/// depth axis of the projected vertices, unnormalized.
+///
+/// Input: projected vertices (screen right, screen up, depth toward the viewer). Output: positive
+/// when the vertex order turns counterclockwise on the screen (the normal points toward the
+/// viewer), negative when it points away, zero for a face seen edge-on or a degenerate face. The
+/// projection is a rotation after a positive scaling of each axis, so a face with outward winding
+/// is a back face exactly when this value is negative.
+fn toward_viewer(q: &[[f64; 3]; 3]) -> f64 {
+    (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[1][1] - q[0][1]) * (q[2][0] - q[0][0])
 }
 
 /// Return the unit normal of a projected face, turned toward the viewer (nonnegative depth
@@ -1890,10 +2040,10 @@ enum Primitive<'a> {
     Line([[f64; 3]; 2], &'a Line3d),
     /// An opaque face: projected vertices, color, and facing (see [`smooth_facing`]).
     Triangle([[f64; 3]; 3], [u8; 3], f64),
-    /// The translucent faces of one color and opacity, sorted far to near, drawn as one group.
-    /// Its depth is that of its nearest point, so a nested inner surface is drawn before the
-    /// outer surface that encloses it.
-    Surface(Vec<([[f64; 3]; 3], f64)>, [u8; 3], f64),
+    /// The written translucent faces of one color and opacity, sorted far to near, drawn as one
+    /// group (culled back faces are left out). Its depth is that of its nearest point, so a nested
+    /// inner surface is drawn before the outer surface that encloses it.
+    Surface(Vec<SurfaceFace>, [u8; 3], f64),
     /// A label at its projected position, with its resolved text style.
     Label([f64; 3], &'a Label3d, SceneLabelStyle),
     /// A support triangle in screen space: the projected node and whether it is filled (pinned).

@@ -8,6 +8,13 @@
 - `top_down_iteration_progress_svg` draws its map and volume figures at 480 by 480 pixels by default (was 640 by 690),
   and its options accept `slice_width` (default 640), the width of a slice figure, which `width` set before.
 
+## Smaller 3D region figures
+
+- `SvgPlot.hidden_back_faces` (read-only) counts the back faces of closed translucent region surfaces that the SVG
+  does not write (back-face culling); it is zero for other figures. `SvgPlot.plotted` still counts every surface
+  triangle, written or culled. `CandidateSliceData.closed_surface` (read-only) is True when the returned 3D faces form
+  a closed surface with outward winding; only such surfaces are culled. See `PLOTTING_INTERFACES.md`.
+
 ## Native figures, second pass
 
 - `scatter_matrix_svg` accepts `good` (Boolean per sample) and `box_lower`/`box_upper`.

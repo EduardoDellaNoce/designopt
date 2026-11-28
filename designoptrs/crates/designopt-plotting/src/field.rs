@@ -10,7 +10,8 @@ use crate::diagnostic::{
 };
 use crate::{PlotOptions, Result, SvgPlot, invalid};
 use ndarray::{ArrayView2, ArrayView3};
-use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Bounds on sampled-field work and generated boundary primitives.
 #[derive(Clone, Debug)]
@@ -60,7 +61,10 @@ pub struct ContourData {
 pub struct LevelTriangle {
     /// Requested scalar level.
     pub level: f64,
-    /// Three finite `[x,y,z]` vertices. Winding does not claim an outward model normal.
+    /// Three finite `[x,y,z]` vertices. The vertex order sets the normal
+    /// `(points[1] - points[0]) × (points[2] - points[0])`, which points toward the sampled values
+    /// above the level (see [`isosurfaces_3d`]). This is the outward normal of the region below
+    /// the level in the sampled interpolant, not a normal of the original model.
     pub points: [[f64; 3]; 3],
 }
 
@@ -343,6 +347,28 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
 /// Linear edge intersections form one triangle or a consistently split quadrilateral per tetrahedron.
 /// Missing corners omit the whole voxel. Flat on-level volumes do not define a unique surface.
 /// Returned triangles describe the sampled interpolant, without an error bound for the original model.
+///
+/// Winding: every triangle is ordered so that its normal `(p1 - p0) × (p2 - p0)` points toward the
+/// corners above the level, which is outward for the region below the level. A field that is
+/// below the level inside a region and above it on every grid border, such as the padded
+/// classification of a candidate slice, therefore gives a closed surface with outward normals, and
+/// a renderer can skip its back faces. The order is decided exactly, without crossing coordinates:
+/// list the corners of the tetrahedron below the level first and the corners above second, each
+/// group in tetrahedron order, and take the sign of the determinant of their offsets in the voxel
+/// (0 or 1 on each axis, so the arithmetic is exact). A positive sign keeps the order in which the
+/// triangle vertices are built, and a negative sign swaps two vertices. This is the case
+/// orientation of marching tetrahedra.
+///
+/// Theory: for the standard tetrahedron `(0,0,0), (1,0,0), (0,1,0), (0,0,1)` in this listing, the
+/// built triangles of every case (one, two, or three corners below) point toward the corners
+/// above. An affine map with the determinant `D` sends each crossing to the crossing with the same
+/// fraction along the image edge and multiplies `normal · direction` by `D`, so the built order of
+/// any tetrahedron points toward the corners above exactly when its determinant is positive. The
+/// axes increase strictly, so the map from voxel offsets to physical coordinates scales each axis
+/// by a positive width and keeps the sign. The rule therefore holds for any finite axes and any
+/// crossing fractions, also when a crossing rounds onto a corner. The crossing coordinates are
+/// rounded afterwards, so a sliver triangle at the rounding scale can still appear turned; it
+/// covers almost no area.
 pub fn isosurfaces_3d(
     x: &[f64],
     y: &[f64],
@@ -350,6 +376,55 @@ pub fn isosurfaces_3d(
     values: ArrayView3<'_, f64>,
     levels: &[f64],
     limits: &FieldLimits,
+) -> Result<IsosurfaceData> {
+    marching_tetrahedra(x, y, z, values, levels, limits, None)
+}
+
+/// The grid edge of a crossing vertex: the sorted flat indices of its two grid nodes, with the
+/// node `[k, j, i]` of a `[z, y, x]` grid at `(k * ny + j) * nx + i`.
+pub(crate) type GridEdge = [usize; 2];
+
+/// The crossing triangles of an extraction in grid-edge identity, for an exact closedness check.
+#[derive(Debug, Default)]
+pub(crate) struct CrossingFaces {
+    /// The grid edges of the vertices of every crossing triangle, in winding order: the returned
+    /// triangles and also the triangles that the extraction drops (repeated vertices or a
+    /// repeated vertex set). Two vertices on one grid edge are the same crossing of the sampled
+    /// interpolant, even when two tetrahedra compute its coordinates with different last bits.
+    pub(crate) faces: Vec<[GridEdge; 3]>,
+    /// True when a dropped triangle with a repeated vertex set has area ([`has_area`]) and winds
+    /// against the returned triangle with the same vertices, so the returned triangles miss one
+    /// side of that face.
+    pub(crate) dropped_opposite: bool,
+}
+
+/// Extract level triangles as [`isosurfaces_3d`] does, and record their crossings in grid-edge
+/// identity.
+///
+/// Inputs and output: those of [`isosurfaces_3d`], with the same triangles, plus `crossings`
+/// (see [`CrossingFaces`]), which this call fills.
+pub(crate) fn isosurfaces_3d_with_edges(
+    x: &[f64],
+    y: &[f64],
+    z: &[f64],
+    values: ArrayView3<'_, f64>,
+    levels: &[f64],
+    limits: &FieldLimits,
+    crossings: &mut CrossingFaces,
+) -> Result<IsosurfaceData> {
+    marching_tetrahedra(x, y, z, values, levels, limits, Some(crossings))
+}
+
+/// Run marching tetrahedra for [`isosurfaces_3d`] and, when `crossings` is given, record every
+/// crossing triangle in grid-edge identity (see [`isosurfaces_3d_with_edges`]).
+fn marching_tetrahedra(
+    x: &[f64],
+    y: &[f64],
+    z: &[f64],
+    values: ArrayView3<'_, f64>,
+    levels: &[f64],
+    limits: &FieldLimits,
+    mut crossings: Option<&mut CrossingFaces>,
 ) -> Result<IsosurfaceData> {
     if values.dim() != (z.len(), y.len(), x.len()) {
         return Err(invalid("isosurface values must have shape [z,y,x]"));
@@ -362,7 +437,7 @@ pub fn isosurfaces_3d(
         .ok_or_else(|| invalid("grid size overflow"))?;
     validate_grid(&[x, y, z], values.len(), cells, levels, limits)?;
     let mut output = IsosurfaceData::default();
-    let mut seen = BTreeSet::new();
+    let mut seen = BTreeMap::new();
     for k in 0..z.len().saturating_sub(1) {
         for j in 0..y.len().saturating_sub(1) {
             for i in 0..x.len().saturating_sub(1) {
@@ -378,6 +453,7 @@ pub fn isosurfaces_3d(
                 ];
                 let p = indices.map(|[a, b, c]| [x[i + a], y[j + b], z[k + c]]);
                 let v = indices.map(|[a, b, c]| values[[k + c, j + b, i + a]]);
+                let node = indices.map(|[a, b, c]| ((k + c) * y.len() + j + b) * x.len() + i + a);
                 if v.iter().any(|v| !v.is_finite()) {
                     output.skipped_cells += 1;
                     continue;
@@ -410,7 +486,10 @@ pub fn isosurfaces_3d(
                                 above_count += 1;
                             }
                         }
+                        // Each vertex is the crossing on one tetrahedron edge; `corners` keeps the
+                        // two corners of that edge for the grid-edge identity.
                         let mut triangles = [[[0.0; 3]; 3]; 2];
+                        let mut corners = [[[0usize; 2]; 3]; 2];
                         let mut triangle_count = 0;
                         if below_count == 1 || above_count == 1 {
                             let (single, other) = if below_count == 1 {
@@ -424,6 +503,7 @@ pub fn isosurfaces_3d(
                                 interpolate(p[a], p[other[1]], v[a], v[other[1]], level)?,
                                 interpolate(p[a], p[other[2]], v[a], v[other[2]], level)?,
                             ];
+                            corners[0] = [[a, other[0]], [a, other[1]], [a, other[2]]];
                             triangle_count = 1;
                         } else if below_count == 2 {
                             let [a, b] = [below[0], below[1]];
@@ -433,23 +513,57 @@ pub fn isosurfaces_3d(
                             let bc = interpolate(p[b], p[c], v[b], v[c], level)?;
                             let bd = interpolate(p[b], p[d], v[b], v[d], level)?;
                             triangles = [[ac, ad, bd], [ac, bd, bc]];
+                            corners = [[[a, c], [a, d], [b, d]], [[a, c], [b, d], [b, c]]];
                             triangle_count = 2;
                         }
-                        for &points in &triangles[..triangle_count] {
+                        if triangle_count == 0 {
+                            continue;
+                        }
+                        // Outward winding from the exact case orientation (see the function
+                        // documentation): the corners below first, then the corners above.
+                        let mut listed = [0usize; 4];
+                        listed[..below_count].copy_from_slice(&below[..below_count]);
+                        listed[below_count..].copy_from_slice(&above[..above_count]);
+                        let offsets = listed.map(|corner| indices[corner].map(|o| o as f64));
+                        if orientation(&offsets) < 0.0 {
+                            for (points, pair) in triangles.iter_mut().zip(&mut corners) {
+                                points.swap(1, 2);
+                                pair.swap(1, 2);
+                            }
+                        }
+                        for (&points, pair) in triangles.iter().zip(&corners).take(triangle_count) {
+                            if let Some(crossings) = crossings.as_deref_mut() {
+                                crossings.faces.push(pair.map(|[a, b]| {
+                                    let (a, b) = (node[a], node[b]);
+                                    [a.min(b), a.max(b)]
+                                }));
+                            }
                             if points[0] == points[1]
                                 || points[1] == points[2]
                                 || points[0] == points[2]
                             {
                                 continue;
                             }
-                            let mut keys = points.map(point_key);
-                            keys.sort();
-                            if seen.insert((level_index, keys)) {
-                                push_bounded(
-                                    &mut output.triangles,
-                                    LevelTriangle { level, points },
-                                    limits,
-                                )?;
+                            let keys = points.map(point_key);
+                            let mut sorted = keys;
+                            sorted.sort();
+                            // The first triangle with a vertex set is kept; its winding parity
+                            // tells whether a repeat winds the other way.
+                            match seen.entry((level_index, sorted)) {
+                                Entry::Vacant(entry) => {
+                                    entry.insert(odd_order(&keys));
+                                    push_bounded(
+                                        &mut output.triangles,
+                                        LevelTriangle { level, points },
+                                        limits,
+                                    )?;
+                                }
+                                Entry::Occupied(entry) => {
+                                    if let Some(crossings) = crossings.as_deref_mut() {
+                                        crossings.dropped_opposite |=
+                                            *entry.get() != odd_order(&keys) && has_area(&points);
+                                    }
+                                }
                             }
                         }
                     }
@@ -517,6 +631,45 @@ fn interpolate<const N: usize>(
         return Err(invalid("level intersection coordinate overflow"));
     }
     Ok(point)
+}
+
+/// Return the orientation of a tetrahedron: the determinant of `q1 - q0`, `q2 - q0`, and `q3 - q0`.
+///
+/// Input: four corners. Output: six times the signed volume; positive for a right-handed corner
+/// order such as `(0,0,0), (1,0,0), (0,1,0), (0,0,1)`, negative for a left-handed order, and zero
+/// for flat corners. For the voxel offsets 0 and 1 of marching tetrahedra the products are small
+/// integers, so the value is exact.
+fn orientation(q: &[[f64; 3]; 4]) -> f64 {
+    let e: [[f64; 3]; 3] = std::array::from_fn(|n| std::array::from_fn(|i| q[n + 1][i] - q[0][i]));
+    e[0][0] * (e[1][1] * e[2][2] - e[1][2] * e[2][1])
+        - e[0][1] * (e[1][0] * e[2][2] - e[1][2] * e[2][0])
+        + e[0][2] * (e[1][0] * e[2][1] - e[1][1] * e[2][0])
+}
+
+/// Return the parity of a vertex order: true when sorting the three distinct keys takes an odd
+/// number of swaps.
+///
+/// Two triangles with the same three vertices wind the same way exactly when their parities agree,
+/// because the cyclic orders of three items are the even permutations of one of them.
+pub(crate) fn odd_order<T: Ord>(keys: &[T; 3]) -> bool {
+    let inversions =
+        u8::from(keys[0] > keys[1]) + u8::from(keys[0] > keys[2]) + u8::from(keys[1] > keys[2]);
+    inversions % 2 == 1
+}
+
+/// Return true unless the triangle is certainly flat: false only when its three vertices share two
+/// coordinates exactly, so that they lie on one line parallel to an axis.
+///
+/// Input: three distinct finite vertices. The test only compares coordinates and computes no
+/// product, so no rounding, overflow, or underflow at any coordinate scale can report a triangle
+/// with area as flat. It is conservative: other collinear vertices also count as area. The flat
+/// faces that matter are those that the clamp of a candidate slice folds onto one edge of its
+/// envelope: their vertices share the two exact coordinates of that edge.
+pub(crate) fn has_area(p: &[[f64; 3]; 3]) -> bool {
+    let shared = (0..3)
+        .filter(|&axis| p[0][axis] == p[1][axis] && p[1][axis] == p[2][axis])
+        .count();
+    shared < 2
 }
 
 /// Bound retained boundary geometry before adding the next primitive.

@@ -2,8 +2,8 @@
 //! view angles and the rotation schedule agree with DesignOptPy; the optimization lesson reports
 //! the model responses of its designs and starts the combined problem at the displacement design;
 //! the solution-space study runs the enabled studies and methods; the results-file objects of both
-//! studies hold their records; a spatial figure has a scene; the camera turn of a figure with
-//! region layers keeps every fifth frame.
+//! studies hold their records; a spatial figure has a scene; the camera turn of a spatial figure
+//! is one GIF file at half the figure size, plus SVG frames for a figure without region layers.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,11 +20,11 @@ use designopt_examples::truss_movable_nodes::{
     MovableNodeComponentMethod, MovableNodeFigureLayers, MovableNodeOptimizationOptions,
     MovableNodeSearchMethod, MovableNodeSearchResult, MovableNodeStudyKind,
     MovableNodeStudyOptions, ROTATION_DURATION, ROTATION_FRAMES_PER_SECOND,
-    ROTATION_INITIAL_AZIMUTH, ROTATION_REGION_FRAME_STEP, draw_study_trusses, movable_node_layout,
-    movable_node_mapping, movable_node_requirement_limits, movable_node_truss_figure,
-    movable_node_view_angles, optimization_results_record, optimization_results_settings,
-    run_movable_node_optimization, run_movable_node_study, study_results_record,
-    study_results_settings, write_movable_node_figure,
+    ROTATION_INITIAL_AZIMUTH, draw_study_trusses, movable_node_layout, movable_node_mapping,
+    movable_node_requirement_limits, movable_node_truss_figure, movable_node_view_angles,
+    optimization_results_record, optimization_results_settings, run_movable_node_optimization,
+    run_movable_node_study, study_results_record, study_results_settings,
+    write_movable_node_figure,
 };
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions};
 use designopt_plotting::{
@@ -630,31 +630,27 @@ impl Drop for ScratchFolder {
     }
 }
 
-/// The camera turn of a spatial figure with a region layer keeps every fifth of the 150 frames.
+/// The camera turn of a spatial figure is one GIF file of all 150 frames at half the figure size.
+/// A figure without region layers also writes its 150 SVG frames; a figure with region layers
+/// writes no SVG frame.
 ///
-/// Fixture: `9-coordinate-spatial` with the initial design and its displacement design space as
-/// the box layer, saved as `Figure` into a temporary run folder that shows nothing. The run keeps
-/// the log threshold of the test process. Expected: `Figure-rotation/` holds the 30 SVG frames
-/// `frame_0000.svg`, `frame_0005.svg`, ..., `frame_0145.svg`; `frames.json` lists them with the
-/// frame count 150 and the slider rate 6 frames per second, so the turn still plays in 5 seconds.
+/// Fixture: `9-coordinate-spatial` with the initial design, once alone (`Plain`, no region layer)
+/// and once with its displacement design space as the box layer (`Region`), drawn at 480 by 360
+/// pixels so that the frames render fast, saved into one temporary run folder that shows nothing.
+/// The run keeps the log threshold of the test process. Expected with the feature `gif-export` (a
+/// default feature): `Plain.gif` and `Region.gif` with the logical screen size 240 by 180 pixels in
+/// their headers and the console lines `GIF: <path> (150 frames, 240x180 pixels)`; the frame
+/// sequence `Plain-rotation/` with 150 frames; no `Region-rotation/` folder; and an `index.html`
+/// that shows both GIF files and the frame sequence. Expected without the feature: the frame
+/// sequence of `Plain` only, and no GIF file.
 ///
-/// Regression: a figure with region layers that writes all 150 frames (each frame holds every
-/// region triangle, so the sequence can take gigabytes), or a slider that plays the coarse turn
-/// five times too fast.
+/// Regression: a figure with region layers that writes SVG frames again (each frame holds every
+/// region triangle, so the frames can take gigabytes), a figure without region layers that loses
+/// its frames or its GIF, a GIF at the full figure size, or a turn with another frame count.
 #[test]
-fn region_figure_rotation_keeps_every_fifth_frame() {
+fn spatial_figure_rotation_is_a_half_size_gif_plus_frames_without_regions() {
     let study = movable_node_truss_study(MovableNodeTrussStudyName::NineCoordinateSpatial);
     let initial = study.initial_design.to_vec();
-    let figure = movable_node_truss_figure(
-        &study,
-        &MovableNodeFigureLayers {
-            initial_design: Some(&initial),
-            box_solution_space: Some(&study.displacement_design_space),
-            ..MovableNodeFigureLayers::default()
-        },
-    )
-    .unwrap();
-    assert!(figure.has_region_layers);
     let parent = ScratchFolder::new("rotation");
     let capabilities = Capabilities {
         diagnostics: false,
@@ -665,32 +661,56 @@ fn region_figure_rotation_keeps_every_fifth_frame() {
     options.show = false;
     options.log_level = log::max_level();
     let out = options.start().unwrap();
-    write_movable_node_figure(&out, "Figure", &figure, true).unwrap();
-    let sequence = out.folder().unwrap().join("Figure-rotation");
+    for (stem, box_layer) in [
+        ("Plain", None),
+        ("Region", Some(&study.displacement_design_space)),
+    ] {
+        let mut figure = movable_node_truss_figure(
+            &study,
+            &MovableNodeFigureLayers {
+                initial_design: Some(&initial),
+                box_solution_space: box_layer,
+                ..MovableNodeFigureLayers::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(figure.has_region_layers, box_layer.is_some());
+        figure.options.width = 480;
+        figure.options.height = 360;
+        write_movable_node_figure(&out, stem, &figure, true).unwrap();
+    }
+    let folder = out.folder().unwrap().to_path_buf();
     out.finish().unwrap();
 
-    let mut files: Vec<String> = std::fs::read_dir(&sequence)
+    let frames = std::fs::read_dir(folder.join("Plain-rotation"))
         .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.ends_with(".svg"))
-        .collect();
-    files.sort();
-    let expected: Vec<String> = (0..150)
-        .step_by(ROTATION_REGION_FRAME_STEP)
-        .map(|frame| format!("frame_{frame:04}.svg"))
-        .collect();
-    assert_eq!(expected.len(), 30);
-    assert_eq!(files, expected);
-    let manifest: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(sequence.join("frames.json")).unwrap())
-            .unwrap();
-    assert_eq!(manifest["frame_count"], 150);
-    assert_eq!(manifest["frames_per_second"].as_f64(), Some(6.0));
-    let listed: Vec<u64> = manifest["frames"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| entry["frame"].as_u64().unwrap())
-        .collect();
-    assert_eq!(listed, (0..150).step_by(5).collect::<Vec<u64>>());
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().ends_with(".svg")
+        })
+        .count();
+    assert_eq!(frames, 150);
+    assert!(!folder.join("Region-rotation").exists());
+    for stem in ["Plain", "Region"] {
+        let gif = folder.join(format!("{stem}.gif"));
+        if cfg!(feature = "gif-export") {
+            let bytes = std::fs::read(&gif).unwrap();
+            assert_eq!(&bytes[..6], b"GIF89a");
+            let size = (
+                u16::from_le_bytes([bytes[6], bytes[7]]),
+                u16::from_le_bytes([bytes[8], bytes[9]]),
+            );
+            assert_eq!(size, (240, 180), "{stem}");
+            let console = std::fs::read_to_string(folder.join("Console Output.txt")).unwrap();
+            let line = format!("GIF: {} (150 frames, 240x180 pixels)", gif.display());
+            assert!(console.lines().any(|text| text == line), "{console}");
+        } else {
+            assert!(!gif.exists(), "{stem}");
+        }
+    }
+    let index = std::fs::read_to_string(folder.join("index.html")).unwrap();
+    assert!(index.contains("Plain: one camera turn"), "frame sequence");
+    if cfg!(feature = "gif-export") {
+        assert!(index.contains("src=\"Plain.gif\"") && index.contains("src=\"Region.gif\""));
+    }
 }

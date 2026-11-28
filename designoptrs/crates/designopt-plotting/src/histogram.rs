@@ -251,6 +251,7 @@ pub fn histogram_svg(
             svg,
             plotted: 0,
             skipped: histogram.skipped,
+            hidden_back_faces: 0,
         });
     }
     let shown: Vec<&HistogramMarker> = markers.iter().filter(|m| m.value.is_finite()).collect();

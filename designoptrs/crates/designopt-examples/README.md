@@ -254,6 +254,10 @@ The executables ran directly, so the times do not include the start of Cargo.
 Process start and the run folder dominate the short lessons: the shortest runs take about 0.01 s, so their multiples are rough.
 This series did not time the `--preview` run of `application_uav_product_family` or any debug-build run.
 Another computer or another load changes the times, so read the values as rough ratios.
+The default `application_truss_movable_node_solution_spaces` row was timed when its region figures wrote 30 SVG frames per
+turn. It now writes a 150-frame half-size GIF turn per spatial figure, which adds several minutes per region figure (221 to
+346 s each in a measured run on a loaded computer, see "Additional engineering studies") and 10 s to 39 s per figure
+without region layers; `--no-rotating-views` skips the turns.
 
 | Binary | Release build |
 | --- | --- |
@@ -778,7 +782,7 @@ The program waits until the window closes.
 `--gui` opens a window, so `--gui --no-show` is an input error. `--gui --no-save` opens the window and writes no file.
 No example binary opens a native window without `--gui`. The UAV applications read a caller catalogue only with
 `--catalogue-folder DIRECTORY`; otherwise they use the bundled catalogue.
-The package's default feature set is empty.
+The package's default feature set is `gif-export` (GIF files, headless, no window); `gui` and `figure-export` are optional.
 The package metadata declares this headless runtime contract and the `--no-save` opt-out for automated qualification.
 
 For manual desktop learning, run:
@@ -946,21 +950,40 @@ the nodes that they move: the box in neutral grey outlines, planar regions purpl
 3D have no edge lines, because an edge on every small triangle would hide the truss. The legend sits above the data area,
 as in every Rust figure, instead of beside the axes as in DesignOptPy, so the figures keep the default size times the
 catalogue `figure_size_multiplier`. A spatial truss also saves one camera turn of each truss figure
-(`write_movable_node_figure`): SVG frames in `<figure>-rotation/` from the azimuth 10 degrees at the static elevation,
-which the figure index plays with a slider. A figure without region layers writes all 150 frames, 2.4 degrees apart, for
-a slider at 30 frames per second. A figure with region layers (the box, planar, or corner regions of a study) writes every
-fifth frame (`ROTATION_REGION_FRAME_STEP`), 30 of 150 frames 12 degrees apart, for a slider at 6 frames per second, so
-both turns play in 5 seconds. The console line names the count: `Frames: <folder> (150 frames)` or
-`(30 of 150 frames)`. The frames show the bounding-box axes of the scene renderer, which the static view hides. Built
-with the `gif-export` feature (see "Draw population stages and Bayesian progress" for the build command), a run also
-saves `<figure>.gif` with all 150 frames. A turn of a figure with region surfaces is large, because every frame holds
-every surface triangle; the frame step cuts its disk use five times. Measurement (`9-coordinate-spatial`, displacement
-study, box and planar regions, `--iterations 10 --no-case-figures --random-trusses 0`, debug build; here 1 MB is 2^20
-bytes): the figure `TrussResultDisplacement/InitialTrussBoxComponent` held about 33000 primitives, one frame took
-4.3 MB, and the 30 written frames took 128 MB (134505155 bytes) and about 12 s to render. All 150 frames took 641 MB and
-about 58 s on the same computer. The 150-frame turn of `InitialTruss`, without regions, took 0.9 MB. The default
-`36-coordinate-spatial` has four times as many movable nodes, so its region turns are larger (estimate: about 0.5 GB
-each). `--no-rotating-views` skips the turns.
+(`write_movable_node_figure`): 150 frames, 2.4 degrees apart, from the azimuth 10 degrees at the static elevation, 5
+seconds at 30 frames per second. Every spatial figure writes the turn as one looping GIF file `<figure>.gif` at half
+the figure size (`ROTATION_GIF_SCALE`; 1280 by 960 pixels for the 2560 by 1920 figures of `36-coordinate-spatial`),
+which the figure index shows and which plays by itself. It prints `Rotation: rendering the 150 GIF frames of <figure>`
+before the first frame and `GIF: <path> (150 frames, 1280x960 pixels)` at the end. A figure without region layers also
+writes SVG frames in `<figure>-rotation/`, which the figure index plays with a slider, and prints
+`Frames: <folder> (150 frames)`. A figure with region layers (the box, planar, or corner regions of a study) writes
+only the GIF. The frames show the bounding-box axes of the
+scene renderer, which the static view hides. Region surfaces draw only their front faces (back-face culling, see the
+`designopt-plotting` README); the console line of a figure adds the hidden faces, as in
+`SVG: <path> (119956 items; 0 skipped; 53759 hidden back faces not drawn)`, and its count note ends with
+`; hidden back faces not drawn: 53759`.
+
+The GIF format is a tradeoff: SVG frames of a figure with region surfaces hold every surface triangle, so each frame took
+16.9 MB and the 30 frames that earlier versions wrote took about 505 MB per figure (measured below); a GIF stores pixels,
+so its size does not grow with the triangle count. A GIF frame holds at most 256 colors, so in measured frames 0.15 % to
+0.19 % of the pixels of the half-size raster changed by more than 8 of 255 levels against the lossless raster of the same
+size (0.06 % at the full size); its raster has half the resolution of the figure; it cannot be stepped with a slider; and
+its frames take long to render (see the measurement). The GIF needs the Cargo feature `gif-export`, a default feature of this
+crate (pure Rust dependencies: `resvg` renders, `gif` encodes). A build with `--no-default-features` saves no GIF: no
+turn of the figures with region layers, and only the SVG frames of the other spatial figures. The solution-space study
+and the optimization lesson print one note that names the feature. `--no-rotating-views` skips the turns.
+
+Measurement (release build, `--fast-first-run --topology 36-coordinate-spatial --no-show`: the displacement study with
+the box and planar regions, 10 iterations per phase, three sampled trusses, four region figures; one run each on one
+computer shared with other work, 1 MB = 10^6 bytes). Before these changes, one static region figure took 16.8 MB, each
+of the four 30-frame SVG turns about 505 MB, the run folder 2090 MB, and the run 49 s. Now one static region figure
+takes 3.9 MB (53759 of its 119880 surface triangles are culled back faces), each 150-frame GIF turn 9.4 to 11.4 MB, the
+run folder 61 MB, and the run 1112 s: each GIF turn took 221 to 346 s, about 1.5 to 2.3 s per frame for the scene
+renderer, `resvg`, and the color quantization. The 150-frame SVG turn of `InitialTruss`, without regions, takes 1.9 MB.
+A figure without region layers adds one half-size GIF to its SVG turn. Measured in a release run of
+`application_truss_movable_node_optimization --fast-first-run --topology 36-coordinate-spatial --no-show` (eight spatial
+figures without region layers, one run on a computer shared with other work): 10 s to 39 s and 2.1 MB to 8.4 MB per GIF,
+the run 174 s, and its folder 76 MB. Pass `--no-rotating-views` for a short run.
 The optimization lesson runs at the run-logger threshold `Info`, and the solution-space study keeps `Warn` (see "Saved
 results and figures").
 
@@ -1141,9 +1164,9 @@ particle swarm) in the run, then call `population_stage_view(&result, &bounds, o
   `designopt_plotting::animation::write_frame_sequence(folder, "differential_evolution_progress", view.frame_count(),
   &animation, |k| view.svg(Some(k), &plot))` writes `frame_0000.svg`, ... and the manifest `frames.json` into the
   folder `differential_evolution_progress`; the `index.html` of the run folder plays them with a slider.
-- With the Cargo feature `gif-export` (`cargo build -p designopt-examples --features gif-export`), which turns on the
-  feature of `designopt-plotting`, `designopt_plotting::animation::write_gif` also exports the frames as a GIF file.
-  Default builds do not render GIF files.
+- With the Cargo feature `gif-export`, a default feature of this crate that turns on the feature of
+  `designopt-plotting`, `designopt_plotting::animation::write_gif` also exports the frames as a GIF file. A build with
+  `cargo build -p designopt-examples --no-default-features` renders no GIF file.
 
 The `bayesian_progress` module draws a retained one-variable run of `designopt_point::bayesian`, the port of the
 DesignOptPy `plot_bayesian_progress_1d` frames. Keep `BayesianOptions::retain_surrogates` (the default) and the

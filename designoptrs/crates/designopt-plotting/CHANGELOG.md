@@ -54,6 +54,38 @@
   the difference to the reloadable `<name>.pickle.gz` figure files of DesignOptPy: DesignOptRs offers SVG files, frame
   sequences with a slider, GIF rotations, and the UAV `--redraw` instead.
 
+### Smaller 3D surface figures: compact face syntax and back-face culling (breaking for struct literals)
+
+- The scene renderer writes the shared style of a translucent surface once on its group (`fill` and `stroke` set to
+  `currentColor`, the seam stroke, and the line join); each face writes only its shaded `color` and its vertices, rounded
+  to 0.1 pixel and written as one move and two relative steps (`M1255.7,860.9l-1.8,-1.3 0.1,0.7z`). Opaque faces use the
+  same path form with their full style. A vertex moves by at most 0.05 pixel, and shared vertices stay shared.
+- Add `Triangle3d::closed_surface` and `CandidateSliceData::closed_surface`. `candidate_slice` sets the slice mark only
+  when its returned 3D faces form a closed surface: every edge belongs to exactly two faces, which traverse it in opposite
+  directions. The check is exact and runs after the map to physical coordinates: the crossing triangles in grid-edge
+  identity (the sorted pair of grid nodes of each crossing) must form a closed surface, and no face dropped as a repeat
+  of a returned face may have area and wind against it (a face is flat only when its vertices share two coordinates
+  exactly, a comparison that holds at any coordinate scale). So a planar sheet, 1D or 2D slices, and a region one grid layer
+  thin whose two sides round to one plane stay unmarked.
+  `candidate_slice_scene`, `truss_structure_scene`, `component_evolution_scene`, and the 3D truss figure copy the mark to
+  their triangles. Every other scene builder sets false. `isosurfaces_3d` now orders every triangle so that its normal
+  `(p1 - p0) × (p2 - p0)` points toward the values above the level, which is outward for the region below the level. It
+  decides the order exactly from the case orientation of each tetrahedron (the sign of the determinant of its integer
+  corner offsets, corners below the level first), so the order holds for any finite axes and crossing fractions. Only
+  the vertex order changes: the crossing coordinates, the triangle count, and the primitive-limit errors stay as before.
+- Back-face culling: a translucent marked face whose outward normal points away from the viewer is not written, because
+  a nearer front face of the same closed surface always covers it. The written faces of a closed surface take a
+  0.8-pixel seam stroke instead of 0.4, so no triangle seam shows; the silhouette grows by 0.2 pixel. Open surfaces,
+  unmarked faces, and opaque faces keep both sides. About half of the faces of a closed surface are culled (53759 of
+  119880 in a measured movable-node study figure). With both changes, that static figure takes 3.9 MB instead of 16.8 MB,
+  and it renders faster. The picture does not change visibly: rendered with resvg at 2560 by 1795 pixels, 538 of the
+  4.6 million pixels of the drawing changed by more than 8 of 255 levels (at most 33), at surface silhouettes.
+- Result signal: counts keep their meaning and only gain a count. `plotted` still counts every surface triangle. Add
+  `SvgPlot::hidden_back_faces` (the culled faces; zero for figures without closed surfaces, summed by `svg_grid`). The
+  scene count note adds them in parentheses, "119880 surface triangles (53759 hidden back faces not drawn)"; a figure
+  with its own count note, such as the truss figures, appends "; hidden back faces not drawn: N". **Breaking:** struct
+  literals of `SvgPlot`, `Triangle3d`, and `CandidateSliceData` need the new field.
+
 ### Truthful labels of the Bayesian progress views under modeled feasibility (P60; breaking for struct literals)
 
 - Add `BayesianScoreKind` (`Acquisition`, the default, `FeasibilityWeighted`, `Feasibility`; `as_str` and `from_name` with

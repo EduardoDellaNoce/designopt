@@ -1441,6 +1441,7 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
         svg,
         plotted: figure.plotted,
         skipped: figure.skipped,
+        hidden_back_faces: 0,
     })
 }
 

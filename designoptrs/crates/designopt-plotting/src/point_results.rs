@@ -2602,6 +2602,7 @@ fn draw_surface_panel(
                     points,
                     color,
                     opacity: 0.85,
+                    closed_surface: false,
                 });
             }
         }

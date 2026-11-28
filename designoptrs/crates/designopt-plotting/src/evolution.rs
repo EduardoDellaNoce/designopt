@@ -953,6 +953,7 @@ pub fn component_evolution_scene(
                 points: face.map(|v| region.slice.vertices[v]),
                 color: region.style.fill,
                 opacity: region.style.fill_alpha,
+                closed_surface: region.slice.closed_surface,
             });
         }
     }

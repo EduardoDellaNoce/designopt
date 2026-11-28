@@ -21,9 +21,12 @@ binary_default_arguments = ["--no-save"]
 binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"], application_uav_product_family = ["--preview"], application_bead_slide_solution_spaces = ["--fast-first-run"], application_truss_movable_node_optimization = ["--fast-first-run"], application_truss_movable_node_solution_spaces = ["--fast-first-run"], tutorial_03_surrogate_model = ["--fast-first-run"], tutorial_04_multi_fidelity = ["--fast-first-run"], tutorial_05_compensation = ["--fast-first-run"], tutorial_07_batch_analysis = ["--fast-first-run"], tutorial_08_requirement_spaces = ["--fast-first-run"], tutorial_09_component_solution_space = ["--fast-first-run"], tutorial_10_independent_replicates = ["--fast-first-run"] }
 
 [features]
-default = []
+# GIF export is on by default: the movable-node studies write the camera turn of a truss figure with
+# region layers as one GIF file, because SVG frames of such figures take hundreds of megabytes.
+default = ["gif-export"]
 gui = ["designopt-xray/gui"]
 # GIF export of figure frame sequences through designopt-plotting (resvg renders, gif encodes).
+# Pure Rust dependencies; no system library is linked. --no-default-features turns it off.
 gif-export = ["designopt-plotting/gif-export"]
 # PNG copies of the saved SVG figures (--figure-formats svg,png) through designopt-plotting (resvg renders).
 figure-export = ["designopt-plotting/figure-export"]

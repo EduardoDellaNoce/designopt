@@ -259,8 +259,11 @@ fn three_dimensional_structure_draws_wall_and_arrow_heads() {
     )
     .unwrap();
     check_xml(&plot);
-    assert_eq!(plot.svg.matches("<g opacity=\"0.400\">").count(), 1);
-    assert_eq!(plot.svg.matches("stroke-width=\"0.4\"").count(), 2);
+    // One translucent wall group: the group carries the shared 0.4-pixel seam, each of its two
+    // faces only its shaded color.
+    assert_eq!(plot.svg.matches("<g opacity=\"0.400\" ").count(), 1);
+    assert_eq!(plot.svg.matches("stroke-width=\"0.4\"").count(), 1);
+    assert_eq!(plot.svg.matches("<path color=\"").count(), 2);
     assert_eq!(plot.svg.matches("stroke-width=\"1.7\"").count(), 3);
     assert_eq!((plot.plotted, plot.skipped), (12, 0));
     assert!(

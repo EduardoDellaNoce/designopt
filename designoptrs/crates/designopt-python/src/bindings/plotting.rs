@@ -198,7 +198,9 @@ impl PySvgPlot {
     fn svg(&self) -> &str {
         &self.inner.svg
     }
-    /// Return the number of finite emitted items; explicit axis clipping can hide an emitted item.
+    /// Return the number of finite items drawn; explicit axis clipping can hide a drawn item.
+    /// It counts every finite surface triangle, written or culled: the culled back faces of
+    /// `hidden_back_faces` belong to drawn surfaces.
     #[getter]
     fn plotted(&self) -> usize {
         self.inner.plotted
@@ -208,6 +210,13 @@ impl PySvgPlot {
     #[getter]
     fn skipped(&self) -> usize {
         self.inner.skipped
+    }
+    /// Return the number of surface triangles that `plotted` counts but the document does not
+    /// write: back faces of closed translucent surfaces, which nearer front faces of the same
+    /// surface always cover (back-face culling). Zero for a figure without such surfaces.
+    #[getter]
+    fn hidden_back_faces(&self) -> usize {
+        self.inner.hidden_back_faces
     }
     /// Write the SVG text to a caller-owned path whose parent directory exists.
     fn write(&self, path: PathBuf) -> PyResult<()> {
@@ -932,6 +941,14 @@ impl PyCandidateSliceData {
     #[getter]
     fn faces(&self) -> Vec<[usize; 3]> {
         self.inner.faces.clone()
+    }
+    /// Return True when the 3D faces form a closed surface with outward winding: every edge
+    /// belongs to exactly two faces, which traverse it in opposite directions. The slice checks
+    /// the returned faces exactly. False for 1D and 2D slices, an empty surface, an open sheet,
+    /// and a surface that rounding leaves open. `svg` skips the back faces of a closed surface.
+    #[getter]
+    fn closed_surface(&self) -> bool {
+        self.inner.closed_surface
     }
     /// Render retained geometry without another membership query. Camera applies only to a 3D slice.
     /// Optional `variable_names` (one per design coordinate, such as "x3 (mm)") name fixed values in 1D/2D notes.

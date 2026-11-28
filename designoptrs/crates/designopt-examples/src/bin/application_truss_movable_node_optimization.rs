@@ -19,9 +19,11 @@
 //! deformation, and each optimal truss beside the initial truss without and with both deformations),
 //! `Summary.csv` with one row per problem, and `Results.json` with the settings and the values of every
 //! problem, the last result file. A spatial truss also saves one camera turn of each figure as a
-//! frame sequence `<figure>-rotation/` (150 frames), which the figure index plays with a slider;
-//! `--no-rotating-views` skips the turns. Built with `--features gif-export`, the run also saves
-//! `<figure>.gif`. At its end, the run opens the figure index. `--no-show` saves without opening the index,
+//! frame sequence `<figure>-rotation/` (150 frames), which the figure index plays with a slider, and as
+//! one GIF file `<figure>.gif` at half the figure size. The GIF needs the Cargo feature `gif-export`,
+//! which is on by default; a build with `--no-default-features` saves only the frames and prints one
+//! note. `--no-rotating-views` skips the turns.
+//! At its end, the run opens the figure index. `--no-show` saves without opening the index,
 //! `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
 //!
 //! Printed values have six significant digits. An unavailable objective (the evaluation budget denied the
@@ -247,6 +249,15 @@ fn main() -> Result<()> {
             initial_design: Some(&initial),
             ..MovableNodeFigureLayers::default()
         };
+        // The GIF turn of a spatial figure needs the Cargo feature gif-export. A build without it
+        // says so once.
+        #[cfg(not(feature = "gif-export"))]
+        if arguments.rotating_views && study.definition.node_positions().ncols() == 3 {
+            say!(
+                out,
+                "Note: this build has no Cargo feature gif-export (a default feature of designopt-examples), so the spatial truss figures save no GIF turn: figures with region layers save no camera turn, and the others save only their SVG frames."
+            );
+        }
         write("InitialTruss", base)?;
         write(
             "InitialTrussDeformation",

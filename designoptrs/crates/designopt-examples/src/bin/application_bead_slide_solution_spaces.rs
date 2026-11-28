@@ -405,6 +405,7 @@ fn component_figure<'a>(study: &'a BeadSlideStudy, index: usize) -> Result<SvgPl
                         points: face.map(|vertex| slice.vertices[vertex]),
                         color: METHOD_COLORS[row + 1],
                         opacity,
+                        closed_surface: slice.closed_surface,
                     }));
             }
             scene.legend = METHOD_LABELS
