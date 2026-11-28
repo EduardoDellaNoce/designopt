@@ -2,8 +2,8 @@
 //! view angles and the rotation schedule agree with DesignOptPy; the optimization lesson reports
 //! the model responses of its designs and starts the combined problem at the displacement design;
 //! the solution-space study runs the enabled studies and methods; the results-file objects of both
-//! studies hold their records; a spatial figure has a scene; the camera turn of a figure with
-//! region layers is one GIF file at half the figure size.
+//! studies hold their records; a spatial figure has a scene; the camera turn of a spatial figure
+//! is one GIF file at half the figure size, plus SVG frames for a figure without region layers.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -630,36 +630,27 @@ impl Drop for ScratchFolder {
     }
 }
 
-/// The camera turn of a spatial figure with a region layer is one GIF file of all 150 frames at
-/// half the figure size, and no SVG frame sequence.
+/// The camera turn of a spatial figure is one GIF file of all 150 frames at half the figure size.
+/// A figure without region layers also writes its 150 SVG frames; a figure with region layers
+/// writes no SVG frame.
 ///
-/// Fixture: `9-coordinate-spatial` with the initial design and its displacement design space as
-/// the box layer, drawn at 480 by 360 pixels so that the 150 frames render fast, saved as `Figure`
-/// into a temporary run folder that shows nothing. The run keeps the log threshold of the test
-/// process. Expected with the feature `gif-export` (a default feature): `Figure.gif` with the
-/// logical screen size 240 by 180 pixels in its header, the console line
-/// `GIF: <path> (150 frames, 240x180 pixels)`, and no `Figure-rotation/` folder. Expected without
-/// the feature: neither file nor folder.
+/// Fixture: `9-coordinate-spatial` with the initial design, once alone (`Plain`, no region layer)
+/// and once with its displacement design space as the box layer (`Region`), drawn at 480 by 360
+/// pixels so that the frames render fast, saved into one temporary run folder that shows nothing.
+/// The run keeps the log threshold of the test process. Expected with the feature `gif-export` (a
+/// default feature): `Plain.gif` and `Region.gif` with the logical screen size 240 by 180 pixels in
+/// their headers and the console lines `GIF: <path> (150 frames, 240x180 pixels)`; the frame
+/// sequence `Plain-rotation/` with 150 frames; no `Region-rotation/` folder; and an `index.html`
+/// that shows both GIF files and the frame sequence. Expected without the feature: the frame
+/// sequence of `Plain` only, and no GIF file.
 ///
 /// Regression: a figure with region layers that writes SVG frames again (each frame holds every
-/// region triangle, so the frames can take gigabytes), a GIF at the full figure size, or a turn with
-/// another frame count.
+/// region triangle, so the frames can take gigabytes), a figure without region layers that loses
+/// its frames or its GIF, a GIF at the full figure size, or a turn with another frame count.
 #[test]
-fn region_figure_rotation_is_one_half_size_gif() {
+fn spatial_figure_rotation_is_a_half_size_gif_plus_frames_without_regions() {
     let study = movable_node_truss_study(MovableNodeTrussStudyName::NineCoordinateSpatial);
     let initial = study.initial_design.to_vec();
-    let mut figure = movable_node_truss_figure(
-        &study,
-        &MovableNodeFigureLayers {
-            initial_design: Some(&initial),
-            box_solution_space: Some(&study.displacement_design_space),
-            ..MovableNodeFigureLayers::default()
-        },
-    )
-    .unwrap();
-    assert!(figure.has_region_layers);
-    figure.options.width = 480;
-    figure.options.height = 360;
     let parent = ScratchFolder::new("rotation");
     let capabilities = Capabilities {
         diagnostics: false,
@@ -670,24 +661,56 @@ fn region_figure_rotation_is_one_half_size_gif() {
     options.show = false;
     options.log_level = log::max_level();
     let out = options.start().unwrap();
-    write_movable_node_figure(&out, "Figure", &figure, true).unwrap();
+    for (stem, box_layer) in [
+        ("Plain", None),
+        ("Region", Some(&study.displacement_design_space)),
+    ] {
+        let mut figure = movable_node_truss_figure(
+            &study,
+            &MovableNodeFigureLayers {
+                initial_design: Some(&initial),
+                box_solution_space: box_layer,
+                ..MovableNodeFigureLayers::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(figure.has_region_layers, box_layer.is_some());
+        figure.options.width = 480;
+        figure.options.height = 360;
+        write_movable_node_figure(&out, stem, &figure, true).unwrap();
+    }
     let folder = out.folder().unwrap().to_path_buf();
     out.finish().unwrap();
 
-    assert!(!folder.join("Figure-rotation").exists());
-    let gif = folder.join("Figure.gif");
+    let frames = std::fs::read_dir(folder.join("Plain-rotation"))
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().ends_with(".svg")
+        })
+        .count();
+    assert_eq!(frames, 150);
+    assert!(!folder.join("Region-rotation").exists());
+    for stem in ["Plain", "Region"] {
+        let gif = folder.join(format!("{stem}.gif"));
+        if cfg!(feature = "gif-export") {
+            let bytes = std::fs::read(&gif).unwrap();
+            assert_eq!(&bytes[..6], b"GIF89a");
+            let size = (
+                u16::from_le_bytes([bytes[6], bytes[7]]),
+                u16::from_le_bytes([bytes[8], bytes[9]]),
+            );
+            assert_eq!(size, (240, 180), "{stem}");
+            let console = std::fs::read_to_string(folder.join("Console Output.txt")).unwrap();
+            let line = format!("GIF: {} (150 frames, 240x180 pixels)", gif.display());
+            assert!(console.lines().any(|text| text == line), "{console}");
+        } else {
+            assert!(!gif.exists(), "{stem}");
+        }
+    }
+    let index = std::fs::read_to_string(folder.join("index.html")).unwrap();
+    assert!(index.contains("Plain: one camera turn"), "frame sequence");
     if cfg!(feature = "gif-export") {
-        let bytes = std::fs::read(&gif).unwrap();
-        assert_eq!(&bytes[..6], b"GIF89a");
-        let size = (
-            u16::from_le_bytes([bytes[6], bytes[7]]),
-            u16::from_le_bytes([bytes[8], bytes[9]]),
-        );
-        assert_eq!(size, (240, 180));
-        let console = std::fs::read_to_string(folder.join("Console Output.txt")).unwrap();
-        let line = format!("GIF: {} (150 frames, 240x180 pixels)", gif.display());
-        assert!(console.lines().any(|text| text == line), "{console}");
-    } else {
-        assert!(!gif.exists());
+        assert!(index.contains("src=\"Plain.gif\"") && index.contains("src=\"Region.gif\""));
     }
 }

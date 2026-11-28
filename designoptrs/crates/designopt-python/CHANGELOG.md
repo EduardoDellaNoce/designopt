@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+- `SvgPlot` gains the read-only getter `hidden_back_faces` (`SvgPlot::hidden_back_faces`), and `CandidateSliceData`
+  gains `closed_surface` (`CandidateSliceData::closed_surface`). The docstring of `SvgPlot.plotted` states that it
+  counts every surface triangle, written or culled. `Scene3d` caller triangles set `Triangle3d::closed_surface` to
+  false, so both of their sides are drawn.
 - `find_convex_hull_facet_normal_inside` passes the keyword `face_point_preference` (`"center"` default, `"vertex"`)
   through `FacePointPreference::from_name` to the native function, which replaced its fixed `FacePointPreference::Center`.
   `find_facet_reference_point_normal` shares the reader and its message `face_point_preference must be center or vertex`.

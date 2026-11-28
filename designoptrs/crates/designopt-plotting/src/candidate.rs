@@ -132,10 +132,13 @@ pub struct CandidateSliceData {
     pub filled_triangles: Vec<[[f64; 2]; 3]>,
     pub vertices: Vec<[f64; 3]>,
     pub faces: Vec<[usize; 3]>,
-    /// True when `vertices` and `faces` form a closed surface with outward winding: the normal
-    /// `(v1 - v0) × (v2 - v0)` of each face points out of the accepted region. Only the 3D
-    /// extraction of [`candidate_slice`] with three noncollapsed envelope axes sets it. False for
-    /// 1D and 2D slices, for the open sheet of a planar envelope, and for an empty surface.
+    /// True when `vertices` and `faces` form a closed surface with outward winding: every edge of a
+    /// face belongs to exactly two faces, which traverse it in opposite directions, and the normal
+    /// `(v1 - v0) × (v2 - v0)` of each face points out of the accepted region. The 3D extraction of
+    /// [`candidate_slice`] checks the returned faces exactly (by vertex index) after the map to
+    /// physical coordinates. False for 1D and 2D slices, for an empty surface, for the open sheet
+    /// of a planar envelope, and for a surface that rounding in the physical map leaves open (such
+    /// as a region one grid layer thin whose two sides round to one plane).
     /// [`candidate_slice_scene`] copies it to [`crate::Triangle3d::closed_surface`], so the
     /// renderer can skip the back faces.
     pub closed_surface: bool,
@@ -157,8 +160,8 @@ pub struct CandidateSliceData {
 /// Its crossing toward a positive score s moves by e/(e+s) of the edge, where e=spacing(border).
 /// This displacement can approach one grid step for scores much smaller than one.
 /// Each 3D vertex stays within one grid step per coordinate of a membership change. Triangle interiors are not certified.
-/// The outside layer makes the 3D surface closed, and its faces wind outward (`closed_surface` is true).
-/// A planar 3D envelope gives one open sheet. A line or point envelope gives no triangles and is never widened.
+/// The outside layer makes the 3D surface closed, and its faces wind outward. `closed_surface` is true when the
+/// returned faces are still closed after the physical map. A planar 3D envelope gives one open sheet. A line or point envelope gives no triangles and is never widened.
 pub fn candidate_slice<F>(
     bounds: &DesignBox,
     plot_envelope: &DesignBox,
@@ -865,16 +868,25 @@ type IndexedSurfaceMesh = (Vec<[f64; 3]>, Vec<[usize; 3]>, bool);
 /// faces, and the closed-surface mark. Errors: `InvalidInput` when the padded grid or the vertex
 /// count overflows.
 ///
-/// With three noncollapsed axes the surface is closed and the mark is true. Theory: the outside
-/// layer has a positive score, so every accepted node lies strictly inside the level-0 surface of
-/// the padded grid, and that surface has no boundary. Marching tetrahedra orders each face so that
-/// its normal points toward positive scores, which is outward here, because accepted nodes have
-/// negative scores. The clamp flattens the faces of the outside layer onto the envelope faces; a
-/// flattened face is the projection of its face onto that plane, which keeps the vertex order. So
-/// the clamped faces still form a closed surface, and every viewing ray that meets it crosses at
-/// least one front face: skipping the back faces leaves no hole. The map to physical coordinates
-/// scales each axis by a positive width, which keeps every winding. A planar envelope (one fixed
-/// axis) keeps only the faces in the plane, an open sheet, so its mark is false.
+/// Behavior: the faces are joined at vertices with equal physical coordinates, and a face with a
+/// repeated vertex or with the vertex set of an earlier face is dropped. The mark is then decided
+/// on the returned faces: it is true only when they form a closed surface with one consistent
+/// winding (see [`is_closed_surface`]). With three noncollapsed axes this is the usual result. A
+/// planar envelope (one fixed axis) keeps only the faces in the plane, an open sheet, so its mark
+/// is false.
+///
+/// Theory: the outside layer has a positive score, so every accepted node lies strictly inside
+/// the level-0 surface of the padded grid, and that surface has no boundary. Marching tetrahedra
+/// orders each face so that its normal points toward positive scores, which is outward here,
+/// because accepted nodes have negative scores. It also computes the crossing on one grid edge
+/// with the same bits in every tetrahedron, so the faces join exactly at shared vertices. The
+/// clamp onto the envelope and the map to physical coordinates are continuous and keep which faces
+/// meet at which vertex, so in exact arithmetic the faces stay closed. Rounding can still join
+/// distinct vertices: the two sides of a region one grid layer thin can round to one plane, which
+/// leaves one open sheet. So the mark is decided on the returned faces. A closed surface with one
+/// consistent winding has no hole: a viewing line that meets it enters the enclosed volume as
+/// often as it leaves it, so it meets at least one front face, and the renderer can skip the back
+/// faces.
 fn closed_surface(
     envelope: &DesignBox,
     n: usize,
@@ -973,8 +985,28 @@ fn closed_surface(
             faces.push(face);
         }
     }
-    let closed = fixed.is_empty() && !faces.is_empty();
+    let closed = is_closed_surface(&faces);
     Ok((vertices, faces, closed))
+}
+
+/// Return true when triangle faces form a closed surface with one consistent winding.
+///
+/// Input: faces of zero-based vertex indices, each with three distinct vertices. Output: true
+/// when there is at least one face and each directed edge `(a, b)` of a face occurs once and its
+/// reverse `(b, a)` occurs once. Then every edge belongs to exactly two faces, which traverse it
+/// in opposite directions: the surface has no boundary edge (it is closed), no edge shared by
+/// more than two faces, and no face turned against its neighbors. The test is exact: it compares
+/// vertex indices, not coordinates.
+fn is_closed_surface(faces: &[[usize; 3]]) -> bool {
+    let mut directed = BTreeSet::new();
+    for face in faces {
+        for k in 0..3 {
+            if !directed.insert((face[k], face[(k + 1) % 3])) {
+                return false;
+            }
+        }
+    }
+    !faces.is_empty() && directed.iter().all(|&(a, b)| directed.contains(&(b, a)))
 }
 
 /// Render detached 1D or 2D candidate geometry with native scalable vector graphics (SVG).

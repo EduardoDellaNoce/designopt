@@ -18,9 +18,9 @@
 //!   corner-removal component solution spaces for up to three requirement studies, with optional
 //!   genetic-algorithm reference searches and independent validation draws.
 //! - The figures: [`movable_node_truss_figure`] draws a truss figure with its region layers, and
-//!   [`write_movable_node_figure`] saves it and, for a spatial truss, one camera turn: SVG frames
-//!   for a figure without region layers, one GIF file for a figure with region layers (Cargo
-//!   feature `gif-export`, on by default). [`movable_node_study_figures`] gives the metric and
+//!   [`write_movable_node_figure`] saves it and, for a spatial truss, one camera turn: one GIF
+//!   file at half the figure size (Cargo feature `gif-export`, on by default), and also SVG frames
+//!   for a figure without region layers. [`movable_node_study_figures`] gives the metric and
 //!   comparison views of one study.
 //!
 //! The library prints nothing. The binaries `application_truss_movable_node_optimization` and
@@ -109,9 +109,9 @@ pub const ROTATION_INITIAL_AZIMUTH: f64 = 10.0;
 pub const ROTATION_DURATION: f64 = 5.0;
 /// Frame rate of a rotating view; with the duration, 150 frames.
 pub const ROTATION_FRAMES_PER_SECOND: f64 = 30.0;
-/// Raster pixels per SVG pixel of the GIF turn of a figure with region layers: half the figure
-/// size in each direction (1280 by 960 pixels for a 2560 by 1920 figure), a quarter of the pixels.
-pub const ROTATION_REGION_GIF_SCALE: f64 = 0.5;
+/// Raster pixels per SVG pixel of the GIF turn of a spatial figure: half the figure size in each
+/// direction (1280 by 960 pixels for a 2560 by 1920 figure), a quarter of the pixels.
+pub const ROTATION_GIF_SCALE: f64 = 0.5;
 
 /// The validation generator starts from `(seed + 104729) mod 2^32` by default, apart from the
 /// search draws, which start from the seed itself.
@@ -2065,7 +2065,7 @@ pub struct MovableNodeTrussFigure {
     /// frames reuse, so every frame has the size of the static view.
     pub options: PlotOptions,
     /// True when the figure draws at least one region layer (the box, planar, or corner layer of
-    /// a study). [`write_movable_node_figure`] then writes the rotation as one GIF file instead of
+    /// a study). [`write_movable_node_figure`] then writes the rotation as one GIF file only, without
     /// SVG frames.
     pub has_region_layers: bool,
 }
@@ -2302,16 +2302,18 @@ pub fn movable_node_truss_figure(
 /// - a figure without region layers writes the frame sequence `<stem>-rotation/` (`frame_0000.svg`
 ///   to `frame_0149.svg` and `frames.json`), which the run-folder `index.html` plays with a slider
 ///   at 30 frames per second from frame 0, and prints `Frames: <folder> (150 frames)`;
-/// - a figure with region layers (`has_region_layers`) writes one looping GIF file `<stem>.gif`
-///   with all 150 frames at half the figure size ([`ROTATION_REGION_GIF_SCALE`]; 1280 by 960 pixels
-///   for a 2560 by 1920 figure), with the delay `round(1000 / 30)` milliseconds (stored as 3
-///   hundredths of a second). It prints `Rotation: rendering the 150 GIF frames of <stem>` before the
-///   first frame and `GIF: <path> (150 frames, <width>x<height> pixels)` after the file is
-///   published. The run-folder `index.html` shows the GIF, which plays by itself.
+/// - every spatial figure, with or without region layers, writes one looping GIF file `<stem>.gif`
+///   with all 150 frames at half the figure size ([`ROTATION_GIF_SCALE`]; 1280 by 960 pixels for a
+///   2560 by 1920 figure), with the delay `round(1000 / 30)` milliseconds (stored as 3 hundredths
+///   of a second). It prints `Rotation: rendering the 150 GIF frames of <stem>` before the first
+///   frame and `GIF: <path> (150 frames, <width>x<height> pixels)` after the file is published. The
+///   run-folder `index.html` shows the GIF, which plays by itself. For a figure with region layers
+///   (`has_region_layers`) the GIF is the only turn.
 ///
 /// The GIF needs the Cargo feature `gif-export`, a default feature of this crate. A build without
-/// it (`--no-default-features`) writes no turn of a figure with region layers and prints nothing
-/// here; `application_truss_movable_node_solution_spaces` prints one note that names the feature.
+/// it (`--no-default-features`) writes no GIF, so a figure with region layers gets no turn and a
+/// figure without them gets the SVG frames only. The function prints nothing about this; the
+/// binaries print one note per run that names the feature.
 /// The paths keep the separator of the platform: each part of the stem is joined on its own.
 ///
 /// Rotation: the camera turns, not the structure. Frame `k` (zero-based, `k < 150`) views the scene
@@ -2334,8 +2336,11 @@ pub fn movable_node_truss_figure(
 /// 0.19 % of the pixels of the half-size raster changed by more than 8 of 255 levels against the
 /// lossless raster of the same size (0.06 % at the full size). Each GIF frame is rendered and
 /// quantized one after the other, so a turn of a figure with large region surfaces takes minutes:
-/// 221 s to 346 s per figure in a measured release run on a computer shared with other work. Pass
-/// `rotating_views: false` (`--no-rotating-views`) to skip the turns.
+/// 221 s to 346 s per figure in a measured release run on a computer shared with other work. The
+/// GIF of a figure without region layers, whose frames hold only the truss, took 10 s to 39 s in
+/// a measured release run of the optimization lesson on `36-coordinate-spatial`; it comes in
+/// addition to the SVG frames. Pass `rotating_views: false` (`--no-rotating-views`) to skip the
+/// turns.
 pub fn write_movable_node_figure(
     out: &RunOutput,
     stem: &str,
@@ -2399,10 +2404,10 @@ pub fn write_movable_node_figure(
             parent.join(&sequence).display(),
             written.frames.len()
         ));
-        return Ok(());
     }
-    // A frame with region layers holds every region surface triangle, so the turn is one GIF at
-    // half the figure size: a raster frame does not grow with the triangle count.
+    // Every turn is also one GIF at half the figure size. A frame with region layers holds every
+    // region surface triangle, so for such a figure the GIF is the only turn: a raster frame does
+    // not grow with the triangle count.
     #[cfg(feature = "gif-export")]
     {
         let path = parent.join(format!("{name}.gif"));
@@ -2415,7 +2420,7 @@ pub fn write_movable_node_figure(
             &rotation,
             &figure.options,
             Some(&designopt_plotting::animation::GifOptions {
-                scale: ROTATION_REGION_GIF_SCALE,
+                scale: ROTATION_GIF_SCALE,
                 ..Default::default()
             }),
             &path,

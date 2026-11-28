@@ -357,6 +357,17 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
 /// plane from the low side to the high side, so the sign of its dot product with the normal
 /// decides the order. A sliver triangle with an almost zero normal can still get either order
 /// from rounding; it covers almost no area.
+///
+/// The winding test uses local voxel coordinates, in which each corner is 0 or 1 on each axis, so
+/// its products stay near 1 and cannot overflow or underflow for any finite axes. Theory: the
+/// axes increase strictly, so the voxel in physical coordinates is the local unit cube scaled by
+/// the positive cell width of each axis and shifted. Such a map multiplies `(u × v) · w` by the
+/// positive product of the widths, so it keeps every sign: the order found in local coordinates
+/// is the order in physical coordinates.
+///
+/// Shared vertices: the crossing on an edge is always computed from its corner below the level
+/// toward its corner above, so every tetrahedron that shares the edge gets the same coordinate
+/// bits, and a caller can join the faces at equal vertices.
 pub fn isosurfaces_3d(
     x: &[f64],
     y: &[f64],
@@ -424,51 +435,51 @@ pub fn isosurfaces_3d(
                                 above_count += 1;
                             }
                         }
-                        let mut triangles = [[[0.0; 3]; 3]; 2];
+                        // Each triangle vertex is the level crossing on one tetrahedron edge,
+                        // stored as the corner pair (corner below, corner above).
+                        let mut triangles = [[(0usize, 0usize); 3]; 2];
                         let mut triangle_count = 0;
-                        if below_count == 1 || above_count == 1 {
-                            let (single, other) = if below_count == 1 {
-                                (&below, &above)
-                            } else {
-                                (&above, &below)
-                            };
-                            let a = single[0];
-                            triangles[0] = [
-                                interpolate(p[a], p[other[0]], v[a], v[other[0]], level)?,
-                                interpolate(p[a], p[other[1]], v[a], v[other[1]], level)?,
-                                interpolate(p[a], p[other[2]], v[a], v[other[2]], level)?,
-                            ];
+                        if below_count == 1 {
+                            let a = below[0];
+                            triangles[0] = [(a, above[0]), (a, above[1]), (a, above[2])];
+                            triangle_count = 1;
+                        } else if above_count == 1 {
+                            let a = above[0];
+                            triangles[0] = [(below[0], a), (below[1], a), (below[2], a)];
                             triangle_count = 1;
                         } else if below_count == 2 {
                             let [a, b] = [below[0], below[1]];
                             let [c, d] = [above[0], above[1]];
-                            let ac = interpolate(p[a], p[c], v[a], v[c], level)?;
-                            let ad = interpolate(p[a], p[d], v[a], v[d], level)?;
-                            let bc = interpolate(p[b], p[c], v[b], v[c], level)?;
-                            let bd = interpolate(p[b], p[d], v[b], v[d], level)?;
-                            triangles = [[ac, ad, bd], [ac, bd, bc]];
+                            triangles = [[(a, c), (a, d), (b, d)], [(a, c), (b, d), (b, c)]];
                             triangle_count = 2;
                         }
-                        if triangle_count > 0 {
-                            // Outward winding: the normal of each triangle points from the
-                            // corners below the level toward the corners above it.
-                            let mean = |corners: &[usize], axis: usize| {
-                                corners.iter().map(|&c| p[c][axis]).sum::<f64>()
-                                    / corners.len() as f64
-                            };
-                            let toward: [f64; 3] = std::array::from_fn(|axis| {
-                                mean(&above[..above_count], axis)
-                                    - mean(&below[..below_count], axis)
-                            });
-                            for points in &mut triangles[..triangle_count] {
-                                let normal = triangle_normal(points);
-                                let side: f64 = (0..3).map(|i| normal[i] * toward[i]).sum();
-                                if side < 0.0 {
-                                    points.swap(1, 2);
-                                }
+                        if triangle_count == 0 {
+                            continue;
+                        }
+                        // Outward winding: the normal of each triangle points from the corners
+                        // below the level toward the corners above it. The test uses local voxel
+                        // coordinates (see the function documentation).
+                        let local = |corner: usize| indices[corner].map(|offset| offset as f64);
+                        let mean = |corners: &[usize], axis: usize| {
+                            corners.iter().map(|&c| local(c)[axis]).sum::<f64>()
+                                / corners.len() as f64
+                        };
+                        let toward: [f64; 3] = std::array::from_fn(|axis| {
+                            mean(&above[..above_count], axis) - mean(&below[..below_count], axis)
+                        });
+                        for edges in &mut triangles[..triangle_count] {
+                            let [q0, q1, q2] = edges
+                                .map(|(a, b)| interpolate(local(a), local(b), v[a], v[b], level));
+                            let normal = triangle_normal(&[q0?, q1?, q2?]);
+                            let side: f64 = (0..3).map(|i| normal[i] * toward[i]).sum();
+                            if side < 0.0 {
+                                edges.swap(1, 2);
                             }
                         }
-                        for &points in &triangles[..triangle_count] {
+                        for edges in &triangles[..triangle_count] {
+                            let [p0, p1, p2] =
+                                edges.map(|(a, b)| interpolate(p[a], p[b], v[a], v[b], level));
+                            let points = [p0?, p1?, p2?];
                             if points[0] == points[1]
                                 || points[1] == points[2]
                                 || points[0] == points[2]

@@ -247,8 +247,9 @@ Process start and the run folder dominate the short lessons: the shortest runs t
 This series did not time the `--preview` run of `application_uav_product_family` or any debug-build run.
 Another computer or another load changes the times, so read the values as rough ratios.
 The default `application_truss_movable_node_solution_spaces` row was timed when its region figures wrote 30 SVG frames per
-turn. It now writes a 150-frame GIF turn per region figure, which adds several minutes per figure (221 to 346 s each in a
-measured run on a loaded computer, see "Additional engineering studies"); `--no-rotating-views` skips the turns.
+turn. It now writes a 150-frame half-size GIF turn per spatial figure, which adds several minutes per region figure (221 to
+346 s each in a measured run on a loaded computer, see "Additional engineering studies") and 10 s to 39 s per figure
+without region layers; `--no-rotating-views` skips the turns.
 
 | Binary | Release build |
 | --- | --- |
@@ -942,12 +943,13 @@ the nodes that they move: the box in neutral grey outlines, planar regions purpl
 as in every Rust figure, instead of beside the axes as in DesignOptPy, so the figures keep the default size times the
 catalogue `figure_size_multiplier`. A spatial truss also saves one camera turn of each truss figure
 (`write_movable_node_figure`): 150 frames, 2.4 degrees apart, from the azimuth 10 degrees at the static elevation, 5
-seconds at 30 frames per second. A figure without region layers writes SVG frames in `<figure>-rotation/`, which the
-figure index plays with a slider, and prints `Frames: <folder> (150 frames)`. A figure with region layers (the box,
-planar, or corner regions of a study) writes one looping GIF file `<figure>.gif` at half the figure size
-(`ROTATION_REGION_GIF_SCALE`; 1280 by 960 pixels for the 2560 by 1920 figures of `36-coordinate-spatial`), which the
-figure index shows and which plays by itself. It prints `Rotation: rendering the 150 GIF frames of <figure>` before the
-first frame and `GIF: <path> (150 frames, 1280x960 pixels)` at the end. The frames show the bounding-box axes of the
+seconds at 30 frames per second. Every spatial figure writes the turn as one looping GIF file `<figure>.gif` at half
+the figure size (`ROTATION_GIF_SCALE`; 1280 by 960 pixels for the 2560 by 1920 figures of `36-coordinate-spatial`),
+which the figure index shows and which plays by itself. It prints `Rotation: rendering the 150 GIF frames of <figure>`
+before the first frame and `GIF: <path> (150 frames, 1280x960 pixels)` at the end. A figure without region layers also
+writes SVG frames in `<figure>-rotation/`, which the figure index plays with a slider, and prints
+`Frames: <folder> (150 frames)`. A figure with region layers (the box, planar, or corner regions of a study) writes
+only the GIF. The frames show the bounding-box axes of the
 scene renderer, which the static view hides. Region surfaces draw only their front faces (back-face culling, see the
 `designopt-plotting` README); the console line of a figure adds the hidden faces, as in
 `SVG: <path> (119956 items; 0 skipped; 53759 hidden back faces not drawn)`, and its count note ends with
@@ -959,9 +961,9 @@ so its size does not grow with the triangle count. A GIF frame holds at most 256
 0.19 % of the pixels of the half-size raster changed by more than 8 of 255 levels against the lossless raster of the same
 size (0.06 % at the full size); its raster has half the resolution of the figure; it cannot be stepped with a slider; and
 its frames take long to render (see the measurement). The GIF needs the Cargo feature `gif-export`, a default feature of this
-crate (pure Rust dependencies: `resvg` renders, `gif` encodes). A build with `--no-default-features` saves no turn of
-the figures with region layers, and the solution-space study prints one note that names the feature.
-`--no-rotating-views` skips the turns.
+crate (pure Rust dependencies: `resvg` renders, `gif` encodes). A build with `--no-default-features` saves no GIF: no
+turn of the figures with region layers, and only the SVG frames of the other spatial figures. The solution-space study
+and the optimization lesson print one note that names the feature. `--no-rotating-views` skips the turns.
 
 Measurement (release build, `--fast-first-run --topology 36-coordinate-spatial --no-show`: the displacement study with
 the box and planar regions, 10 iterations per phase, three sampled trusses, four region figures; one run each on one
@@ -970,7 +972,10 @@ of the four 30-frame SVG turns about 505 MB, the run folder 2090 MB, and the run
 takes 3.9 MB (53759 of its 119880 surface triangles are culled back faces), each 150-frame GIF turn 9.4 to 11.4 MB, the
 run folder 61 MB, and the run 1112 s: each GIF turn took 221 to 346 s, about 1.5 to 2.3 s per frame for the scene
 renderer, `resvg`, and the color quantization. The 150-frame SVG turn of `InitialTruss`, without regions, takes 1.9 MB.
-Pass `--no-rotating-views` for a short run.
+A figure without region layers adds one half-size GIF to its SVG turn. Measured in a release run of
+`application_truss_movable_node_optimization --fast-first-run --topology 36-coordinate-spatial --no-show` (eight spatial
+figures without region layers, one run on a computer shared with other work): 10 s to 39 s and 2.1 MB to 8.4 MB per GIF,
+the run 174 s, and its folder 76 MB. Pass `--no-rotating-views` for a short run.
 The optimization lesson runs at the run-logger threshold `Info`, and the solution-space study keeps `Warn` (see "Saved
 results and figures").
 

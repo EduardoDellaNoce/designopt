@@ -1,5 +1,6 @@
 //! Protect the closed region surfaces of 3D candidate slices: their faces wind outward and close
-//! the region, and the scene renderer skips their back faces while it still counts them.
+//! the region, only a surface that is closed as returned is marked closed, and the scene renderer
+//! skips the back faces of marked surfaces while it still counts them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -58,8 +59,8 @@ fn candidate_slice_surface_is_closed_and_winds_outward() {
     let slice = ball_slice(1.0);
     assert!(slice.closed_surface);
     assert!(!slice.faces.is_empty());
-    // Two faces can compute one crossing point along an edge in opposite directions, which gives
-    // vertices that differ in the last bits; the edge check snaps vertices to 1e-9 first.
+    // The edge check compares vertex coordinates snapped to 1e-9, so it does not depend on how
+    // the slice joins its vertices.
     let key = |index: usize| slice.vertices[index].map(|v| (v * 1e9).round() as i64);
     let mut edges = BTreeMap::<([i64; 3], [i64; 3]), i64>::new();
     for face in &slice.faces {
@@ -146,4 +147,108 @@ fn closed_region_scene_skips_and_counts_back_faces() {
     assert!(plot.svg.contains(&format!(
         "shown: 12 segments, {faces} surface triangles; omitted as nonfinite: 0"
     )));
+}
+
+/// A region that the map to physical coordinates collapses into one plane is not marked closed,
+/// so every one of its faces is drawn.
+///
+/// Fixture: bounds and envelope `[10, 11]^3` at the grid step 0.25, the score `z - 10`, and the
+/// acceptance `score <= 0`, so only the grid layer `z = 10` is accepted. The two sides of the
+/// extracted surface lie closer together than the rounding step of 10, so the physical map joins
+/// them into one open sheet. The scene is drawn at opacity 0.25 from above (elevation 90 degrees).
+/// Expected: the slice has faces, `closed_surface` is false, no back face is hidden, and the SVG
+/// writes one face path per face.
+///
+/// Regression: a mark set from the envelope shape alone, which marked this open sheet closed, so
+/// the renderer culled all of its faces and the region disappeared from above.
+#[test]
+fn collapsed_region_is_unmarked_and_draws_every_face() {
+    let cube = DesignBox::new(array![10.0, 10.0, 10.0], array![11.0, 11.0, 11.0]).unwrap();
+    let mut classifier = |rows: ArrayView2<'_, f64>| -> Result<(Vec<bool>, Vec<f64>)> {
+        let scores: Vec<f64> = rows.rows().into_iter().map(|row| row[2] - 10.0).collect();
+        Ok((scores.iter().map(|&s| s <= 0.0).collect(), scores))
+    };
+    let options = CandidatePlotOptions {
+        step_size: Some(0.25),
+        ..CandidatePlotOptions::default()
+    };
+    let slice = candidate_slice(
+        &cube,
+        &cube,
+        &[0, 1, 2],
+        &[10.0, 10.0, 10.0],
+        &mut classifier,
+        &options,
+    )
+    .unwrap();
+    let faces = slice.faces.len();
+    assert!(faces > 0);
+    assert!(!slice.closed_surface);
+    let scene = candidate_slice_scene(&slice, 0.25).unwrap();
+    let camera = Camera3d {
+        elevation: 90.0,
+        ..Camera3d::default()
+    };
+    let plot = scene3d_svg(&scene, &camera, &PlotOptions::default()).unwrap();
+    assert_eq!(plot.hidden_back_faces, 0);
+    assert_eq!(plot.svg.matches("<path color=\"").count(), faces);
+}
+
+/// Marching tetrahedra wind every triangle toward the values above the level, also on huge and
+/// tiny axes.
+///
+/// Fixture: one voxel with the axes `[0, s]` on all three coordinates, for `s` = 1, 1e200, and
+/// 1e-200, and the linear fields `g · u` of the local corner coordinates `u` (0 or 1 per axis),
+/// with `g = (±1, ±2, ±4)` (all eight sign choices) and the levels -6.5 to 6.5 in steps of 1. The
+/// eight corner values of one field are distinct integers and no level equals one of them, so the
+/// levels give every split of the corners by a plane of that field. Expected: each value of `s`
+/// gives triangles, and every triangle normal `(p1 - p0) × (p2 - p0)`, computed from `p / s` so that
+/// the test itself cannot overflow, has a positive dot product with `g`, the direction of the
+/// field gradient.
+///
+/// Regression: a winding test in physical coordinates, whose products overflow at s = 1e200 and
+/// underflow at s = 1e-200, so the order is not corrected and triangles face inward.
+#[test]
+fn isosurface_winding_follows_the_field_on_huge_and_tiny_axes() {
+    let levels: Vec<f64> = (0..14).map(|k| f64::from(k) - 6.5).collect();
+    for s in [1.0, 1e200, 1e-200] {
+        let axis = [0.0, s];
+        let mut triangles = 0;
+        for signs in 0..8 {
+            let g: [f64; 3] = std::array::from_fn(|k| {
+                let weight = f64::from(1 << k);
+                if signs & (1 << k) == 0 {
+                    weight
+                } else {
+                    -weight
+                }
+            });
+            let values = ndarray::Array3::from_shape_fn((2, 2, 2), |(z, y, x)| {
+                g[0] * x as f64 + g[1] * y as f64 + g[2] * z as f64
+            });
+            let surface = isosurfaces_3d(
+                &axis,
+                &axis,
+                &axis,
+                values.view(),
+                &levels,
+                &FieldLimits::default(),
+            )
+            .unwrap();
+            for triangle in &surface.triangles {
+                let p = triangle.points.map(|point| point.map(|value| value / s));
+                let u: [f64; 3] = std::array::from_fn(|i| p[1][i] - p[0][i]);
+                let v: [f64; 3] = std::array::from_fn(|i| p[2][i] - p[0][i]);
+                let normal = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                let side: f64 = (0..3).map(|i| normal[i] * g[i]).sum();
+                assert!(side > 0.0, "s = {s}, g = {g:?}, level {}", triangle.level);
+            }
+            triangles += surface.triangles.len();
+        }
+        assert!(triangles > 0, "s = {s}");
+    }
 }

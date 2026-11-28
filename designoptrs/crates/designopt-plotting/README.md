@@ -851,8 +851,12 @@ group the faces are opaque and drawn far to near, with a 0.4-pixel stroke in the
 anti-aliasing seams between neighbors.
 
 `Triangle3d::closed_surface` marks a face of a closed surface with outward winding. `candidate_slice` sets
-`CandidateSliceData::closed_surface` for its closed 3D surface (marching tetrahedra in `isosurfaces_3d` order each
-face toward the values above the level), and `candidate_slice_scene`, `truss_structure_scene`, and
+`CandidateSliceData::closed_surface` only when its returned 3D faces form a closed surface: every edge belongs to
+exactly two faces, which traverse it in opposite directions. The check compares vertex indices after the map to
+physical coordinates, so it is exact; a planar sheet, or a region one grid layer thin whose two sides round to one
+plane, stays unmarked. Marching tetrahedra in `isosurfaces_3d` order each face toward the values above the level (a
+test in local voxel coordinates, valid for any finite axes) and give a crossing on a shared grid edge the same bits in
+every tetrahedron, so the faces join exactly. `candidate_slice_scene`, `truss_structure_scene`, and
 `component_evolution_scene` copy the mark to their triangles. A translucent marked face that turns away from the
 viewer, a back face, is not written: a viewing ray enters a closed surface through a front face first, and inside
 the group only the nearest face shows, so a back face never shows. This is called back-face culling. The written
@@ -1626,7 +1630,7 @@ write_gallery_index(&folder, "My study")?;
 
 GIF files need the optional Cargo feature `gif-export`, which adds `resvg` (SVG rendering) and `gif` (encoding):
 `cargo build -p designopt-plotting --features gif-export`. Default builds of this crate have neither dependency;
-`designopt-examples` turns the feature on by default for the GIF turns of its truss figures with region layers.
+`designopt-examples` turns the feature on by default for the GIF turns of its spatial truss figures.
 `animation::write_gif(path, frame_count, frames_per_second, &GifOptions, render)` and the streaming
 `animation::GifWriter::{create, write_frame, finish}` render each frame on white at `scale` raster pixels per SVG pixel
 (default 1, at most 8), quantize it to at most 256 colors (NeuQuant, `quantization_speed` 1 to 30, default 10), and

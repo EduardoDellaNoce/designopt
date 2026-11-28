@@ -1540,12 +1540,17 @@ class SvgPlot:
 
     @property
     def plotted(self) -> int:
-        """Use checked native inputs and return copied evidence for plotted."""
+        """Return the number of finite items drawn, counting every surface triangle, written or culled."""
         ...
 
     @property
     def skipped(self) -> int:
         """Use checked native inputs and return copied evidence for skipped."""
+        ...
+
+    @property
+    def hidden_back_faces(self) -> int:
+        """Return the culled back faces of closed translucent surfaces, which `plotted` counts but the SVG omits."""
         ...
 
     def write(self, path: str | PathLike[str]) -> None:
@@ -3326,6 +3331,11 @@ class CandidateSliceData:
     @property
     def faces(self) -> list[list[int]]:
         """Return zero-based triangle vertex indices for a three-dimensional slice."""
+        ...
+
+    @property
+    def closed_surface(self) -> bool:
+        """Return True when the faces form a closed surface with outward winding, checked exactly on the returned faces."""
         ...
 
     def svg(self, *, options: PlotOptions | None=None, camera: Camera3d | None=None, variable_names: Sequence[str] | None=None) -> SvgPlot:
