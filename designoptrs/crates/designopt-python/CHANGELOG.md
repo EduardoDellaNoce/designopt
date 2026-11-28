@@ -6,6 +6,16 @@
 
 ## Unreleased
 
+- `bayesian_optimization` installs its trainer callback only for a caller `model_trainer`. A callable
+  `acquisition_function` without `model_trainer` now runs the native built-in fit: the native solver passes a shared
+  model handle (`&Rc<dyn SurrogateModel>`), and the binding wraps it as a `BayesianSurrogate`, or gives the caller's
+  object for a model of `model_trainer` (the weak registry now holds Python models only). `warm_start_hyperparameters`
+  with a callable acquisition and no `model_trainer` is accepted and warm-starts the native fits; it raised
+  `ValueError` before. The error `the custom acquisition received a model that this call did not train` is gone,
+  because every handle is a model of the run. Result signal: without a warm start, the former trainer fit was the
+  same native fit (`GaussianProcess::fit` with `BayesianOptions::fit_options`), so records, statuses, flags, and
+  `model_fits` do not change; a same-seed comparison of eleven runs before and after the change found no difference.
+  With a warm start, fitted models, selected designs, and fit work can differ from a run without it.
 - `find_convex_hull_facet_normal_inside` passes the keyword `face_point_preference` (`"center"` default, `"vertex"`)
   through `FacePointPreference::from_name` to the native function, which replaced its fixed `FacePointPreference::Center`.
   `find_facet_reference_point_normal` shares the reader and its message `face_point_preference must be center or vertex`.
@@ -20,9 +30,7 @@
   `warm_start_hyperparameters`; the iteration record sets `acquisition_kind`, `predicted_feasibility`, and
   `previous_feasibility_model`, and the result sets `model_fits` and `acquisition_rows`. New class `FeasibilityModel`
   (read-only, unsendable, no constructor) wraps the native `FeasibilityModel` with the Python form of each model and the
-  exception channel of the call, so `probability` re-raises the original exception of a Python model. A warm start with a
-  callable acquisition and no `model_trainer` raises `ValueError` before any callback, because the binding installs its
-  own trainer for that acquisition and the native solver warm-starts only its built-in fit.
+  exception channel of the call, so `probability` re-raises the original exception of a Python model.
 - `optimization_status_from_python` accepts `max_model_fits` and `max_acquisition_rows`.
 - The Bayesian plot readers parse `acquisition_kind` through `BayesianScoreKind::from_name` and replace the compile-only
   `BayesianScoreKind::Acquisition`. New function `bayesian_history_acquisition_series` returns

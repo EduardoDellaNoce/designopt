@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Shared model handle of a custom acquisition (breaking)
+
+- **Breaking:** `bayesian::AcquisitionCallback` receives `&Rc<dyn SurrogateModel>` instead of `&dyn SurrogateModel`:
+  a shared handle to the model fitted before the acquisition, the same model as the record's `previous_surrogate`. A
+  callback that only scores uses `model.predict` or passes `model.as_ref()`; a callback that keeps the model after the
+  call clones the handle, which shares the model without a copy. An interface binding uses this to give the solver's
+  fitted model to a host language, so a custom acquisition there no longer needs a trainer callback and keeps the
+  built-in fit with its warm start. Result signal: none (the solver passes the model that it used before).
+- Add the test `custom_acquisition_receives_the_shared_model_of_its_record` (`tests/bayesian_option_surface.rs`).
+
 ### Bayesian study features: modeled feasibility, work budgets, and warm-started fits (P60; breaking for struct literals and exhaustive matches)
 
 - Add `BayesianOptions::modeled_feasibility` (default false, no change): one model per inequality column at the start

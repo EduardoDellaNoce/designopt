@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Shared model handle of a custom acquisition
+
+- `bayesian_progress::bayesian_progress_1d` gives a custom acquisition the retained `previous_surrogate` handle of each
+  record, as the `designopt-point` acquisition callback now requires (`&Rc<dyn SurrogateModel>`). Result signal: none.
+
 ### Run-time tables (documentation)
 
 - Documentation: the run-time tables use new measurements of 2026-11-27 and 2026-11-28. A new release-build table

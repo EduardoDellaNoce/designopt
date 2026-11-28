@@ -2248,6 +2248,7 @@ The keywords carry the six collaborators of the native `BayesianCallbacks`. Each
 - `acquisition_function` is `expected_improvement` (the default), `probability_of_improvement`, or a callable
   `(points, model, current_best, exploration) -> scores` with one finite nonnegative score per row (larger is preferred).
   `model` is the object of the current fit: the caller's own `model_trainer` object, or a `BayesianSurrogate`.
+  Without `model_trainer`, the native Gaussian-process fit runs, as for the built-in acquisitions.
   A custom acquisition reports `acquisition_uncertainty_kind=None`; the built-in ones report `latent`.
 - `acquisition_optimizer(start, bounds, constraint_tolerances)` returns a design vector or an `AcquisitionOptimizerOutput`
   directly, or is a generator. The generator yields a design vector and receives the negative acquisition, or yields
@@ -2262,10 +2263,12 @@ The keywords carry the six collaborators of the native `BayesianCallbacks`. Each
   that returns `mean` and `standard_deviation` (a record or an object). Default: the native Gaussian-process fit.
 - `stop_callback(record) -> bool` receives each completed `BayesianIteration`; True stops the run with status `stopped`.
 
-The native solver lends a model and an acquisition problem to a collaborator only for one call. A Python object cannot hold
-such a borrow without `unsafe` code, so the binding uses two safe forms. A weak registry of the models of the call gives a custom
-acquisition the object of the lent model; the registry compares data addresses of live models only. The acquisition optimizer is
-a request generator, the protocol of the counted derivative providers, so the native solver counts every request as its own.
+A Python object can outlive the call that receives it, so it cannot hold a borrowed native object. The native solver
+therefore gives a custom acquisition a shared handle to the fitted model, not a borrow. The binding wraps the handle: the
+caller's own object for a model of `model_trainer`, which a weak registry of the call finds by the data address of a live
+model, and otherwise a `BayesianSurrogate` that shares the native model. The native solver lends the acquisition problem to
+the acquisition optimizer only for one call, so the optimizer is a request generator, the protocol of the counted derivative
+providers. The native solver then counts every request as its own.
 
 `BayesianOptimizationResult` keeps every native field: `point`, `objective_value`, `initial_point`, `initial_objective_value`,
 `status`, `solver_status`, `success` (a feasible objective-threshold stop), `useful_completion` (also a finite feasible
@@ -2303,9 +2306,8 @@ change without them.
 - `warm_start_hyperparameters` (default False) starts each built-in refit of a response at the fitted hyperparameters
   of the previous fit of that response. It requires `fit_hyperparameters` and rejects a `model_trainer`. Tradeoff: the
   likelihood search usually needs fewer evaluations, but it can stay near the previous optimum, so models, selected
-  designs, and work counts can change. A callable `acquisition_function` makes this binding fit every model through its
-  own trainer callback, so the call raises `ValueError("warm_start_hyperparameters is unavailable with a callable
-  acquisition_function: ...")` for that combination before any callback.
+  designs, and work counts can change. A callable `acquisition_function` without `model_trainer` keeps the native fit,
+  so the warm start applies, and the callable receives the warm-started models.
 
 The statuses `max_model_fits` and `max_acquisition_rows` report a work budget of the surrogate. They are neither a
 success nor a useful completion, and they are independent of the evaluation budget (`max_evaluations`). A custom inner
