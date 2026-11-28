@@ -472,7 +472,9 @@ def test_option_defaults_select_both_score_directions() -> None:
 
     Notes
     -----
-    Both directions provide distinct candidate removal orders for the trimming search.
+    Both directions provide distinct candidate removal orders for the trimming search. A
+    trimming order name follows the choice-name rule, so ``"Score_Ascending"`` names
+    ``"score-ascending"``, while old names such as ``"both"`` name no order.
 
     Regression: Prevent default trimming from dropping either score direction.
     """
@@ -483,15 +485,12 @@ def test_option_defaults_select_both_score_directions() -> None:
         BoxSsoOptions(trimming_order="score-ascending-then-descending").trimming_order  # type: ignore[arg-type]
         is TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
     )
-    for removed in (
-        "both",
-        "low-to-high",
-        "high_to_low",
-        "score",
-        "SCORE_ASCENDING",
-        "Score-Ascending",
-    ):
-        with pytest.raises(TypeError, match="TrimmingOrderMode"):
+    assert (
+        BoxSsoOptions(trimming_order="Score_Ascending").trimming_order  # type: ignore[arg-type]
+        is TrimmingOrderMode.SCORE_ASCENDING
+    )
+    for removed in ("both", "low-to-high", "high_to_low", "score"):
+        with pytest.raises(ValueError, match="trimming_order must be one of 'score-ascending'"):
             BoxSsoOptions(trimming_order=removed)  # type: ignore[arg-type]
 
 

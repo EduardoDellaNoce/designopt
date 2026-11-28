@@ -32,6 +32,7 @@ from designoptpy.core.arrays import (
     as_output_group,
     snapshot_value,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.numdiff import FunctionEvaluation
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.problem import Bounds, _as_real_scalar
@@ -1272,9 +1273,7 @@ def extract_program_coefficients(
 
     n_dimension = validate_integer(n_dimension, "n_dimension", minimum=1)
     probe_options = probe_options or CoefficientProbeOptions()
-    mode = programming.casefold()
-    if mode not in {"linear", "quadratic"}:
-        raise ValueError("programming must be 'linear' or 'quadratic'")
+    mode = parse_choice(programming, ("linear", "quadratic"), name="programming")
     tolerance = _as_real_scalar(tolerance, name="tolerance")
     if not np.isfinite(tolerance) or tolerance <= 0.0:
         raise ValueError("tolerance must be finite and positive.")
@@ -1461,7 +1460,8 @@ def extract_program_coefficients_symbolic(
         Positive number of design variables.
     programming : str
         ``"linear"`` for an affine objective or ``"quadratic"`` for a quadratic objective;
-        constraints are affine in both modes. Matching ignores letter case.
+        constraints are affine in both modes. The name follows the choice-name rule of
+        :mod:`designoptpy.core.choices`.
 
     Returns
     -------
@@ -1484,9 +1484,7 @@ def extract_program_coefficients_symbolic(
     """
     sympy = _import_sympy()
     n_dimension = validate_integer(n_dimension, "n_dimension", minimum=1)
-    mode = programming.casefold()
-    if mode not in {"linear", "quadratic"}:
-        raise ValueError("programming must be 'linear' or 'quadratic'")
+    mode = parse_choice(programming, ("linear", "quadratic"), name="programming")
     symbols = [sympy.Symbol(f"x{index}", real=True) for index in range(n_dimension)]
     design = np.empty((1, n_dimension), dtype=object)
     for index, symbol in enumerate(symbols):

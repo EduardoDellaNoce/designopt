@@ -33,6 +33,7 @@ from matplotlib.ticker import FuncFormatter, MaxNLocator
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.io.outputs import staged_output_files
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
 from designoptpy.core.validation import validate_integer
@@ -897,6 +898,10 @@ def plot_bayesian_progress_1d(
     if save_options is not None and not isinstance(save_options, Mapping):
         raise TypeError("save_options must be a mapping when supplied.")
     grid_cap = validate_integer(max_evaluation_points, "max_evaluation_points", minimum=1)
+    if isinstance(objective_curve, str):
+        objective_curve = parse_choice(
+            objective_curve, ("evaluate", "omit"), name="objective_curve"
+        )
     supplied_curve = _supplied_objective_curve(objective_curve)
     if acquisition_function is not None and not callable(acquisition_function):
         raise TypeError("acquisition_function must be callable when supplied.")

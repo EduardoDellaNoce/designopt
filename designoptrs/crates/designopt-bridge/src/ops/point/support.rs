@@ -379,14 +379,23 @@ macro_rules! option_alias_record {
     };
 }
 
-/// Declare exact public enum spellings without case folding or compatibility aliases.
+/// Declare the public enum spellings of a choice without compatibility aliases. Reading matches a name
+/// under the choice-name rule of `designopt_core::choice_names`; writing gives the canonical name.
 macro_rules! named_enum {
     ($ty:ty { $($name:literal => $variant:ident),* $(,)? }) => {
         impl FromValue for $ty {
-            /// Convert between an owned typed boundary value and its exact native field domain.
+            /// Read a choice name under the choice-name rule. An unknown name fails with the canonical names.
             fn read(value: &Value) -> BridgeResult<Self> {
-                match value.as_text()? { $($name => Ok(Self::$variant),)*
-                    name => Err(BridgeError::invalid(format!("unknown {}: {name}", stringify!($ty)))), }
+                const NAMES: &[&str] = &[$($name),*];
+                let given = value.as_text()?;
+                match designopt_core::choice!(given, NAMES) {
+                    $(Some($name) => Ok(Self::$variant),)*
+                    _ => Err(BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                        stringify!($ty),
+                        given,
+                        NAMES,
+                    ))),
+                }
             }
         }
         impl ToValue for $ty {
@@ -881,31 +890,62 @@ pub(super) fn derivative<T: FromValue>(
     }
 }
 
+/// Canonical names of `optimization status`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const OPTIMIZATION_STATUS_NAMES: &[&str] = &[
+    "converged",
+    "optimal",
+    "objective_threshold",
+    "max_iterations",
+    "max_evaluations",
+    "evaluations_completed",
+    "no_finite_candidate",
+    "final_objective_threshold_failed",
+    "rejected_design",
+    "final_feasibility_failed",
+    "best_feasible_selected",
+    "infeasible",
+    "unbounded",
+    "no_feasible_step",
+    "no_representable_progress",
+    "stalled",
+    "stopped",
+    "numerical_error",
+    "max_model_fits",
+    "max_acquisition_rows",
+];
+
 impl FromValue for designopt_point::OptimizationStatus {
     /// Preserve every supported native termination name from a complete callback record.
     fn read(value: &Value) -> BridgeResult<Self> {
-        match value.as_text()? {
-            "converged" => Ok(Self::Converged),
-            "optimal" => Ok(Self::Optimal),
-            "objective_threshold" => Ok(Self::ObjectiveThreshold),
-            "max_iterations" => Ok(Self::MaxIterations),
-            "max_evaluations" => Ok(Self::MaxEvaluations),
-            "evaluations_completed" => Ok(Self::EvaluationsCompleted),
-            "no_finite_candidate" => Ok(Self::NoFiniteCandidate),
-            "final_objective_threshold_failed" => Ok(Self::FinalObjectiveThresholdFailed),
-            "rejected_design" => Ok(Self::RejectedDesign),
-            "final_feasibility_failed" => Ok(Self::FinalFeasibilityFailed),
-            "best_feasible_selected" => Ok(Self::BestFeasibleSelected),
-            "infeasible" => Ok(Self::Infeasible),
-            "unbounded" => Ok(Self::Unbounded),
-            "no_feasible_step" => Ok(Self::NoFeasibleStep),
-            "no_representable_progress" => Ok(Self::NoRepresentableProgress),
-            "stalled" => Ok(Self::Stalled),
-            "stopped" => Ok(Self::Stopped),
-            "numerical_error" => Ok(Self::NumericalError),
-            "max_model_fits" => Ok(Self::MaxModelFits),
-            "max_acquisition_rows" => Ok(Self::MaxAcquisitionRows),
-            _ => Err(BridgeError::invalid("unknown native optimization status")),
+        match designopt_core::choice!(value.as_text()?, OPTIMIZATION_STATUS_NAMES) {
+            Some("converged") => Ok(Self::Converged),
+            Some("optimal") => Ok(Self::Optimal),
+            Some("objective_threshold") => Ok(Self::ObjectiveThreshold),
+            Some("max_iterations") => Ok(Self::MaxIterations),
+            Some("max_evaluations") => Ok(Self::MaxEvaluations),
+            Some("evaluations_completed") => Ok(Self::EvaluationsCompleted),
+            Some("no_finite_candidate") => Ok(Self::NoFiniteCandidate),
+            Some("final_objective_threshold_failed") => Ok(Self::FinalObjectiveThresholdFailed),
+            Some("rejected_design") => Ok(Self::RejectedDesign),
+            Some("final_feasibility_failed") => Ok(Self::FinalFeasibilityFailed),
+            Some("best_feasible_selected") => Ok(Self::BestFeasibleSelected),
+            Some("infeasible") => Ok(Self::Infeasible),
+            Some("unbounded") => Ok(Self::Unbounded),
+            Some("no_feasible_step") => Ok(Self::NoFeasibleStep),
+            Some("no_representable_progress") => Ok(Self::NoRepresentableProgress),
+            Some("stalled") => Ok(Self::Stalled),
+            Some("stopped") => Ok(Self::Stopped),
+            Some("numerical_error") => Ok(Self::NumericalError),
+            Some("max_model_fits") => Ok(Self::MaxModelFits),
+            Some("max_acquisition_rows") => Ok(Self::MaxAcquisitionRows),
+            _ => Err(BridgeError::invalid(
+                designopt_core::choice_names::unknown_choice(
+                    "optimization status",
+                    value.as_text()?,
+                    OPTIMIZATION_STATUS_NAMES,
+                ),
+            )),
         }
     }
 }

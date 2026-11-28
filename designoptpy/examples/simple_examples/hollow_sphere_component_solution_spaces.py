@@ -58,6 +58,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.sampling import copy_generator
@@ -361,7 +362,8 @@ def run(
         component searches. The box search keeps the library default, 0.7.
     component_methods : sequence of str, default=("planar-trimming", "corner-removal")
         Distinct method names, in run order, from ``"planar-trimming"``, ``"corner-removal"``,
-        and ``"convex-hull"``. The names are exact.
+        and ``"convex-hull"``. The names follow the choice-name rule of
+        :mod:`designoptpy.core.choices`.
     case_figures : bool or None, default=None
         Draw the metric views of each search. ``None`` draws them only with a run folder.
         With a run folder they are saved in ``metrics/`` and closed at once, never shown or
@@ -494,8 +496,8 @@ def run(
         or not 0.0 < target_accepted_fraction < 1.0
     ):
         raise ValueError("target_accepted_fraction must lie in (0, 1)")
-    methods = tuple(component_methods)
-    if not methods or len(set(methods)) != len(methods) or any(m not in _METHODS for m in methods):
+    methods = tuple(parse_choice(m, _METHODS, name="component_methods") for m in component_methods)
+    if not methods or len(set(methods)) != len(methods):
         raise ValueError(
             "component_methods must hold distinct names from: "
             "planar-trimming, corner-removal, convex-hull"

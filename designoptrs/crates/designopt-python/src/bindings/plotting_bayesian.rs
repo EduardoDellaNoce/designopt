@@ -52,7 +52,7 @@ fn vector(record: &Bound<'_, PyDict>, key: &str) -> PyResult<Vec<f64>> {
 ///
 /// Output: the native `BayesianScoreKind`; an absent key or None keeps the native default
 /// `acquisition`. Errors: `ValueError("acquisition_kind must be acquisition, feasibility_weighted, or
-/// feasibility")` for another text; no case folding applies.
+/// feasibility")` for another text. Names match under the choice-name rule of `designopt_core::choice_names`.
 fn score_kind(record: &Bound<'_, PyDict>) -> PyResult<BayesianScoreKind> {
     let Some(value) = optional(record, "acquisition_kind")? else {
         return Ok(BayesianScoreKind::default());

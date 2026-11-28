@@ -33,6 +33,7 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR, darker_color, item_color
 from designoptpy.point.differentiation import (
     DEFAULT_GRADIENT_STEP,
@@ -175,8 +176,11 @@ class ReferenceGradientOptions(ImmutableArrayRecord):
         """
         for name in ("relative_step", "typical_x"):
             object.__setattr__(self, name, _positive_coordinate_control(getattr(self, name), name))
-        if self.stencil not in ("three-point", "two-point"):
-            raise ValueError('stencil must be "three-point" or "two-point".')
+        object.__setattr__(
+            self,
+            "stencil",
+            parse_choice(self.stencil, ("three-point", "two-point"), name="stencil"),
+        )
         if not isinstance(self.batched, bool):
             raise TypeError("batched must be a boolean.")
         ImmutableArrayRecord.__post_init__(self)
@@ -521,8 +525,9 @@ def plot_point_optimization_results(
     dimension = result.problem.bounds.dimension
     if not np.isfinite(gradient_arrow_scale) or gradient_arrow_scale < 0.0:
         raise ValueError("gradient_arrow_scale must be finite and nonnegative.")
-    if gradient_policy not in ("retained", "reference", "none"):
-        raise ValueError("gradient_policy must be 'retained', 'reference', or 'none'.")
+    gradient_policy = parse_choice(
+        gradient_policy, ("retained", "reference", "none"), name="gradient_policy"
+    )
     if gradient_options is not None and not isinstance(gradient_options, ReferenceGradientOptions):
         raise TypeError("gradient_options must be a ReferenceGradientOptions record.")
     if gradient_options is not None and gradient_policy != "reference":
@@ -538,9 +543,9 @@ def plot_point_optimization_results(
     history = result.point_history
     names = _variable_names(dimension, design_variable_names)
     renderer = _history_renderer(line_type)
-    normalized_structure = subplot_structure.casefold()
-    if normalized_structure not in {"horizontal", "vertical", "grid"}:
-        raise ValueError("subplot_structure must be 'horizontal', 'vertical', or 'grid'.")
+    normalized_structure = parse_choice(
+        subplot_structure, ("horizontal", "vertical", "grid"), name="subplot_structure"
+    )
     styles = style_options or ProgressStyleOptions()
 
     # Choose the panels first; the figure layout depends on their number. The number of a panel
@@ -1208,7 +1213,8 @@ def plot_point_design_variable_summaries(
         for an infinite bound. False uses the autoscaled value limits instead.
     line_type : HistoryRenderer
         Renderer of the three histories: ``"line"`` (default), ``"stairs"``, ``"stem"``,
-        ``"semilogx"``, ``"semilogy"``, or ``"loglog"``, in any letter case.
+        ``"semilogx"``, ``"semilogy"``, or ``"loglog"`` (choice-name rule of
+        :mod:`designoptpy.core.choices`).
     maximum_history_ticks : int | None
         None (default) keeps at most six automatic whole-number iteration ticks. An integer
         ``m >= 2`` places the ticks at retained iteration coordinates: all of them when there
@@ -1922,7 +1928,8 @@ def plot_point_scalarized_objective_results(
         on; a supplied tuple, also an empty one, must hold one label per column.
     line_type : HistoryRenderer
         Renderer of the history panels: ``"line"`` (default), ``"stairs"``, ``"stem"``,
-        ``"semilogx"``, ``"semilogy"``, or ``"loglog"``, in any letter case.
+        ``"semilogx"``, ``"semilogy"``, or ``"loglog"`` (choice-name rule of
+        :mod:`designoptpy.core.choices`).
     fit_objective_axis_limits : bool
         True sets every axis that shows objective ``i`` (the y axis of its history, and the x or
         y axis of its projections) to the range of the finite values of column ``i``, widened

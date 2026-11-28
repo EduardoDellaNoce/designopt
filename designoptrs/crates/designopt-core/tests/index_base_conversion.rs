@@ -100,9 +100,10 @@ fn index_conversion_matches_designoptpy_reference_vectors() {
 }
 
 /// `convert_index_base` rejects an empty mask, a position at or above the source length, and a Boolean query
-/// with another row count than the source list. The direction names are exact.
+/// with another row count than the source list. The direction names follow the choice-name rule: case and `_`
+/// variants name a direction, and a name with spaces names none.
 ///
-/// Regression: ambiguous or out-of-range inputs accepted, or a direction name matched with case folding.
+/// Regression: ambiguous or out-of-range inputs accepted, or a near miss of a direction name accepted.
 #[test]
 fn index_conversion_rejects_invalid_inputs() {
     let mask = array![true, false, true, false, true];
@@ -143,6 +144,9 @@ fn index_conversion_rejects_invalid_inputs() {
             Some(direction)
         );
     }
-    assert_eq!(IndexBaseDirection::from_name("Subset-To-Full"), None);
-    assert_eq!(IndexBaseDirection::from_name("subset_to_full"), None);
+    assert_eq!(
+        IndexBaseDirection::from_name("Subset_To_Full"),
+        Some(IndexBaseDirection::SubsetToFull)
+    );
+    assert_eq!(IndexBaseDirection::from_name("subset to full"), None);
 }

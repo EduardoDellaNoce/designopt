@@ -497,12 +497,12 @@ impl TextInterpreter {
         }
     }
 
-    /// Return the interpreter with this exact shared name, without case folding or aliases.
+    /// Return the interpreter that a name selects under the choice-name rule of `designopt_core::choice_names`.
     /// `"latex"` and every other name give `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "tex" => Some(Self::Tex),
-            "none" => Some(Self::None),
+        match designopt_core::choice!(name, ["tex", "none"]) {
+            Some("tex") => Some(Self::Tex),
+            Some("none") => Some(Self::None),
             _ => Option::None,
         }
     }
@@ -541,15 +541,15 @@ impl LengthUnit {
         }
     }
 
-    /// Return the unit with this exact shared name, without case folding or aliases. DesignOptPy
+    /// Return the unit that a name selects under the choice-name rule of `designopt_core::choice_names`. DesignOptPy
     /// also accepts long spellings such as `"inches"`; they give `None` here.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "px" => Some(Self::Pixels),
-            "pt" => Some(Self::Points),
-            "in" => Some(Self::Inches),
-            "cm" => Some(Self::Centimeters),
-            "mm" => Some(Self::Millimeters),
+        match designopt_core::choice!(name, ["px", "pt", "in", "cm", "mm"]) {
+            Some("px") => Some(Self::Pixels),
+            Some("pt") => Some(Self::Points),
+            Some("in") => Some(Self::Inches),
+            Some("cm") => Some(Self::Centimeters),
+            Some("mm") => Some(Self::Millimeters),
             _ => None,
         }
     }

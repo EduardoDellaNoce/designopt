@@ -229,9 +229,12 @@ fn search_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<UncertaintySc
                 }
                 "retain_history" => settings.retain_history = checked_extract(&value)?,
                 "measure_choice" => {
-                    settings.measure_choice = match value.extract::<String>()?.as_str() {
-                        "performance" => LearningResponseChoice::Performance,
-                        "physical-feasibility" => LearningResponseChoice::PhysicalFeasibility,
+                    settings.measure_choice = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["performance", "physical-feasibility"]
+                    ) {
+                        Some("performance") => LearningResponseChoice::Performance,
+                        Some("physical-feasibility") => LearningResponseChoice::PhysicalFeasibility,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "measure_choice must be performance or physical-feasibility",

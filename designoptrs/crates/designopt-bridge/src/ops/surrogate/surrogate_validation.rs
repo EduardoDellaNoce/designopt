@@ -15,13 +15,25 @@ fn scoring(value: Option<&Value>) -> BridgeResult<DeficitScoringPolicy> {
                 "good" => {
                     let choice = value.as_text()?;
                     result.good = GoodScorePolicy::from_name(choice).ok_or_else(|| {
-                        BridgeError::invalid(format!("invalid good score policy: {choice}"))
+                        BridgeError::invalid(format!(
+                            "good score policy must be one of {}; got '{choice}'",
+                            designopt_core::choice_names::choice_list(&[
+                                "geometric-mean",
+                                "worst-case"
+                            ])
+                        ))
                     })?;
                 }
                 "bad" => {
                     let choice = value.as_text()?;
                     result.bad = BadScorePolicy::from_name(choice).ok_or_else(|| {
-                        BridgeError::invalid(format!("invalid bad score policy: {choice}"))
+                        BridgeError::invalid(format!(
+                            "bad score policy must be one of {}; got '{choice}'",
+                            designopt_core::choice_names::choice_list(&[
+                                "euclidean-norm",
+                                "worst-case"
+                            ])
+                        ))
                     })?;
                 }
                 _ => unreachable!(),

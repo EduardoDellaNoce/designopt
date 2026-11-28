@@ -143,17 +143,21 @@ fn palette_selection_matches_the_reference_vector() {
     }
 }
 
-/// Every Tol palette name reads back to its palette, and names are exact: no case folding and
-/// no aliases.
+/// Every Tol palette name reads back to its palette under the choice-name rule, and no alias applies.
 ///
-/// Fixture: `TolPalette::ALL`, plus `"BRIGHT"` and `"discrete_rainbow"`.
+/// Fixture: `TolPalette::ALL`, plus `"BRIGHT"` and `"Discrete_Rainbow"`, which name `bright` and
+/// `discrete-rainbow`, and the near miss `"discreterainbow"`.
 /// Regression: a shared palette name that differs from DesignOptPy.
 #[test]
-fn tol_palette_names_round_trip_exactly() {
+fn tol_palette_names_round_trip() {
     for palette in TolPalette::ALL {
         assert_eq!(TolPalette::from_name(palette.as_str()), Some(palette));
     }
-    assert_eq!(TolPalette::from_name("BRIGHT"), None);
-    assert_eq!(TolPalette::from_name("discrete_rainbow"), None);
+    assert_eq!(TolPalette::from_name("BRIGHT"), Some(TolPalette::Bright));
+    assert_eq!(
+        TolPalette::from_name("Discrete_Rainbow").map(TolPalette::as_str),
+        Some("discrete-rainbow")
+    );
+    assert_eq!(TolPalette::from_name("discreterainbow"), None);
     assert_eq!(TolPalette::default(), TolPalette::Bright);
 }

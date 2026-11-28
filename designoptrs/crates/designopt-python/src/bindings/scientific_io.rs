@@ -82,9 +82,9 @@ pub(super) fn archive_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<Ar
 /// which writes the bytes without compression: encoding is faster and the file is larger.
 /// The decoded arrays are bit-identical for both. Other text is a `ValueError`.
 pub(super) fn archive_compression(name: &str) -> PyResult<ArchiveCompression> {
-    match name {
-        "deflated" => Ok(ArchiveCompression::Deflated),
-        "stored" => Ok(ArchiveCompression::Stored),
+    match designopt_core::choice!(name, ["deflated", "stored"]) {
+        Some("deflated") => Ok(ArchiveCompression::Deflated),
+        Some("stored") => Ok(ArchiveCompression::Stored),
         _ => Err(PyValueError::new_err(format!(
             "unknown archive compression: {name}; use 'deflated' or 'stored'"
         ))),
@@ -275,6 +275,11 @@ struct PyWorkbookCell {
     inner: CellValue,
 }
 
+/// Canonical names of `workbook cell kind`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const WORKBOOK_CELL_KIND_NAMES: &[&str] =
+    &["empty", "number", "bool", "text", "error", "date-time"];
+
 #[pymethods]
 impl PyWorkbookCell {
     /// Construct empty, number, text, bool, error, or date_time data; text is never evaluated as a formula.
@@ -282,19 +287,27 @@ impl PyWorkbookCell {
     #[pyo3(signature=(kind, value=None))]
     fn new(kind: &str, value: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
         let required = || value.ok_or_else(|| PyValueError::new_err("cell kind requires a value"));
-        let inner = match kind {
-            "empty" => {
+        let inner = match designopt_core::choice!(kind, WORKBOOK_CELL_KIND_NAMES) {
+            Some("empty") => {
                 if value.is_some_and(|value| !value.is_none()) {
                     return Err(PyValueError::new_err("empty cell requires None"));
                 }
                 CellValue::Empty
             }
-            "number" => CellValue::Number(checked_extract(required()?)?),
-            "bool" => CellValue::Bool(checked_extract(required()?)?),
-            "text" => CellValue::Text(required()?.extract()?),
-            "error" => CellValue::Error(required()?.extract()?),
-            "date-time" => CellValue::DateTime(required()?.extract()?),
-            _ => return Err(PyValueError::new_err("unknown workbook cell kind")),
+            Some("number") => CellValue::Number(checked_extract(required()?)?),
+            Some("bool") => CellValue::Bool(checked_extract(required()?)?),
+            Some("text") => CellValue::Text(required()?.extract()?),
+            Some("error") => CellValue::Error(required()?.extract()?),
+            Some("date-time") => CellValue::DateTime(required()?.extract()?),
+            _ => {
+                return Err(PyValueError::new_err(
+                    designopt_core::choice_names::unknown_choice(
+                        "workbook cell kind",
+                        kind,
+                        WORKBOOK_CELL_KIND_NAMES,
+                    ),
+                ));
+            }
         };
         Ok(Self { inner })
     }
@@ -512,25 +525,26 @@ impl PySpreadsheetValue {
     /// Construct an explicit native literal kind; matrices copy real arrays and cells require nested checked literals.
     #[new]
     fn new(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let inner = match kind {
-            "number" => SpreadsheetValue::Number(checked_extract(value)?),
-            "bool" => SpreadsheetValue::Bool(checked_extract(value)?),
-            "text" => SpreadsheetValue::Text(value.extract()?),
-            "matrix" => SpreadsheetValue::Matrix(value.extract::<RealArray2>()?.0),
-            "cells" => {
-                let rows: Vec<Vec<PyRef<'_, Self>>> = value.extract()?;
-                SpreadsheetValue::Cells(
-                    rows.into_iter()
-                        .map(|row| row.into_iter().map(|v| v.inner.clone()).collect())
-                        .collect(),
-                )
-            }
-            _ => {
-                return Err(PyValueError::new_err(
-                    "kind must be number, bool, text, matrix, or cells",
-                ));
-            }
-        };
+        let inner =
+            match designopt_core::choice!(kind, ["number", "bool", "text", "matrix", "cells"]) {
+                Some("number") => SpreadsheetValue::Number(checked_extract(value)?),
+                Some("bool") => SpreadsheetValue::Bool(checked_extract(value)?),
+                Some("text") => SpreadsheetValue::Text(value.extract()?),
+                Some("matrix") => SpreadsheetValue::Matrix(value.extract::<RealArray2>()?.0),
+                Some("cells") => {
+                    let rows: Vec<Vec<PyRef<'_, Self>>> = value.extract()?;
+                    SpreadsheetValue::Cells(
+                        rows.into_iter()
+                            .map(|row| row.into_iter().map(|v| v.inner.clone()).collect())
+                            .collect(),
+                    )
+                }
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "kind must be number, bool, text, matrix, or cells",
+                    ));
+                }
+            };
         Ok(Self { inner })
     }
     /// Return the explicit parsed literal kind; no text or matrix is evaluated as code.

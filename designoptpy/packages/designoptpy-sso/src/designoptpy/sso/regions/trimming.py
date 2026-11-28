@@ -20,6 +20,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 
 from ..geometry_policy import GeometryUnavailableError
@@ -107,11 +108,11 @@ class PlanarTrimmingOptions:
             The selector is unknown, the slack is outside ``[0, 1]``, the tolerance is
             negative or not finite, or ``maximum_candidates`` is negative.
         """
-        if not isinstance(self.reference_designs, str):
-            raise TypeError("reference_designs must be str")
-        mode = self.reference_designs.casefold().replace("_", "-")
-        if mode not in {"all", "keep", "boundary", "boundary-center", "center"}:
-            raise ValueError("reference_designs has an unsupported value")
+        mode = parse_choice(
+            self.reference_designs,
+            ("all", "keep", "boundary", "boundary-center", "center"),
+            name="reference_designs",
+        )
         object.__setattr__(self, "reference_designs", mode)
         _validate_slack(self.trimming_slack)
         for name in ("consider_only_keep_in_slack", "normalize_variables"):
@@ -201,11 +202,7 @@ class CornerTrimmingOptions:
             The selector is unknown, the slack is outside ``[0, 1]``, or
             ``maximum_candidates`` is negative.
         """
-        if not isinstance(self.corners_to_test, str):
-            raise TypeError("corners_to_test must be str")
-        mode = self.corners_to_test.casefold().replace("_", "-")
-        if mode not in {"all", "away"}:
-            raise ValueError("corners_to_test must be all or away")
+        mode = parse_choice(self.corners_to_test, ("all", "away"), name="corners_to_test")
         object.__setattr__(self, "corners_to_test", mode)
         _validate_slack(self.trimming_slack)
         for name in (

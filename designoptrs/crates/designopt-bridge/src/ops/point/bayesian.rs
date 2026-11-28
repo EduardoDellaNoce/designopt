@@ -33,25 +33,45 @@ use rand_chacha::ChaCha8Rng;
 use std::rc::Rc;
 
 impl FromValue for GaussianKernel {
-    /// Read an exact kernel name: `squared_exponential`, `exponential`, `matern32`, `matern52`, or `rational_quadratic`.
+    /// Read a kernel name under the choice-name rule of `designopt_core::choice_names`: `squared_exponential`,
+    /// `exponential`, `matern32`, `matern52`, or `rational_quadratic`. An error lists these names.
     fn read(value: &Value) -> BridgeResult<Self> {
         let name = value.as_text()?;
-        Self::from_name(name).ok_or_else(|| BridgeError::invalid(format!("unknown kernel: {name}")))
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "kernel",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
     }
 }
 impl FromValue for GaussianBasis {
-    /// Read an exact mean basis name: `zero`, `constant`, `linear`, or `quadratic`.
+    /// Read a mean basis name under the choice-name rule of `designopt_core::choice_names`: `zero`, `constant`,
+    /// `linear`, or `quadratic`. An error lists these names.
     fn read(value: &Value) -> BridgeResult<Self> {
         let name = value.as_text()?;
-        Self::from_name(name).ok_or_else(|| BridgeError::invalid(format!("unknown basis: {name}")))
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "basis",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
     }
 }
 impl FromValue for UncertaintyKind {
-    /// Read an exact uncertainty name: `response` or `latent`.
+    /// Read an uncertainty name under the choice-name rule of `designopt_core::choice_names`: `response` or
+    /// `latent`. An error lists these names.
     fn read(value: &Value) -> BridgeResult<Self> {
         let name = value.as_text()?;
-        Self::from_name(name)
-            .ok_or_else(|| BridgeError::invalid(format!("unknown uncertainty_kind: {name}")))
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "uncertainty_kind",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
     }
 }
 value_name!(UncertaintyKind, BayesianAcquisitionKind);

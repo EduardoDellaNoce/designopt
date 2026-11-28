@@ -33,6 +33,7 @@ from scipy.optimize import NonlinearConstraint, OptimizeResult, minimize
 from scipy.optimize import differential_evolution as scipy_de
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.differentiation import DerivativePolicy
@@ -68,6 +69,25 @@ _ADAPTER_DE_KEYWORDS = frozenset(
     {"args", "bounds", "callback", "constraints", "func", "integrality", "rng", "seed", "x0"}
 )
 
+# The scipy.optimize.minimize methods in the spelling of the SciPy documentation. SciPy itself
+# ignores letter case; ScipyMinimizeOptions stores these canonical spellings.
+_SCIPY_MINIMIZE_METHODS = (
+    "Nelder-Mead",
+    "Powell",
+    "CG",
+    "BFGS",
+    "Newton-CG",
+    "L-BFGS-B",
+    "TNC",
+    "COBYLA",
+    "COBYQA",
+    "SLSQP",
+    "trust-constr",
+    "dogleg",
+    "trust-ncg",
+    "trust-exact",
+    "trust-krylov",
+)
 # SciPy reports success for these methods also after a small objective or step change. Such a
 # stop is not an optimality test, so the adapter verifies first-order stationarity after it.
 _STATIONARITY_CHECKED_METHODS = frozenset(
@@ -102,8 +122,12 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
     Attributes
     ----------
     method : str
-        Name of the ``scipy.optimize.minimize`` method. The default ``"SLSQP"`` selects
-        Sequential Least Squares Programming. A problem with finite bounds needs
+        Name of the ``scipy.optimize.minimize`` method: ``"Nelder-Mead"``, ``"Powell"``,
+        ``"CG"``, ``"BFGS"``, ``"Newton-CG"``, ``"L-BFGS-B"``, ``"TNC"``, ``"COBYLA"``,
+        ``"COBYQA"``, ``"SLSQP"``, ``"trust-constr"``, ``"dogleg"``, ``"trust-ncg"``,
+        ``"trust-exact"``, or ``"trust-krylov"``. The record stores this canonical spelling of a
+        name matched under the choice-name rule of :mod:`designoptpy.core.choices`. The default
+        ``"SLSQP"`` selects Sequential Least Squares Programming. A problem with finite bounds needs
         ``Nelder-Mead``, ``Powell``, ``L-BFGS-B``, ``TNC``, ``SLSQP``, ``trust-constr``,
         ``COBYLA``, or ``COBYQA``. A constrained problem needs ``SLSQP``, ``trust-constr``,
         ``COBYLA`` (inequalities only), or ``COBYQA``.
@@ -172,6 +196,9 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
         """
         if not isinstance(self.method, str):
             raise TypeError("method must be a SciPy minimize method name.")
+        object.__setattr__(
+            self, "method", parse_choice(self.method, _SCIPY_MINIMIZE_METHODS, name="method")
+        )
         _validate_scipy_options(self.scipy_options, frozenset({"method"}))
         for name in ("gradient", "hessian"):
             if getattr(self, name) is not None and not callable(getattr(self, name)):
@@ -1361,7 +1388,7 @@ def _scipy_status(
     Parameters
     ----------
     method : str
-        SciPy method name, in any letter case.
+        Canonical SciPy method name, as :class:`ScipyMinimizeOptions` stores it.
     result : OptimizeResult
         SciPy result with ``success``, ``status``, and the available ``nit`` and ``nfev``.
     scipy_options : Mapping[str, object]

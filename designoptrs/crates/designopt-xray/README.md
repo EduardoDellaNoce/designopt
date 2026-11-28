@@ -892,8 +892,8 @@ Then each option checks its value with the DesignOptPy rule:
 | `number_samples_per_plot` | `samples_per_pair` | Positive integer. A quoted empty text `''` selects the automatic count 3000. |
 | `monitor` | `monitor` | Positive one-based integer. |
 | `maximum_number_of_plots_per_row` | `maximum_number_of_plots_per_row` | Positive integer. |
-| `marker_colors_criterion` | `marker_criterion` | `worst` or `random`, in any ASCII letter case, with optional surrounding white space and quotes. |
-| `initial_view` | `projection_view` | `normal` or `matrix`, in any ASCII letter case, with optional surrounding white space and quotes. Empty text gives `normal`. |
+| `marker_colors_criterion` | `marker_criterion` | `worst` or `random` under the choice-name rule of `designopt_core::choice_names`, with optional surrounding white space and quotes. |
+| `initial_view` | `projection_view` | `normal` or `matrix` under the choice-name rule of `designopt_core::choice_names`, with optional surrounding white space and quotes. Empty text gives `normal`. |
 | `reuse_transposed_pair_samples` | `reuse_samples_of_equivalent_pairs` | Boolean: a Boolean cell, the number 0 or 1, or the text `true` or `false` in any ASCII letter case, also quoted. |
 | `physical_feasibility_columns` | `physical_quantities` | One name, or a one-row or one-column cell of names. Needs the `Stored Samples` sheet. |
 | `optimization_options` | `optimization_options` | Name-value cell with box batch-table column names, over the source defaults. |

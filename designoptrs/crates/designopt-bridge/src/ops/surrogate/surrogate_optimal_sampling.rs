@@ -29,15 +29,17 @@ pub(super) fn optimal_options(value: Option<&Value>) -> BridgeResult<OptimalSamp
                 }
                 "retain_candidates" => options.retain_candidates = checked_extract(value)?,
                 "nonconvergence" => {
-                    options.nonconvergence = match value.as_text()? {
-                        "use-candidate" => SamplingNonconvergence::UseCandidate,
-                        "error" => SamplingNonconvergence::Error,
-                        _ => {
-                            return Err(BridgeError::invalid(
-                                "nonconvergence must be use_candidate or error",
-                            ));
+                    options.nonconvergence =
+                        match designopt_core::choice!(value.as_text()?, ["use-candidate", "error"])
+                        {
+                            Some("use-candidate") => SamplingNonconvergence::UseCandidate,
+                            Some("error") => SamplingNonconvergence::Error,
+                            _ => {
+                                return Err(BridgeError::invalid(
+                                    "nonconvergence must be use_candidate or error",
+                                ));
+                            }
                         }
-                    }
                 }
                 _ => unreachable!(),
             }

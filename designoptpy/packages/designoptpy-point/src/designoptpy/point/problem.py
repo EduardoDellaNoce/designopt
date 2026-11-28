@@ -27,6 +27,7 @@ from designoptpy.core.arrays import (
     as_float_array,
     as_output_group,
 )
+from designoptpy.core.choices import parse_choice
 
 DEFAULT_CONSTRAINT_TOLERANCE = 1e-6
 """Default residual acceptance tolerance of every constraint source.
@@ -1230,8 +1231,7 @@ class NonlinearConstraints:
             the residual format.
         """
 
-        if group not in ("inequality", "equality"):
-            raise ValueError("group must be 'inequality' or 'equality'.")
+        group = parse_choice(group, ("inequality", "equality"), name="group")
         return self._group_residuals(as_points(points), group)
 
     def _group_residuals(
@@ -1625,8 +1625,7 @@ class OptimizationProblem(ImmutableArrayRecord):
             the residual format.
         """
 
-        if group not in ("inequality", "equality"):
-            raise ValueError("group must be 'inequality' or 'equality'.")
+        group = parse_choice(group, ("inequality", "equality"), name="group")
         samples = as_points(points, dimension=self.bounds.dimension)
         columns = [np.empty((samples.shape[0], 0), dtype=np.float64)]
         if self.linear_constraints is not None:

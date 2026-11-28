@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -173,15 +173,77 @@ class LearningRunOptions(ImmutableArrayRecord):
     route_options: Mapping[str, object] | None = None
 
 
-def _use_performance(measure_choice: str | int) -> bool:
-    """Resolve the performance or physical feasibility measure selector.
+# Canonical text values of measure_choice. "solution" is a second name for performance.
+_MEASURE_CHOICE_NAMES: Final[tuple[str, ...]] = ("performance", "solution", "physical-feasibility")
+
+
+def _measure_choice_key(name: str) -> str:
+    """Return the comparison key of a measure selector name.
+
+    Parameters
+    ----------
+    name : str
+        Any text.
+
+    Returns
+    -------
+    str
+        ``name`` case folded, with every ``-`` and ``_`` removed.
+    """
+    return name.casefold().replace("-", "").replace("_", "")
+
+
+def _canonical_measure_choice(measure_choice: str | int) -> str | int:
+    """Return the performance or physical feasibility selector in its canonical form.
 
     Parameters
     ----------
     measure_choice : str or int
         ``1``, ``"performance"``, or ``"solution"`` selects performance measures.
         ``2`` or ``"physical-feasibility"`` selects physical feasibility measures.
-        Names ignore case, hyphens, and underscores. Booleans are rejected.
+        Names ignore case, hyphens, and underscores, a wider rule than the choice-name rule
+        of :mod:`designoptpy.core.choices`. Booleans are rejected.
+
+    Returns
+    -------
+    str or int
+        The canonical name that a text selects, for example ``"physical-feasibility"`` for
+        ``"PHYSICAL_FEASIBILITY"``, or the integer selector unchanged. Option and result
+        records store this value, so they never hold the spelling of the caller.
+
+    Raises
+    ------
+    ValueError
+        If ``measure_choice`` is a Boolean, another integer, or another name. The message
+        lists the canonical names.
+
+    Notes
+    -----
+    The wider rule keeps the spellings that this selector accepted before the choice-name
+    rule, such as ``"physicalfeasibility"``. No two canonical names have the same key.
+    """
+
+    if isinstance(measure_choice, bool):
+        raise ValueError("measure_choice must select performance or physical feasibility")
+    if isinstance(measure_choice, (int, np.integer)):
+        if int(measure_choice) not in (1, 2):
+            raise ValueError("numeric measure_choice must be one or two")
+        return measure_choice
+    key = _measure_choice_key(str(measure_choice))
+    for name in _MEASURE_CHOICE_NAMES:
+        if _measure_choice_key(name) == key:
+            return name
+    listed = ", ".join(repr(name) for name in _MEASURE_CHOICE_NAMES)
+    raise ValueError(f"measure_choice must be one of {listed}, 1, or 2; got {measure_choice!r}")
+
+
+def _use_performance(measure_choice: str | int) -> bool:
+    """Resolve the performance or physical feasibility measure selector.
+
+    Parameters
+    ----------
+    measure_choice : str or int
+        A selector that :func:`_canonical_measure_choice` accepts.
 
     Returns
     -------
@@ -194,18 +256,10 @@ def _use_performance(measure_choice: str | int) -> bool:
         If ``measure_choice`` is a Boolean, another integer, or another name.
     """
 
-    if isinstance(measure_choice, bool):
-        raise ValueError("measure_choice must select performance or physical feasibility")
-    if isinstance(measure_choice, (int, np.integer)):
-        if int(measure_choice) not in (1, 2):
-            raise ValueError("numeric measure_choice must be one or two")
-        return int(measure_choice) == 1
-    normalized = str(measure_choice).casefold().replace("-", "").replace("_", "")
-    if normalized in {"performance", "solution"}:
-        return True
-    if normalized == "physicalfeasibility":
-        return False
-    raise ValueError("measure_choice must be 'performance' or 'physical-feasibility'")
+    canonical = _canonical_measure_choice(measure_choice)
+    if isinstance(canonical, str):
+        return canonical != "physical-feasibility"
+    return int(canonical) == 1
 
 
 def _evaluate_bottom_up(

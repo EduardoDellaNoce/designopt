@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Final, Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 
 if TYPE_CHECKING:
@@ -72,8 +73,8 @@ def sso_color(name: str) -> str:
     Parameters
     ----------
     name : str
-        Exact, case-sensitive key of :data:`SSO_COLORS` that names the color's purpose, such
-        as ``"feasible"``.
+        Key of :data:`SSO_COLORS` that names the color's purpose, such as ``"feasible"``,
+        matched under the choice-name rule of :mod:`designoptpy.core.choices`.
 
     Returns
     -------
@@ -82,13 +83,12 @@ def sso_color(name: str) -> str:
 
     Raises
     ------
+    TypeError
+        If name is not a string.
     ValueError
-        If name is absent from SSO_COLORS.
+        If name matches no key of SSO_COLORS.
     """
-    try:
-        return SSO_COLORS[name]
-    except KeyError as error:
-        raise ValueError(f"unknown SSO color {name!r}") from error
+    return SSO_COLORS[parse_choice(name, SSO_COLORS, name="SSO color")]
 
 
 _IBM = {
@@ -411,7 +411,8 @@ def _palette(
     colors : dict
         Authored color names mapped to three byte-valued channels in palette order.
     index : int, str, sequence, or None
-        Indices starting at zero, case-insensitive names, or None for every palette entry.
+        Indices starting at zero, color names matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`, or None for every palette entry.
         A Boolean is not an index.
 
     Returns
@@ -442,10 +443,7 @@ def _palette(
     selected: list[tuple[int, int, int]] = []
     for choice in choices:
         if isinstance(choice, str):
-            name = choice.casefold()
-            if name not in colors:
-                raise ValueError(f"color {choice!r} is not present in the palette")
-            selected.append(colors[name])
+            selected.append(colors[parse_choice(choice, colors, name="color")])
         elif isinstance(choice, int) and not isinstance(choice, bool) and 0 <= choice < len(names):
             selected.append(colors[names[choice]])
         else:
@@ -463,9 +461,9 @@ def color_palette_ibm(
     Parameters
     ----------
     index : int, str, sequence, or None
-        An index starting at zero for the first color, a case-insensitive color name, a
-        sequence mixing both, or ``None`` for the complete palette. A Boolean is not an
-        index.
+        An index starting at zero for the first color, a color name (choice-name rule of
+        :mod:`designoptpy.core.choices`), a sequence mixing both, or ``None`` for the
+        complete palette. A Boolean is not an index.
 
     Returns
     -------
@@ -496,9 +494,9 @@ def color_palette_okabe_ito(
     Parameters
     ----------
     index : int, str, sequence, or None
-        An index starting at zero for the first color, a case-insensitive color name, a
-        sequence mixing both, or ``None`` for the complete palette. A Boolean is not an
-        index.
+        An index starting at zero for the first color, a color name (choice-name rule of
+        :mod:`designoptpy.core.choices`), a sequence mixing both, or ``None`` for the
+        complete palette. A Boolean is not an index.
 
     Returns
     -------
@@ -535,7 +533,8 @@ def color_palette_tol(
         Indices starting at zero for the first color or qualitative color names. ``None``
         selects all. A Boolean is not an index.
     palette_type : str, default="bright"
-        Case-insensitive Tol palette name.
+        Tol palette name, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`.
 
     Returns
     -------
@@ -565,12 +564,8 @@ def color_palette_tol(
     the author's Figures 14 and 20, including their final bad-data colors.
     """
 
-    palette_name = palette_type.casefold()
-    try:
-        colors = _TOL_COLORS[palette_name]
-        hex_colors = tuple(color for _, color in colors)
-    except KeyError as error:
-        raise ValueError(f"unknown Tol palette {palette_type!r}") from error
+    colors = _TOL_COLORS[parse_choice(palette_type, _TOL_COLORS, name="palette_type")]
+    hex_colors = tuple(color for _, color in colors)
     if index is None:
         choices: Sequence[int | str] = tuple(range(len(hex_colors)))
     elif isinstance(index, (int, str)):
@@ -583,13 +578,9 @@ def color_palette_tol(
         if isinstance(choice, str):
             if any(name is None for name in names):
                 raise ValueError(f"Tol palette {palette_type!r} does not define color names")
-            try:
-                normalized_names = tuple(name.casefold() for name in names if name is not None)
-                selected.append(hex_colors[normalized_names.index(choice.casefold())])
-            except ValueError as error:
-                raise ValueError(
-                    f"color {choice!r} is not present in Tol palette {palette_type!r}"
-                ) from error
+            color_names = tuple(name for name in names if name is not None)
+            color_name = parse_choice(choice, color_names, name="color")
+            selected.append(hex_colors[color_names.index(color_name)])
         elif isinstance(choice, int) and not isinstance(choice, bool):
             selected.append(hex_colors[choice % len(hex_colors)])
         else:
@@ -796,7 +787,8 @@ def colormap_viridis(
     Parameters
     ----------
     map_name : str, default="viridis"
-        Case-insensitive family name such as ``viridis``, ``plasma``, ``magma``,
+        Family name, matched under the choice-name rule of :mod:`designoptpy.core.choices`,
+        such as ``viridis``, ``plasma``, ``magma``,
         ``inferno``, ``cividis``, ``turbo``, ``rocket``, or ``mako``.
     number_levels : int, optional
         Positive output row count. ``None`` preserves the base table.
@@ -844,18 +836,11 @@ def colormap_viridis(
     row.
     """
 
-    normalized_name = map_name.casefold()
-    if normalized_name not in {
-        "viridis",
-        "plasma",
-        "magma",
-        "inferno",
-        "cividis",
-        "turbo",
-        "rocket",
-        "mako",
-    }:
-        raise ValueError("unknown viridis-family colormap")
+    normalized_name = parse_choice(
+        map_name,
+        ("viridis", "plasma", "magma", "inferno", "cividis", "turbo", "rocket", "mako"),
+        name="map_name",
+    )
     base = _load_first_party_colormap("viridis-rgb", f"{normalized_name}-rgb.csv")
     if base is None:
         base = _matplotlib_viridis_base(normalized_name, map_name)
@@ -877,7 +862,8 @@ def colormap_cmocean(
     Parameters
     ----------
     map_name : str, default="algae"
-        Case-insensitive cmocean palette name.
+        cmocean palette name, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`.
     number_levels : int, optional
         Positive output level count; ``None`` preserves source resolution.
     invert : bool, default=False
@@ -934,7 +920,6 @@ def colormap_cmocean(
 
     if not isinstance(invert, bool):
         raise TypeError("invert must be bool")
-    normalized_name = map_name.casefold()
     try:
         # cmocean 3.0.3 builds its colormaps at import with an argument that Matplotlib 3.11
         # deprecates. Hide only that warning of the dependency; this function reads only
@@ -949,8 +934,7 @@ def colormap_cmocean(
             "cmocean palettes require the optional dependency: "
             "pip install 'designoptpy-core[colors]'"
         ) from error
-    if normalized_name not in cmocean_colormaps.cmapnames:
-        raise ValueError("unknown cmocean colormap")
+    normalized_name = parse_choice(map_name, cmocean_colormaps.cmapnames, name="map_name")
     folder = files("cmocean").joinpath("rgb")
     resource = (
         folder.joinpath("inverted", f"{normalized_name}_i-rgb.txt")
@@ -1161,8 +1145,9 @@ def _parse_interpolation_options(
     A text value selects the method. An ordered sequence accepts ``(method, fill_value)``; a
     supplied ``fill_value`` also sets ``bounds_error=False``, so SciPy uses the fill value
     instead of raising outside the source range. A dictionary-like mapping accepts ``method``
-    and supported ``interp1d`` options. Method names and mapping keys ignore letter case;
-    keys also ignore underscores and hyphens.
+    and supported ``interp1d`` options. Method names follow the choice-name rule of
+    :mod:`designoptpy.core.choices`. Mapping keys are option names, not choice names: they
+    ignore letter case, underscores, and hyphens.
     """
 
     method: str = "linear"
@@ -1200,20 +1185,21 @@ def _parse_interpolation_options(
             options["bounds_error"] = False
     else:
         raise TypeError("interpolation_options must be text, a sequence, a mapping, or None")
-    normalized_method = method.casefold().replace("_", "-")
-    supported = {
-        "linear",
-        "nearest",
-        "nearest-up",
-        "previous",
-        "next",
-        "zero",
-        "slinear",
-        "quadratic",
-        "cubic",
-        "pchip",
-        "makima",
-    }
-    if normalized_method not in supported:
-        raise ValueError(f"unsupported interpolation method {method!r}")
+    normalized_method = parse_choice(
+        method,
+        (
+            "linear",
+            "nearest",
+            "nearest-up",
+            "previous",
+            "next",
+            "zero",
+            "slinear",
+            "quadratic",
+            "cubic",
+            "pchip",
+            "makima",
+        ),
+        name="interpolation method",
+    )
     return normalized_method, options  # type: ignore[return-value]

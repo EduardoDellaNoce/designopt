@@ -7,6 +7,10 @@ This distribution provides truss analysis, plotting, and parametric design model
 
 - **Breaking:** the distribution is `designoptpy-truss` and the import namespace is `designoptpy.truss`. Before, they were
   `designopt-truss` and `designopt.truss`. No alias keeps the old names.
+- Truss choice names follow the choice-name rule of `designoptpy.core.choices` (ASCII letter case and `_` against `-` do
+  not count; nothing else changes): topology and study names, tuning studies, trimming passes, condition methods,
+  nonfinite-material policies, and `value_orientation`. Records store the canonical name, and an unknown name lists the
+  canonical names. Results do not change for a spelling that was accepted before.
 - Linear truss analysis: `analyze_truss` solves small-displacement, linear axial-elastic equilibrium with the direct-stiffness method.
   It returns nodal displacements, support reactions, tension-positive bar axial forces, strain, and stress.
   `truss_stress` and `truss_strain` compute the stress quotient and the geometric strain separately.

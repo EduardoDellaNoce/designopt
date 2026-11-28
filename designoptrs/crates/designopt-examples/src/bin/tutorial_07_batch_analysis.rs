@@ -223,15 +223,16 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
         match flag.as_str() {
             "--seed" => settings.seed = parse(&flag, &value)?,
             "--solution-space-type" => {
-                settings.solution_space_type = match value.as_str() {
-                    "box" => SolutionSpaceType::Box,
-                    "component" => SolutionSpaceType::Component,
-                    _ => {
-                        return Err(DesignOptError::InvalidInput(
-                            "--solution-space-type must be box or component".into(),
-                        ));
-                    }
-                };
+                settings.solution_space_type =
+                    match designopt_core::choice!(value.as_str(), ["box", "component"]) {
+                        Some("box") => SolutionSpaceType::Box,
+                        Some("component") => SolutionSpaceType::Component,
+                        _ => {
+                            return Err(DesignOptError::InvalidInput(
+                                "--solution-space-type must be box or component".into(),
+                            ));
+                        }
+                    };
             }
             "--maximum-iterations" => settings.maximum_iterations = Some(positive(&flag, &value)?),
             "--sample-count" => settings.sample_count = Some(positive(&flag, &value)?),

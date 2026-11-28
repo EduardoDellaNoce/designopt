@@ -58,6 +58,7 @@ from matplotlib.ticker import FuncFormatter, MaxNLocator
 from matplotlib.transforms import Bbox, ScaledTranslation
 from matplotlib.typing import LineStyleType
 
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.style import (
     COLUMN_LAYOUTS,
     ITEM_COLORS,
@@ -290,20 +291,15 @@ def _plot_families(
     TypeError
         If an entry is not a string.
     ValueError
-        If an entry names no family. The text is checked against the member values before
-        conversion, so the message names the accepted values.
+        If an entry names no family under the choice-name rule of
+        :mod:`designoptpy.core.choices`. The message names the accepted values.
     """
     entries = (value,) if isinstance(value, str) else tuple(value)
-    names = {family.value for family in BatchPlotFamily}
     families: set[BatchPlotFamily] = set()
     for entry in entries:
         if not isinstance(entry, str):
             raise TypeError("plot_families must contain family names")
-        if entry not in names:
-            raise ValueError(
-                f"unknown plot family: {entry}; expected individual, comparison, or sensitivity"
-            )
-        families.add(BatchPlotFamily(entry))
+        families.add(parse_choice(entry, BatchPlotFamily, name="plot family"))
     return frozenset(families)
 
 
@@ -4639,7 +4635,8 @@ def plot_batch_box_metrics(
     plot_families : collection of BatchPlotFamily or str, or one of them, default=all three
         Figure families to draw: ``"individual"`` (the single-run views),
         ``"comparison"``, and ``"sensitivity"``, as :class:`~designoptpy.sso.batch.BatchPlotFamily`
-        members or their exact texts. One name selects one family; a repeated family draws
+        members or their texts (choice-name rule of :mod:`designoptpy.core.choices`). One
+        name selects one family; a repeated family draws
         once, and an empty collection draws nothing and returns ``()``. Each run adds about
         ten pyplot figures to the ``individual`` family; ``("comparison", "sensitivity")``
         draws only the cross-run figures, for example to inspect a large batch without saving.

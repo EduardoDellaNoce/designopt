@@ -25,16 +25,17 @@ fn search_validation(value: &Bound<'_, PyDict>) -> PyResult<SvmSearchValidation>
         .map(|item| item.extract::<String>())
         .transpose()?
         .unwrap_or_else(|| "k-fold".into());
-    let keys: &[&str] = match method.as_str() {
-        "k-fold" => &["method", "fold_count", "repartition"],
-        "holdout" => &["method", "fraction", "repartition"],
-        "partition" => &["method", "folds"],
-        _ => {
-            return Err(PyValueError::new_err(
-                "search_validation method must be k-fold, holdout, or partition",
-            ));
-        }
-    };
+    let keys: &[&str] =
+        match designopt_core::choice!(method.as_str(), ["k-fold", "holdout", "partition"]) {
+            Some("k-fold") => &["method", "fold_count", "repartition"],
+            Some("holdout") => &["method", "fraction", "repartition"],
+            Some("partition") => &["method", "folds"],
+            _ => {
+                return Err(PyValueError::new_err(
+                    "search_validation method must be k-fold, holdout, or partition",
+                ));
+            }
+        };
     for (key, _) in value {
         let name: String = key.extract()?;
         if !keys.contains(&name.as_str()) {
@@ -53,23 +54,27 @@ fn search_validation(value: &Bound<'_, PyDict>) -> PyResult<SvmSearchValidation>
         .map(|item| checked_extract::<bool>(&item))
         .transpose()?
         .unwrap_or(false);
-    Ok(match method.as_str() {
-        "k-fold" => SvmSearchValidation::KFold {
-            fold_count: value
-                .get_item("fold_count")?
-                .map(|item| checked_extract::<usize>(&item))
-                .transpose()?
-                .unwrap_or(5),
-            repartition,
+    Ok(
+        match designopt_core::choice!(method.as_str(), ["k-fold", "holdout"]) {
+            Some("k-fold") => SvmSearchValidation::KFold {
+                fold_count: value
+                    .get_item("fold_count")?
+                    .map(|item| checked_extract::<usize>(&item))
+                    .transpose()?
+                    .unwrap_or(5),
+                repartition,
+            },
+            Some("holdout") => SvmSearchValidation::Holdout {
+                fraction: checked_extract(&required("fraction")?)?,
+                repartition,
+            },
+            _ => SvmSearchValidation::Partition {
+                folds: ndarray::Array1::from_vec(checked_extract::<Vec<usize>>(&required(
+                    "folds",
+                )?)?),
+            },
         },
-        "holdout" => SvmSearchValidation::Holdout {
-            fraction: checked_extract(&required("fraction")?)?,
-            repartition,
-        },
-        _ => SvmSearchValidation::Partition {
-            folds: ndarray::Array1::from_vec(checked_extract::<Vec<usize>>(&required("folds")?)?),
-        },
-    })
+    )
 }
 
 /// Keep concrete classifier families so their different fit evidence remains available.
@@ -96,18 +101,21 @@ impl PyClassifier {
     #[new]
     #[pyo3(signature=(kind="svm", *, options=None))]
     fn new(kind: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
-        let inner = match kind {
-            "svm" => {
+        let inner = match designopt_core::choice!(kind, ["svm", "logistic"]) {
+            Some("svm") => {
                 let mut settings = SvmClassifierOptions::default();
                 if let Some(options) = options {
                     for (key, value) in options {
                         let name: String = key.extract()?;
                         match name.as_str() {
                             "kernel" => {
-                                settings.kernel = match value.extract::<String>()?.as_str() {
-                                    "linear" => RegressionKernel::Linear,
-                                    "radial-basis" => RegressionKernel::RadialBasis,
-                                    "polynomial" => RegressionKernel::Polynomial,
+                                settings.kernel = match designopt_core::choice!(
+                                    value.extract::<String>()?.as_str(),
+                                    ["linear", "radial-basis", "polynomial"]
+                                ) {
+                                    Some("linear") => RegressionKernel::Linear,
+                                    Some("radial-basis") => RegressionKernel::RadialBasis,
+                                    Some("polynomial") => RegressionKernel::Polynomial,
                                     _ => {
                                         return Err(PyValueError::new_err(
                                             "SVM kernel must be linear, radial_basis, or polynomial",
@@ -151,7 +159,7 @@ impl PyClassifier {
                 }
                 NativeClassifier::Svm(Box::new(SvmClassifier::new(settings)))
             }
-            "logistic" => {
+            Some("logistic") => {
                 let mut settings = LogisticOptions::default();
                 if let Some(options) = options {
                     for (key, value) in options {

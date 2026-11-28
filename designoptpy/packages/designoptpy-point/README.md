@@ -88,7 +88,7 @@ Use real numerical inputs and callback outputs. This requirement includes residu
 ## Choose a solver
 
 Call `solve(problem, solver, options=...)`. It selects the implementation named by `solver` and calls it.
-This selection is dispatch. Each bundled solver has one name. Case and underscore/hyphen forms of that name are equal.
+This selection is dispatch. Each bundled solver has one name. The name follows the choice-name rule of `designoptpy.core.choices`, so case and underscore/hyphen forms of that name are equal.
 
 | Solver names | Bounds | General constraints | Integers | Objective | Retained trace |
 | --- | --- | --- | --- | --- | --- |

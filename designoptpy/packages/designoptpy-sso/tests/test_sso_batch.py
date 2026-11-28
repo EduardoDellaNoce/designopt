@@ -3053,21 +3053,21 @@ def test_batch_table_cells_reach_the_option_fields_of_the_executed_run(tmp_path:
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        ("requirement_space", "omega2"),
-        ("apply_leanness", "End-Only"),
+        ("requirement_space", "omega 2"),
+        ("apply_leanness", "endonly"),
         ("growth_rate", np.empty((0, 0))),
     ],
 )
-def test_batch_option_values_must_name_an_exact_setting(name: str, value: object) -> None:
-    """An enumerated text in another letter case, or ``[]`` for a required value, fails.
+def test_batch_option_values_must_name_a_setting(name: str, value: object) -> None:
+    """An enumerated text that names no setting, or ``[]`` for a required value, fails.
 
     Parameters
     ----------
     name : str
         Option field name.
     value : object
-        Parsed cell value: lowercase or mixed-case enumeration text, or the empty matrix ``[]``
-        for a field that has no ``None`` setting.
+        Parsed cell value: enumeration text with a space or without its hyphen, or the empty
+        matrix ``[]`` for a field that has no ``None`` setting.
 
     Returns
     -------
@@ -3076,7 +3076,10 @@ def test_batch_option_values_must_name_an_exact_setting(name: str, value: object
 
     Notes
     -----
-    Regression: Prevents a case-folded or empty cell from selecting a setting that the table
+    The choice-name rule folds ASCII letter case and reads ``_`` as ``-`` only, so a space or
+    a missing hyphen still names no setting.
+
+    Regression: Prevents a near-miss or empty cell from selecting a setting that the table
     does not state, and an error that does not name the option.
     """
     with pytest.raises(ValueError, match=name):
@@ -3084,7 +3087,7 @@ def test_batch_option_values_must_name_an_exact_setting(name: str, value: object
 
 
 def test_growth_adaptation_text_selects_the_built_in_policy() -> None:
-    """The exact text of a growth policy selects the built-in function; other values fail.
+    """The text of a growth policy selects the built-in function; other values fail.
 
     No call-time inputs.
 
@@ -3096,7 +3099,9 @@ def test_growth_adaptation_text_selects_the_built_in_policy() -> None:
     Notes
     -----
     The texts ``linear``, ``volume``, and ``volume-conservative`` are the DesignOptRs names of
-    the three policies. ``[]`` selects the default volume policy, which is ``None``.
+    the three policies. ``[]`` selects the default volume policy, which is ``None``. The names
+    follow the choice-name rule, so ``Volume_Conservative`` names a policy and
+    ``volume conservative`` names none.
 
     Regression: A text policy name passed validation and failed only at the first growth
     update, so the same table cell selected a policy in DesignOptRs and failed mid-run in
@@ -3104,8 +3109,12 @@ def test_growth_adaptation_text_selects_the_built_in_policy() -> None:
     """
     options = sso_stochastic_options("box", growth_adaptation="volume-conservative")
     assert options.growth_adaptation is growth_rate_adaptation_volume_conservative
+    assert (
+        sso_stochastic_options("box", growth_adaptation="Volume_Conservative").growth_adaptation
+        is growth_rate_adaptation_volume_conservative
+    )
     with pytest.raises(ValueError, match="volume-conservative"):
-        sso_stochastic_options("box", growth_adaptation="Volume")
+        sso_stochastic_options("box", growth_adaptation="volume conservative")
     assert (
         sso_stochastic_options("box", growth_adaptation=np.empty((0, 0))).growth_adaptation is None
     )

@@ -171,6 +171,19 @@ Separate wheels can therefore contribute `designoptpy.*` packages without sharin
   This interface-based compatibility is structural typing.
 - Missing or unprocessed data remains `None`; it is not converted to zero.
 - Names follow Python conventions, including the solver names of `designoptpy.point.solve`.
+- Choice names follow one rule, the choice-name rule of `designoptpy.core.choices`.
+  A choice option takes one name from a fixed set: a solver, a sampler, a metric, a plot style, a file format, and so on.
+  A user-supplied name matches a valid name when both are equal after this normalization:
+  the ASCII letters `A` to `Z` become `a` to `z`, and `_` reads as `-`.
+  No other character changes: spaces are not trimmed, no character is removed, and letters outside ASCII keep their case.
+  So `"Two_Point"` names `"two-point"`, but `" two-point"` and `"twopoint"` name nothing.
+  The parsed value is the canonical name, the spelling of the library.
+  Records, logs, result files, `repr` text, and error messages show the canonical name, and an error for an unknown name lists the canonical names.
+  Two valid names of one set never have the same normalized text; a check rejects such a set.
+  The rule makes every case and separator spelling of one name select the same choice, in DesignOptPy and in DesignOptRs.
+  SciPy distance names match the SciPy names, aliases, and `test_` forms under the rule and reach SciPy in its spelling.
+  Column and field names in data files and workbooks, option keys, file paths, and free-text labels are not choice names.
+  Their readers keep their own rules.
 - Plotting functions return Matplotlib figures, axes, or artists and do not change global figure defaults.
 
 Terms of the result contract:

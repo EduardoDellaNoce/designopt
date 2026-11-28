@@ -8,9 +8,9 @@ use designopt_core::{
 
 /// Parse the explicit native interpolation rule. Unknown rules never select another algorithm.
 pub(super) fn interpolation_method(name: &str) -> BridgeResult<InterpolationMethod> {
-    match name {
-        "pchip" => Ok(InterpolationMethod::Pchip),
-        "linear" => Ok(InterpolationMethod::Linear),
+    match designopt_core::choice!(name, ["pchip", "linear"]) {
+        Some("pchip") => Ok(InterpolationMethod::Pchip),
+        Some("linear") => Ok(InterpolationMethod::Linear),
         _ => Err(BridgeError::invalid("method must be pchip or linear")),
     }
 }
@@ -231,6 +231,8 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             let name = text_or(a, "metric", "euclidean")?;
+            let name = designopt_core::choice!(name, ["minkowski", "seuclidean", "mahalanobis"])
+                .unwrap_or(name);
             if (a.optional("power").is_some() && name != "minkowski")
                 || (a.optional("variance").is_some() && name != "seuclidean")
                 || (a.optional("inverse_covariance").is_some() && name != "mahalanobis")

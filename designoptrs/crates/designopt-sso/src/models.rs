@@ -14,8 +14,9 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 /// Combine performance satisfaction and physical feasibility into acceptable/useful labels.
-/// The names are exact: `Omega0`, `Omega1`, `Omega2`, and `Omega3`, as in DesignOptPy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// The canonical names are `Omega0`, `Omega1`, `Omega2`, and `Omega3`, as in DesignOptPy. Parsers and
+/// configuration files match them under the choice-name rule of `designopt_core::choice_names`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 pub enum RequirementSpace {
     /// Accept good performance. Every design is useful.
     Omega0,
@@ -29,7 +30,7 @@ pub enum RequirementSpace {
 }
 
 /// Select how many order/anchor groups greedy trimming examines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum TrimmingPasses {
     /// Examine each order without a protected anchor.
@@ -42,7 +43,7 @@ pub enum TrimmingPasses {
 }
 
 /// Order requested exclusions by their performance score.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum TrimmingOrderMode {
     /// Stable ascending scores.
@@ -57,7 +58,7 @@ pub enum TrimmingOrderMode {
 }
 
 /// Remove unsupported faces while preserving the selected useful sample set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum LeannessPolicy {
     /// Apply after each successful trim and once at the end.
@@ -70,7 +71,7 @@ pub enum LeannessPolicy {
 }
 
 /// Select the heuristic relating sampled purity to the next growth rate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum GrowthAdaptation {
     /// Use the direct purity/target ratio.
@@ -82,7 +83,13 @@ pub enum GrowthAdaptation {
     VolumeConservative,
 }
 
+// Configuration files read the choice names under the choice-name rule; writing stays canonical.
+designopt_core::choice_deserialize!(RequirementSpace);
+
 impl RequirementSpace {
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 4] = [Self::Omega0, Self::Omega1, Self::Omega2, Self::Omega3];
+
     /// Return the exact workflow name without changing archive serialization.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -93,20 +100,26 @@ impl RequirementSpace {
         }
     }
 
-    /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `Omega0`, `Omega1`, `Omega2`, `Omega3`. Do not fold case or add aliases.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `Omega0`, `Omega1`, `Omega2`, `Omega3`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "Omega0" => Some(Self::Omega0),
-            "Omega1" => Some(Self::Omega1),
-            "Omega2" => Some(Self::Omega2),
-            "Omega3" => Some(Self::Omega3),
+        match designopt_core::choice!(name, ["Omega0", "Omega1", "Omega2", "Omega3"]) {
+            Some("Omega0") => Some(Self::Omega0),
+            Some("Omega1") => Some(Self::Omega1),
+            Some("Omega2") => Some(Self::Omega2),
+            Some("Omega3") => Some(Self::Omega3),
             _ => None,
         }
     }
 }
 
+// Configuration files read the choice names under the choice-name rule; writing stays canonical.
+designopt_core::choice_deserialize!(TrimmingPasses);
+
 impl TrimmingPasses {
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 3] = [Self::Single, Self::Full, Self::Reduced];
+
     /// Return the exact lowercase workflow name without changing archive serialization.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -116,19 +129,30 @@ impl TrimmingPasses {
         }
     }
 
-    /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `single`, `full`, `reduced`. Do not fold case or add aliases.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `single`, `full`, `reduced`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "single" => Some(Self::Single),
-            "full" => Some(Self::Full),
-            "reduced" => Some(Self::Reduced),
+        match designopt_core::choice!(name, ["single", "full", "reduced"]) {
+            Some("single") => Some(Self::Single),
+            Some("full") => Some(Self::Full),
+            Some("reduced") => Some(Self::Reduced),
             _ => None,
         }
     }
 }
 
+// Configuration files read the choice names under the choice-name rule; writing stays canonical.
+designopt_core::choice_deserialize!(TrimmingOrderMode);
+
 impl TrimmingOrderMode {
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 4] = [
+        Self::ScoreAscending,
+        Self::ScoreDescending,
+        Self::ScoreAscendingThenDescending,
+        Self::Random,
+    ];
+
     /// Return the exact workflow name used by host options and native serialization.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -139,20 +163,34 @@ impl TrimmingOrderMode {
         }
     }
 
-    /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `score-ascending`, `score-descending`, `score-ascending-then-descending`, `random`. Do not fold case or add aliases.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `score-ascending`, `score-descending`, `score-ascending-then-descending`, `random`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "score-ascending" => Some(Self::ScoreAscending),
-            "score-descending" => Some(Self::ScoreDescending),
-            "score-ascending-then-descending" => Some(Self::ScoreAscendingThenDescending),
-            "random" => Some(Self::Random),
+        match designopt_core::choice!(
+            name,
+            [
+                "score-ascending",
+                "score-descending",
+                "score-ascending-then-descending",
+                "random"
+            ]
+        ) {
+            Some("score-ascending") => Some(Self::ScoreAscending),
+            Some("score-descending") => Some(Self::ScoreDescending),
+            Some("score-ascending-then-descending") => Some(Self::ScoreAscendingThenDescending),
+            Some("random") => Some(Self::Random),
             _ => None,
         }
     }
 }
 
+// Configuration files read the choice names under the choice-name rule; writing stays canonical.
+designopt_core::choice_deserialize!(LeannessPolicy);
+
 impl LeannessPolicy {
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 3] = [Self::Always, Self::EndOnly, Self::Never];
+
     /// Return the exact lowercase workflow name without changing archive serialization.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -162,19 +200,25 @@ impl LeannessPolicy {
         }
     }
 
-    /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `always`, `end-only`, `never`. Do not fold case or add aliases.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `always`, `end-only`, `never`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "always" => Some(Self::Always),
-            "end-only" => Some(Self::EndOnly),
-            "never" => Some(Self::Never),
+        match designopt_core::choice!(name, ["always", "end-only", "never"]) {
+            Some("always") => Some(Self::Always),
+            Some("end-only") => Some(Self::EndOnly),
+            Some("never") => Some(Self::Never),
             _ => None,
         }
     }
 }
 
+// Configuration files read the choice names under the choice-name rule; writing stays canonical.
+designopt_core::choice_deserialize!(GrowthAdaptation);
+
 impl GrowthAdaptation {
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 3] = [Self::Linear, Self::Volume, Self::VolumeConservative];
+
     /// Return the exact lowercase workflow name without changing archive serialization.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -184,13 +228,13 @@ impl GrowthAdaptation {
         }
     }
 
-    /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `linear`, `volume`, `volume-conservative`. Do not fold case or add aliases.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `linear`, `volume`, `volume-conservative`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "linear" => Some(Self::Linear),
-            "volume" => Some(Self::Volume),
-            "volume-conservative" => Some(Self::VolumeConservative),
+        match designopt_core::choice!(name, ["linear", "volume", "volume-conservative"]) {
+            Some("linear") => Some(Self::Linear),
+            Some("volume") => Some(Self::Volume),
+            Some("volume-conservative") => Some(Self::VolumeConservative),
             _ => None,
         }
     }

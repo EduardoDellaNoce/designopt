@@ -3,6 +3,7 @@
 use super::scalars::checked_extract;
 use super::surrogate::{NativeSurrogate, PySurrogate};
 use super::{RealArray1, callback_failure, native_error};
+use designopt_core::choice_names::unknown_choice;
 use designopt_surrogate::{
     GaussianCovarianceOptimizerDiagnostics, GaussianCovarianceProblem, GaussianCovarianceSolution,
     GaussianLogParameter, GaussianOptimizerStatus,
@@ -68,10 +69,13 @@ fn solution_from_python(dictionary: &Bound<'_, PyDict>) -> PyResult<GaussianCova
     let status = dictionary
         .get_item("status")?
         .ok_or_else(|| PyValueError::new_err("Gaussian optimizer report requires status"))?;
-    let status = match status.extract::<String>()?.as_str() {
-        "converged" => GaussianOptimizerStatus::Converged,
-        "line-search-stopped" => GaussianOptimizerStatus::LineSearchStopped,
-        "nonconverged" => GaussianOptimizerStatus::Nonconverged,
+    let status = match designopt_core::choice!(
+        status.extract::<String>()?.as_str(),
+        ["converged", "line-search-stopped", "nonconverged"]
+    ) {
+        Some("converged") => GaussianOptimizerStatus::Converged,
+        Some("line-search-stopped") => GaussianOptimizerStatus::LineSearchStopped,
+        Some("nonconverged") => GaussianOptimizerStatus::Nonconverged,
         _ => {
             return Err(PyValueError::new_err(
                 "Gaussian optimizer status must be converged, line_search_stopped, or nonconverged",
@@ -301,28 +305,62 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+/// Canonical names of the native covariance families.
+const KERNEL_NAMES: &[&str] = &[
+    "squared_exponential",
+    "exponential",
+    "matern32",
+    "matern52",
+    "rational_quadratic",
+];
+/// Canonical names of the native trend families.
+const BASIS_NAMES: &[&str] = &["zero", "constant", "linear", "quadratic"];
+/// Canonical text values of `optimize_hyperparameters`: the whole selections (`all`, `auto`, `none`,
+/// `off`) and the continuous settings. The names match under the choice-name rule of
+/// `designopt_core::choice_names`, so `LENGTH-SCALE` selects `length_scale`.
+const OPTIMIZATION_NAMES: &[&str] = &[
+    "all",
+    "auto",
+    "none",
+    "off",
+    "length_scale",
+    "signal",
+    "noise",
+    "shape",
+];
+
 /// Parse a maintained native covariance family name. Unknown names are errors.
 pub(super) fn kernel(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::GaussianKernel> {
     use designopt_surrogate::GaussianKernel as K;
-    match value.extract::<String>()?.as_str() {
-        "squared_exponential" => Ok(K::SquaredExponential),
-        "exponential" => Ok(K::Exponential),
-        "matern32" => Ok(K::Matern32),
-        "matern52" => Ok(K::Matern52),
-        "rational_quadratic" => Ok(K::RationalQuadratic),
-        _ => Err(PyValueError::new_err("unknown Gaussian kernel")),
+    let text = value.extract::<String>()?;
+    match designopt_core::choice!(text.as_str(), KERNEL_NAMES) {
+        Some("squared_exponential") => Ok(K::SquaredExponential),
+        Some("exponential") => Ok(K::Exponential),
+        Some("matern32") => Ok(K::Matern32),
+        Some("matern52") => Ok(K::Matern52),
+        Some("rational_quadratic") => Ok(K::RationalQuadratic),
+        _ => Err(PyValueError::new_err(unknown_choice(
+            "Gaussian kernel",
+            &text,
+            KERNEL_NAMES,
+        ))),
     }
 }
 
 /// Parse a maintained native trend family. Quadratic contains pure squares and no cross products.
 pub(super) fn basis(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::GaussianBasis> {
     use designopt_surrogate::GaussianBasis as B;
-    match value.extract::<String>()?.as_str() {
-        "zero" => Ok(B::Zero),
-        "constant" => Ok(B::Constant),
-        "linear" => Ok(B::Linear),
-        "quadratic" => Ok(B::Quadratic),
-        _ => Err(PyValueError::new_err("unknown Gaussian mean basis")),
+    let text = value.extract::<String>()?;
+    match designopt_core::choice!(text.as_str(), BASIS_NAMES) {
+        Some("zero") => Ok(B::Zero),
+        Some("constant") => Ok(B::Constant),
+        Some("linear") => Ok(B::Linear),
+        Some("quadratic") => Ok(B::Quadratic),
+        _ => Err(PyValueError::new_err(unknown_choice(
+            "Gaussian mean basis",
+            &text,
+            BASIS_NAMES,
+        ))),
     }
 }
 
@@ -359,22 +397,23 @@ fn optimization(
     options.optimize_noise = false;
     options.optimize_shape = false;
     for name in names {
-        match name.as_str() {
-            "all" | "auto" => {
+        match designopt_core::choice!(name.as_str(), OPTIMIZATION_NAMES) {
+            Some("all" | "auto") => {
                 options.optimize_length_scales = true;
                 options.optimize_signal = true;
                 options.optimize_noise = true;
                 options.optimize_shape = true;
             }
-            "none" | "off" => {}
-            "length_scale" => options.optimize_length_scales = true,
-            "signal" => options.optimize_signal = true,
-            "noise" => options.optimize_noise = true,
-            "shape" => options.optimize_shape = true,
+            Some("none" | "off") => {}
+            Some("length_scale") => options.optimize_length_scales = true,
+            Some("signal") => options.optimize_signal = true,
+            Some("noise") => options.optimize_noise = true,
+            Some("shape") => options.optimize_shape = true,
             _ => {
-                return Err(PyValueError::new_err(
-                    "continuous optimization accepts length_scale, signal, noise, and shape, compared exactly; use candidates for family choices",
-                ));
+                return Err(PyValueError::new_err(format!(
+                    "{}; continuous optimization changes only these settings, so use kernel_candidates or basis_candidates for family choices",
+                    unknown_choice("optimize_hyperparameters", &name, OPTIMIZATION_NAMES)
+                )));
             }
         }
     }
@@ -479,9 +518,12 @@ pub(super) fn construct_model(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
                 }
                 "standardize" => options.standardize = checked_extract(&value)?,
                 "uncertainty_kind" => {
-                    options.uncertainty_kind = match value.extract::<String>()?.as_str() {
-                        "latent" => designopt_surrogate::UncertaintyKind::Latent,
-                        "response" => designopt_surrogate::UncertaintyKind::Response,
+                    options.uncertainty_kind = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["latent", "response"]
+                    ) {
+                        Some("latent") => designopt_surrogate::UncertaintyKind::Latent,
+                        Some("response") => designopt_surrogate::UncertaintyKind::Response,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "uncertainty_kind must be response or latent",
@@ -503,9 +545,12 @@ pub(super) fn construct_model(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
                 }
                 "search_step_tolerance" => options.search_step_tolerance = checked_extract(&value)?,
                 "fit_failure_action" => {
-                    options.fit_failure_action = match value.extract::<String>()?.as_str() {
-                        "error" => designopt_surrogate::FitFailureAction::Error,
-                        "fallback" => designopt_surrogate::FitFailureAction::Fallback,
+                    options.fit_failure_action = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["error", "fallback"]
+                    ) {
+                        Some("error") => designopt_surrogate::FitFailureAction::Error,
+                        Some("fallback") => designopt_surrogate::FitFailureAction::Fallback,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "fit_failure_action must be error or fallback",

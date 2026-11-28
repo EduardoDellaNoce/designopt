@@ -31,6 +31,7 @@ from typing import Literal, cast
 import numpy as np
 
 from designoptpy.core import DesignEvaluator
+from designoptpy.core.choices import parse_choice
 
 type Evaluator = DesignEvaluator | Callable[..., object]
 type PlotOptions = Mapping[str, object]
@@ -171,8 +172,11 @@ class XRayWorkPlan:
             value = getattr(self, item.name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{item.name} must be a nonnegative integer")
-        if self.source_mode not in {"model", "stored"}:
-            raise ValueError("source_mode must be 'model' or 'stored'")
+        object.__setattr__(
+            self,
+            "source_mode",
+            parse_choice(self.source_mode, ("model", "stored"), name="source_mode"),
+        )
         counts = tuple(self.per_pair_counts)
         if any(
             isinstance(count, bool) or not isinstance(count, int) or count < 0 for count in counts

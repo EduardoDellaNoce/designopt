@@ -191,7 +191,7 @@ def run(
     initial_design : array_like of shape (2,), default=(10, 6)
         Finite start design inside the bounds. The default lies inside both ellipses.
     requirement_space : RequirementSpace or str, default="Omega1"
-        Requirement-space rule: ``"Omega0"`` to ``"Omega3"`` (case-insensitive) or a member.
+        Requirement-space rule: ``"Omega0"`` to ``"Omega3"`` (choice-name rule) or a member.
     component_indices : sequence of sequence of int, default=((0,), (1,))
         Zero-based variable indices of each component, in the coordinate order of the
         component: a nonempty sequence of nonempty, disjoint groups that together hold 0 and

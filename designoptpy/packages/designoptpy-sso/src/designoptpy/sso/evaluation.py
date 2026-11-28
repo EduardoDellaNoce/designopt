@@ -48,6 +48,7 @@ from designoptpy.core.arrays import (
     as_float_array,
     as_samples,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.configuration import clone_configuration
 from designoptpy.core.evaluation import ScoreFunction, ScoreOptions, finite_solver_residuals
 from designoptpy.core.geometry import Box
@@ -941,8 +942,9 @@ def score_threshold_decision(
         or a threshold is enabled for a zero-column deficit family.
     """
 
-    if no_errors_observed_policy not in ("conservative", "empirical"):
-        raise ValueError("no_errors_observed_policy must be conservative or empirical")
+    no_errors_observed_policy = parse_choice(
+        no_errors_observed_policy, ("conservative", "empirical"), name="no_errors_observed_policy"
+    )
     uncertain = np.zeros(evaluation.performance_deficit.shape[0], dtype=bool)
     for name, deficit, threshold, lower_override, upper_override, weight, policy, status in (
         (
@@ -1128,7 +1130,8 @@ class CompensationScoring(ImmutableArrayRecord):
         Scoring functions for rows that meet or violate performance requirements.
         The core ``DeficitScoringPolicy`` defines accepted functions and rule names:
         ``"geometric-mean"`` or ``"worst-case"`` for good rows, and ``"euclidean-norm"`` or
-        ``"worst-case"`` for bad rows, compared exactly.
+        ``"worst-case"`` for bad rows, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`.
     score_good_options, score_bad_options : sequence, mapping or None, optional
         Positional or keyword arguments passed to the matching scoring function.
 

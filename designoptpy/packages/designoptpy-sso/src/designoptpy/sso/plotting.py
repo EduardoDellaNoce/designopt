@@ -56,6 +56,7 @@ from designoptpy.core.arrays import (
     IntArray,
     as_float_array,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
 from designoptpy.core.plotting.style import (
@@ -2185,8 +2186,9 @@ def evaluate_selective_projection(
         if desired_pairs is None
         else desired_pairs
     )
-    if marker_colors_criterion not in {"worst", "random"}:
-        raise ValueError("marker_colors_criterion must be 'worst' or 'random'")
+    marker_colors_criterion = parse_choice(
+        marker_colors_criterion, ("worst", "random"), name="marker_colors_criterion"
+    )
     effective_evaluator = cast(DesignEvaluator, evaluator)
     if hasattr(evaluator, "response"):
         if performance_measure_lower_limit is None or performance_measure_upper_limit is None:
@@ -7601,16 +7603,15 @@ def plot_component_evolution(
     classifies 63,001 grid nodes instead of 1,002,001.
     """
 
-    if grid_style not in {"major", "minor", "both"}:
-        raise ValueError("grid_style must be major, minor, or both")
+    grid_style = parse_choice(grid_style, ("major", "minor", "both"), name="grid_style")
     if not np.isfinite(scatter_point_size) or scatter_point_size <= 0:
         raise ValueError("scatter_point_size must be finite and positive")
-    if missing_evidence_policy not in {"error", "partial"}:
-        raise ValueError("missing_evidence_policy must be error or partial")
+    missing_evidence_policy = parse_choice(
+        missing_evidence_policy, ("error", "partial"), name="missing_evidence_policy"
+    )
     if not isinstance(reuse_trimmed_grid, bool):
         raise TypeError("reuse_trimmed_grid must be bool")
-    if layout not in {"separate", "series"}:
-        raise ValueError("layout must be separate or series")
+    layout = parse_choice(layout, ("separate", "series"), name="layout")
     if isinstance(columns, bool) or not isinstance(columns, int) or columns <= 0:
         raise ValueError("columns must be a positive integer")
     # The grid controls are keywords of this function, so a state option mapping holds only

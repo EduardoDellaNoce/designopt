@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### One matching rule for choice names
+
+- `TrussTopologyName`, `BarPropertyTrussStudyName`, `MovableNodeTrussStudyName`, `ConditionMethod`, and
+  `NonfiniteMaterialPolicy` read their names under the choice-name rule of `designopt_core::choice_names`: a user-
+  supplied name matches a valid name when both are equal after the ASCII letters `A` to `Z` are lowered and `_` is
+  read as `-`; nothing else changes, and their `name` functions are `const`. Before, they compared exactly.
+  `ConditionMethod` and `NonfiniteMaterialPolicy` gain an `ALL` list. Result signal: none. Every name that was
+  accepted before selects the same choice and gives the same result; the rule only accepts more spellings.
+
 ### Movable-node geometry
 
 - Add `movable_node_positions(designs, definition)`, which returns the complete node coordinates of each

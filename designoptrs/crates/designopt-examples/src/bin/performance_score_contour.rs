@@ -6,7 +6,7 @@
 //! Options: `--grid-size N` (default 21), an integer of at least 2 (a contour needs a 2-by-2 grid), is the number of
 //! values of each measure. `--score-good NAME` (`geometric-mean` or `worst-case`, default `geometric-mean`) and
 //! `--score-bad NAME` (`euclidean-norm` or `worst-case`, default `euclidean-norm`) select the built-in scoring
-//! policies by their exact names. `--help` lists the options. DesignOptPy also accepts custom scorers.
+//! policies by their names (choice-name rule). `--help` lists the options. DesignOptPy also accepts custom scorers.
 //!
 //! Problem: a design has two performance measures, and each measure must lie between 2 and 3. The lesson
 //! evaluates a grid of measure pairs, converts each measure to a deficit, labels each pair good or bad, ranks the

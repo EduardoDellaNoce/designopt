@@ -315,7 +315,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
                 DesignBox([0.0], [1.0]), inequality_tolerances=[0.0], options={"random_restarts": 0},
                 callbacks={"inner_optimizer": reporting(status)})
             self.assertEqual(result["inner_results"][0]["status"], status)
-        with self.assertRaisesRegex(ValueError, "^unknown native optimization status$"):
+        with self.assertRaisesRegex(ValueError, "^optimization status must be one of 'converged', .*; got '"):
             find_feasible_start(lambda point: ConstraintResiduals([point[0] - 0.5]), [0.9],
                 DesignBox([0.0], [1.0]), inequality_tolerances=[0.0], options={"random_restarts": 0},
                 callbacks={"inner_optimizer": reporting("max_rows")})

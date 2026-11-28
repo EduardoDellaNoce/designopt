@@ -621,13 +621,21 @@ impl FamilyFinalStatus {
         }
     }
 
-    /// Parse an exact name, or return None for an unsupported name. No aliases or case folding.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "feasible" => Some(Self::Feasible),
-            "certified-infeasible" => Some(Self::CertifiedInfeasible),
-            "search-miss" => Some(Self::SearchMiss),
-            "empty-family" => Some(Self::EmptyFamily),
+        match designopt_core::choice!(
+            name,
+            [
+                "feasible",
+                "certified-infeasible",
+                "search-miss",
+                "empty-family"
+            ]
+        ) {
+            Some("feasible") => Some(Self::Feasible),
+            Some("certified-infeasible") => Some(Self::CertifiedInfeasible),
+            Some("search-miss") => Some(Self::SearchMiss),
+            Some("empty-family") => Some(Self::EmptyFamily),
             _ => None,
         }
     }

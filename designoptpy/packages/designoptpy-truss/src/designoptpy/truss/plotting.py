@@ -57,6 +57,7 @@ from designoptpy.core.arrays import (
     as_float_array,
     as_samples,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.style import (
     ITEM_COLORS,
     MAGNITUDE_COLORMAP,
@@ -601,8 +602,9 @@ def plot_truss_element_response(
     response = as_float_array(element_response, name="element_response").reshape(-1)
     if response.size != len(indices) or np.any(~np.isfinite(response)):
         raise ValueError("element_response must be finite with one value per element")
-    if value_orientation not in ("horizontal", "along"):
-        raise ValueError("value_orientation must be 'horizontal' or 'along'")
+    value_orientation = parse_choice(
+        value_orientation, ("horizontal", "along"), name="value_orientation"
+    )
     unknown = sorted(set(colorbar_options or {}) - _COLORBAR_KEYWORDS)
     if show_colorbar and unknown:
         raise TypeError(f"unsupported colorbar_options keywords: {unknown}")

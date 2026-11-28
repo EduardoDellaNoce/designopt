@@ -69,11 +69,14 @@ impl BatchPlotFamily {
         }
     }
 
-    /// Return the family of an exact interface name, or `None` for another name.
+    /// Return the family that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|family| family.as_str() == name)
+        Self::ALL
+            .into_iter()
+            .find(|family| designopt_core::choice_names::choice_name_matches(name, family.as_str()))
     }
 }
+designopt_core::assert_choice_names!(BatchPlotFamily);
 
 /// Availability of the comparison series of one batch run.
 ///
@@ -107,17 +110,21 @@ impl BatchSeriesStatus {
         }
     }
 
-    /// Return the status of an exact interface name, or `None` for another name.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 3] = [
+        Self::Available,
+        Self::ProcessedUnavailable,
+        Self::Unavailable,
+    ];
+
+    /// Return the status that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        [
-            Self::Available,
-            Self::ProcessedUnavailable,
-            Self::Unavailable,
-        ]
-        .into_iter()
-        .find(|status| status.as_str() == name)
+        Self::ALL
+            .into_iter()
+            .find(|status| designopt_core::choice_names::choice_name_matches(name, status.as_str()))
     }
 }
+designopt_core::assert_choice_names!(BatchSeriesStatus);
 
 /// Finite-value masks of the three comparison series of one batch run.
 ///
@@ -193,14 +200,18 @@ impl BoxMeasureStage {
         }
     }
 
-    /// Return the stage of an exact interface name, or `None` for another name. DesignOptPy
-    /// reports an unknown name with `box_measure_stage must select sampled or returned geometry`.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 2] = [Self::LastSampledBeforeTrim, Self::FinalReturned];
+
+    /// Return the stage that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another
+    /// name. DesignOptPy reports an unknown name with an error that lists both names.
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::LastSampledBeforeTrim, Self::FinalReturned]
+        Self::ALL
             .into_iter()
-            .find(|stage| stage.as_str() == name)
+            .find(|stage| designopt_core::choice_names::choice_name_matches(name, stage.as_str()))
     }
 }
+designopt_core::assert_choice_names!(BoxMeasureStage);
 
 /// How the measures of a component batch are normalized by a box measure.
 ///
@@ -525,13 +536,17 @@ impl OptionValueSource {
         }
     }
 
-    /// Return the source of an exact interface name, or `None` for another name.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 2] = [Self::Executed, Self::Declared];
+
+    /// Return the source that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Executed, Self::Declared]
+        Self::ALL
             .into_iter()
-            .find(|source| source.as_str() == name)
+            .find(|source| designopt_core::choice_names::choice_name_matches(name, source.as_str()))
     }
 }
+designopt_core::assert_choice_names!(OptionValueSource);
 
 /// Where a sensitivity selection reads option values.
 #[derive(Debug, Clone, Copy)]

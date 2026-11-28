@@ -495,18 +495,21 @@ pub enum NonfiniteMaterialPolicy {
 
 impl NonfiniteMaterialPolicy {
     /// Return the stable name: `raise` or `reject`.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Raise => "raise",
             Self::Reject => "reject",
         }
     }
 
-    /// Read a stable name (see `name`). Return an input error for any other text.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 2] = [Self::Raise, Self::Reject];
+
+    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error for any other text.
     pub fn from_name(name: &str) -> TrussAnalysisResult<Self> {
-        [Self::Raise, Self::Reject]
+        Self::ALL
             .into_iter()
-            .find(|policy| policy.name() == name)
+            .find(|policy| designopt_core::choice_names::choice_name_matches(name, policy.name()))
             .ok_or_else(|| {
                 TrussError::InvalidInput(format!(
                     "unknown nonfinite material policy {name:?}; use raise or reject"
@@ -514,6 +517,7 @@ impl NonfiniteMaterialPolicy {
             })
     }
 }
+designopt_core::assert_choice_names!(NonfiniteMaterialPolicy, name);
 
 /// Controls optional per-design responses, rejection explanations, and threads of a parametric evaluation.
 #[derive(Debug, Clone, Copy, Default)]

@@ -14,14 +14,22 @@ use rand_chacha::ChaCha8Rng;
 
 /// Read assignment_order inputs with strict typed values and unchanged native defaults.
 fn assignment_order(name: &str) -> BridgeResult<AssignmentOrder> {
-    match name {
-        "by-groups" => Ok(AssignmentOrder::ByGroups),
-        "restricted-growth" => Ok(AssignmentOrder::RestrictedGrowth),
+    match designopt_core::choice!(name, ["by-groups", "restricted-growth"]) {
+        Some("by-groups") => Ok(AssignmentOrder::ByGroups),
+        Some("restricted-growth") => Ok(AssignmentOrder::RestrictedGrowth),
         _ => Err(BridgeError::invalid(
             "order must be by-groups or restricted-growth",
         )),
     }
 }
+
+/// Canonical names of `continuous search method`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const CONTINUOUS_SEARCH_METHOD_NAMES: &[&str] = &[
+    "sequential-quadratic-programming",
+    "differential-evolution",
+    "coordinate-poll",
+];
 
 /// Read continuous_options inputs with strict typed values and unchanged native defaults.
 fn continuous_options(dictionary: Option<&Value>) -> BridgeResult<ContinuousSearchOptions> {
@@ -33,13 +41,26 @@ fn continuous_options(dictionary: Option<&Value>) -> BridgeResult<ContinuousSear
         for (key, value) in dictionary.as_record()? {
             match key.as_str() {
                 "method" => {
-                    options.method = match value.as_text()? {
-                        "sequential-quadratic-programming" => {
+                    options.method = match designopt_core::choice!(
+                        value.as_text()?,
+                        CONTINUOUS_SEARCH_METHOD_NAMES
+                    ) {
+                        Some("sequential-quadratic-programming") => {
                             ContinuousSearchMethod::SequentialQuadraticProgramming
                         }
-                        "differential-evolution" => ContinuousSearchMethod::DifferentialEvolution,
-                        "coordinate-poll" => ContinuousSearchMethod::CoordinatePoll,
-                        _ => return Err(BridgeError::invalid("invalid continuous search method")),
+                        Some("differential-evolution") => {
+                            ContinuousSearchMethod::DifferentialEvolution
+                        }
+                        Some("coordinate-poll") => ContinuousSearchMethod::CoordinatePoll,
+                        _ => {
+                            return Err(BridgeError::invalid(
+                                designopt_core::choice_names::unknown_choice(
+                                    "continuous search method",
+                                    value.as_text()?,
+                                    CONTINUOUS_SEARCH_METHOD_NAMES,
+                                ),
+                            ));
+                        }
                     }
                 }
                 "maximum_iterations" => options.maximum_iterations = read(value)?,
@@ -311,9 +332,9 @@ fn assignment_streams(value: &Value) -> BridgeResult<AssignmentStreams> {
 
 /// Read ranking inputs with strict typed values and unchanged native defaults.
 fn ranking(value: &Value) -> BridgeResult<SampleRanking> {
-    match value.as_text()? {
-        "worst-case" => Ok(SampleRanking::WorstCase),
-        "cumulative" => Ok(SampleRanking::Cumulative),
+    match designopt_core::choice!(value.as_text()?, ["worst-case", "cumulative"]) {
+        Some("worst-case") => Ok(SampleRanking::WorstCase),
+        Some("cumulative") => Ok(SampleRanking::Cumulative),
         _ => Err(BridgeError::invalid(
             "ranking must be worst-case or cumulative",
         )),
@@ -622,6 +643,11 @@ fn selected_objects(
             .collect::<BridgeResult<_>>()?,
     ))
 }
+
+/// Canonical names of `finder outcome`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const FINDER_OUTCOME_NAMES: &[&str] = &["feasible", "certified-infeasible", "search-miss"];
+
 /// Copy a configured finder answer. Native code independently verifies every claimed witness and certificate.
 fn finder(
     callback: &Value,
@@ -637,11 +663,22 @@ fn finder(
             None,
             latch,
         )?;
-        let outcome = match required(&value, "outcome")?.as_text()? {
-            "feasible" => SearchOutcome::Feasible,
-            "certified-infeasible" => SearchOutcome::CertifiedInfeasible,
-            "search-miss" => SearchOutcome::SearchMiss,
-            _ => return Err(BridgeError::invalid("invalid finder outcome")),
+        let outcome = match designopt_core::choice!(
+            required(&value, "outcome")?.as_text()?,
+            FINDER_OUTCOME_NAMES
+        ) {
+            Some("feasible") => SearchOutcome::Feasible,
+            Some("certified-infeasible") => SearchOutcome::CertifiedInfeasible,
+            Some("search-miss") => SearchOutcome::SearchMiss,
+            _ => {
+                return Err(BridgeError::invalid(
+                    designopt_core::choice_names::unknown_choice(
+                        "finder outcome",
+                        required(&value, "outcome")?.as_text()?,
+                        FINDER_OUTCOME_NAMES,
+                    ),
+                ));
+            }
         };
         let design = setting(Some(&value), "design")?.map(vector).transpose()?;
         let score = setting(Some(&value), "score")?.map(read).transpose()?;
@@ -743,6 +780,17 @@ enum CommonWorkflow {
     Group,
     Validate,
 }
+
+/// Canonical names of the `group_regions` methods (random coverage and the four clique searches), matched
+/// under the choice-name rule of `designopt_core::choice_names`.
+const GROUPING_METHOD_NAMES: &[&str] = &[
+    "random",
+    "clique-auto",
+    "clique-repeat-search",
+    "clique-depth-level",
+    "clique-pure-backtracking",
+];
+
 /// Run native common-design, clique/random grouping, or cardinality-frontier commonality validation.
 /// Each branch calls its owning native algorithm. No membership, optimization, or search mathematics is repeated here.
 fn common_workflow(
@@ -860,14 +908,26 @@ fn common_workflow(
         )
     };
     let mut rng = ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?);
-    if matches!(workflow, CommonWorkflow::Group)
-        && args
+    // The canonical grouping method of `group_regions`; the other workflows have none.
+    let grouping_method = if matches!(workflow, CommonWorkflow::Group) {
+        let given = args
             .optional("method")
             .map(Value::as_text)
             .transpose()?
-            .unwrap_or("clique-auto")
-            == "random"
-    {
+            .unwrap_or("clique-auto");
+        Some(
+            designopt_core::choice!(given, GROUPING_METHOD_NAMES).ok_or_else(|| {
+                BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                    "grouping method",
+                    given,
+                    GROUPING_METHOD_NAMES,
+                ))
+            })?,
+        )
+    } else {
+        None
+    };
+    if grouping_method == Some("random") {
         if options.is_some() || finder_callback.is_some() {
             return Err(BridgeError::invalid(
                 "random grouping accepts physical/ranking/sampler controls, not common-design controls",
@@ -948,17 +1008,12 @@ fn common_workflow(
             common_value(&result?)
         }
         CommonWorkflow::Group => {
-            let method = match args
-                .optional("method")
-                .map(Value::as_text)
-                .transpose()?
-                .unwrap_or("clique-auto")
-            {
-                "clique-auto" => CliqueSelectionMethod::Auto,
-                "clique-repeat-search" => CliqueSelectionMethod::RepeatSearch,
-                "clique-depth-level" => CliqueSelectionMethod::DepthLevel,
-                "clique-pure-backtracking" => CliqueSelectionMethod::PureBacktracking,
-                _ => return Err(BridgeError::invalid("unsupported grouping method")),
+            let method = match grouping_method {
+                Some("clique-auto") => CliqueSelectionMethod::Auto,
+                Some("clique-repeat-search") => CliqueSelectionMethod::RepeatSearch,
+                Some("clique-depth-level") => CliqueSelectionMethod::DepthLevel,
+                Some("clique-pure-backtracking") => CliqueSelectionMethod::PureBacktracking,
+                _ => unreachable!("the grouping method is a validated canonical clique name"),
             };
             let mut execution = GroupingExecution {
                 common,

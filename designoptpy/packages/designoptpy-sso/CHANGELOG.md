@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- SSO choice names follow the choice-name rule of `designoptpy.core.choices` (ASCII letter case and `_` against `-` do
+  not count; nothing else changes): the enumerated options of `BoxSsoOptions`, `ComponentSsoOptions`, and batch tables
+  (`requirement_space`, `apply_leanness`, `trimming_order`, `leanness_order`, `trimming_passes`, `shape_type`, and the
+  `growth_adaptation` policy names), `logging_level` names, `solution_space_type`, region options (`growth_direction_type`,
+  `shape_definition`, `redundancy_rule`, `witness_source`, `redundancy_proof`, `reference_designs`, `corners_to_test`,
+  `selection`), family options (`existing_sample_ranking`, `sample_ranking`, clique `method`, `jacobian`), plot choices
+  (`plot_families`, `marker_colors_criterion`, `grid_style`, `missing_evidence_policy`, `layout`), and the X-Ray
+  `marker_colors_criterion` and `initial_view`. Before, the option records compared the enumeration text exactly, and
+  some region options folded letter case. An unknown enumeration text now raises `ValueError` that lists the canonical
+  values; before, the option records raised `TypeError`. A value that is not text still raises `TypeError`. Results do
+  not change for a spelling that was accepted before. The ranking criteria of component trimming keep their wider rule,
+  which also ignores `-` and `_`; an unknown criterion name now raises `ValueError` that lists the criterion names.
 - `CommonDesignOptions` accepts `linear_inequalities=(A, b)` and `linear_equalities=(E, e)` (default `None`): hard linear
   requirements `A @ x <= b` and `E @ x = e` of every common-design witness within `feasibility_tolerance`. They qualify the
   known designs and retained samples (`pooled_member_rows` counts only the rows that pass them), constrain the score search as

@@ -41,6 +41,8 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from matplotlib.colors import LinearSegmentedColormap, to_rgba
 
+from designoptpy.core.choices import parse_choice
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -100,7 +102,8 @@ def column_layout(column: str) -> ColumnLayout:
     ----------
     column : {"full", "single"}
         Print width: ``"full"`` (6.4 inches, 12-point text) or ``"single"`` (one column of a
-        two-column paper, 3.4 inches, 9-point text).
+        two-column paper, 3.4 inches, 9-point text). The name follows the choice-name rule of
+        :mod:`designoptpy.core.choices`.
 
     Returns
     -------
@@ -109,14 +112,12 @@ def column_layout(column: str) -> ColumnLayout:
 
     Raises
     ------
+    TypeError
+        If ``column`` is not a string.
     ValueError
         If ``column`` is neither ``"full"`` nor ``"single"``.
     """
-    if column == "full":
-        return COLUMN_LAYOUTS["full"]
-    if column == "single":
-        return COLUMN_LAYOUTS["single"]
-    raise ValueError("column must be 'full' or 'single'")
+    return COLUMN_LAYOUTS[parse_choice(column, COLUMN_LAYOUTS, name="column")]
 
 
 TOL_BRIGHT: Final[dict[str, str]] = {

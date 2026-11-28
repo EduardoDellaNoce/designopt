@@ -14,7 +14,7 @@ then narrow the interval between them.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Protocol, overload
+from typing import Final, Protocol, overload
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -27,9 +27,76 @@ from designoptpy.core.arrays import (
     as_integer_array,
     as_samples,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry.box import Box
 
 RegionCriterion = Callable[[FloatArray], object]
+
+# The distance names of scipy.spatial.distance.cdist: each metric name with its aliases, as
+# SciPy spells them. kulczynski1 and sokalmichener exist only in the older SciPy releases that
+# DesignOptPy supports; a newer SciPy rejects them itself.
+_SCIPY_METRIC_ALIASES: Final[dict[str, tuple[str, ...]]] = {
+    "braycurtis": (),
+    "canberra": (),
+    "chebyshev": ("chebychev", "cheby", "cheb", "ch"),
+    "cityblock": ("cblock", "cb", "c"),
+    "correlation": ("co",),
+    "cosine": ("cos",),
+    "dice": (),
+    "euclidean": ("euclid", "eu", "e"),
+    "hamming": ("matching", "hamm", "ha", "h"),
+    "jaccard": ("jacc", "ja", "j"),
+    "jensenshannon": ("js",),
+    "kulczynski1": (),
+    "mahalanobis": ("mahal", "mah"),
+    "minkowski": ("pnorm", "mi", "m"),
+    "rogerstanimoto": (),
+    "russellrao": (),
+    "seuclidean": ("se", "s"),
+    "sokalmichener": (),
+    "sokalsneath": (),
+    "sqeuclidean": ("sqeuclid", "sqe"),
+    "yule": (),
+}
+# Every SciPy distance name: the metric names, their aliases, and the "test_" form of each
+# metric name, which selects the SciPy reference implementation written in Python.
+_SCIPY_METRIC_NAMES: Final[tuple[str, ...]] = (
+    *_SCIPY_METRIC_ALIASES,
+    *(alias for aliases in _SCIPY_METRIC_ALIASES.values() for alias in aliases),
+    *(f"test_{name}" for name in _SCIPY_METRIC_ALIASES),
+)
+
+
+def _scipy_metric_name(metric: str) -> str:
+    """Return the SciPy spelling of a distance name under the choice-name rule.
+
+    Parameters
+    ----------
+    metric : str
+        User-supplied SciPy distance name, an alias, or a ``test_`` name, in any ASCII letter
+        case and with ``-`` or ``_`` in the ``test_`` prefix.
+
+    Returns
+    -------
+    str
+        The matched name as SciPy spells it, for example ``"euclidean"`` for ``"Euclidean"``
+        and ``"test_euclidean"`` for ``"TEST-EUCLIDEAN"``. The misspelling ``"chebychev"``
+        becomes ``"chebyshev"``.
+
+    Raises
+    ------
+    ValueError
+        If ``metric`` names no SciPy distance. The message lists the valid names.
+
+    Notes
+    -----
+    The choice-name rule of :mod:`designoptpy.core.choices` lowers only ASCII letters and
+    reads ``_`` as ``-``. The names go to SciPy in its own spelling, so SciPy selects the same
+    metric, with the same results, as for the name typed in that spelling. An alias stays an
+    alias: SciPy, not DesignOptPy, maps it to its metric.
+    """
+    name = parse_choice(metric, _SCIPY_METRIC_NAMES, name="metric")
+    return "chebyshev" if name == "chebychev" else name
 
 
 class DistanceMetricError(ValueError):
@@ -301,7 +368,8 @@ def _distances(
     first, second : numpy.ndarray
         Coordinate matrices with one sample per row with matching widths.
     metric : str or DistanceFunction
-        Effective SciPy metric selected for the operation, or a distance function.
+        Effective SciPy metric selected for the operation, in the SciPy spelling that
+        :func:`prepare_distance_metric` returns, or a distance function.
     options : mapping or None
         Operation-fixed keyword parameters from :func:`prepare_distance_metric`. A distance
         function receives none.
@@ -341,16 +409,15 @@ def _distances(
     # SciPy loads on the first distance, so importing this module stays light.
     from scipy.spatial.distance import cdist
 
-    normalized_metric = "chebyshev" if metric.casefold() == "chebychev" else metric.casefold()
     supplied = dict(options or {})
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         distances = np.asarray(
-            cdist(first, second, metric=normalized_metric, **supplied),
+            cdist(first, second, metric=metric, **supplied),
             dtype=np.float64,
         )
     if np.any(~np.isfinite(distances)) or np.any(distances < 0.0):
         raise DistanceMetricError(
-            f"distance metric {normalized_metric!r} produced undefined or "
+            f"distance metric {metric!r} produced undefined or "
             "unrepresentable distances; check the metric domain and coordinate scaling"
         )
     return distances
@@ -431,7 +498,9 @@ def prepare_distance_metric(
         the same coordinates and returned parameters for every distance block or traversal
         step.
     metric : str or DistanceFunction
-        SciPy distance metric name, or a :class:`DistanceFunction`.
+        SciPy distance metric name, or a :class:`DistanceFunction`. A name matches a SciPy
+        name under the choice-name rule: ASCII letter case does not count, and ``_`` equals
+        ``-``.
     distance_options : mapping, optional
         Authoritative metric options. Standardized Euclidean accepts a finite positive
         variance vector V; Mahalanobis accepts a finite, symmetric, positive-definite,
@@ -443,8 +512,10 @@ def prepare_distance_metric(
     Returns
     -------
     metric : str or DistanceFunction
-        Effective metric in lower case. The misspelling ``"chebychev"`` becomes
-        ``"chebyshev"``. A distance function is returned unchanged.
+        Effective metric: the SciPy distance name, alias, or ``test_`` name that ``metric``
+        names under the choice-name rule of :mod:`designoptpy.core.choices`, in the SciPy
+        spelling. For example, ``"SEuclidean"`` gives ``"seuclidean"``. The misspelling
+        ``"chebychev"`` becomes ``"chebyshev"``. A distance function is returned unchanged.
     options : dict
         Fixed options suitable for scipy.spatial.distance.cdist. They contain ``V`` only for
         ``"seuclidean"`` and ``VI`` only for ``"mahalanobis"``. A distance function gets an
@@ -453,7 +524,8 @@ def prepare_distance_metric(
     Raises
     ------
     ValueError
-        If ``metric`` is neither nonempty text nor callable, or the samples are not finite.
+        If ``metric`` is neither nonempty text nor callable, names no SciPy distance (the
+        message lists the valid names), or the samples are not finite.
         Also if a distance function comes with an option other than ``V`` and ``VI``; bind
         its settings with a closure instead. Also if a supplied
         ``V`` has the wrong shape or a variance that is not positive and finite. Also if a
@@ -505,7 +577,7 @@ def prepare_distance_metric(
                 "settings of a distance function with a closure"
             )
         return metric, {}
-    normalized_metric = "chebyshev" if metric.casefold() == "chebychev" else metric.casefold()
+    normalized_metric = _scipy_metric_name(metric)
     supplied = dict(distance_options or {})
     # Each statistic belongs to one metric. Other metrics ignore it.
     if normalized_metric != "seuclidean":
@@ -947,10 +1019,7 @@ def region_limit_line_search(
         raise ValueError("initial points must lie inside the design space")
     if max_iterations < 1:
         raise ValueError("max_iterations must be positive")
-    if not isinstance(first_search, str):
-        raise TypeError(f"first_search must be a string, not {type(first_search).__name__}")
-    if first_search.casefold() not in {"bracketing", "linear", "none"}:
-        raise ValueError("first_search must be 'bracketing', 'linear', or 'none'")
+    first_search = parse_choice(first_search, ("bracketing", "linear", "none"), name="first_search")
     if tolerance is not None and (not np.isfinite(tolerance) or tolerance <= 0.0):
         raise ValueError("tolerance must be positive and finite")
     known_state = None
@@ -985,7 +1054,7 @@ def region_limit_line_search(
     initial_state = (
         _criterion_state(region_criterion, initial) if known_state is None else known_state
     )
-    mode = first_search.casefold()
+    mode = first_search
     if mode == "bracketing":
         # At most 52 halvings: smaller steps are not resolvable relative to the boundary step.
         first_probe = np.ldexp(maximum, -min(max_iterations, 52))

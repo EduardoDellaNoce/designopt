@@ -675,17 +675,21 @@ fn apply_other_option(
             config.batch_size = positive_integer(&real_scalar(cell, literal))?
         }
         "marker_colors_criterion" => {
-            config.marker_criterion = Some(match option_word(&literal)?.as_str() {
-                "worst" => MarkerCriterion::Worst,
-                "random" => MarkerCriterion::Random,
-                _ => return Err(invalid("the value must be worst or random")),
-            });
+            config.marker_criterion = Some(
+                match designopt_core::choice!(&option_word(&literal)?, ["worst", "random"]) {
+                    Some("worst") => MarkerCriterion::Worst,
+                    Some("random") => MarkerCriterion::Random,
+                    _ => return Err(invalid("the value must be worst or random")),
+                },
+            );
         }
         "initial_view" => {
             // Text that is empty after trimming gives the default view, as in DesignOptPy.
-            config.projection_view = match option_word(&literal)?.as_str() {
-                "" | "normal" => ProjectionView::Normal,
-                "matrix" => ProjectionView::Matrix,
+            let word = option_word(&literal)?;
+            config.projection_view = match designopt_core::choice!(&word, ["normal", "matrix"]) {
+                Some("normal") => ProjectionView::Normal,
+                Some("matrix") => ProjectionView::Matrix,
+                _ if word.is_empty() => ProjectionView::Normal,
                 _ => return Err(invalid("the value must be normal or matrix")),
             };
         }
@@ -1146,11 +1150,11 @@ fn positive_integer(value: &SpreadsheetValue) -> Result<usize> {
     }
 }
 
-/// Return the lowercase text of an enumerated option. Surrounding white space is removed, and only ASCII letters change case.
-/// Quoted text is allowed. A value that is not text fails.
+/// Return the text of an enumerated option without its surrounding white space. The caller matches it under the
+/// choice-name rule of `designopt_core::choice_names`. Quoted text is allowed. A value that is not text fails.
 fn option_word(value: &SpreadsheetValue) -> Result<String> {
     match value {
-        SpreadsheetValue::Text(text) => Ok(text.trim().to_ascii_lowercase()),
+        SpreadsheetValue::Text(text) => Ok(text.trim().to_owned()),
         _ => Err(invalid("the value must be text")),
     }
 }

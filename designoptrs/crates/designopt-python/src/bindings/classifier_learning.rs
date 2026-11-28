@@ -483,6 +483,8 @@ fn train_classifier_workflow<'py>(
     trace: Option<Py<PyAny>>,
     #[pyo3(from_py_with=checked_extract)] seed: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let initialization =
+        designopt_core::choice!(initialization, ["sample"]).unwrap_or(initialization);
     require_callable(evaluate.bind(py), "evaluate")?;
     for (name, callback) in [("sampler", &sampler), ("trace", &trace)] {
         if let Some(callback) = callback {

@@ -72,6 +72,7 @@ from typing import Final, Literal
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_vector
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.validation import validate_integer
 from designoptpy.truss.models import TrussApplicationDefinition
@@ -316,7 +317,7 @@ class BarPropertyTrussStudy(ImmutableArrayRecord):
             ),
         )
         object.__setattr__(self, "growth_rate", _positive_finite(self.growth_rate, "growth_rate"))
-        _check_trimming_passes(self.trimming_passes)
+        object.__setattr__(self, "trimming_passes", _check_trimming_passes(self.trimming_passes))
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -472,7 +473,7 @@ displacement_and_mass_maximum_iterations_per_phase : int
             object.__setattr__(
                 self, name, validate_integer(getattr(self, name), name, minimum=minimum)
             )
-        _check_trimming_passes(self.trimming_passes)
+        object.__setattr__(self, "trimming_passes", _check_trimming_passes(self.trimming_passes))
         object.__setattr__(self, "camera_position", _camera_position(self.camera_position))
         ImmutableArrayRecord.__post_init__(self)
 
@@ -526,7 +527,7 @@ def truss_topology(name: TrussTopologyName) -> TrussTopology:
     >>> topology.initial_design.tolist(), topology.design_space.lower.tolist()
     ([1.0, 0.5], [0.9, 0.5])
     """
-    _check_topology_name(name)
+    name = _check_topology_name(name)
     layout = _library_layout(name)
     movable = list(layout.movable_nodes)
     return TrussTopology(
@@ -591,11 +592,7 @@ def bar_property_truss_study(name: BarPropertyTrussStudyName) -> BarPropertyTrus
     ``growth_rate`` and ``trimming_passes`` to the options of the same names. The settings are
     selected constants of the teaching study, not optimized values.
     """
-    if name not in BAR_PROPERTY_TRUSS_STUDY_NAMES:
-        raise ValueError(
-            f"unknown bar-property truss study {name!r}; use one of "
-            f"{', '.join(BAR_PROPERTY_TRUSS_STUDY_NAMES)}"
-        )
+    name = parse_choice(name, BAR_PROPERTY_TRUSS_STUDY_NAMES, name="bar-property truss study")
     layout = _library_layout(name)
     positions = layout.start_positions.copy()
     if name == "4-bar-planar":
@@ -780,11 +777,7 @@ def movable_node_truss_study(name: MovableNodeTrussStudyName) -> MovableNodeTrus
     Its displacement design space is the scaled start plus and minus (0.9, 0.5, 0.5) per node.
     Every other displacement design space equals the library design space.
     """
-    if name not in MOVABLE_NODE_TRUSS_STUDY_NAMES:
-        raise ValueError(
-            f"unknown movable-node truss study {name!r}; use one of "
-            f"{', '.join(MOVABLE_NODE_TRUSS_STUDY_NAMES)}"
-        )
+    name = parse_choice(name, MOVABLE_NODE_TRUSS_STUDY_NAMES, name="movable-node truss study")
     settings = _MOVABLE_NODE_STUDY_SETTINGS[name]
     layout = _library_layout(settings.geometry)
     movable = list(layout.movable_nodes)
@@ -883,8 +876,8 @@ class TrussTopologyTuning:
         TypeError, ValueError
             As listed in the class documentation.
         """
-        _check_tuning_study(self.study)
-        _check_topology_name(self.name)
+        object.__setattr__(self, "study", _check_tuning_study(self.study))
+        object.__setattr__(self, "name", _check_topology_name(self.name))
         object.__setattr__(
             self,
             "maximum_iterations_per_phase",
@@ -893,7 +886,7 @@ class TrussTopologyTuning:
             ),
         )
         object.__setattr__(self, "growth_rate", _positive_finite(self.growth_rate, "growth_rate"))
-        _check_trimming_passes(self.trimming_passes)
+        object.__setattr__(self, "trimming_passes", _check_trimming_passes(self.trimming_passes))
 
 
 _TOPOLOGY_TUNING: Final[
@@ -1017,8 +1010,8 @@ def truss_topology_tuning(
     >>> truss_topology_tuning("crane-jib", study="bar-properties").growth_rate
     0.0004
     """
-    _check_tuning_study(study)
-    _check_topology_name(name)
+    study = _check_tuning_study(study)
+    name = _check_topology_name(name)
     values = _TOPOLOGY_TUNING.get((study, name))
     if values is None:
         tuned = [entry for entry_study, entry in _TOPOLOGY_TUNING if entry_study == study]
@@ -1519,7 +1512,7 @@ def _camera_position(value: object) -> FloatArray | None:
     return None if value is None else as_vector(value, name="camera_position", size=3)
 
 
-def _check_trimming_passes(value: object) -> None:
+def _check_trimming_passes(value: object) -> str:
     """Check a trimming-pass name.
 
     Parameters
@@ -1529,19 +1522,19 @@ def _check_trimming_passes(value: object) -> None:
 
     Returns
     -------
-    None
-        No return value.
+    str
+        The canonical value. Names follow the choice-name rule of
+        :mod:`designoptpy.core.choices`.
 
     Raises
     ------
     ValueError
         If ``value`` is not ``"single"``, ``"reduced"``, or ``"full"``.
     """
-    if value not in _TRIMMING_PASSES:
-        raise ValueError("trimming_passes must be 'single', 'reduced', or 'full'")
+    return parse_choice(value, _TRIMMING_PASSES, name="trimming_passes")
 
 
-def _check_topology_name(value: object) -> None:
+def _check_topology_name(value: object) -> TrussTopologyName:
     """Check a library topology name.
 
     Parameters
@@ -1551,8 +1544,9 @@ def _check_topology_name(value: object) -> None:
 
     Returns
     -------
-    None
-        No return value.
+    TrussTopologyName
+        The canonical name. Names follow the choice-name rule of
+        :mod:`designoptpy.core.choices`.
 
     Raises
     ------
@@ -1560,13 +1554,10 @@ def _check_topology_name(value: object) -> None:
         If ``value`` is not one of :data:`TRUSS_TOPOLOGY_NAMES`. The message lists the valid
         names.
     """
-    if value not in TRUSS_TOPOLOGY_NAMES:
-        raise ValueError(
-            f"unknown truss topology {value!r}; use one of {', '.join(TRUSS_TOPOLOGY_NAMES)}"
-        )
+    return parse_choice(value, TRUSS_TOPOLOGY_NAMES, name="truss topology")
 
 
-def _check_tuning_study(value: object) -> None:
+def _check_tuning_study(value: object) -> TrussTuningStudy:
     """Check a research study name of the tuning table.
 
     Parameters
@@ -1576,13 +1567,13 @@ def _check_tuning_study(value: object) -> None:
 
     Returns
     -------
-    None
-        No return value.
+    TrussTuningStudy
+        The canonical name. Names follow the choice-name rule of
+        :mod:`designoptpy.core.choices`.
 
     Raises
     ------
     ValueError
         If ``value`` is not ``"bar-properties"`` or ``"movable-nodes"``.
     """
-    if value not in TRUSS_TUNING_STUDIES:
-        raise ValueError("study must be 'bar-properties' or 'movable-nodes'")
+    return parse_choice(value, TRUSS_TUNING_STUDIES, name="study")

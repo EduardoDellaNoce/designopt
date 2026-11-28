@@ -430,12 +430,13 @@ fn axis_scale_requests_that_cannot_be_drawn_are_rejected() {
 }
 
 /// The history renderer and history line names equal the DesignOptPy `line_type` spellings and
-/// read back exactly, and each renderer maps to its line shape and axis scales.
+/// read back under the choice-name rule, and each renderer maps to its line shape and axis scales.
 ///
-/// Fixture: every `HistoryRenderer` and `HistoryLine`, plus names with other letter case or
-/// spelling. Regression: a renderer name or mapping that differs from DesignOptPy.
+/// Fixture: every `HistoryRenderer` and `HistoryLine`, `Line` in another letter case, and the near
+/// misses `semilog-y` and `straight`. Regression: a renderer name or mapping that differs from
+/// DesignOptPy.
 #[test]
-fn history_renderer_names_round_trip_exactly() {
+fn history_renderer_names_round_trip() {
     for renderer in HistoryRenderer::ALL {
         assert_eq!(
             HistoryRenderer::from_name(renderer.as_str()),
@@ -450,7 +451,10 @@ fn history_renderer_names_round_trip_exactly() {
         names,
         ["line", "stairs", "stem", "semilogx", "semilogy", "loglog"]
     );
-    assert_eq!(HistoryRenderer::from_name("Line"), None);
+    assert_eq!(
+        HistoryRenderer::from_name("Line"),
+        Some(HistoryRenderer::Line)
+    );
     assert_eq!(HistoryRenderer::from_name("semilog-y"), None);
     assert_eq!(HistoryLine::from_name("straight"), None);
     assert_eq!(HistoryRenderer::SemilogY.line(), HistoryLine::Straight);

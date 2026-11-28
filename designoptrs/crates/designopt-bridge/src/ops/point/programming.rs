@@ -163,9 +163,9 @@ impl ToValue for PivotRule {
 impl FromValue for PivotRule {
     /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
-        match value.as_text()? {
-            "dantzig" => Ok(Self::Dantzig),
-            "bland" => Ok(Self::Bland),
+        match designopt_core::choice!(value.as_text()?, ["dantzig", "bland"]) {
+            Some("dantzig") => Ok(Self::Dantzig),
+            Some("bland") => Ok(Self::Bland),
             _ => Err(BridgeError::invalid(
                 "pivot_rule must be 'dantzig' or 'bland'",
             )),

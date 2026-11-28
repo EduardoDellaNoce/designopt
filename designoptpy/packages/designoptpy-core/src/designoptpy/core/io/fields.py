@@ -13,6 +13,8 @@ from __future__ import annotations
 import warnings
 from collections.abc import Mapping, Sequence
 
+from designoptpy.core.choices import parse_choice
+
 
 def extract_fields(
     source: Mapping[str, object],
@@ -72,7 +74,7 @@ def extract_fields(
     ------
     TypeError
         If source, rename, defaults, name sequences, or a selected nested mapping has an
-        unsupported type.
+        unsupported type, or a policy is not a string.
     ValueError
         If names or policies are invalid, a nested name is ambiguous, or collision="error"
         encounters an occupied destination.
@@ -97,10 +99,8 @@ def extract_fields(
     selected = tuple(source) if desired_fields is None else _names(desired_fields, "desired_fields")
     markers = _names(field_markers, "field_markers")
     nested = _names(nested_fields, "nested_fields")
-    if missing not in {"warning", "error", "ignore"}:
-        raise ValueError("missing must be warning, error, or ignore")
-    if collision not in {"warning", "error", "overwrite"}:
-        raise ValueError("collision must be warning, error, or overwrite")
+    missing = parse_choice(missing, ("warning", "error", "ignore"), name="missing")
+    collision = parse_choice(collision, ("warning", "error", "overwrite"), name="collision")
     if not isinstance(remove_field_markers, bool):
         raise TypeError("remove_field_markers must be boolean")
     renames = {} if rename is None else rename

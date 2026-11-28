@@ -88,13 +88,23 @@ pub(super) fn bayesian_options(
             "use_surrogate_constraints" => options.use_surrogate_constraints = value_of(&value)?,
             "kernel" => {
                 let text: String = value_of(&value)?;
-                options.kernel = GaussianKernel::from_name(&text)
-                    .ok_or_else(|| PyValueError::new_err(format!("unknown kernel: {text}")))?
+                options.kernel = GaussianKernel::from_name(&text).ok_or_else(|| {
+                    PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                        "kernel",
+                        &text,
+                        &GaussianKernel::ALL.map(GaussianKernel::as_str),
+                    ))
+                })?
             }
             "basis" => {
                 let text: String = value_of(&value)?;
-                options.basis = GaussianBasis::from_name(&text)
-                    .ok_or_else(|| PyValueError::new_err(format!("unknown basis: {text}")))?
+                options.basis = GaussianBasis::from_name(&text).ok_or_else(|| {
+                    PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                        "basis",
+                        &text,
+                        &GaussianBasis::ALL.map(GaussianBasis::as_str),
+                    ))
+                })?
             }
             "rational_quadratic_alpha" => options.rational_quadratic_alpha = value_of(&value)?,
             "kernel_length_scale" => options.kernel_length_scale = value_of(&value)?,

@@ -131,6 +131,7 @@ import numpy as np
 
 from designoptpy.core import CallableMapping
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.sampling import copy_generator, latin_hypercube_sample
@@ -628,7 +629,8 @@ def run(
         search.
     surrogate_model : {"polynomial", "cascade-forward-network"}, default="polynomial"
         ``PolynomialSurrogate`` of total degree ``surrogate_degree``, or
-        ``CascadeForwardSurrogate`` (one hidden layer of 10 neurons). Exact names only.
+        ``CascadeForwardSurrogate`` (one hidden layer of 10 neurons). Names follow the
+        choice-name rule of :mod:`designoptpy.core.choices`.
     surrogate_degree : int or None, default=None
         Positive total degree of the polynomial. None means 2 for the polynomial and not
         applicable for the network; an integer with the network is an input error.
@@ -700,8 +702,9 @@ def run(
     no figure is drawn and Matplotlib is not imported. A figure that fails to draw or save is
     closed before the error propagates.
     """
-    if surrogate_model not in ("polynomial", "cascade-forward-network"):
-        raise ValueError("surrogate_model must be 'polynomial' or 'cascade-forward-network'")
+    surrogate_model = parse_choice(
+        surrogate_model, ("polynomial", "cascade-forward-network"), name="surrogate_model"
+    )
     if surrogate_model == "polynomial":
         degree: int | None = (
             2
@@ -715,8 +718,9 @@ def run(
         )
     else:
         degree = None
-    if training_method not in ("active-learning", "latin-hypercube"):
-        raise ValueError("training_method must be 'active-learning' or 'latin-hypercube'")
+    training_method = parse_choice(
+        training_method, ("active-learning", "latin-hypercube"), name="training_method"
+    )
     counts = {
         "training_sample_count": training_sample_count,
         "iterations": iterations,

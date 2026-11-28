@@ -49,12 +49,12 @@ impl FigureFormat {
         }
     }
 
-    /// Return the format with this exact shared name, without case folding or aliases, or `None`.
+    /// Return the format that a name selects under the choice-name rule of `designopt_core::choice_names` or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "svg" => Some(Self::Svg),
-            "png" => Some(Self::Png),
-            "pdf" => Some(Self::Pdf),
+        match designopt_core::choice!(name, ["svg", "png", "pdf"]) {
+            Some("svg") => Some(Self::Svg),
+            Some("png") => Some(Self::Png),
+            Some("pdf") => Some(Self::Pdf),
             _ => None,
         }
     }

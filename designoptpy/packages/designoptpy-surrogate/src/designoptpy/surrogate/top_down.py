@@ -32,6 +32,7 @@ from scipy.spatial.distance import cdist
 
 from designoptpy.core import BottomUpMapping
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.surrogate.acquisition import (
     AcquisitionOptimizationResult,
@@ -50,6 +51,7 @@ from designoptpy.surrogate.learning_boundaries import (
     LearningRunOptions,
     LearningStopReason,
     _budget_stop_reason,
+    _canonical_measure_choice,
     _chosen_measure,
     _eligible_evaluation_rows,
     _evaluate_bottom_up,
@@ -105,7 +107,7 @@ type AcquisitionFunction = Callable[[FloatArray], FloatArray]
 type LimitAcquisitionFunction = Callable[[Prediction, FloatArray, FloatArray, float], FloatArray]
 type ConfigurableModelFactory = Callable[..., SurrogateModel]
 type ConfigurableRegionalSamplingFunction = Callable[..., CandidateSelection | FloatArray]
-# The exact names of the two model families of train_top_down_mapping; DesignOptRs uses
+# The canonical names of the two model families of train_top_down_mapping; DesignOptRs uses
 # the same names.
 type TopDownModelType = Literal["gaussian", "point-prediction"]
 # Called as function(measures, lower_limits, upper_limits) before every top-down fit.
@@ -1153,7 +1155,7 @@ def _validate_strategy_options(
     number_selected: int,
     exploration_factor: float,
     nonconvergence: str,
-) -> None:
+) -> str:
     """Validate the pool and selection counts, exploration factor, and nonconvergence policy.
 
     Parameters
@@ -1163,12 +1165,13 @@ def _validate_strategy_options(
     exploration_factor : float
         Nonnegative factor; positive infinity is valid.
     nonconvergence : str
-        ``"use_candidate"`` or ``"error"``.
+        ``"use_candidate"`` or ``"error"``, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`.
 
     Returns
     -------
-    None
-        No return value.
+    str
+        The canonical nonconvergence policy.
 
     Raises
     ------
@@ -1183,8 +1186,7 @@ def _validate_strategy_options(
             raise ValueError(f"{name} must be a positive integer")
     if exploration_factor < 0 or np.isnan(exploration_factor):
         raise ValueError("exploration_factor must be nonnegative or positive infinity")
-    if nonconvergence not in {"use_candidate", "error"}:
-        raise ValueError("nonconvergence must be use_candidate or error")
+    return parse_choice(nonconvergence, ("use_candidate", "error"), name="nonconvergence")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1258,11 +1260,15 @@ class LimitCandidateStrategy:
         None
             No return value.
         """
-        _validate_strategy_options(
-            self.number_candidates,
-            self.number_selected,
-            self.exploration_factor,
-            self.nonconvergence,
+        object.__setattr__(
+            self,
+            "nonconvergence",
+            _validate_strategy_options(
+                self.number_candidates,
+                self.number_selected,
+                self.exploration_factor,
+                self.nonconvergence,
+            ),
         )
 
     def __call__(self, request: CandidateRequest) -> CandidateSelection:
@@ -1417,8 +1423,12 @@ class ExplorationCandidateStrategy:
         None
             No return value.
         """
-        _validate_strategy_options(
-            self.number_candidates, self.number_selected, 0.0, self.nonconvergence
+        object.__setattr__(
+            self,
+            "nonconvergence",
+            _validate_strategy_options(
+                self.number_candidates, self.number_selected, 0.0, self.nonconvergence
+            ),
         )
 
     def __call__(self, request: CandidateRequest) -> CandidateSelection:
@@ -1702,7 +1712,8 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
     initial_response_metadata : object
         Initial response metadata, from :func:`train_top_down_mapping`.
     measure_choice, model_type : str, int, or None
-        Mapping-route settings. None in a :func:`train_top_down` result.
+        Mapping-route settings, ``measure_choice`` in its canonical form (for example
+        ``"physical-feasibility"``). None in a :func:`train_top_down` result.
     snapshot_policy : ActiveLearningSnapshotPolicy
         Effective retention policy.
     evaluated_rows : int, default=0
@@ -2572,7 +2583,8 @@ def train_top_down_mapping(
         Gaussian uses ``GaussianProcessSurrogate`` and optimized acquisition samplers.
         Point prediction uses ``CascadeForwardSurrogate`` and random maximin samplers.
         See Notes for the named routes and their settings.
-        Exact names only. Letter case, underscores, and short forms are not accepted.
+        The name follows the choice-name rule of :mod:`designoptpy.core.choices`, so
+        ``"Point_Prediction"`` names ``"point-prediction"``; short forms are not accepted.
     initial_model : SurrogateModel, optional
         Existing fitted model; suppresses initial bottom-up sampling.
     model_factory : ConfigurableModelFactory, optional
@@ -2598,9 +2610,10 @@ def train_top_down_mapping(
         Nonnegative fractional growth of the initial region within design bounds.
     iterations, number_initial_evaluations : int
         Active-learning iteration count and positive initial sample count.
-    measure_choice : {"performance", "physical_feasibility"} or int
-        Selected measures: 1 selects performance/solution measures; 2 selects
-        physical feasibility measures.
+    measure_choice : {"performance", "solution", "physical-feasibility"} or int
+        Selected measures: ``"performance"``, ``"solution"``, or 1 selects performance
+        measures; ``"physical-feasibility"`` or 2 selects physical feasibility measures.
+        Names ignore case, hyphens, and underscores. The result stores the canonical form.
     individual_limit_cadence : int or float, optional
         Positive iteration interval for cycling individual finite limits;
         infinity retains combined-limit rounds; ``None`` disables all limit sampling.
@@ -2776,21 +2789,18 @@ def train_top_down_mapping(
     # The initial designs are drawn before train_top_down runs, so check the callable here.
     if training_weight_function is not None and not callable(training_weight_function):
         raise TypeError("training_weight_function must be callable or None")
-    # Exact names only, so a name that DesignOptRs rejects also fails here.
-    if not isinstance(model_type, str):
-        raise TypeError("model_type must be a string")
+    # DesignOptRs matches the model type under the same choice-name rule.
+    model_type = parse_choice(model_type, ("gaussian", "point-prediction"), name="model_type")
     default_limit: ConfigurableRegionalSamplingFunction
     default_exploration: ConfigurableRegionalSamplingFunction
     if model_type == "gaussian":
         default_factory: ConfigurableModelFactory = GaussianProcessSurrogate
         default_limit = sample_limit_optimal_acquisition
         default_exploration = sample_exploration_optimal_acquisition
-    elif model_type == "point-prediction":
+    else:
         default_factory = CascadeForwardSurrogate
         default_limit = sample_limit_random
         default_exploration = sample_exploration_random
-    else:
-        raise ValueError("model_type must be 'gaussian' or 'point-prediction'")
     limit_function = default_limit if sampling_limits_function is None else sampling_limits_function
     exploration_function = (
         default_exploration
@@ -2996,7 +3006,7 @@ def train_top_down_mapping(
         initial_response_metadata=(
             None if initial_evaluation is None else initial_evaluation.metadata
         ),
-        measure_choice=measure_choice,
+        measure_choice=_canonical_measure_choice(measure_choice),
         model_type=model_type,
         # Time the whole facade call: initial sampling runs before train_top_down starts.
         elapsed_seconds=time.perf_counter() - started,

@@ -336,9 +336,12 @@ fn sample_optimal<'py>(
                 }
                 "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
                 "nonconvergence" => {
-                    options.nonconvergence = match value.extract::<String>()?.as_str() {
-                        "use-candidate" => SamplingNonconvergence::UseCandidate,
-                        "error" => SamplingNonconvergence::Error,
+                    options.nonconvergence = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["use-candidate", "error"]
+                    ) {
+                        Some("use-candidate") => SamplingNonconvergence::UseCandidate,
+                        Some("error") => SamplingNonconvergence::Error,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "nonconvergence must be use_candidate or error",

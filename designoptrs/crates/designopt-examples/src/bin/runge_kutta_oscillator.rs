@@ -5,7 +5,7 @@
 //!
 //! Options: `--time-step H` (default 0.05) and `--end-time T` (default 1) set the grid; `--mass M` (default 1) and
 //! `--spring-stiffness K` (default 1) set the model. Each is a positive finite number. `--methods A,B,...`
-//! (default `4thOrder,ForwardEuler`) lists the methods by their exact names: `ForwardEuler`, `HeunMethod`,
+//! (default `4thOrder,ForwardEuler`) lists the methods by their names (choice-name rule): `ForwardEuler`, `HeunMethod`,
 //! `MidpointRule`, `3rdOrder`, `4thOrder`, `3/8Rule`, or `DormandPrince5Fixed`. `--help` lists the options.
 //!
 //! Problem: the oscillator `mass * x'' + spring_stiffness * x = 0` starts at the position 1 with the velocity 0.
@@ -79,16 +79,27 @@ struct LessonOptions {
     methods: Vec<(String, RungeKuttaMethod)>,
 }
 
-/// Return the method of an exact shared name, or `None` for any other text (no case folding or aliases).
+/// Return the method that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
 fn method_from_name(name: &str) -> Option<RungeKuttaMethod> {
-    match name {
-        "ForwardEuler" => Some(RungeKuttaMethod::ForwardEuler),
-        "HeunMethod" => Some(RungeKuttaMethod::Heun),
-        "MidpointRule" => Some(RungeKuttaMethod::Midpoint),
-        "3rdOrder" => Some(RungeKuttaMethod::ThirdOrder),
-        "4thOrder" => Some(RungeKuttaMethod::FourthOrder),
-        "3/8Rule" => Some(RungeKuttaMethod::ThreeEighths),
-        "DormandPrince5Fixed" => Some(RungeKuttaMethod::DormandPrince5),
+    match designopt_core::choice!(
+        name,
+        [
+            "ForwardEuler",
+            "HeunMethod",
+            "MidpointRule",
+            "3rdOrder",
+            "4thOrder",
+            "3/8Rule",
+            "DormandPrince5Fixed"
+        ]
+    ) {
+        Some("ForwardEuler") => Some(RungeKuttaMethod::ForwardEuler),
+        Some("HeunMethod") => Some(RungeKuttaMethod::Heun),
+        Some("MidpointRule") => Some(RungeKuttaMethod::Midpoint),
+        Some("3rdOrder") => Some(RungeKuttaMethod::ThirdOrder),
+        Some("4thOrder") => Some(RungeKuttaMethod::FourthOrder),
+        Some("3/8Rule") => Some(RungeKuttaMethod::ThreeEighths),
+        Some("DormandPrince5Fixed") => Some(RungeKuttaMethod::DormandPrince5),
         _ => None,
     }
 }

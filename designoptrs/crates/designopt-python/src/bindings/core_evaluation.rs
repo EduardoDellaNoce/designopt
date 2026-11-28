@@ -63,9 +63,9 @@ fn evaluate_samples<'py>(
     if !function.bind(py).is_callable() {
         return Err(PyTypeError::new_err("function must be callable"));
     }
-    let mode = match mode {
-        "vectorized" => SampleEvaluationMode::Vectorized,
-        "per-row" => SampleEvaluationMode::PerRow,
+    let mode = match designopt_core::choice!(mode, ["vectorized", "per-row"]) {
+        Some("vectorized") => SampleEvaluationMode::Vectorized,
+        Some("per-row") => SampleEvaluationMode::PerRow,
         _ => return Err(PyValueError::new_err("mode must be vectorized or per_row")),
     };
     let errors = RefCell::new(None);

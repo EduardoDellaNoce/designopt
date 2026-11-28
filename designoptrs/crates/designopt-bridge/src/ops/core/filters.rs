@@ -5,9 +5,9 @@ use designopt_core::{FilterKind, FilterOptions, FilterState, FilterTimeConstantP
 
 /// Select a native filter recurrence without changing its defaults.
 fn kind(name: &str) -> BridgeResult<FilterKind> {
-    match name {
-        "low-pass" => Ok(FilterKind::LowPass),
-        "derivative" => Ok(FilterKind::Derivative),
+    match designopt_core::choice!(name, ["low-pass", "derivative"]) {
+        Some("low-pass") => Ok(FilterKind::LowPass),
+        Some("derivative") => Ok(FilterKind::Derivative),
         _ => Err(BridgeError::invalid("kind must be low_pass or derivative")),
     }
 }
@@ -37,15 +37,16 @@ fn settings(value: Option<&Value>) -> BridgeResult<FilterOptions> {
             }
             "startup_polynomial_degree" => o.startup_polynomial_degree = v.as_usize()?,
             "time_constant_policy" => {
-                o.time_constant_policy = match v.as_text()? {
-                    "clamp" => FilterTimeConstantPolicy::Clamp,
-                    "error" => FilterTimeConstantPolicy::Error,
-                    _ => {
-                        return Err(BridgeError::invalid(
-                            "time_constant_policy must be clamp or error",
-                        ));
+                o.time_constant_policy =
+                    match designopt_core::choice!(v.as_text()?, ["clamp", "error"]) {
+                        Some("clamp") => FilterTimeConstantPolicy::Clamp,
+                        Some("error") => FilterTimeConstantPolicy::Error,
+                        _ => {
+                            return Err(BridgeError::invalid(
+                                "time_constant_policy must be clamp or error",
+                            ));
+                        }
                     }
-                }
             }
             "continuation_state" => {
                 o.continuation_state = if matches!(v, Value::None) {

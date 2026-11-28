@@ -26,15 +26,17 @@ fn options(value: Option<&Value>) -> BridgeResult<BayesianWorkflowOptions> {
                 }
                 "retain_diagnostics" => result.retain_diagnostics = checked_extract(value)?,
                 "nonconvergence" => {
-                    result.nonconvergence = match value.as_text()? {
-                        "use-candidate" => SamplingNonconvergence::UseCandidate,
-                        "error" => SamplingNonconvergence::Error,
-                        _ => {
-                            return Err(BridgeError::invalid(
-                                "nonconvergence must be use_candidate or error",
-                            ));
+                    result.nonconvergence =
+                        match designopt_core::choice!(value.as_text()?, ["use-candidate", "error"])
+                        {
+                            Some("use-candidate") => SamplingNonconvergence::UseCandidate,
+                            Some("error") => SamplingNonconvergence::Error,
+                            _ => {
+                                return Err(BridgeError::invalid(
+                                    "nonconvergence must be use_candidate or error",
+                                ));
+                            }
                         }
-                    }
                 }
                 _ => unreachable!(),
             }
@@ -131,6 +133,7 @@ fn train_bayesian_workflow(args: &Args, context: &mut CallContext) -> BridgeResu
         .map(Value::as_text)
         .transpose()?
         .unwrap_or("sample");
+    let mode = designopt_core::choice!(mode, ["sample"]).unwrap_or(mode);
     let x = optional_matrix(args.optional("initial_designs"))?;
     let y = optional_matrix(args.optional("initial_measures"))?;
     let region = args

@@ -11,6 +11,22 @@
   in all). Now a sharing violation is also retried, and a longer hold is covered. Other systems keep the earlier rule:
   `PermissionDenied`, at most 20 attempts, 50 ms apart. Result signal: none.
 
+### One matching rule for choice names
+
+- The workbook options `marker_colors_criterion` and `initial_view` match under the choice-name rule of
+  `designopt_core::choice_names`: a user-supplied name matches a valid name when both are equal after the ASCII
+  letters `A` to `Z` are lowered and `_` is read as `-`; nothing else changes after the surrounding white space is
+  removed. Before, they folded ASCII letter case only. Matplotlib marker and line-style codes stay exact, because
+  Matplotlib distinguishes `x` from `X`. Result signal: none. Every name that was accepted before selects the same
+  choice and gives the same result; the rule only accepts more spellings.
+- User-written configuration JSON (`XRayConfig`, for example through the binding `XRayDomain.from_json`) reads every
+  choice value under the same rule: `projection_view`, `marker_criterion`, `requirement_space`, and the enumerated
+  values of `optimization_options` (`requirement_space`, `growth_adaptation`, `trimming_order`, `leanness_order`,
+  `apply_leanness`, `trimming.passes`, and the score policies). So `"MATRIX"` selects `matrix`. Field names stay exact,
+  and serialization stays canonical. `MarkerCriterion` and `ProjectionView` gain `ALL` and `as_str`. Matplotlib codes
+  (markers, line styles, the paint `none`) and sampler IDs keep their exact names. Before, these values were compared
+  exactly. Result signal: none; a configuration that loaded before loads to the same values.
+
 ### Random violation markers draw from their own stream (result signal)
 
 - Result signal: `MarkerCriterion::Random` now draws its markers from stream 1 of the ChaCha8 generator of the seed,

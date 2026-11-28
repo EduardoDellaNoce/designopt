@@ -141,7 +141,7 @@ impl MovableNodeStudyKind {
     pub const ALL: [Self; 3] = [Self::Displacement, Self::Mass, Self::DisplacementAndMass];
 
     /// Return the stable name: `displacement`, `mass`, or `displacement-and-mass`.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Displacement => "displacement",
             Self::Mass => "mass",
@@ -159,11 +159,11 @@ impl MovableNodeStudyKind {
         }
     }
 
-    /// Read a stable name (see `name`). Return an input error for any other text.
+    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error for any other text.
     pub fn from_name(name: &str) -> Result<Self> {
         Self::ALL
             .into_iter()
-            .find(|kind| kind.name() == name)
+            .find(|kind| designopt_core::choice_names::choice_name_matches(name, kind.name()))
             .ok_or_else(|| {
                 DesignOptError::InvalidInput(format!(
                     "unknown study {name:?}; use displacement, mass, or displacement-and-mass"
@@ -171,6 +171,7 @@ impl MovableNodeStudyKind {
             })
     }
 }
+designopt_core::assert_choice_names!(MovableNodeStudyKind, name);
 
 /// Component method of the solution-space study.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,18 +187,18 @@ impl MovableNodeComponentMethod {
     pub const ALL: [Self; 2] = [Self::Planar, Self::Corner];
 
     /// Return the stable name: `planar` or `corner`.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Planar => "planar",
             Self::Corner => "corner",
         }
     }
 
-    /// Read a stable name (see `name`). Return an input error for any other text.
+    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error for any other text.
     pub fn from_name(name: &str) -> Result<Self> {
         Self::ALL
             .into_iter()
-            .find(|method| method.name() == name)
+            .find(|method| designopt_core::choice_names::choice_name_matches(name, method.name()))
             .ok_or_else(|| {
                 DesignOptError::InvalidInput(format!(
                     "unknown component method {name:?}; use planar or corner"
@@ -213,6 +214,7 @@ impl MovableNodeComponentMethod {
         }
     }
 }
+designopt_core::assert_choice_names!(MovableNodeComponentMethod, name);
 
 /// Search method of one record of the solution-space study.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,18 +292,18 @@ impl MovableNodeSolver {
     pub const ALL: [Self; 2] = [Self::Sqp, Self::GeneticAlgorithm];
 
     /// Return the stable name: `sqp` or `genetic-algorithm`, the names of DesignOptPy `solve`.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Sqp => "sqp",
             Self::GeneticAlgorithm => "genetic-algorithm",
         }
     }
 
-    /// Read a stable name (see `name`). Return an input error for any other text.
+    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error for any other text.
     pub fn from_name(name: &str) -> Result<Self> {
         Self::ALL
             .into_iter()
-            .find(|solver| solver.name() == name)
+            .find(|solver| designopt_core::choice_names::choice_name_matches(name, solver.name()))
             .ok_or_else(|| {
                 DesignOptError::InvalidInput(format!(
                     "unknown solver {name:?}; use sqp or genetic-algorithm"
@@ -309,6 +311,7 @@ impl MovableNodeSolver {
             })
     }
 }
+designopt_core::assert_choice_names!(MovableNodeSolver, name);
 
 /// Return the truss model of a movable-node study as a bottom-up mapping.
 ///

@@ -52,6 +52,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.evaluation import DeficitScoringPolicy, deficit_to_label_score
 from designoptpy.core.geometry import Box
 from designoptpy.sso._sample_contracts import _binary_labels
@@ -942,8 +943,15 @@ class CommonDesignOptions(ImmutableArrayRecord):
             and self.score_function is not None
         ):
             raise ValueError("variant_score_policy requires score_function=None")
-        if self.existing_sample_ranking not in ("worst-case", "cumulative"):
-            raise ValueError("existing_sample_ranking must be 'worst-case' or 'cumulative'")
+        object.__setattr__(
+            self,
+            "existing_sample_ranking",
+            parse_choice(
+                self.existing_sample_ranking,
+                ("worst-case", "cumulative"),
+                name="existing_sample_ranking",
+            ),
+        )
         if self.initial_design is not None:
             start = as_float_array(self.initial_design, name="initial_design")
             if start.ndim != 1 or not np.all(np.isfinite(start)):

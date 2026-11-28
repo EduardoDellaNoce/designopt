@@ -73,9 +73,9 @@ pub(super) fn marker_shape(value: &Bound<'_, PyAny>) -> PyResult<MarkerShape> {
 fn growth_target(value: &Bound<'_, PyAny>) -> PyResult<GrowthTarget> {
     if value.is_instance_of::<PyString>() {
         let name: String = value.extract()?;
-        return match name.as_str() {
-            "unrecorded" => Ok(GrowthTarget::Unrecorded),
-            "not-adapted" => Ok(GrowthTarget::NotAdapted),
+        return match designopt_core::choice!(name.as_str(), ["unrecorded", "not-adapted"]) {
+            Some("unrecorded") => Ok(GrowthTarget::Unrecorded),
+            Some("not-adapted") => Ok(GrowthTarget::NotAdapted),
             _ => Err(PyValueError::new_err(
                 "growth_target must be unrecorded, not-adapted, or a target purity",
             )),
@@ -207,8 +207,13 @@ pub(super) fn sso_run_history(record: &Bound<'_, PyDict>) -> PyResult<SsoRunHist
     if let Some(value) = record.get_item("stage_times")? {
         for (key, seconds) in value.cast::<PyDict>()? {
             let name: String = key.extract()?;
-            let stage = SsoStage::from_name(&name)
-                .ok_or_else(|| PyValueError::new_err(format!("unknown SSO stage: {name}")))?;
+            let stage = SsoStage::from_name(&name).ok_or_else(|| {
+                PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                    "SSO stage",
+                    &name,
+                    &SsoStage::ALL.map(SsoStage::as_str),
+                ))
+            })?;
             history.stage_times.push(StageTimeSeries {
                 stage,
                 seconds: seconds.extract::<RealArray1>()?.0.to_vec(),

@@ -28,6 +28,26 @@
   the X-Ray bundle export keeps its earlier retry of `PermissionDenied`. DesignOptPy `designoptpy.core.io.rename_staged`
   has the same rule. Result signal: none.
 
+### One matching rule for choice names
+
+- Add the module `choice_names` with the choice-name rule of `designopt_core::choice_names`: a user-supplied name
+  matches a valid name when both are equal after the ASCII letters `A` to `Z` are lowered and `_` is read as `-`;
+  nothing else changes. `choice_name_matches` compares a name with a valid name without allocation,
+  `canonical_choice` returns the canonical spelling from a list, `choice_key` returns the normalized text,
+  `choice_list` formats the valid names for an error message, and the `const fn` `check_choice_names` rejects a set
+  with two names of one key and names both. The macro `assert_choice_names!(Type)` checks the `ALL` list of an
+  enumeration when the crate compiles, and `choice!(text, [names])` matches a text against an inline list that is
+  checked when the crate compiles. DesignOptPy applies the same rule (`designoptpy.core.choices`).
+- `IndexBaseDirection::from_name`, `GoodScorePolicy::from_name`, and `BadScorePolicy::from_name` match under this
+  rule. Before, they compared exactly. Result signal: none. Every name that was accepted before selects the same
+  choice and gives the same result; the rule only accepts more spellings.
+- `choice!(text, NAMES)` also takes the path of a `const` list, so a parse and its error message use one list;
+  `unknown_choice(option, given, valid)` returns the error text `<option> must be one of '<a>', '<b>'; got '<given>'`.
+  `deserialize_choice` and the macro `choice_deserialize!(Type)` read a choice of an enumeration from a serde input under
+  the rule and fail with the canonical names listed; serialization stays canonical. `GoodScorePolicy` and
+  `BadScorePolicy` gain `ALL` and read serde input under the rule, so a configuration file may write `Worst_Case`. Result
+  signal: none.
+
 ### Step-mode and need-sized batch rule agree with DesignOptPy (breaking; result signal)
 
 - **Breaking:** `StencilDifferentiationOptions::relative_step` and `DifferentiationOptions::relative_step` are now

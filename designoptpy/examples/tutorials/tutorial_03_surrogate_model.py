@@ -118,6 +118,7 @@ import numpy as np
 
 from designoptpy.core import CallableMapping
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.evaluation import measure_to_deficit
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive, write_run_results
@@ -621,7 +622,7 @@ def run(
         total-degree-2 polynomial with 10 coefficients. ``"feedforward-network"`` is
         ``neural_network_surrogate()``, a multilayer perceptron whose settings are searched
         at every fit (50 random settings, 5-fold cross-validation); it is much slower.
-        Exact names only.
+        Names follow the choice-name rule of :mod:`designoptpy.core.choices`.
     iterations : int, default=20
         Positive iteration limit of each active-learning stage.
     candidate_count : int, default=100000
@@ -671,8 +672,9 @@ def run(
     error propagates. The module docstring explains the theory and quotes the numbers of the
     default run.
     """
-    if surrogate_model not in ("quadratic", "feedforward-network"):
-        raise ValueError("surrogate_model must be 'quadratic' or 'feedforward-network'")
+    surrogate_model = parse_choice(
+        surrogate_model, ("quadratic", "feedforward-network"), name="surrogate_model"
+    )
     iterations = validate_integer(iterations, "iterations", minimum=1)
     candidate_count = validate_integer(candidate_count, "candidate_count", minimum=1)
     validation_sample_count = validate_integer(

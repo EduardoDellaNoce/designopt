@@ -4,7 +4,7 @@ use designopt_sso::{
     GrowthAdaptation, LeannessPolicy, RequirementSpace, TrimmingOrderMode, TrimmingPasses,
 };
 
-/// Check exact names and rejection of unrelated inputs for one native workflow policy.
+/// Check the names under the choice-name rule and the rejection of unrelated inputs for one native workflow policy.
 fn check_names<T: Copy + std::fmt::Debug + PartialEq>(
     cases: &[(T, &str)],
     name: fn(T) -> &'static str,
@@ -13,8 +13,12 @@ fn check_names<T: Copy + std::fmt::Debug + PartialEq>(
     for &(policy, expected) in cases {
         assert_eq!(name(policy), expected);
         assert_eq!(parse(expected), Some(policy));
+        assert_eq!(
+            parse(&expected.to_ascii_uppercase().replace('-', "_")),
+            Some(policy)
+        );
     }
-    for unsupported in ["", "FULL", "low-to-high", "unknown"] {
+    for unsupported in ["", "ful l", "low-to-high", "unknown"] {
         assert_eq!(parse(unsupported), None);
     }
 }

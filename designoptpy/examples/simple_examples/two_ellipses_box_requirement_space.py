@@ -286,7 +286,7 @@ def run(
         Finite start design inside the bounds. The default lies inside both ellipses (measures
         0.1688 and 0.7368).
     requirement_space : RequirementSpace or str, default="Omega2"
-        Requirement-space rule: ``"Omega0"`` to ``"Omega3"`` (case-insensitive) or a member.
+        Requirement-space rule: ``"Omega0"`` to ``"Omega3"`` (choice-name rule) or a member.
     iterations_per_phase : int, default=20
         Nonnegative number of iterations of each phase. Both phases run all of them.
     number_samples : int, default=300

@@ -32,6 +32,7 @@ from designoptpy.core.arrays import (
     as_vector,
     read_only_array,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box, grow_box
 from designoptpy.core.validation import validate_integer
 
@@ -991,16 +992,17 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             "compute_variant_score",
         ):
             object.__setattr__(self, name, _strict_logical(getattr(self, name), name))
-        growth_type = self.growth_direction_type.casefold().replace("_", "-")
-        if growth_type not in {"proportional", "isotropic", "corner-direction", "diagonal"}:
-            raise ValueError(
-                "growth_direction_type must be proportional, isotropic, "
-                "corner-direction, or diagonal"
-            )
+        growth_type = parse_choice(
+            self.growth_direction_type,
+            ("proportional", "isotropic", "corner-direction", "diagonal"),
+            name="growth_direction_type",
+        )
         object.__setattr__(self, "growth_direction_type", growth_type)
-        shape_definition = self.shape_definition.casefold()
-        if shape_definition not in {"none", "extremes", "extremes-and-anchors"}:
-            raise ValueError("shape_definition must be none, extremes, or extremes-and-anchors")
+        shape_definition = parse_choice(
+            self.shape_definition,
+            ("none", "extremes", "extremes-and-anchors"),
+            name="shape_definition",
+        )
         object.__setattr__(self, "shape_definition", shape_definition)
         if self.sampling_bounds is not None:
             _validate_contained_box(self.bounds, self.sampling_bounds, "sampling_bounds")

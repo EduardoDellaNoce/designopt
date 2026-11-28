@@ -46,14 +46,17 @@ impl CliqueSelectionMethod {
         }
     }
 
-    /// Parse an exact name, or return None for an unsupported name.
-    /// Accept the four names of `as_str` without aliases or case folding.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept the four names of `as_str`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "auto" => Some(Self::Auto),
-            "repeat-search" => Some(Self::RepeatSearch),
-            "depth-level" => Some(Self::DepthLevel),
-            "pure-backtracking" => Some(Self::PureBacktracking),
+        match designopt_core::choice!(
+            name,
+            ["auto", "repeat-search", "depth-level", "pure-backtracking"]
+        ) {
+            Some("auto") => Some(Self::Auto),
+            Some("repeat-search") => Some(Self::RepeatSearch),
+            Some("depth-level") => Some(Self::DepthLevel),
+            Some("pure-backtracking") => Some(Self::PureBacktracking),
             _ => None,
         }
     }

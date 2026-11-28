@@ -44,6 +44,7 @@ from designoptpy.core.arrays import (
     as_float_array,
     as_samples,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.mapping import MappingResult
 from designoptpy.truss.analysis import (
     _CONDITIONING_WARNING,
@@ -435,8 +436,8 @@ def evaluate_truss_bar_properties(
     cannot decide, such as one whose Cholesky factorization fails or whose values leave the
     finite range, is solved alone. Its error or rejection is then that of the per-design solve.
     """
-    _validate_condition_method(condition_method)
-    _validate_nonfinite_material_policy(nonfinite_material_policy)
+    condition_method = _validate_condition_method(condition_method)
+    nonfinite_material_policy = _validate_nonfinite_material_policy(nonfinite_material_policy)
     number_elements = _number_elements(definition)
     samples = _finite_design_blocks(designs, block_count=5 * number_elements)
     if samples.shape[1] != 5 * number_elements:
@@ -524,8 +525,8 @@ def evaluate_truss_bar_properties_fixed_material(
     :func:`evaluate_truss_bar_properties_movable_nodes` with a definition without movable
     coordinates; without those options it gives the same result.
     """
-    _validate_condition_method(condition_method)
-    _validate_nonfinite_material_policy(nonfinite_material_policy)
+    condition_method = _validate_condition_method(condition_method)
+    nonfinite_material_policy = _validate_nonfinite_material_policy(nonfinite_material_policy)
     number_elements = _number_elements(definition)
     radius, thickness, modulus = _tube_triplets(designs, number_elements)
     rows = len(radius)
@@ -690,7 +691,7 @@ def evaluate_movable_node_truss(
     node 0's second coordinate. The second fills node 1's first coordinate. The last two
     fill node 2's coordinates in column order.
     """
-    _validate_condition_method(condition_method)
+    condition_method = _validate_condition_method(condition_method)
     # One complete geometry per design row, filled by the shared rule.
     geometries = movable_node_positions(designs, definition)
     number_elements = _number_elements(definition)
@@ -949,8 +950,8 @@ def evaluate_truss_bar_properties_movable_nodes(
     [[-0.027, -0.027, -inf], [inf, -0.027, inf]]
     """
     # Step 1: options, estimator pair, designs, and fixed material values.
-    _validate_condition_method(condition_method)
-    _validate_nonfinite_material_policy(nonfinite_material_policy)
+    condition_method = _validate_condition_method(condition_method)
+    nonfinite_material_policy = _validate_nonfinite_material_policy(nonfinite_material_policy)
     _validate_estimator_pair(material_feasibility_estimator, material_feasibility_estimator_batch)
     number_elements = _number_elements(definition)
     number_movable = int(np.count_nonzero(np.isnan(definition.node_positions)))
@@ -1726,8 +1727,10 @@ def _material_scores(
     return np.where(np.isnan(scores), np.inf, scores)
 
 
-def _validate_nonfinite_material_policy(nonfinite_material_policy: str) -> None:
-    """Raise ValueError unless ``nonfinite_material_policy`` names a policy.
+def _validate_nonfinite_material_policy(
+    nonfinite_material_policy: str,
+) -> NonfiniteMaterialPolicy:
+    """Return the canonical policy that ``nonfinite_material_policy`` names.
 
     Parameters
     ----------
@@ -1736,16 +1739,18 @@ def _validate_nonfinite_material_policy(nonfinite_material_policy: str) -> None:
 
     Returns
     -------
-    None
-        No return value.
+    NonfiniteMaterialPolicy
+        The canonical policy. Names follow the choice-name rule of
+        :mod:`designoptpy.core.choices`.
 
     Raises
     ------
     ValueError
         If the value is not ``"raise"`` or ``"reject"``.
     """
-    if nonfinite_material_policy not in NONFINITE_MATERIAL_POLICIES:
-        raise ValueError("nonfinite_material_policy must be 'raise' or 'reject'")
+    return parse_choice(
+        nonfinite_material_policy, NONFINITE_MATERIAL_POLICIES, name="nonfinite_material_policy"
+    )
 
 
 def _model(

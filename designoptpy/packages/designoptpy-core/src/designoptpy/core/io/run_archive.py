@@ -35,6 +35,7 @@ from weakref import WeakValueDictionary
 import numpy as np
 from numpy.typing import ArrayLike
 
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.input_limits import InputLimits
 from designoptpy.core.io.outputs import rename_staged
 
@@ -258,8 +259,9 @@ class ConsoleLogging:
         Parameters
         ----------
         severity_log_level : str or int, default="INFO"
-            Case-insensitive name in :attr:`severity_level_names` or its one-based index
-            from one through seven. Unknown values raise ``ValueError``.
+            Name in :attr:`severity_level_names`, matched under the choice-name rule of
+            :mod:`designoptpy.core.choices`, or its one-based index from one through seven.
+            Unknown values raise ``ValueError``.
         streams : iterable of typing.TextIO, default=()
             Additional borrowed streams. Each must expose ``write`` or construction raises
             ``TypeError``. The streams are retained as a tuple and are not closed here.
@@ -278,11 +280,10 @@ class ConsoleLogging:
         filters, and the error method raises regardless of the threshold.
         """
         if isinstance(severity_log_level, str):
-            choices = [item.casefold() for item in self.severity_level_names]
-            try:
-                level_index = choices.index(severity_log_level.casefold()) + 1
-            except ValueError as error:
-                raise ValueError("logging level not accepted") from error
+            level_name = parse_choice(
+                severity_log_level, self.severity_level_names, name="severity_log_level"
+            )
+            level_index = self.severity_level_names.index(level_name) + 1
         elif isinstance(severity_log_level, int) and 1 <= severity_log_level <= 7:
             level_index = severity_log_level
         else:

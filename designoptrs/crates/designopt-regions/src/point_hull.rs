@@ -66,11 +66,11 @@ impl FacePointPreference {
         }
     }
 
-    /// Return the choice with this exact option value, or None. No case folding or alias applies.
+    /// Return the choice that a name selects under the choice-name rule of `designopt_core::choice_names`, or None.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "center" => Some(Self::Center),
-            "vertex" => Some(Self::Vertex),
+        match designopt_core::choice!(name, ["center", "vertex"]) {
+            Some("center") => Some(Self::Center),
+            Some("vertex") => Some(Self::Vertex),
             _ => None,
         }
     }

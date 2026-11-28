@@ -169,12 +169,12 @@ impl SubplotStructure {
         }
     }
 
-    /// Return the layout of an exact spelling of [`Self::as_str`], or `None`. No case folding.
+    /// Return the layout that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "grid" => Some(Self::Grid),
-            "horizontal" => Some(Self::Horizontal),
-            "vertical" => Some(Self::Vertical),
+        match designopt_core::choice!(name, ["grid", "horizontal", "vertical"]) {
+            Some("grid") => Some(Self::Grid),
+            Some("horizontal") => Some(Self::Horizontal),
+            Some("vertical") => Some(Self::Vertical),
             _ => None,
         }
     }

@@ -769,7 +769,7 @@ def _append_option(path: Path, name: str, value: object) -> None:
     ("cell", "message"),
     [
         ("{'unknown_option',1}", "unknown_option"),
-        ("{'requirement_space','omega1'}", "requirement_space"),
+        ("{'requirement_space','omega 1'}", "requirement_space"),
         (1, "name/value pairs"),
     ],
 )
@@ -796,7 +796,8 @@ def test_workbook_optimization_options_fail_when_the_workbook_is_read(
     Notes
     -----
     The reader builds the box options of the cell once. A valid cell with the batch-table
-    names reads without error. Enumerated values are exact, so ``omega1`` fails.
+    names reads without error. Enumerated values follow the choice-name rule, which keeps
+    spaces, so ``omega 1`` fails.
 
     Regression: An unknown key or an invalid value passed the reader and failed only at the
     first optimization, after the supplied domain had changed. A number raised

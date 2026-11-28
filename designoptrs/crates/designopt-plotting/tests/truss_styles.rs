@@ -241,11 +241,11 @@ fn invalid_truss_styles_are_input_errors() {
 
 /// The three stroke pattern names read back to their patterns, and other spellings are rejected.
 ///
-/// Fixture: `"solid"`, `"dashed"`, and `"dotted"`, and the near misses `"Solid"`, `"--"`, and `""`.
-/// Regression: a name that does not round-trip through `as_str` and `from_name`, or case folding
-/// and aliases that the shared interface names do not allow.
+/// Fixture: `"solid"`, `"dashed"`, and `"dotted"`, `"Solid"` in another letter case, and the near
+/// misses `"--"` and `""`. Regression: a name that does not round-trip through `as_str` and
+/// `from_name`, or an alias that the shared interface names do not allow.
 #[test]
-fn line_pattern_names_round_trip_exactly() {
+fn line_pattern_names_round_trip() {
     for (name, pattern) in [
         ("solid", LinePattern::Solid),
         ("dashed", LinePattern::Dashed),
@@ -254,7 +254,8 @@ fn line_pattern_names_round_trip_exactly() {
         assert_eq!(pattern.as_str(), name);
         assert_eq!(LinePattern::from_name(name), Some(pattern));
     }
-    for name in ["Solid", "--", ""] {
+    assert_eq!(LinePattern::from_name("Solid"), Some(LinePattern::Solid));
+    for name in ["--", ""] {
         assert_eq!(LinePattern::from_name(name), None);
     }
 }

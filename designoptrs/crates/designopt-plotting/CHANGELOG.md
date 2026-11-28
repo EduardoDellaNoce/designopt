@@ -86,6 +86,16 @@
   with its own count note, such as the truss figures, appends "; hidden back faces not drawn: N". **Breaking:** struct
   literals of `SvgPlot`, `Triangle3d`, and `CandidateSliceData` need the new field.
 
+### One matching rule for choice names
+
+- The `from_name` functions of the figure choices (formats, interpreters, length units, figure columns, marker shapes,
+  line patterns, history lines and renderers, palettes, layouts, stages, phases, and the other view choices) and
+  `ColorChoice::Name` match under the choice-name rule of `designopt_core::choice_names`: a user-supplied name
+  matches a valid name when both are equal after the ASCII letters `A` to `Z` are lowered and `_` is read as `-`;
+  nothing else changes. Before, `from_name` compared exactly, and color names folded ASCII letter case only. Result
+  signal: none. Every name that was accepted before selects the same choice and gives the same result; the rule only
+  accepts more spellings.
+
 ### Truthful labels of the Bayesian progress views under modeled feasibility (P60; breaking for struct literals)
 
 - Add `BayesianScoreKind` (`Acquisition`, the default, `FeasibilityWeighted`, `Feasibility`; `as_str` and `from_name` with

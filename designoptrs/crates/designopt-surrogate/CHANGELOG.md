@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### One matching rule for choice names
+
+- `TopDownModelType::from_name` matches under the choice-name rule of `designopt_core::choice_names`: a user-supplied
+  name matches a valid name when both are equal after the ASCII letters `A` to `Z` are lowered and `_` is read as
+  `-`; nothing else changes. Before, it compared exactly. Result signal: none. Every name that was accepted before
+  selects the same choice and gives the same result; the rule only accepts more spellings.
+
 ### Proposal rounds of the classifier trainers and per-start evidence of the Bayesian uncertainty trainer (P60)
 
 - Add `ClassifierActiveLearningResult::proposal_rounds`: the loop rounds that requested proposals, counted once per

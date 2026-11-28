@@ -37,6 +37,7 @@ from designoptpy.core import (
     RequirementSpace,
 )
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.choices import choice_key, parse_choice
 from designoptpy.core.geometry import Box
 
 from .geometry_policy import GeometryEvidence, GeometryWorkPolicy
@@ -76,9 +77,10 @@ def _resolve_logging_level(value: int | str | None) -> int | None:
     Parameters
     ----------
     value : int, str, or None
-        Integer severity, used as given, or a case-insensitive standard level name, such as
-        ``"debug"``, ``"info"``, ``"warning"``, or ``"error"``. ``None`` and ``"off"`` disable
-        every record. Booleans are not severities.
+        Integer severity, used as given, or a standard level name, such as ``"debug"``,
+        ``"info"``, ``"warning"``, or ``"error"``, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`. ``None`` and ``"off"`` disable every record. Booleans
+        are not severities.
 
     Returns
     -------
@@ -107,29 +109,27 @@ def _resolve_logging_level(value: int | str | None) -> int | None:
         raise TypeError("logging_level must be a logging severity integer, a level name, or None")
     if isinstance(value, int):
         return value
-    if value.casefold() == "off":
+    if choice_key(value) == "off":
         return None
-    severity = logging.getLevelNamesMapping().get(value.upper())
-    if severity is None:
-        raise ValueError(
-            "logging_level must be a standard logging level name, such as 'debug', 'info', "
-            "'warning', or 'error', or 'off'"
-        )
-    return severity
+    severities = logging.getLevelNamesMapping()
+    return severities[parse_choice(value, (*severities, "off"), name="logging_level")]
 
 
-def _coerce_enum[EnumT: StrEnum](value: object, enum_type: type[EnumT]) -> EnumT:
-    """Convert a named option choice or the exact text of its value.
+def _coerce_enum[EnumT: StrEnum](value: object, enum_type: type[EnumT], name: str) -> EnumT:
+    """Convert a named option choice or the text of its value.
 
-    An enum is a fixed set of named choices. Each choice has one text form, its value, so a
-    configuration reads the same everywhere.
+    An enum is a fixed set of named choices. Each choice has one canonical text form, its
+    value, so a configuration reads the same everywhere. Text matches a value under the
+    choice-name rule of :mod:`designoptpy.core.choices`.
 
     Parameters
     ----------
     value : object
-        Enum member, or text equal to a member value.
+        Enum member, or text that names a member value.
     enum_type : type[EnumT]
         String enumeration to convert to.
+    name : str
+        Option name used in error messages.
 
     Returns
     -------
@@ -139,15 +139,15 @@ def _coerce_enum[EnumT: StrEnum](value: object, enum_type: type[EnumT]) -> EnumT
     Raises
     ------
     TypeError
-        If ``value`` matches no member.
+        If ``value`` is neither a member nor text.
+    ValueError
+        If the text names no member. The message lists the canonical values.
     """
     if isinstance(value, enum_type):
         return value
-    if isinstance(value, str):
-        for member in enum_type:
-            if value == member.value:
-                return member
-    raise TypeError(f"value must be a {enum_type.__name__}")
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a {enum_type.__name__} or its text")
+    return parse_choice(value, enum_type, name=name)
 
 
 class GrowthAdaptationStrategy(Protocol):
@@ -1990,9 +1990,9 @@ class CommonSsoOptions:
     logging_level : int, str, or None, default="info"
         Lowest severity of the progress records that the run writes. The option accepts a
         standard :mod:`logging` severity, such as ``logging.INFO`` (20), or its
-        case-insensitive name, such as ``"debug"``, ``"info"``, ``"warning"``, or
-        ``"error"``. ``None`` and ``"off"`` disable every record, including warnings. See
-        Notes.
+        name, such as ``"debug"``, ``"info"``, ``"warning"``, or ``"error"``, matched under the
+        choice-name rule of :mod:`designoptpy.core.choices`. ``None`` and ``"off"`` disable
+        every record, including warnings. See Notes.
 
     Notes
     -----
@@ -2152,22 +2152,22 @@ class CommonSsoOptions:
         object.__setattr__(
             self,
             "requirement_space",
-            _coerce_enum(self.requirement_space, RequirementSpace),
+            _coerce_enum(self.requirement_space, RequirementSpace, "requirement_space"),
         )
         object.__setattr__(
             self,
             "apply_leanness",
-            _coerce_enum(self.apply_leanness, LeannessPolicy),
+            _coerce_enum(self.apply_leanness, LeannessPolicy, "apply_leanness"),
         )
         object.__setattr__(
             self,
             "trimming_order",
-            _coerce_enum(self.trimming_order, TrimmingOrderMode),
+            _coerce_enum(self.trimming_order, TrimmingOrderMode, "trimming_order"),
         )
         object.__setattr__(
             self,
             "leanness_order",
-            _coerce_enum(self.leanness_order, TrimmingOrderMode),
+            _coerce_enum(self.leanness_order, TrimmingOrderMode, "leanness_order"),
         )
         # Leanness runs one pass with one order, so a two-order mode has no meaning there.
         if self.leanness_order is TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING:
@@ -2524,7 +2524,7 @@ class BoxSsoOptions(CommonSsoOptions):
         object.__setattr__(
             self,
             "trimming_passes",
-            _coerce_enum(self.trimming_passes, TrimmingPasses),
+            _coerce_enum(self.trimming_passes, TrimmingPasses, "trimming_passes"),
         )
         if isinstance(self.trimming_slack, (bool, np.bool_)):
             raise TypeError("trimming_slack must be a real number, not a Boolean")
@@ -2757,7 +2757,7 @@ class ComponentSsoOptions(CommonSsoOptions):
         object.__setattr__(
             self,
             "trimming_passes",
-            _coerce_enum(self.trimming_passes, TrimmingPasses),
+            _coerce_enum(self.trimming_passes, TrimmingPasses, "trimming_passes"),
         )
         for name in ("minimum_padding", "maximum_padding"):
             value = getattr(self, name)
@@ -2821,7 +2821,9 @@ class ComponentSsoOptions(CommonSsoOptions):
                 raise TypeError("candidate_factories must be a factory or sequence of factories")
             object.__setattr__(self, "candidate_factories", tuple(factories))
         shape_override = (
-            None if self.shape_type is None else _coerce_enum(self.shape_type, ShapeType)
+            None
+            if self.shape_type is None
+            else _coerce_enum(self.shape_type, ShapeType, "shape_type")
         )
         object.__setattr__(self, "shape_type", shape_override)
         for name in ("shape_type_exploration", "shape_type_consolidation"):
@@ -2830,7 +2832,7 @@ class ComponentSsoOptions(CommonSsoOptions):
                 name,
                 shape_override
                 if shape_override is not None
-                else _coerce_enum(getattr(self, name), ShapeType),
+                else _coerce_enum(getattr(self, name), ShapeType, name),
             )
 
     def padding_limits(self, iteration: int) -> tuple[int, int | None]:

@@ -76,6 +76,7 @@ from numpy.typing import ArrayLike
 from scipy.spatial import cKDTree
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import _domain_excess, account_evaluations
 from designoptpy.point.options import _validate_rng
@@ -332,8 +333,13 @@ class ParetoSearchOptions(ImmutableArrayRecord):
             raise TypeError("hypervolume_options must be a HypervolumeOptions record.")
         if not isinstance(self.skip_infeasible_objectives, bool):
             raise TypeError("skip_infeasible_objectives must be a boolean.")
-        if self.offspring_sampling not in ("per_child", "batched"):
-            raise ValueError("offspring_sampling must be 'per_child' or 'batched'.")
+        object.__setattr__(
+            self,
+            "offspring_sampling",
+            parse_choice(
+                self.offspring_sampling, ("per_child", "batched"), name="offspring_sampling"
+            ),
+        )
         ImmutableArrayRecord.__post_init__(self)
 
 

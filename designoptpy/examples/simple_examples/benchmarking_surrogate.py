@@ -162,6 +162,7 @@ from designoptpy.core.arrays import (
     IntArray,
     as_float_array,
 )
+from designoptpy.core.choices import choice_key, parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive
 from designoptpy.core.metrics import classification_metrics, confusion_matrix
@@ -360,7 +361,7 @@ class SurrogateStudyOptions:
         saved and closed at once, never shown or kept. Without a run folder, they are not drawn.
     figure_formats : tuple of str, default=("png",)
         Nonempty formats of each saved figure: ``png``, ``pdf``, ``svg``, ``eps``, ``jpg``,
-        ``jpeg``, ``tif``, or ``tiff`` (case-insensitive).
+        ``jpeg``, ``tif``, or ``tiff`` (choice-name rule of :mod:`designoptpy.core.choices`).
     keep_trainer_results : bool, default=False
         Keep each trainer's full result in the method record (a diagnostic; large).
     """
@@ -428,11 +429,11 @@ class SurrogateStudyOptions:
             for key in keys:
                 get_benchmark(key)
             object.__setattr__(self, "benchmark_keys", keys)
-        methods = tuple(self.methods)
+        methods = tuple(
+            parse_choice(method, SURROGATE_METHODS, name="methods") for method in self.methods
+        )
         if not methods or len(set(methods)) != len(methods):
             raise ValueError("methods must be nonempty and must not repeat a method")
-        if any(method not in SURROGATE_METHODS for method in methods):
-            raise ValueError(f"methods must be among {SURROGATE_METHODS}; received {methods!r}")
         object.__setattr__(self, "methods", methods)
         for name, minimum in (
             ("number_runs", 1),
@@ -472,7 +473,7 @@ class SurrogateStudyOptions:
             else tuple(given_formats)
         )
         if not formats or any(
-            not isinstance(name, str) or name.lower() not in _FIGURE_FORMATS for name in formats
+            not isinstance(name, str) or choice_key(name) not in _FIGURE_FORMATS for name in formats
         ):
             raise ValueError(
                 f"figure_formats must be nonempty formats of {sorted(_FIGURE_FORMATS)}; "
@@ -584,8 +585,7 @@ def holdout_classification_errors(
     absent class is no evidence of zero error. The error rate ``p`` of ``n`` independent holdout
     designs has the standard error ``sqrt(p * (1 - p) / n)``.
     """
-    if model_type not in ("gaussian-process", "svm"):
-        raise ValueError(f"model_type must be 'gaussian-process' or 'svm'; received {model_type!r}")
+    model_type = parse_choice(model_type, ("gaussian-process", "svm"), name="model_type")
     samples = as_float_array(holdout_samples, name="holdout_samples")
     labels = np.asarray(holdout_labels)
     if samples.ndim != 2:

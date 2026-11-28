@@ -208,9 +208,9 @@ pub(super) fn evaluate(
 
 /// Parse the explicit physical channel used as finite regression targets or classifier labels.
 pub(super) fn response_choice(value: &str) -> PyResult<LearningResponseChoice> {
-    match value {
-        "performance" => Ok(LearningResponseChoice::Performance),
-        "physical-feasibility" => Ok(LearningResponseChoice::PhysicalFeasibility),
+    match designopt_core::choice!(value, ["performance", "physical-feasibility"]) {
+        Some("performance") => Ok(LearningResponseChoice::Performance),
+        Some("physical-feasibility") => Ok(LearningResponseChoice::PhysicalFeasibility),
         _ => Err(PyValueError::new_err(
             "response must be performance or physical_feasibility",
         )),
@@ -359,6 +359,7 @@ fn train_mapping_workflow<'py>(
     trace: Option<Py<PyAny>>,
     #[pyo3(from_py_with=checked_extract)] seed: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let response = designopt_core::choice!(response, ["performance"]).unwrap_or(response);
     require_callable(evaluate.bind(py), "evaluate")?;
     for (name, callback) in [("selector", &selector), ("trace", &trace)] {
         if let Some(callback) = callback {

@@ -7,6 +7,16 @@ This distribution provides point optimization: the search for one best design. I
 
 - **Breaking:** the distribution is `designoptpy-point` and the import namespace is `designoptpy.point`. Before, they were
   `designopt-point` and `designopt.point`. No alias keeps the old names.
+- Point choice names follow the choice-name rule of `designoptpy.core.choices` (ASCII letter case and `_` against `-` do
+  not count; nothing else changes): solver names of `solve`, `describe_solver`, and `list_solvers`, derivative stencils,
+  inverse-update forms, constraint selection, pivot rules, Bayesian kernel, basis, gradient, and uncertainty names, MMA,
+  SQP, Pareto, sampling, linear-program, coefficient-extraction, benchmark-regime, and plot choices
+  (`line_type`, `show_grid="minor"`, `stage`, `subplot_structure`, `gradient_policy`, `objective_curve`, `column`).
+  `ScipyMinimizeOptions.method` now names one of the `scipy.optimize.minimize` methods and stores its SciPy spelling, so
+  `"slsqp"` is stored as `"SLSQP"`; before, any text was stored and SciPy rejected an unknown name at run time. Option records
+  and results store the canonical name, also `MappedOptimizationResult.response_retention`. Results do not change for a
+  spelling that was accepted before. Error messages for an unknown name list the canonical names, also the
+  `describe_solver` error, and a non-string value raises `TypeError`.
 - **Breaking:** `FunctionEvaluation` now lives in `designoptpy.core.numdiff`. Before, it was `designoptpy.point.coefficients.FunctionEvaluation`.
   No alias keeps the old location. Import it from the core module; coefficient recovery accepts it unchanged, and the core
   finite-difference functions now accept it too and keep its metadata per call.

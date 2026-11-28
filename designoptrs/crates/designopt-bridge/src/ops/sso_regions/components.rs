@@ -50,6 +50,10 @@ fn count_schedule(value: &Value) -> BridgeResult<Option<ComponentCountSchedule>>
     }))
 }
 
+/// Canonical names of `reference_designs`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const REFERENCE_DESIGNS_NAMES: &[&str] = &["all", "keep", "boundary", "center"];
+
 /// Read planar_options inputs with strict typed values and unchanged native defaults.
 pub(super) fn planar_options(dictionary: Option<&Value>) -> BridgeResult<PlanarTrimmingOptions> {
     let mut options = PlanarTrimmingOptions::default();
@@ -58,18 +62,22 @@ pub(super) fn planar_options(dictionary: Option<&Value>) -> BridgeResult<PlanarT
             let name = key.clone();
             match name.as_str() {
                 "reference_designs" => {
-                    options.reference_designs = match value.as_text()? {
-                        "all" => ReferenceDesigns::All,
-                        "keep" => ReferenceDesigns::Keep,
-                        "boundary" => ReferenceDesigns::Boundary,
-                        "center" => ReferenceDesigns::Center,
-                        _ => {
-                            return Err(BridgeError::invalid(format!(
-                                "invalid reference_designs: {}",
-                                value.as_text()?
-                            )));
+                    options.reference_designs =
+                        match designopt_core::choice!(value.as_text()?, REFERENCE_DESIGNS_NAMES) {
+                            Some("all") => ReferenceDesigns::All,
+                            Some("keep") => ReferenceDesigns::Keep,
+                            Some("boundary") => ReferenceDesigns::Boundary,
+                            Some("center") => ReferenceDesigns::Center,
+                            _ => {
+                                return Err(BridgeError::invalid(
+                                    designopt_core::choice_names::unknown_choice(
+                                        "reference_designs",
+                                        value.as_text()?,
+                                        REFERENCE_DESIGNS_NAMES,
+                                    ),
+                                ));
+                            }
                         }
-                    }
                 }
                 "trimming_slack" => options.trimming_slack = read(value)?,
                 "consider_only_keep_in_slack" => options.consider_only_keep_in_slack = read(value)?,
@@ -93,6 +101,10 @@ pub(super) fn planar_options(dictionary: Option<&Value>) -> BridgeResult<PlanarT
     Ok(options)
 }
 
+/// Canonical names of `corners_to_test`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const CORNERS_TO_TEST_NAMES: &[&str] = &["all", "away"];
+
 /// Read corner_options inputs with strict typed values and unchanged native defaults.
 pub(super) fn corner_options(dictionary: Option<&Value>) -> BridgeResult<CornerTrimmingOptions> {
     let mut options = CornerTrimmingOptions::default();
@@ -101,16 +113,20 @@ pub(super) fn corner_options(dictionary: Option<&Value>) -> BridgeResult<CornerT
             let name = key.clone();
             match name.as_str() {
                 "corners_to_test" => {
-                    options.corners_to_test = match value.as_text()? {
-                        "all" => CornerSearch::All,
-                        "away" => CornerSearch::Away,
-                        _ => {
-                            return Err(BridgeError::invalid(format!(
-                                "invalid corners_to_test: {}",
-                                value.as_text()?
-                            )));
+                    options.corners_to_test =
+                        match designopt_core::choice!(value.as_text()?, CORNERS_TO_TEST_NAMES) {
+                            Some("all") => CornerSearch::All,
+                            Some("away") => CornerSearch::Away,
+                            _ => {
+                                return Err(BridgeError::invalid(
+                                    designopt_core::choice_names::unknown_choice(
+                                        "corners_to_test",
+                                        value.as_text()?,
+                                        CORNERS_TO_TEST_NAMES,
+                                    ),
+                                ));
+                            }
                         }
-                    }
                 }
                 "trimming_slack" => options.trimming_slack = read(value)?,
                 "consider_only_keep_in_slack" => options.consider_only_keep_in_slack = read(value)?,
@@ -127,6 +143,10 @@ pub(super) fn corner_options(dictionary: Option<&Value>) -> BridgeResult<CornerT
     Ok(options)
 }
 
+/// Canonical names of `ranking`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const RANKING_NAMES: &[&str] = &["sample-counts", "viable-then-measure"];
+
 /// Read trimming_options inputs with strict typed values and unchanged native defaults.
 pub(super) fn trimming_options(
     dictionary: Option<&Value>,
@@ -137,34 +157,55 @@ pub(super) fn trimming_options(
             let name = key.clone();
             match name.as_str() {
                 "ranking" => {
-                    options.ranking = match value.as_text()? {
-                        "sample-counts" => ComponentCutRanking::SampleCounts,
-                        "viable-then-measure" => ComponentCutRanking::ViableThenMeasure,
+                    options.ranking = match designopt_core::choice!(value.as_text()?, RANKING_NAMES)
+                    {
+                        Some("sample-counts") => ComponentCutRanking::SampleCounts,
+                        Some("viable-then-measure") => ComponentCutRanking::ViableThenMeasure,
                         _ => {
-                            return Err(BridgeError::invalid(format!(
-                                "invalid ranking: {}",
-                                value.as_text()?
-                            )));
+                            return Err(BridgeError::invalid(
+                                designopt_core::choice_names::unknown_choice(
+                                    "ranking",
+                                    value.as_text()?,
+                                    RANKING_NAMES,
+                                ),
+                            ));
                         }
                     }
                 }
                 "passes" => {
                     let choice = value.as_text()?;
                     options.passes = TrimmingPasses::from_name(choice).ok_or_else(|| {
-                        BridgeError::invalid(format!("invalid passes: {}", choice))
+                        BridgeError::invalid(format!(
+                            "passes must be one of {}; got '{choice}'",
+                            designopt_core::choice_names::choice_list(&[
+                                "single", "full", "reduced"
+                            ])
+                        ))
                     })?;
                 }
                 "order" => {
                     let choice = value.as_text()?;
                     options.order = TrimmingOrderMode::from_name(choice).ok_or_else(|| {
-                        BridgeError::invalid(format!("invalid order: {}", choice))
+                        BridgeError::invalid(format!(
+                            "order must be one of {}; got '{choice}'",
+                            designopt_core::choice_names::choice_list(&[
+                                "score-ascending",
+                                "score-descending",
+                                "score-ascending-then-descending",
+                                "random"
+                            ])
+                        ))
                     })?;
                 }
                 "leanness_order" => {
                     let choice = value.as_text()?;
                     options.leanness_order =
                         TrimmingOrderMode::from_name(choice).ok_or_else(|| {
-                            BridgeError::invalid(format!("invalid leanness_order: {}", choice))
+                            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                                "leanness_order",
+                                choice,
+                                &TrimmingOrderMode::ALL.map(TrimmingOrderMode::as_str),
+                            ))
                         })?;
                 }
                 "defer_leanness_updates" => options.defer_leanness_updates = read(value)?,
@@ -190,6 +231,10 @@ pub(super) fn trimming_options(
     }
     Ok(options)
 }
+
+/// Canonical names of `shape_exploration` and `shape_consolidation`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const SHAPE_TYPE_NAMES: &[&str] = &["simple", "advanced"];
 
 /// Read sso_options inputs with strict typed values and unchanged native defaults.
 /// A component run keeps no physical score, so the record has no physical scoring keys. An unknown key is an input error.
@@ -241,14 +286,22 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentS
                     let choice = value.as_text()?;
                     options.growth_adaptation =
                         GrowthAdaptation::from_name(choice).ok_or_else(|| {
-                            BridgeError::invalid(format!("invalid growth_adaptation: {}", choice))
+                            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                                "growth_adaptation",
+                                choice,
+                                &GrowthAdaptation::ALL.map(GrowthAdaptation::as_str),
+                            ))
                         })?;
                 }
                 "apply_leanness" => {
                     let choice = value.as_text()?;
                     options.apply_leanness =
                         LeannessPolicy::from_name(choice).ok_or_else(|| {
-                            BridgeError::invalid(format!("invalid apply_leanness: {}", choice))
+                            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                                "apply_leanness",
+                                choice,
+                                &LeannessPolicy::ALL.map(LeannessPolicy::as_str),
+                            ))
                         })?;
                 }
                 "use_padding" => options.use_padding = read(value)?,
@@ -258,32 +311,42 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentS
                     options.shape_exploration = if matches!(value, Value::None) {
                         None
                     } else {
-                        Some(match value.as_text()? {
-                            "simple" => ComponentShapeType::Simple,
-                            "advanced" => ComponentShapeType::Advanced,
-                            _ => {
-                                return Err(BridgeError::invalid(format!(
-                                    "invalid shape_exploration: {}",
-                                    value.as_text()?
-                                )));
-                            }
-                        })
+                        Some(
+                            match designopt_core::choice!(value.as_text()?, SHAPE_TYPE_NAMES) {
+                                Some("simple") => ComponentShapeType::Simple,
+                                Some("advanced") => ComponentShapeType::Advanced,
+                                _ => {
+                                    return Err(BridgeError::invalid(
+                                        designopt_core::choice_names::unknown_choice(
+                                            "shape_exploration",
+                                            value.as_text()?,
+                                            SHAPE_TYPE_NAMES,
+                                        ),
+                                    ));
+                                }
+                            },
+                        )
                     }
                 }
                 "shape_consolidation" => {
                     options.shape_consolidation = if matches!(value, Value::None) {
                         None
                     } else {
-                        Some(match value.as_text()? {
-                            "simple" => ComponentShapeType::Simple,
-                            "advanced" => ComponentShapeType::Advanced,
-                            _ => {
-                                return Err(BridgeError::invalid(format!(
-                                    "invalid shape_consolidation: {}",
-                                    value.as_text()?
-                                )));
-                            }
-                        })
+                        Some(
+                            match designopt_core::choice!(value.as_text()?, SHAPE_TYPE_NAMES) {
+                                Some("simple") => ComponentShapeType::Simple,
+                                Some("advanced") => ComponentShapeType::Advanced,
+                                _ => {
+                                    return Err(BridgeError::invalid(
+                                        designopt_core::choice_names::unknown_choice(
+                                            "shape_consolidation",
+                                            value.as_text()?,
+                                            SHAPE_TYPE_NAMES,
+                                        ),
+                                    ));
+                                }
+                            },
+                        )
                     }
                 }
                 "shape_samples_useful_exploration" => {
@@ -301,7 +364,11 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentS
                     let choice = value.as_text()?;
                     options.requirement_space =
                         RequirementSpace::from_name(choice).ok_or_else(|| {
-                            BridgeError::invalid(format!("invalid requirement_space: {}", choice))
+                            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                                "requirement_space",
+                                choice,
+                                &RequirementSpace::ALL.map(RequirementSpace::as_str),
+                            ))
                         })?;
                 }
                 "number_samples" => options.number_samples = read(value)?,
@@ -567,6 +634,10 @@ fn defaults(_args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
 fn phase_iterations(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     to_value(&sso_options(args.optional("options"))?.phase_iterations()?)
 }
+/// Canonical names of `region kind`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const REGION_KIND_NAMES: &[&str] = &["bounding-box", "convex-hull", "planar", "corner-removal"];
+
 /// Read one region kind per component. An omitted list selects bounding boxes for every component.
 fn region_kinds(value: Option<&Value>, count: usize) -> BridgeResult<Vec<ComponentRegionKind>> {
     let names = value
@@ -575,13 +646,21 @@ fn region_kinds(value: Option<&Value>, count: usize) -> BridgeResult<Vec<Compone
         .unwrap_or_else(|| vec!["bounding-box".into(); count]);
     names
         .iter()
-        .map(|name| match name.as_str() {
-            "bounding-box" => Ok(ComponentRegionKind::BoundingBox),
-            "convex-hull" => Ok(ComponentRegionKind::ConvexHull),
-            "planar" => Ok(ComponentRegionKind::Planar),
-            "corner-removal" => Ok(ComponentRegionKind::CornerRemoval),
-            _ => Err(BridgeError::invalid(format!("invalid region kind: {name}"))),
-        })
+        .map(
+            |name| match designopt_core::choice!(name, REGION_KIND_NAMES) {
+                Some("bounding-box") => Ok(ComponentRegionKind::BoundingBox),
+                Some("convex-hull") => Ok(ComponentRegionKind::ConvexHull),
+                Some("planar") => Ok(ComponentRegionKind::Planar),
+                Some("corner-removal") => Ok(ComponentRegionKind::CornerRemoval),
+                _ => Err(BridgeError::invalid(
+                    designopt_core::choice_names::unknown_choice(
+                        "region kind",
+                        name,
+                        REGION_KIND_NAMES,
+                    ),
+                )),
+            },
+        )
         .collect()
 }
 /// Initialize concrete native component geometry from a contained seed box.

@@ -23,6 +23,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.choices import parse_choice
 
 from ._component_regions import (
     _component_measures,
@@ -619,7 +620,11 @@ def _diagnostic_ranking(
         try:
             value_of = values[normalized]
         except KeyError as error:
-            raise ValueError(f"unknown selection criterion: {criterion}") from error
+            raise ValueError(
+                "selection criterion must be one of 'NumberInsideViable', 'NumberViable', "
+                "'NumberInsideExclude', 'NumberExclude', 'NumberInsideNotExclude', "
+                f"'VolumeInsideViable', or a function; got {criterion!r}"
+            ) from error
         ranking.append(value_of())
     if not ranking:
         raise ValueError("selection_criteria must not be empty")
@@ -837,7 +842,11 @@ def choose_component_trim_result(
                 try:
                     named = values[normalized]
                 except KeyError as error:
-                    raise ValueError(f"unknown selection criterion: {criterion}") from error
+                    raise ValueError(
+                        "selection criterion must be one of 'NumberInsideViable', "
+                        "'NumberInsideExclude', 'NumberInsideNotExclude', "
+                        f"'VolumeInsideViable', or a function; got {criterion!r}"
+                    ) from error
                 if named is None:
                     raise ValueError(
                         "VolumeInsideViable requires ComponentTrimResult.viable_volume"
@@ -2598,7 +2607,7 @@ def trim_components(
     if removal.ndim == 1:
         removal = removal[:, None]
     if isinstance(passes, str):
-        passes = TrimmingPasses(passes.casefold().replace("-", "_"))
+        passes = parse_choice(passes, TrimmingPasses, name="passes")
     if len(regions) != len(layout.indices):
         raise ValueError("regions and layout must have equal component counts")
     for region in regions:

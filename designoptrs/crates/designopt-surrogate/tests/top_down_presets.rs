@@ -1,4 +1,4 @@
-//! Behavior checks for the top-down model-type presets: exact names, matched pairs, and one scheduled round.
+//! Behavior checks for the top-down model-type presets: names, matched pairs, and one scheduled round.
 
 use designopt_core::{DesignBox, DistanceMetric, Result};
 use designopt_surrogate::*;
@@ -6,12 +6,13 @@ use ndarray::{Array2, ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// The two preset names round trip exactly, and letter-case variants, short forms, and underscores are rejected.
+/// The two preset names round trip under the choice-name rule, so letter-case and `_` variants name a preset, and
+/// short forms are rejected.
 ///
 /// Regression: an alias is accepted, or a name is spelled differently from the DesignOptPy `model_type` value,
 /// so the same preset name behaves differently across interfaces.
 #[test]
-fn top_down_model_type_names_are_exact() {
+fn top_down_model_type_names_follow_the_choice_name_rule() {
     for (model_type, name) in [
         (TopDownModelType::Gaussian, "gaussian"),
         (TopDownModelType::PointPrediction, "point-prediction"),
@@ -19,7 +20,11 @@ fn top_down_model_type_names_are_exact() {
         assert_eq!(model_type.as_str(), name);
         assert_eq!(TopDownModelType::from_name(name), Some(model_type));
     }
-    for alias in ["Gaussian", "point", "point_prediction"] {
+    assert_eq!(
+        TopDownModelType::from_name("Point_Prediction"),
+        Some(TopDownModelType::PointPrediction)
+    );
+    for alias in ["point", "pointprediction", "point prediction"] {
         assert_eq!(TopDownModelType::from_name(alias), None, "{alias}");
     }
     assert_eq!(TopDownModelType::default(), TopDownModelType::Gaussian);

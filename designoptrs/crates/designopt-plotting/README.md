@@ -196,12 +196,12 @@ Selection rules, as in DesignOptPy:
   and repetitions; an empty slice selects no color.
 - `ColorChoice::Index(i)` is zero-based. IBM and Okabe-Ito need `0 <= i < n`. Tol indices are cyclic:
   `i` selects row `i mod n` with a nonnegative remainder, so `n` selects the first color and `-1` the last.
-- `ColorChoice::Name(name)` matches a stored name such as `sky-blue` in any ASCII letter case. The ten
+- `ColorChoice::Name(name)` matches a stored name such as `sky-blue` under the choice-name rule of `designopt_core::choice_names`. The ten
   unnamed Tol palettes reject every name request.
 - An unknown name or an index outside the palette is an input error before any output.
 - The last row of `muted`, of every unnamed Tol palette, is the author's color for missing data. The
   functions return it as an ordinary row and never resample a palette.
-- `TolPalette::from_name` takes the exact lowercase names of the table; DesignOptPy also folds letter case.
+- `TolPalette::from_name` takes the names of the table under the choice-name rule of `designopt_core::choice_names`, as DesignOptPy does.
 
 ```rust
 use designopt_plotting::palettes::{ColorChoice, TolPalette, color_palette_tol};
@@ -274,7 +274,7 @@ one GIF file.
 ## Saved formats and PNG copies
 
 `FigureFormat` names the formats of a saved figure with the DesignOptPy names: `Svg` (`"svg"`, the default),
-`Png` (`"png"`), and `Pdf` (`"pdf"`), with `as_str`, `from_name` (exact names), and `is_available`. SVG is the native
+`Png` (`"png"`), and `Pdf` (`"pdf"`), with `as_str`, `from_name` (choice-name rule), and `is_available`. SVG is the native
 format of every figure and always available.
 
 PNG copies need the optional Cargo feature `figure-export`: `cargo build -p designopt-plotting --features
@@ -547,7 +547,7 @@ all are positive, and the largest is more than 100 times the smallest; otherwise
 ignored. A view that applies the rule calls it and sets the scale.
 
 `HistoryRenderer` names the six DesignOptPy history renderers. Pass `renderer.line()` to `history_xy_svg` and set
-the scales from `renderer.x_scale()` and `renderer.y_scale()`. Names are exact; DesignOptPy also folds letter case.
+the scales from `renderer.x_scale()` and `renderer.y_scale()`. Names follow the choice-name rule of `designopt_core::choice_names`, as in DesignOptPy.
 
 | `HistoryRenderer` | Name | `line()` | `x_scale()` | `y_scale()` |
 | --- | --- | --- | --- | --- |
@@ -1042,7 +1042,7 @@ Layer and label styles change the look of the diagram, not its data. The default
 - An explicit `linewidth` (pixels, within (0,32]) replaces the area-scaled widths of its layer.
   On the displayed truss, it also removes the "smallest area" and "largest area" keys.
 - `linestyle` is a `LinePattern`: solid, dashed ("6 4"), or dotted ("1.5 3").
-  `LinePattern::as_str` and `LinePattern::from_name` use the exact names `"solid"`, `"dashed"`, and `"dotted"`.
+  `LinePattern::as_str` and `LinePattern::from_name` use the names `"solid"`, `"dashed"`, and `"dotted"` (choice-name rule).
   In a 3D scene the pattern also sets the draw order: a dashed segment is a reference, drawn before the data
   and at 40 % opacity behind the center of the data box; solid and dotted segments sort with the data.
 - A light style color is drawn darker (channels scaled by 0.8), as the other native lines are.

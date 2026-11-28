@@ -91,6 +91,7 @@ from designoptpy.core import (
     coerce_mapping_result,
 )
 from designoptpy.core.arrays import ImmutableArrayRecord
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.core.plotting.figures import save_print_figure
@@ -1045,8 +1046,7 @@ def _checked_settings(
     )
     growth = study.growth_rate if growth_rate is None else finite("growth_rate", growth_rate)
     passes = study.trimming_passes if trimming_passes is None else trimming_passes
-    if passes not in ("single", "reduced", "full"):
-        raise ValueError("trimming_passes must be None, 'single', 'reduced', or 'full'")
+    passes = parse_choice(passes, ("single", "reduced", "full"), name="trimming_passes")
     padding = (
         count("minimum_padding", minimum_padding, 0),
         count("maximum_padding", maximum_padding, 0),

@@ -312,7 +312,7 @@ They are finite and positive. Layout bands grow with their text, so a larger siz
 A text that no longer fits raises `ValueError` before any SVG is written.
 `interpreter="tex"` (default) draws a power such as `m^3` or `s^-2` as a superscript in titles and labels.
 `interpreter="none"` shows every character literally. `"latex"` raises `ValueError("interpreter must be tex or none")`,
-because an SVG writer has no TeX engine. Names are exact; letter case is not folded.
+because an SVG writer has no TeX engine. Names follow the choice-name rule of the package [README](README.md).
 
 `figure_size` (`[width, height]`, two finite positive values) and `figure_size_units` (`"px"` default, `"pt"`, `"in"`,
 `"cm"`, or `"mm"`) set the pixel size at 96 pixels per inch, rounded to whole pixels. The text sizes keep their pixel
@@ -785,8 +785,8 @@ case; a sequence mixes both, and an empty sequence gives shape `(0, 3)`. IBM ind
 in `0..8`. Tol indices of any sign wrap cyclically: on `"bright"` (seven colors) `7` is the first color and `-1` the last.
 Only the eight qualitative Tol palettes have color names; a name on another palette raises `ValueError`.
 A Boolean request raises `ValueError`: Python reads `True` as the integer 1, so a flag passed by mistake would otherwise
-select a color. `palette_type` takes the exact lowercase names of `TolPaletteName`. DesignOptPy folds the letter case of
-`palette_type`; this binding does not, and `"Bright"` raises `ValueError`.
+select a color. `palette_type` takes the names of `TolPaletteName` under the choice-name rule of the package
+[README](README.md), as DesignOptPy does, so `"Bright"` names `bright`.
 
 ## Azimuth turns of a scene
 

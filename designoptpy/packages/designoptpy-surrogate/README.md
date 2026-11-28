@@ -157,8 +157,8 @@ A covariance kernel `k` calculates this relationship from design coordinates. It
 A mean basis `h` supplies functions whose fitted combination describes the response trend.
 The built-in kernels are squared exponential, exponential, Matérn 3/2, Matérn 5/2, and rational quadratic; a callable kernel is also accepted.
 The bases are zero, constant, linear, and quadratic.
-Select them by their exact names: `"squared_exponential"`, `"exponential"`, `"matern32"`, `"matern52"`, `"rational_quadratic"`, and `"zero"`, `"constant"`, `"linear"`, `"quadratic"`.
-Other spellings, such as `"squaredexponential"` or `"pureQuadratic"`, raise `ValueError`.
+Select them by their names, which follow the choice-name rule of `designoptpy.core.choices`: `"squared_exponential"`, `"exponential"`, `"matern32"`, `"matern52"`, `"rational_quadratic"`, and `"zero"`, `"constant"`, `"linear"`, `"quadratic"`.
+Other spellings, such as `"squaredexponential"` or `"pureQuadratic"`, raise `ValueError`; `"Squared-Exponential"` names `"squared_exponential"`.
 Every built-in kernel fits one length scale per coordinate, so no name selects one shared length scale.
 
 Independent outputs:

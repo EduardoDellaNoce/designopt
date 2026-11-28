@@ -65,10 +65,10 @@ fn py_integrate_outputs<'py>(
     options: Option<&Bound<'py, PyDict>>,
     output_policy: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let policy = match output_policy {
-        "auto" => AuxiliaryOutputPolicy::Auto,
-        "required" => AuxiliaryOutputPolicy::Required,
-        "disabled" => AuxiliaryOutputPolicy::Disabled,
+    let policy = match designopt_core::choice!(output_policy, ["auto", "required", "disabled"]) {
+        Some("auto") => AuxiliaryOutputPolicy::Auto,
+        Some("required") => AuxiliaryOutputPolicy::Required,
+        Some("disabled") => AuxiliaryOutputPolicy::Disabled,
         _ => {
             return Err(PyValueError::new_err(
                 "output_policy must be auto, required, or disabled",

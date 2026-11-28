@@ -20,6 +20,7 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from designoptpy.core.arrays import FloatArray, IntArray
+from designoptpy.core.choices import parse_choice
 from designoptpy.surrogate.model_protocols import (
     FitFailureKind,
     Prediction,
@@ -242,8 +243,11 @@ class NonlinearSurrogate:
         # The automatic seed describes only the default quadratic model.
         if self.initial_parameters is None and self.model_function is not quadratic_response:
             raise ValueError("custom nonlinear models require initial_parameters")
-        if self.fit_failure_action not in ("fallback", "error"):
-            raise ValueError("fit_failure_action must be 'fallback' or 'error'")
+        object.__setattr__(
+            self,
+            "fit_failure_action",
+            parse_choice(self.fit_failure_action, ("fallback", "error"), name="fit_failure_action"),
+        )
         if not isinstance(self.least_squares_options, Mapping):
             raise TypeError("least_squares_options must be a mapping")
         option_names = set(self.least_squares_options)

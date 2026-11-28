@@ -108,9 +108,12 @@ pub(super) fn scoring_options(
                     }
                 }
                 "score_good" => {
-                    options.policy.good = match value.as_text()? {
-                        "geometric-mean" => designopt_core::GoodScorePolicy::GeometricMean,
-                        "worst-case" => designopt_core::GoodScorePolicy::WorstCase,
+                    options.policy.good = match designopt_core::choice!(
+                        value.as_text()?,
+                        ["geometric-mean", "worst-case"]
+                    ) {
+                        Some("geometric-mean") => designopt_core::GoodScorePolicy::GeometricMean,
+                        Some("worst-case") => designopt_core::GoodScorePolicy::WorstCase,
                         _ => {
                             return Err(BridgeError::invalid(
                                 "score_good must be geometric-mean or worst-case",
@@ -119,9 +122,12 @@ pub(super) fn scoring_options(
                     }
                 }
                 "score_bad" => {
-                    options.policy.bad = match value.as_text()? {
-                        "euclidean-norm" => designopt_core::BadScorePolicy::EuclideanNorm,
-                        "worst-case" => designopt_core::BadScorePolicy::WorstCase,
+                    options.policy.bad = match designopt_core::choice!(
+                        value.as_text()?,
+                        ["euclidean-norm", "worst-case"]
+                    ) {
+                        Some("euclidean-norm") => designopt_core::BadScorePolicy::EuclideanNorm,
+                        Some("worst-case") => designopt_core::BadScorePolicy::WorstCase,
                         _ => {
                             return Err(BridgeError::invalid(
                                 "score_bad must be euclidean-norm or worst-case",
@@ -191,9 +197,12 @@ fn planar_options(dictionary: Option<&Value>) -> BridgeResult<PlanarRegionOption
                             .map_err(region_error)?
                 }
                 "growth_direction_type" => {
-                    options.growth_direction = match value.as_text()? {
-                        "plane-direction" => PlanarGrowthDirection::PlaneDirection,
-                        "away-from-center" => PlanarGrowthDirection::AwayFromCenter,
+                    options.growth_direction = match designopt_core::choice!(
+                        value.as_text()?,
+                        ["plane-direction", "away-from-center"]
+                    ) {
+                        Some("plane-direction") => PlanarGrowthDirection::PlaneDirection,
+                        Some("away-from-center") => PlanarGrowthDirection::AwayFromCenter,
                         _ => {
                             return Err(BridgeError::invalid(
                                 "growth_direction_type must be plane-direction or away-from-center",
@@ -212,6 +221,11 @@ fn planar_options(dictionary: Option<&Value>) -> BridgeResult<PlanarRegionOption
     options.validate().map_err(region_error)?;
     Ok(options)
 }
+
+/// Canonical names of `growth_direction_type`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const GROWTH_DIRECTION_TYPE_NAMES: &[&str] =
+    &["proportional", "isotropic", "corner-direction", "diagonal"];
 
 /// Read corner_options inputs with strict typed values and unchanged native defaults.
 fn corner_options(dictionary: Option<&Value>) -> BridgeResult<CornerRegionOptions> {
@@ -248,13 +262,23 @@ fn corner_options(dictionary: Option<&Value>) -> BridgeResult<CornerRegionOption
                     options.perform_detailed_redundancy_check = read(value)?
                 }
                 "growth_direction_type" => {
-                    options.growth_direction = match value.as_text()? {
-                        "proportional" => CornerGrowthDirection::Proportional,
-                        "isotropic" => CornerGrowthDirection::Isotropic,
-                        "corner-direction" => CornerGrowthDirection::CornerDirection,
-                        "diagonal" => CornerGrowthDirection::Diagonal,
-                        _ => return Err(BridgeError::invalid("unknown corner growth direction")),
-                    }
+                    options.growth_direction =
+                        match designopt_core::choice!(value.as_text()?, GROWTH_DIRECTION_TYPE_NAMES)
+                        {
+                            Some("proportional") => CornerGrowthDirection::Proportional,
+                            Some("isotropic") => CornerGrowthDirection::Isotropic,
+                            Some("corner-direction") => CornerGrowthDirection::CornerDirection,
+                            Some("diagonal") => CornerGrowthDirection::Diagonal,
+                            _ => {
+                                return Err(BridgeError::invalid(
+                                    designopt_core::choice_names::unknown_choice(
+                                        "growth_direction_type",
+                                        value.as_text()?,
+                                        GROWTH_DIRECTION_TYPE_NAMES,
+                                    ),
+                                ));
+                            }
+                        }
                 }
                 name => {
                     return Err(BridgeError::invalid(format!(
@@ -837,7 +861,7 @@ fn trimming_candidates(args: &Args, _context: &mut CallContext) -> BridgeResult<
         ),
         _ => {
             return Err(BridgeError::invalid(
-                "kind must be planar or corner_removal",
+                "kind must be planar or corner-removal",
             ));
         }
     }

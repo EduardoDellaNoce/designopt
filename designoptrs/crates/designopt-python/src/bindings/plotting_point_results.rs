@@ -15,7 +15,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 /// Return the history renderer of a `line_type` name: "line", "stairs", "stem", "semilogx",
-/// "semilogy", or "loglog" (`HistoryRenderer::from_name`, exact names without case folding).
+/// "semilogy", or "loglog" (`HistoryRenderer::from_name`, names matched under the choice-name rule of `designopt_core::choice_names`).
 pub(super) fn renderer_name(name: &str) -> PyResult<HistoryRenderer> {
     HistoryRenderer::from_name(name).ok_or_else(|| {
         PyValueError::new_err("line_type must be line, stairs, stem, semilogx, semilogy, or loglog")

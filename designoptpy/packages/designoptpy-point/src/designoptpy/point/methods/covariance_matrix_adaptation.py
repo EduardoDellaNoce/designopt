@@ -228,7 +228,11 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
             raise TypeError("reuse_eigendecomposition must be a boolean.")
         if not isinstance(self.retain_evaluations, bool):
             raise TypeError("retain_evaluations must be a boolean.")
-        _validate_constraint_selection(self.constraint_selection, self.evaluation)
+        object.__setattr__(
+            self,
+            "constraint_selection",
+            _validate_constraint_selection(self.constraint_selection, self.evaluation),
+        )
         _validate_skip_infeasible_objectives(
             self.skip_infeasible_objectives, self.constraint_selection
         )

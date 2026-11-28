@@ -265,8 +265,8 @@ fn new(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     let direction_sampler = callback(args, "direction_sampler")?;
     let acquisition = callback(args, "acquisition")?;
     let optimizer = callback(args, "optimizer")?;
-    let settings = match method {
-        "random" => {
+    let settings = match designopt_core::choice!(method, ["random", "line-search", "optimal"]) {
+        Some("random") => {
             if ray_count.is_some()
                 || start_selector.is_some()
                 || direction_sampler.is_some()
@@ -282,7 +282,7 @@ fn new(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
                 options: super::sampling_options::pool_options(args.optional("options"))?,
             }
         }
-        "line-search" => {
+        Some("line-search") => {
             if candidate_count.is_some()
                 || sampler.is_some()
                 || acquisition.is_some()
@@ -297,7 +297,7 @@ fn new(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
                 options: super::sampling_options::line_options(args.optional("options"))?,
             }
         }
-        "optimal" => {
+        Some("optimal") => {
             if candidate_count.is_some()
                 || ray_count.is_some()
                 || start_selector.is_some()

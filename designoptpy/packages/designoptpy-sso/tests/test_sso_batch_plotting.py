@@ -930,7 +930,7 @@ def test_plot_families_select_the_drawn_views(tmp_path: Path) -> None:
         "OptionSensitivity/growth/base/Sensitivity.png"
     }
     assert plot_batch_box_metrics(cases, (box, box), plot_families=()) == ()
-    with pytest.raises(ValueError, match="unknown plot family: 3d"):
+    with pytest.raises(ValueError, match="plot family must be one of 'individual'"):
         plot_batch_box_metrics(cases, (box, box), plot_families=("3d",))
 
 

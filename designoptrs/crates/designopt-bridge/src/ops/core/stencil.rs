@@ -44,15 +44,17 @@ fn settings(value: Option<&Value>) -> BridgeResult<StencilDifferentiationOptions
             "step_size" => {
                 o.step_size = match v {
                     Value::None => StencilStepSize::Default,
-                    Value::Text(name) => match name.as_str() {
-                        "default" => StencilStepSize::Default,
-                        "automatic" => StencilStepSize::Automatic,
-                        _ => {
-                            return Err(BridgeError::invalid(
-                                "step_size must be default, automatic, or positive real steps",
-                            ));
+                    Value::Text(name) => {
+                        match designopt_core::choice!(name, ["default", "automatic"]) {
+                            Some("default") => StencilStepSize::Default,
+                            Some("automatic") => StencilStepSize::Automatic,
+                            _ => {
+                                return Err(BridgeError::invalid(
+                                    "step_size must be default, automatic, or positive real steps",
+                                ));
+                            }
                         }
-                    },
+                    }
                     _ => StencilStepSize::Fixed(
                         scalar_vector(Some(v), "step_size")?.expect("supplied steps"),
                     ),

@@ -88,7 +88,7 @@ class RunHistoryViewBehavior(unittest.TestCase):
         self.assertEqual(sso_metric_views({}), [])
         with self.assertRaisesRegex(ValueError, "unknown plotting field: measure"):
             sso_metric_views({"measure": [1.0]})  # type: ignore[typeddict-unknown-key]
-        with self.assertRaisesRegex(ValueError, "unknown SSO stage: sampling"):
+        with self.assertRaisesRegex(ValueError, "SSO stage must be one of .*; got 'sampling'"):
             sso_metric_views({**history, "stage_times": {"sampling": [0.1, 0.1, 0.1]}})  # type: ignore[dict-item]
         with self.assertRaisesRegex(ValueError, "padding_ratio applies only to component histories"):
             sso_metric_views({**history, "padding_ratio": [0.1, 0.1, 0.1]})

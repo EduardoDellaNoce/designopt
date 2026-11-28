@@ -44,7 +44,9 @@ from scipy.optimize import minimize
 from scipy.spatial.distance import cdist
 
 from designoptpy.core.arrays import FloatArray, IntArray, read_only_array
+from designoptpy.core.choices import check_choice_names, choice_key, parse_choice
 from designoptpy.core.validation import validate_integer
+from designoptpy.surrogate.acquisition import _SCIPY_MINIMIZE_METHOD_NAMES
 from designoptpy.surrogate.model_protocols import (
     FitFailureKind,
     MeasureSelection,
@@ -79,6 +81,57 @@ _NATIVE_KERNEL_NAMES: tuple[GaussianKernelName, ...] = (
     "rational_quadratic",
 )
 _NATIVE_BASIS_NAMES: tuple[GaussianBasisName, ...] = ("zero", "constant", "linear", "quadratic")
+# Text values of optimize_hyperparameters: the whole selections, the continuous settings, and
+# the discrete choices that the resolver rejects with a specific message.
+_HYPERPARAMETER_SELECTION_NAMES = ("all", "auto", "none", "off")
+_HYPERPARAMETER_NAMES = ("length_scale", "signal", "noise", "shape")
+_DISCRETE_CHOICE_NAMES = ("basisfunction", "kernelfunction")
+
+
+def _canonical_hyperparameter_selection(
+    value: bool | str | Sequence[str],
+) -> bool | str | tuple[str, ...]:
+    """Return ``optimize_hyperparameters`` with each known name in its canonical spelling.
+
+    Parameters
+    ----------
+    value : bool, str, or sequence of str
+        The option value. A text names a whole selection or one setting; a sequence names
+        settings.
+
+    Returns
+    -------
+    bool, str, or tuple of str
+        A Boolean unchanged; a text or each sequence entry replaced by the canonical name that
+        it matches under the choice-name rule of :mod:`designoptpy.core.choices`. A text that
+        matches no name stays unchanged, so the resolver reports it as unknown. A sequence
+        becomes a tuple.
+    """
+    if isinstance(value, bool):
+        return value
+    known = (*_HYPERPARAMETER_SELECTION_NAMES, *_HYPERPARAMETER_NAMES, *_DISCRETE_CHOICE_NAMES)
+    check_choice_names(known)
+    keys = {choice_key(name): name for name in known}
+
+    def canonical(item: object) -> object:
+        """Return the canonical name of one text entry, or the entry unchanged.
+
+        Parameters
+        ----------
+        item : object
+            One text or sequence entry.
+
+        Returns
+        -------
+        object
+            The canonical name, or ``item`` when it is not text or matches no name.
+        """
+        return keys.get(choice_key(item), item) if isinstance(item, str) else item
+
+    if isinstance(value, str):
+        return cast(str, canonical(value))
+    return tuple(cast(str, canonical(item)) for item in value)
+
 
 # Default discrete families of the per-output selection, in alphabetical order for the
 # kernels. Every kernel fits one length scale per design coordinate.
@@ -130,25 +183,6 @@ _START_NOISE_MINIMUM = 1e-4
 # counts as a fit at the bound.
 _NOISE_BOUND_RELATIVE_TOLERANCE = 1e-3
 
-_SCIPY_MINIMIZE_METHODS = frozenset(
-    {
-        "nelder-mead",
-        "powell",
-        "cg",
-        "bfgs",
-        "newton-cg",
-        "l-bfgs-b",
-        "tnc",
-        "cobyla",
-        "cobyqa",
-        "slsqp",
-        "trust-constr",
-        "dogleg",
-        "trust-ncg",
-        "trust-exact",
-        "trust-krylov",
-    }
-)
 # SciPy methods that use no gradient. They receive no gradient callable, because SciPy
 # warns when a gradient is passed to them.
 _GRADIENT_FREE_METHODS = frozenset({"nelder-mead", "powell", "cobyla", "cobyqa"})
@@ -1152,7 +1186,9 @@ class GaussianProcessSurrogate:
         False, ``"none"``, or ``"off"`` disables continuous optimization; the fit then
         keeps the initial values. A single name or a sequence selects any of
         ``"length_scale"``, ``"signal"``, ``"noise"``, and ``"shape"``. ``"noise"`` selects the
-        noise standard deviation. Names are compared exactly and have no aliases. An empty
+        noise standard deviation. Names follow the choice-name rule of
+        :mod:`designoptpy.core.choices` and have no aliases; the record stores the canonical
+        names, and a sequence becomes a tuple. An empty
         sequence disables all. Other names raise ``ValueError``. This includes
         ``"basisfunction"`` and ``"kernelfunction"``: the basis and the kernel are discrete
         choices. Select them with ``basis_candidates`` and ``kernel_candidates``. ``"signal"``
@@ -1160,7 +1196,9 @@ class GaussianProcessSurrogate:
         kernel.
         One accepted training row disables continuous optimization.
     optimizer_method : str, default="L-BFGS-B"
-        Method passed to :func:`scipy.optimize.minimize` for covariance optimization.
+        Method passed to :func:`scipy.optimize.minimize` for covariance optimization. The
+        record stores the SciPy spelling, such as ``"L-BFGS-B"``, of a name matched under the
+        choice-name rule of :mod:`designoptpy.core.choices`.
     optimizer_options : mapping, optional
         Method-specific options passed through the optimizer's ``options`` argument.
         An empty mapping retains SciPy defaults.
@@ -1538,8 +1576,11 @@ class GaussianProcessSurrogate:
             raise TypeError("update_warm_start must be a bool")
         if not isinstance(self.skip_unused_gradient, bool):
             raise TypeError("skip_unused_gradient must be a bool")
-        if self.uncertainty_kind not in {"response", "latent"}:
-            raise ValueError("uncertainty_kind must be response or latent")
+        object.__setattr__(
+            self,
+            "uncertainty_kind",
+            parse_choice(self.uncertainty_kind, ("response", "latent"), name="uncertainty_kind"),
+        )
         for name in (
             "signal_standard_deviation",
             "noise_standard_deviation",
@@ -1555,12 +1596,20 @@ class GaussianProcessSurrogate:
                 raise TypeError("rng must be a numpy.random.Generator, an integer seed, or None")
             if self.rng < 0:
                 raise ValueError("rng integer seed must be nonnegative")
-        if self.fit_failure_action not in {"fallback", "error"}:
-            raise ValueError("fit_failure_action must be 'fallback' or 'error'")
+        object.__setattr__(
+            self,
+            "fit_failure_action",
+            parse_choice(self.fit_failure_action, ("fallback", "error"), name="fit_failure_action"),
+        )
         if not isinstance(self.optimizer_method, str):
             raise TypeError("optimizer_method must be a string")
-        if self.optimizer_method.casefold() not in _SCIPY_MINIMIZE_METHODS:
-            raise ValueError("optimizer_method is not supported by scipy.optimize.minimize")
+        object.__setattr__(
+            self,
+            "optimizer_method",
+            parse_choice(
+                self.optimizer_method, _SCIPY_MINIMIZE_METHOD_NAMES, name="optimizer_method"
+            ),
+        )
         if not isinstance(self.optimizer_options, Mapping):
             raise TypeError("optimizer_options must be a mapping")
         if any(not isinstance(name, str) for name in self.optimizer_options):
@@ -1571,14 +1620,17 @@ class GaussianProcessSurrogate:
         )
         if not np.isfinite(self.rational_quadratic_alpha) or self.rational_quadratic_alpha <= 0:
             raise ValueError("rational_quadratic_alpha must be positive and finite")
-        # Accept only the documented names. Another spelling would be an alias. A
-        # single-scale kernel name (such as "squaredexponential") suggests one shared length
-        # scale, whereas every native kernel here fits one length scale per coordinate.
+        # Accept only the documented names under the choice-name rule of
+        # designoptpy.core.choices; no alias applies. A single-scale kernel name (such as
+        # "squaredexponential") suggests one shared length scale, whereas every native kernel
+        # here fits one length scale per coordinate.
         for name, family, native_names in (
             ("kernel", self.kernel, _NATIVE_KERNEL_NAMES),
             ("basis", self.basis, _NATIVE_BASIS_NAMES),
         ):
-            if not callable(family) and (not isinstance(family, str) or family not in native_names):
+            if isinstance(family, str):
+                object.__setattr__(self, name, parse_choice(family, native_names, name=name))
+            elif not callable(family):
                 raise ValueError(f"{name} must be a callable or one of: " + ", ".join(native_names))
         for name, candidates, native_names in (
             ("kernel_candidates", self.kernel_candidates, _NATIVE_KERNEL_NAMES),
@@ -1589,13 +1641,25 @@ class GaussianProcessSurrogate:
             if isinstance(candidates, str) or not candidates:
                 raise ValueError(f"{name} must be a nonempty sequence when supplied")
             for family in candidates:
-                if not callable(family) and (
-                    not isinstance(family, str) or family not in native_names
-                ):
+                if not callable(family) and not isinstance(family, str):
                     raise ValueError(
                         f"{name} entries must be callables or one of: " + ", ".join(native_names)
                     )
-            object.__setattr__(self, name, tuple(candidates))
+            object.__setattr__(
+                self,
+                name,
+                tuple(
+                    parse_choice(family, native_names, name=f"{name} entry")
+                    if isinstance(family, str)
+                    else family
+                    for family in candidates
+                ),
+            )
+        object.__setattr__(
+            self,
+            "optimize_hyperparameters",
+            _canonical_hyperparameter_selection(self.optimize_hyperparameters),
+        )
         try:
             self._optimization_flags()
         except (TypeError, ValueError) as error:
@@ -3100,8 +3164,7 @@ class GaussianProcessSurrogate:
         variance step and returns the same means.
         """
         kind = self.uncertainty_kind if uncertainty_kind is None else uncertainty_kind
-        if kind not in {"response", "latent"}:
-            raise ValueError("uncertainty_kind must be response or latent")
+        kind = parse_choice(kind, ("response", "latent"), name="uncertainty_kind")
         return self._posterior(design_samples, measure_index, kind)
 
     def predict_mean(

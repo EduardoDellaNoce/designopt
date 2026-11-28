@@ -84,13 +84,21 @@ impl PlanarHullStatus {
         }
     }
 
-    /// Parse an exact status name of `as_str`. Return `None` for any other text (no case folding, no aliases).
+    /// Parse a name of `as_str` under the choice-name rule of `designopt_core::choice_names`. Return `None` for any other text.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "complete" => Some(Self::Complete),
-            "undefined" => Some(Self::Undefined),
-            "work-limit" => Some(Self::WorkLimit),
-            "arithmetic-unavailable" => Some(Self::ArithmeticUnavailable),
+        match designopt_core::choice!(
+            name,
+            [
+                "complete",
+                "undefined",
+                "work-limit",
+                "arithmetic-unavailable"
+            ]
+        ) {
+            Some("complete") => Some(Self::Complete),
+            Some("undefined") => Some(Self::Undefined),
+            Some("work-limit") => Some(Self::WorkLimit),
+            Some("arithmetic-unavailable") => Some(Self::ArithmeticUnavailable),
             _ => None,
         }
     }

@@ -13,6 +13,9 @@ Each component distribution and the X-Ray application has its own changelog:
   `designoptpy-core`, `designoptpy-point`, `designoptpy-surrogate`, `designoptpy-sso`, and `designoptpy-truss`, the application is
   `designoptpy-xray`, and the import namespace is `designoptpy`. Before, they were `designopt`, `designopt-*`, and `designopt`.
   No alias keeps the old names. The component folders are `packages/designoptpy-*` and `apps/designoptpy-xray`.
+- The examples parse their choice options (methods, studies, model types, figure formats, and similar run keywords) under
+  the choice-name rule of `designoptpy.core.choices`: ASCII letter case and `_` against `-` do not count, and nothing else
+  changes. A spelling that an example accepted before gives the same run.
 - Umbrella: `designoptpy` contains no code of its own. It installs `designoptpy-core[all]`, `designoptpy-point[all]`,
   `designoptpy-surrogate`, `designoptpy-sso`, `designoptpy-truss`, and `designoptpy-xray`. It declares no extras.
 - Stability labels: each public item of the five library distributions is Stable, Not yet in DesignOptRs, or Python only.

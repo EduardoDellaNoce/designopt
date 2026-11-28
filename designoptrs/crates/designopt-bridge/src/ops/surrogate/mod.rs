@@ -188,15 +188,17 @@ fn prediction_value(value: &Value) -> BridgeResult<Prediction> {
     let deviation = optional_matrix(value.field("standard_deviation")?)?;
     let kind = match value.field("uncertainty_kind")? {
         None | Some(Value::None) => None,
-        Some(value) => Some(match value.as_text()? {
-            "latent" => UncertaintyKind::Latent,
-            "response" => UncertaintyKind::Response,
-            _ => {
-                return Err(BridgeError::invalid(
-                    "uncertainty_kind must be latent, response, or None",
-                ));
-            }
-        }),
+        Some(value) => Some(
+            match designopt_core::choice!(value.as_text()?, ["latent", "response"]) {
+                Some("latent") => UncertaintyKind::Latent,
+                Some("response") => UncertaintyKind::Response,
+                _ => {
+                    return Err(BridgeError::invalid(
+                        "uncertainty_kind must be latent, response, or None",
+                    ));
+                }
+            },
+        ),
     };
     Prediction::new(mean, deviation, kind).map_err(|error| BridgeError::invalid(error.to_string()))
 }
