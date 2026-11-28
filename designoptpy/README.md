@@ -231,9 +231,9 @@ Theory: DesignOptPy is the reference implementation for learning, research, and 
 DesignOptRs is the stable, fast implementation, and it takes over confirmed DesignOptPy behavior.
 A shared behavior must change in both implementations at the same time, so a stable item changes only in a coordinated change.
 An item that is not yet in DesignOptRs has no such tie, so its contract can follow new research results in DesignOptPy first.
-An adapter cannot get a counterpart, because DesignOptRs uses native algorithms and does not call Python libraries.
-A counterpart would have to reproduce the algorithm and the floating-point results of the wrapped library.
-DesignOptRs therefore implements the method of the role natively, with its own names and options.
+The selected adapters get no counterpart by policy: they give DesignOptPy callers the methods of SciPy and scikit-learn,
+and DesignOptRs does not call Python libraries.
+DesignOptRs fills the same roles with native algorithms, with their own names and options.
 
 Where the label appears:
 
