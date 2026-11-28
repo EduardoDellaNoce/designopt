@@ -81,8 +81,11 @@ fn descriptor(value: &Value) -> BridgeResult<RegionDescriptor> {
     .map_err(region_error)?;
     if let Some(restore) = value.field("restore")? {
         fields(restore, &["kind", "key", "version"])?;
-        let policy = match required(restore, "kind")?.as_text()? {
-            "metadata-only" => {
+        let policy = match designopt_core::choice!(
+            required(restore, "kind")?.as_text()?,
+            ["metadata-only", "requires-registry"]
+        ) {
+            Some("metadata-only") => {
                 if restore.as_record()?.len() != 1 {
                     return Err(BridgeError::invalid(
                         "metadata-only restore accepts only kind",
@@ -90,7 +93,7 @@ fn descriptor(value: &Value) -> BridgeResult<RegionDescriptor> {
                 }
                 RegionRestorePolicy::MetadataOnly
             }
-            "requires-registry" => RegionRestorePolicy::RequiresRegistry {
+            Some("requires-registry") => RegionRestorePolicy::RequiresRegistry {
                 key: read(required(restore, "key")?)?,
                 version: read(required(restore, "version")?)?,
             },
@@ -204,15 +207,27 @@ pub(super) fn status(value: &Value) -> BridgeResult<Option<GeometryStatus>> {
     if matches!(value, Value::None) {
         return Ok(None);
     }
-    Ok(Some(match value.as_text()? {
-        "work-limit" => GeometryStatus::WorkLimit,
-        "degenerate" => GeometryStatus::Degenerate,
-        "arithmetic-unavailable" => GeometryStatus::ArithmeticUnavailable,
-        "hull-consistency" => GeometryStatus::HullConsistency,
-        "capability-unavailable" => GeometryStatus::CapabilityUnavailable,
-        "membership-tolerance" => GeometryStatus::MembershipTolerance,
-        _ => return Err(BridgeError::invalid("unknown provider geometry status")),
-    }))
+    Ok(Some(
+        match designopt_core::choice!(
+            value.as_text()?,
+            [
+                "work-limit",
+                "degenerate",
+                "arithmetic-unavailable",
+                "hull-consistency",
+                "capability-unavailable",
+                "membership-tolerance"
+            ]
+        ) {
+            Some("work-limit") => GeometryStatus::WorkLimit,
+            Some("degenerate") => GeometryStatus::Degenerate,
+            Some("arithmetic-unavailable") => GeometryStatus::ArithmeticUnavailable,
+            Some("hull-consistency") => GeometryStatus::HullConsistency,
+            Some("capability-unavailable") => GeometryStatus::CapabilityUnavailable,
+            Some("membership-tolerance") => GeometryStatus::MembershipTolerance,
+            _ => return Err(BridgeError::invalid("unknown provider geometry status")),
+        },
+    ))
 }
 /// Parse optional actual provider work. Unreported counters remain None.
 pub(super) fn work(value: &Value) -> BridgeResult<Option<DynamicWorkEvidence>> {
@@ -278,12 +293,21 @@ fn sampling_result(value: &Value) -> BridgeResult<RegionSamplingResult> {
         attempted_count: read(required(value, "attempted_count")?)?,
         batches: read(required(value, "batches")?)?,
         direction_draws: read(required(value, "direction_draws")?)?,
-        termination: match required(value, "termination")?.as_text()? {
-            "complete" => RegionSamplingTermination::Complete,
-            "proposal-limit" => RegionSamplingTermination::ProposalLimit,
-            "batch-limit" => RegionSamplingTermination::BatchLimit,
-            "no-seed" => RegionSamplingTermination::NoSeed,
-            "direction-limit" => RegionSamplingTermination::DirectionLimit,
+        termination: match designopt_core::choice!(
+            required(value, "termination")?.as_text()?,
+            [
+                "complete",
+                "proposal-limit",
+                "batch-limit",
+                "no-seed",
+                "direction-limit"
+            ]
+        ) {
+            Some("complete") => RegionSamplingTermination::Complete,
+            Some("proposal-limit") => RegionSamplingTermination::ProposalLimit,
+            Some("batch-limit") => RegionSamplingTermination::BatchLimit,
+            Some("no-seed") => RegionSamplingTermination::NoSeed,
+            Some("direction-limit") => RegionSamplingTermination::DirectionLimit,
             _ => {
                 return Err(BridgeError::invalid(
                     "unknown provider sampling termination",

@@ -2109,7 +2109,7 @@ def solve(objective: Objective | VectorizedObjective, initial_design: ArrayLike,
     ...
 ```
 
-`solve` runs the native `workflow::solve`. It selects one native scalar solver by its exact name and adds the workflow policies.
+`solve` runs the native `workflow::solve`. It selects one native scalar solver by its name, matched under the choice-name rule of the [README](README.md), and adds the workflow policies.
 The names are `sqp` (the default), `slp`, `augmented-lagrangian`, `mma`, `pattern-search`, `nelder-mead`,
 `differential-evolution`, `particle-swarm`, `genetic-algorithm`, `covariance-matrix-adaptation`, `sampling`, `bayesian`,
 `steepest-descent`, `conjugate-gradient`, `quasi-newton`, `modified-newton`, `limited-memory-bfgs`, and `trust-region`.

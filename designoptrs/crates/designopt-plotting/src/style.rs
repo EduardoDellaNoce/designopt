@@ -88,11 +88,11 @@ impl FigureColumn {
         }
     }
 
-    /// Return the width class of an exact interface name, or `None` for another name.
+    /// Return the width class that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "full" => Some(Self::Full),
-            "single" => Some(Self::Single),
+        match designopt_core::choice!(name, ["full", "single"]) {
+            Some("full") => Some(Self::Full),
+            Some("single") => Some(Self::Single),
             _ => None,
         }
     }
@@ -209,9 +209,11 @@ impl MarkerShape {
         }
     }
 
-    /// Return the shape of an exact interface name, or `None` for another name.
+    /// Return the shape that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|shape| shape.as_str() == name)
+        Self::ALL
+            .into_iter()
+            .find(|shape| designopt_core::choice_names::choice_name_matches(name, shape.as_str()))
     }
 
     /// Return whether the glyph is drawn as strokes only (plus and cross), so it has no fill.
@@ -219,6 +221,7 @@ impl MarkerShape {
         matches!(self, Self::Plus | Self::Cross)
     }
 }
+designopt_core::assert_choice_names!(MarkerShape);
 
 /// Low end of the light objective field behind design paths: white. DesignOptPy `FIELD_COLORMAP`
 /// runs from this color to [`FIELD_HIGH`].

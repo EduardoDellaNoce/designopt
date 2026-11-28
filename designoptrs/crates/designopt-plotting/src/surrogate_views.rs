@@ -1427,12 +1427,13 @@ impl CrossValidationPanels {
         }
     }
 
-    /// Return the layout of an exact shared name, or `None` for any other text (no case folding,
-    /// no alias). DesignOptPy rejects another name with `panels must be pooled or per-fold`.
+    /// Return the layout that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for any
+    /// other text. No alias applies. DesignOptPy rejects another name with
+    /// `panels must be one of 'pooled', 'per-fold'`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "pooled" => Some(Self::Pooled),
-            "per-fold" => Some(Self::PerFold),
+        match designopt_core::choice!(name, ["pooled", "per-fold"]) {
+            Some("pooled") => Some(Self::Pooled),
+            Some("per-fold") => Some(Self::PerFold),
             _ => None,
         }
     }

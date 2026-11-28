@@ -126,12 +126,12 @@ impl ResponseRetention {
         }
     }
 
-    /// Return the policy of an exact name, or `None`.
+    /// Return the policy that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "none" => Some(Self::None),
-            "metrics" => Some(Self::Metrics),
-            "all" => Some(Self::All),
+        match designopt_core::choice!(name, ["none", "metrics", "all"]) {
+            Some("none") => Some(Self::None),
+            Some("metrics") => Some(Self::Metrics),
+            Some("all") => Some(Self::All),
             _ => None,
         }
     }

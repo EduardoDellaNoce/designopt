@@ -95,6 +95,17 @@ fn operator(value: Option<&Value>, name: &str) -> BridgeResult<Option<CallbackRe
 /// Run one native scalar physical-domain method, with all optional collaborators retained.
 fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
+    let method = designopt_core::choice!(
+        method,
+        [
+            "covariance-matrix-adaptation",
+            "genetic-algorithm",
+            "sampling",
+            "particle-swarm",
+            "differential-evolution"
+        ]
+    )
+    .unwrap_or(method);
     if !matches!(
         method,
         "differential-evolution"
@@ -364,8 +375,16 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let progress = progress.map(|_| &mut observer as &mut FeasiblePopulationProgressCallback<'_>);
     let seed = optional(args, "seed")?.unwrap_or(0);
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let result = match method {
-        "differential-evolution" => differential_evolution_with_callbacks(
+    let result = match designopt_core::choice!(
+        method,
+        [
+            "differential-evolution",
+            "particle-swarm",
+            "genetic-algorithm",
+            "covariance-matrix-adaptation"
+        ]
+    ) {
+        Some("differential-evolution") => differential_evolution_with_callbacks(
             &mut problem,
             initial.as_ref().map(|array| array.view()),
             &mut rng,
@@ -374,7 +393,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &mut hooks,
             progress,
         ),
-        "particle-swarm" => particle_swarm_with_callbacks(
+        Some("particle-swarm") => particle_swarm_with_callbacks(
             &mut problem,
             initial.as_ref().map(|array| array.view()),
             &mut rng,
@@ -383,7 +402,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &mut hooks,
             progress,
         ),
-        "genetic-algorithm" => genetic_algorithm_with_callbacks(
+        Some("genetic-algorithm") => genetic_algorithm_with_callbacks(
             &mut problem,
             initial.as_ref().map(|array| array.view()),
             &mut rng,
@@ -393,7 +412,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &mut genetic_operators,
             progress,
         ),
-        "covariance-matrix-adaptation" => covariance_matrix_adaptation_with_callbacks(
+        Some("covariance-matrix-adaptation") => covariance_matrix_adaptation_with_callbacks(
             &mut problem,
             mean.as_ref().expect("validated mean").view(),
             &mut rng,

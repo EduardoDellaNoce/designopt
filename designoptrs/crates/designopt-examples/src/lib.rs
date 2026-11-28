@@ -162,7 +162,7 @@ pub struct RunOptions {
     /// (`UavFigureOptions.formats`); SVG stays the default here, because PNG needs an optional renderer and the
     /// system fonts.
     ///
-    /// `--figure-formats LIST` takes the exact names `svg`, `png`, and `pdf`, separated by commas without spaces.
+    /// `--figure-formats LIST` takes the names `svg`, `png`, and `pdf` (choice-name rule), separated by commas without spaces.
     /// [`RunOptions::accept`] and, for a list set in code, [`RunOptions::start`] return an input error, before
     /// anything is created, for an empty or unknown name (`unknown figure format "gif"; --figure-formats takes svg,
     /// png, and pdf`), a repeated name, a list without `svg` (`--figure-formats must include svg; the figure index
@@ -473,7 +473,7 @@ impl RunOptions {
 
 /// Read the comma-separated figure formats of `--figure-formats`, such as `svg,png`.
 ///
-/// Input: the list text, with the exact shared names `svg`, `png`, and `pdf` and no spaces.
+/// Input: the list text, with the shared names `svg`, `png`, and `pdf` (choice-name rule) and no spaces.
 /// Output: the formats in list order, after the checks of [`check_figure_formats`].
 /// Errors (`InvalidInput`): an empty or unknown name, and the errors of [`check_figure_formats`]; the messages are
 /// listed at [`RunOptions::figure_formats`].

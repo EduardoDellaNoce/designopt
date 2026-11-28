@@ -63,13 +63,17 @@ impl SamplingPhase {
         }
     }
 
-    /// Parse an exact interface name, or return `None` for another name.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 2] = [Self::Initial, Self::Trial];
+
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Initial, Self::Trial]
+        Self::ALL
             .into_iter()
-            .find(|phase| phase.as_str() == name)
+            .find(|phase| designopt_core::choice_names::choice_name_matches(name, phase.as_str()))
     }
 }
+designopt_core::assert_choice_names!(SamplingPhase);
 
 /// Name the score that the acquisition search of one iteration optimized.
 ///
@@ -97,17 +101,21 @@ impl BayesianAcquisitionKind {
         }
     }
 
-    /// Parse an exact interface name, or return `None` for another name. No case folding applies.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 3] = [
+        Self::Acquisition,
+        Self::FeasibilityWeighted,
+        Self::Feasibility,
+    ];
+
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        [
-            Self::Acquisition,
-            Self::FeasibilityWeighted,
-            Self::Feasibility,
-        ]
-        .into_iter()
-        .find(|kind| kind.as_str() == name)
+        Self::ALL
+            .into_iter()
+            .find(|kind| designopt_core::choice_names::choice_name_matches(name, kind.as_str()))
     }
 }
+designopt_core::assert_choice_names!(BayesianAcquisitionKind);
 
 /// Return `count` finite design rows inside the box for the given phase.
 ///

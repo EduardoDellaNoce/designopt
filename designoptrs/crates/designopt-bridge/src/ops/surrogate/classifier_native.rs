@@ -19,16 +19,17 @@ fn search_validation(value: &Value) -> BridgeResult<SvmSearchValidation> {
         .map(checked_extract::<String>)
         .transpose()?
         .unwrap_or_else(|| "k-fold".into());
-    let keys: &[&str] = match method.as_str() {
-        "k-fold" => &["method", "fold_count", "repartition"],
-        "holdout" => &["method", "fraction", "repartition"],
-        "partition" => &["method", "folds"],
-        _ => {
-            return Err(BridgeError::invalid(
-                "search_validation method must be k-fold, holdout, or partition",
-            ));
-        }
-    };
+    let keys: &[&str] =
+        match designopt_core::choice!(method.as_str(), ["k-fold", "holdout", "partition"]) {
+            Some("k-fold") => &["method", "fold_count", "repartition"],
+            Some("holdout") => &["method", "fraction", "repartition"],
+            Some("partition") => &["method", "folds"],
+            _ => {
+                return Err(BridgeError::invalid(
+                    "search_validation method must be k-fold, holdout, or partition",
+                ));
+            }
+        };
     Args::options(value, "SVM search validation", keys)?;
     let required = |name: &str| {
         value.field(name)?.ok_or_else(|| {
@@ -40,23 +41,27 @@ fn search_validation(value: &Value) -> BridgeResult<SvmSearchValidation> {
         .map(checked_extract::<bool>)
         .transpose()?
         .unwrap_or(false);
-    Ok(match method.as_str() {
-        "k-fold" => SvmSearchValidation::KFold {
-            fold_count: value
-                .field("fold_count")?
-                .map(checked_extract::<usize>)
-                .transpose()?
-                .unwrap_or(5),
-            repartition,
+    Ok(
+        match designopt_core::choice!(method.as_str(), ["k-fold", "holdout"]) {
+            Some("k-fold") => SvmSearchValidation::KFold {
+                fold_count: value
+                    .field("fold_count")?
+                    .map(checked_extract::<usize>)
+                    .transpose()?
+                    .unwrap_or(5),
+                repartition,
+            },
+            Some("holdout") => SvmSearchValidation::Holdout {
+                fraction: checked_extract(required("fraction")?)?,
+                repartition,
+            },
+            _ => SvmSearchValidation::Partition {
+                folds: ndarray::Array1::from_vec(checked_extract::<Vec<usize>>(required(
+                    "folds",
+                )?)?),
+            },
         },
-        "holdout" => SvmSearchValidation::Holdout {
-            fraction: checked_extract(required("fraction")?)?,
-            repartition,
-        },
-        _ => SvmSearchValidation::Partition {
-            folds: ndarray::Array1::from_vec(checked_extract::<Vec<usize>>(required("folds")?)?),
-        },
-    })
+    )
 }
 
 /// Construct the chosen native classifier with exact family-specific controls.
@@ -64,18 +69,21 @@ pub(super) fn construct_classifier(
     kind: &str,
     options: Option<&Value>,
 ) -> BridgeResult<NativeClassifier> {
-    let inner = match kind {
-        "svm" => {
+    let inner = match designopt_core::choice!(kind, ["svm", "logistic"]) {
+        Some("svm") => {
             let mut settings = SvmClassifierOptions::default();
             if let Some(options) = options {
                 for (key, value) in options.as_record()? {
                     let name = key.clone();
                     match name.as_str() {
                         "kernel" => {
-                            settings.kernel = match checked_extract::<String>(value)?.as_str() {
-                                "linear" => RegressionKernel::Linear,
-                                "radial-basis" => RegressionKernel::RadialBasis,
-                                "polynomial" => RegressionKernel::Polynomial,
+                            settings.kernel = match designopt_core::choice!(
+                                checked_extract::<String>(value)?.as_str(),
+                                ["linear", "radial-basis", "polynomial"]
+                            ) {
+                                Some("linear") => RegressionKernel::Linear,
+                                Some("radial-basis") => RegressionKernel::RadialBasis,
+                                Some("polynomial") => RegressionKernel::Polynomial,
                                 _ => {
                                     return Err(BridgeError::invalid(
                                         "SVM kernel must be linear, radial_basis, or polynomial",
@@ -116,7 +124,7 @@ pub(super) fn construct_classifier(
             }
             NativeClassifier::Svm(Box::new(SvmClassifier::new(settings)))
         }
-        "logistic" => {
+        Some("logistic") => {
             let mut settings = LogisticOptions::default();
             if let Some(options) = options {
                 for (key, value) in options.as_record()? {

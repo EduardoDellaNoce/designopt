@@ -46,6 +46,9 @@ Inputs are copied. Native code never keeps a borrowed host array.
 These copies prevent callback mutations from changing retained algorithm state. They add boundary cost.
 Real values preserve NaN and signed infinity. Missing values remain `Value::None`.
 Boolean scalars do not count as real numbers. Integer controls require integer values.
+A text that names one choice of a fixed set, such as a method, a metric, or a policy, follows the choice-name rule
+of `designopt_core::choice_names`: the ASCII letters `A` to `Z` are lowered and `_` reads as `-`, and nothing else
+changes. The bridge passes the canonical name to the native code. Option keys and record keys stay exact.
 `PlainValue` excludes objects and callbacks and can cross threads as owned data.
 Evaluator metadata uses it. A host attaches a plain tree to a `DesignEvaluation` (`metadata` keyword) or returns one
 from `evaluator_snapshot` and `start_batch_row_metadata`. Native run records must be able to move between threads,

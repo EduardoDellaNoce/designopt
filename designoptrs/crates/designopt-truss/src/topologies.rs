@@ -106,7 +106,7 @@ impl TrussTopologyName {
     ];
 
     /// Return the stable name, for example `4-bar-planar`.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::TwoBarPlanar => "2-bar-planar",
             Self::FourBarPlanar => "4-bar-planar",
@@ -121,11 +121,13 @@ impl TrussTopologyName {
         }
     }
 
-    /// Read a stable name (see `name`). Return an input error that lists the valid names for any other text.
+    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error that lists the valid names for any other text.
     pub fn from_name(name: &str) -> TrussAnalysisResult<Self> {
         Self::ALL
             .into_iter()
-            .find(|topology| topology.name() == name)
+            .find(|topology| {
+                designopt_core::choice_names::choice_name_matches(name, topology.name())
+            })
             .ok_or_else(|| {
                 TrussError::InvalidInput(format!(
                     "unknown truss topology {name:?}; use one of {}",
@@ -134,6 +136,7 @@ impl TrussTopologyName {
             })
     }
 }
+designopt_core::assert_choice_names!(TrussTopologyName, name);
 
 /// One library topology: geometry, movable-coordinate start, design space, and figure suggestions.
 ///
@@ -253,15 +256,15 @@ impl BarPropertyTrussStudyName {
     ];
 
     /// Return the stable name, which is the name of its library topology.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         self.topology().name()
     }
 
-    /// Read a stable name (see `name`). Return an input error that lists the valid names for any other text.
+    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error that lists the valid names for any other text.
     pub fn from_name(name: &str) -> TrussAnalysisResult<Self> {
         Self::ALL
             .into_iter()
-            .find(|study| study.name() == name)
+            .find(|study| designopt_core::choice_names::choice_name_matches(name, study.name()))
             .ok_or_else(|| {
                 TrussError::InvalidInput(format!(
                     "unknown bar-property truss study {name:?}; use one of {}",
@@ -271,7 +274,7 @@ impl BarPropertyTrussStudyName {
     }
 
     /// Return the library topology that gives the geometry of this study.
-    fn topology(self) -> TrussTopologyName {
+    const fn topology(self) -> TrussTopologyName {
         match self {
             Self::TwoBarPlanar => TrussTopologyName::TwoBarPlanar,
             Self::FourBarPlanar => TrussTopologyName::FourBarPlanar,
@@ -284,6 +287,7 @@ impl BarPropertyTrussStudyName {
         }
     }
 }
+designopt_core::assert_choice_names!(BarPropertyTrussStudyName, name);
 
 /// One fixed-node topology with the settings of the bar-property teaching study.
 ///
@@ -392,7 +396,7 @@ impl MovableNodeTrussStudyName {
     ];
 
     /// Return the stable name, for example `4-coordinate-planar`.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::TwoCoordinatePlanar => "2-coordinate-planar",
             Self::FourCoordinatePlanar => "4-coordinate-planar",
@@ -404,11 +408,11 @@ impl MovableNodeTrussStudyName {
         }
     }
 
-    /// Read a stable name (see `name`). Return an input error that lists the valid names for any other text.
+    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error that lists the valid names for any other text.
     pub fn from_name(name: &str) -> TrussAnalysisResult<Self> {
         Self::ALL
             .into_iter()
-            .find(|study| study.name() == name)
+            .find(|study| designopt_core::choice_names::choice_name_matches(name, study.name()))
             .ok_or_else(|| {
                 TrussError::InvalidInput(format!(
                     "unknown movable-node truss study {name:?}; use one of {}",
@@ -417,6 +421,7 @@ impl MovableNodeTrussStudyName {
             })
     }
 }
+designopt_core::assert_choice_names!(MovableNodeTrussStudyName, name);
 
 /// Units of the values of a truss study.
 ///

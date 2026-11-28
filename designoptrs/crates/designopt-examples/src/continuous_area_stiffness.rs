@@ -189,7 +189,7 @@ impl ContinuousAreaMethod {
     pub const ALL: [Self; 3] = [Self::Box, Self::Planar, Self::Corner];
 
     /// Return the stable short name: `box`, `planar`, or `corner`.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Box => "box",
             Self::Planar => "planar",
@@ -232,11 +232,11 @@ impl ContinuousAreaMethod {
         }
     }
 
-    /// Read a short name. Return an input error for any other text.
+    /// Read a short name. The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error for any other text.
     pub fn from_name(name: &str) -> Result<Self> {
         Self::ALL
             .into_iter()
-            .find(|method| method.name() == name)
+            .find(|method| designopt_core::choice_names::choice_name_matches(name, method.name()))
             .ok_or_else(|| {
                 DesignOptError::InvalidInput(format!(
                     "unknown method {name:?}; use box, planar, or corner"
@@ -244,6 +244,7 @@ impl ContinuousAreaMethod {
             })
     }
 }
+designopt_core::assert_choice_names!(ContinuousAreaMethod, name);
 
 /// Iteration records that the study reports through its progress callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

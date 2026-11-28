@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### One matching rule for choice names
+
+- The lessons and studies read their choice options (methods, models, training methods, solution-space types,
+  iteration-log levels, Runge-Kutta methods, and the study enumerations) under the choice-name rule of
+  `designopt_core::choice_names`: a user-supplied name matches a valid name when both are equal after the ASCII
+  letters `A` to `Z` are lowered and `_` is read as `-`; nothing else changes. Result signal: none. Every name that
+  was accepted before selects the same choice and gives the same result; the rule only accepts more spellings.
+
 ### Run-time tables (documentation)
 
 - Documentation: the run-time tables use new measurements of 2026-11-27 and 2026-11-28. A new release-build table

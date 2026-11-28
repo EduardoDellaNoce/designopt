@@ -36,15 +36,18 @@ pub(super) fn metric_source(value: &Bound<'_, PyDict>) -> PyResult<DistanceMetri
             parameters.set_item(key, item)?;
         }
     }
-    match source.as_str() {
-        "supplied" => Ok(DistanceMetricSource::Supplied(metric_from_python(Some(
+    match designopt_core::choice!(source.as_str(), ["supplied", "pooled"]) {
+        Some("supplied") => Ok(DistanceMetricSource::Supplied(metric_from_python(Some(
             &parameters,
         ))?)),
-        "pooled" => {
+        Some("pooled") => {
             let name: String = parameters
                 .get_item("metric")?
                 .ok_or_else(|| PyValueError::new_err("pooled metric requires metric"))?
                 .extract()?;
+            let name = designopt_core::choice!(&name, ["seuclidean", "mahalanobis"])
+                .map(str::to_owned)
+                .unwrap_or(name);
             if name != "seuclidean" && parameters.contains("variance")? {
                 parameters.del_item("variance")?;
             }
@@ -56,15 +59,17 @@ pub(super) fn metric_source(value: &Bound<'_, PyDict>) -> PyResult<DistanceMetri
                     "pooled metrics require only source and metric; supplied parameters remain authoritative",
                 ));
             }
-            Ok(DistanceMetricSource::Pooled(match name.as_str() {
-                "seuclidean" => StatisticalDistance::StandardizedEuclidean,
-                "mahalanobis" => StatisticalDistance::Mahalanobis,
-                _ => {
-                    return Err(PyValueError::new_err(
-                        "pooled metric must be seuclidean or mahalanobis",
-                    ));
-                }
-            }))
+            Ok(DistanceMetricSource::Pooled(
+                match designopt_core::choice!(name.as_str(), ["seuclidean", "mahalanobis"]) {
+                    Some("seuclidean") => StatisticalDistance::StandardizedEuclidean,
+                    Some("mahalanobis") => StatisticalDistance::Mahalanobis,
+                    _ => {
+                        return Err(PyValueError::new_err(
+                            "pooled metric must be seuclidean or mahalanobis",
+                        ));
+                    }
+                },
+            ))
         }
         _ => Err(PyValueError::new_err(
             "metric source must be supplied or pooled",
@@ -179,15 +184,18 @@ fn boundary_metric_schema(value: &Bound<'_, PyDict>) -> PyResult<()> {
         .get_item("metric")?
         .map(|value| value.extract::<String>())
         .transpose()?;
-    match source.as_str() {
-        "supplied" => match metric.as_deref().unwrap_or("euclidean") {
+    match designopt_core::choice!(source.as_str(), ["supplied", "pooled"]) {
+        Some("supplied") => match metric.as_deref().unwrap_or("euclidean") {
             "euclidean" | "sqeuclidean" | "cityblock" | "chebyshev" | "cosine" | "correlation"
             | "minkowski" | "seuclidean" | "mahalanobis" => Ok(()),
             _ => Err(PyValueError::new_err("unsupported native distance metric")),
         },
-        "pooled" => {
+        Some("pooled") => {
             let metric =
                 metric.ok_or_else(|| PyValueError::new_err("pooled metric requires metric"))?;
+            let metric = designopt_core::choice!(&metric, ["seuclidean", "mahalanobis"])
+                .map(str::to_owned)
+                .unwrap_or(metric);
             if !matches!(metric.as_str(), "seuclidean" | "mahalanobis") {
                 return Err(PyValueError::new_err(
                     "pooled metric must be seuclidean or mahalanobis",
@@ -558,10 +566,13 @@ fn line_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<RegionLineSearchO
                 "retain_history" => options.retain_history = checked_extract(&item)?,
                 "batched_first_search" => options.batched_first_search = checked_extract(&item)?,
                 "first_search" => {
-                    options.first_search = match item.extract::<String>()?.as_str() {
-                        "bracketing" => RaySearchStrategy::Bracketing,
-                        "linear" => RaySearchStrategy::Linear,
-                        "none" => RaySearchStrategy::None,
+                    options.first_search = match designopt_core::choice!(
+                        item.extract::<String>()?.as_str(),
+                        ["bracketing", "linear", "none"]
+                    ) {
+                        Some("bracketing") => RaySearchStrategy::Bracketing,
+                        Some("linear") => RaySearchStrategy::Linear,
+                        Some("none") => RaySearchStrategy::None,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "first_search must be bracketing, linear, or none",

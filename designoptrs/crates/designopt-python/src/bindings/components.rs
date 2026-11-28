@@ -173,11 +173,14 @@ pub(super) fn planar_options(
             let name: String = key.extract()?;
             match name.as_str() {
                 "reference_designs" => {
-                    options.reference_designs = match value.extract::<String>()?.as_str() {
-                        "all" => ReferenceDesigns::All,
-                        "keep" => ReferenceDesigns::Keep,
-                        "boundary" => ReferenceDesigns::Boundary,
-                        "center" => ReferenceDesigns::Center,
+                    options.reference_designs = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["all", "keep", "boundary", "center"]
+                    ) {
+                        Some("all") => ReferenceDesigns::All,
+                        Some("keep") => ReferenceDesigns::Keep,
+                        Some("boundary") => ReferenceDesigns::Boundary,
+                        Some("center") => ReferenceDesigns::Center,
                         _ => {
                             return Err(PyValueError::new_err(format!(
                                 "invalid reference_designs: {value}"
@@ -220,9 +223,12 @@ pub(super) fn corner_options(
             let name: String = key.extract()?;
             match name.as_str() {
                 "corners_to_test" => {
-                    options.corners_to_test = match value.extract::<String>()?.as_str() {
-                        "all" => CornerSearch::All,
-                        "away" => CornerSearch::Away,
+                    options.corners_to_test = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["all", "away"]
+                    ) {
+                        Some("all") => CornerSearch::All,
+                        Some("away") => CornerSearch::Away,
                         _ => {
                             return Err(PyValueError::new_err(format!(
                                 "invalid corners_to_test: {value}"
@@ -257,9 +263,12 @@ pub(super) fn trimming_options(
             let name: String = key.extract()?;
             match name.as_str() {
                 "ranking" => {
-                    options.ranking = match value.extract::<String>()?.as_str() {
-                        "sample-counts" => ComponentCutRanking::SampleCounts,
-                        "viable-then-measure" => ComponentCutRanking::ViableThenMeasure,
+                    options.ranking = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["sample-counts", "viable-then-measure"]
+                    ) {
+                        Some("sample-counts") => ComponentCutRanking::SampleCounts,
+                        Some("viable-then-measure") => ComponentCutRanking::ViableThenMeasure,
                         _ => {
                             return Err(PyValueError::new_err(format!("invalid ranking: {value}")));
                         }
@@ -381,30 +390,40 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                     options.shape_exploration = if value.is_none() {
                         None
                     } else {
-                        Some(match value.extract::<String>()?.as_str() {
-                            "simple" => ComponentShapeType::Simple,
-                            "advanced" => ComponentShapeType::Advanced,
-                            _ => {
-                                return Err(PyValueError::new_err(format!(
-                                    "invalid shape_exploration: {value}"
-                                )));
-                            }
-                        })
+                        Some(
+                            match designopt_core::choice!(
+                                value.extract::<String>()?.as_str(),
+                                ["simple", "advanced"]
+                            ) {
+                                Some("simple") => ComponentShapeType::Simple,
+                                Some("advanced") => ComponentShapeType::Advanced,
+                                _ => {
+                                    return Err(PyValueError::new_err(format!(
+                                        "invalid shape_exploration: {value}"
+                                    )));
+                                }
+                            },
+                        )
                     }
                 }
                 "shape_consolidation" => {
                     options.shape_consolidation = if value.is_none() {
                         None
                     } else {
-                        Some(match value.extract::<String>()?.as_str() {
-                            "simple" => ComponentShapeType::Simple,
-                            "advanced" => ComponentShapeType::Advanced,
-                            _ => {
-                                return Err(PyValueError::new_err(format!(
-                                    "invalid shape_consolidation: {value}"
-                                )));
-                            }
-                        })
+                        Some(
+                            match designopt_core::choice!(
+                                value.extract::<String>()?.as_str(),
+                                ["simple", "advanced"]
+                            ) {
+                                Some("simple") => ComponentShapeType::Simple,
+                                Some("advanced") => ComponentShapeType::Advanced,
+                                _ => {
+                                    return Err(PyValueError::new_err(format!(
+                                        "invalid shape_consolidation: {value}"
+                                    )));
+                                }
+                            },
+                        )
                     }
                 }
                 "shape_samples_useful_exploration" => {
@@ -674,14 +693,19 @@ fn region_kinds(kinds: Option<Vec<String>>, count: usize) -> PyResult<Vec<Compon
     kinds
         .unwrap_or_else(|| vec!["bounding-box".into(); count])
         .iter()
-        .map(|kind| match kind.as_str() {
-            "bounding-box" => Ok(ComponentRegionKind::BoundingBox),
-            "convex-hull" => Ok(ComponentRegionKind::ConvexHull),
-            "planar" => Ok(ComponentRegionKind::Planar),
-            "corner-removal" => Ok(ComponentRegionKind::CornerRemoval),
-            _ => Err(PyValueError::new_err(format!(
-                "invalid region kind: {kind}"
-            ))),
+        .map(|kind| {
+            match designopt_core::choice!(
+                kind,
+                ["bounding-box", "convex-hull", "planar", "corner-removal"]
+            ) {
+                Some("bounding-box") => Ok(ComponentRegionKind::BoundingBox),
+                Some("convex-hull") => Ok(ComponentRegionKind::ConvexHull),
+                Some("planar") => Ok(ComponentRegionKind::Planar),
+                Some("corner-removal") => Ok(ComponentRegionKind::CornerRemoval),
+                _ => Err(PyValueError::new_err(format!(
+                    "invalid region kind: {kind}"
+                ))),
+            }
         })
         .collect()
 }
@@ -1195,9 +1219,9 @@ fn py_sample_shapes(
     options: Option<&Bound<'_, PyDict>>,
     #[pyo3(from_py_with = checked_extract)] seed: u64,
 ) -> PyResult<Py<PyAny>> {
-    let kind = match shape_type {
-        "simple" => ComponentShapeType::Simple,
-        "advanced" => ComponentShapeType::Advanced,
+    let kind = match designopt_core::choice!(shape_type, ["simple", "advanced"]) {
+        Some("simple") => ComponentShapeType::Simple,
+        Some("advanced") => ComponentShapeType::Advanced,
         _ => {
             return Err(PyValueError::new_err(
                 "shape_type must be simple or advanced",

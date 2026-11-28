@@ -157,12 +157,12 @@ impl FamilyKind {
         }
     }
 
-    /// Return the kind of an exact shared name, without case folding or aliases, or `None`.
+    /// Return the kind that a name selects under the choice-name rule of `designopt_core::choice_names` or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "box" => Some(Self::Box),
-            "component" => Some(Self::Component),
-            "compensation" => Some(Self::Compensation),
+        match designopt_core::choice!(name, ["box", "component", "compensation"]) {
+            Some("box") => Some(Self::Box),
+            Some("component") => Some(Self::Component),
+            Some("compensation") => Some(Self::Compensation),
             _ => None,
         }
     }

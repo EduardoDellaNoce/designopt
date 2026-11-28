@@ -108,8 +108,11 @@ fn descriptor(value: &Bound<'_, PyAny>) -> PyResult<RegionDescriptor> {
     if let Some(restore) = dictionary.get_item("restore")? {
         let restore = restore.cast::<PyDict>()?;
         fields(restore, &["kind", "key", "version"])?;
-        let policy = match required(restore, "kind")?.extract::<String>()?.as_str() {
-            "metadata-only" => {
+        let policy = match designopt_core::choice!(
+            required(restore, "kind")?.extract::<String>()?.as_str(),
+            ["metadata-only", "requires-registry"]
+        ) {
+            Some("metadata-only") => {
                 if restore.len() != 1 {
                     return Err(PyValueError::new_err(
                         "metadata-only restore accepts only kind",
@@ -117,7 +120,7 @@ fn descriptor(value: &Bound<'_, PyAny>) -> PyResult<RegionDescriptor> {
                 }
                 RegionRestorePolicy::MetadataOnly
             }
-            "requires-registry" => RegionRestorePolicy::RequiresRegistry {
+            Some("requires-registry") => RegionRestorePolicy::RequiresRegistry {
                 key: required(restore, "key")?.extract()?,
                 version: checked_extract(&required(restore, "version")?)?,
             },
@@ -330,15 +333,27 @@ fn status(value: &Bound<'_, PyAny>) -> PyResult<Option<GeometryStatus>> {
     if value.is_none() {
         return Ok(None);
     }
-    Ok(Some(match value.extract::<String>()?.as_str() {
-        "work-limit" => GeometryStatus::WorkLimit,
-        "degenerate" => GeometryStatus::Degenerate,
-        "arithmetic-unavailable" => GeometryStatus::ArithmeticUnavailable,
-        "hull-consistency" => GeometryStatus::HullConsistency,
-        "capability-unavailable" => GeometryStatus::CapabilityUnavailable,
-        "membership-tolerance" => GeometryStatus::MembershipTolerance,
-        _ => return Err(PyValueError::new_err("unknown provider geometry status")),
-    }))
+    Ok(Some(
+        match designopt_core::choice!(
+            value.extract::<String>()?.as_str(),
+            [
+                "work-limit",
+                "degenerate",
+                "arithmetic-unavailable",
+                "hull-consistency",
+                "capability-unavailable",
+                "membership-tolerance"
+            ]
+        ) {
+            Some("work-limit") => GeometryStatus::WorkLimit,
+            Some("degenerate") => GeometryStatus::Degenerate,
+            Some("arithmetic-unavailable") => GeometryStatus::ArithmeticUnavailable,
+            Some("hull-consistency") => GeometryStatus::HullConsistency,
+            Some("capability-unavailable") => GeometryStatus::CapabilityUnavailable,
+            Some("membership-tolerance") => GeometryStatus::MembershipTolerance,
+            _ => return Err(PyValueError::new_err("unknown provider geometry status")),
+        },
+    ))
 }
 
 /// Parse optional actual provider work. Missing fields remain None rather than becoming zero counters.

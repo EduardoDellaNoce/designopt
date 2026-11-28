@@ -63,6 +63,16 @@ value_record!(GradientOptimizationResult {
 /// Return native stationarity and diagnostic records without inferring convergence from progress.
 fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
+    let method = designopt_core::choice!(
+        method,
+        [
+            "modified-newton",
+            "conjugate-gradient",
+            "steepest-descent",
+            "quasi-newton"
+        ]
+    )
+    .unwrap_or(method);
     if !matches!(
         method,
         "steepest-descent" | "conjugate-gradient" | "quasi-newton" | "modified-newton"
@@ -200,10 +210,13 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let result = if let Some(nonlinear) = nonlinear.as_mut() {
         // With constraints, the native method minimizes the merit of the evaluation policy and qualifies
         // the returned design with the residuals.
-        let kind = match method {
-            "steepest-descent" => GradientMethod::SteepestDescent,
-            "conjugate-gradient" => GradientMethod::ConjugateGradient,
-            "quasi-newton" => GradientMethod::QuasiNewton,
+        let kind = match designopt_core::choice!(
+            method,
+            ["steepest-descent", "conjugate-gradient", "quasi-newton"]
+        ) {
+            Some("steepest-descent") => GradientMethod::SteepestDescent,
+            Some("conjugate-gradient") => GradientMethod::ConjugateGradient,
+            Some("quasi-newton") => GradientMethod::QuasiNewton,
             _ => GradientMethod::ModifiedNewton,
         };
         gradient_method_with_constraints(
@@ -222,8 +235,11 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             },
         )
     } else if line.is_some() {
-        match method {
-            "steepest-descent" => steepest_descent_with_line_search(
+        match designopt_core::choice!(
+            method,
+            ["steepest-descent", "conjugate-gradient", "quasi-newton"]
+        ) {
+            Some("steepest-descent") => steepest_descent_with_line_search(
                 &mut scalar,
                 initial.view(),
                 &domain,
@@ -231,7 +247,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 hooks,
                 &mut custom_line,
             ),
-            "conjugate-gradient" => conjugate_gradient_with_line_search(
+            Some("conjugate-gradient") => conjugate_gradient_with_line_search(
                 &mut scalar,
                 initial.view(),
                 &domain,
@@ -240,7 +256,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 coefficient,
                 &mut custom_line,
             ),
-            "quasi-newton" => quasi_newton_with_line_search(
+            Some("quasi-newton") => quasi_newton_with_line_search(
                 &mut scalar,
                 initial.view(),
                 &domain,
@@ -259,11 +275,14 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             ),
         }
     } else {
-        match method {
-            "steepest-descent" => {
+        match designopt_core::choice!(
+            method,
+            ["steepest-descent", "conjugate-gradient", "quasi-newton"]
+        ) {
+            Some("steepest-descent") => {
                 steepest_descent(&mut scalar, initial.view(), &domain, &settings, hooks)
             }
-            "conjugate-gradient" => conjugate_gradient(
+            Some("conjugate-gradient") => conjugate_gradient(
                 &mut scalar,
                 initial.view(),
                 &domain,
@@ -271,7 +290,9 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 hooks,
                 coefficient,
             ),
-            "quasi-newton" => quasi_newton(&mut scalar, initial.view(), &domain, &settings, hooks),
+            Some("quasi-newton") => {
+                quasi_newton(&mut scalar, initial.view(), &domain, &settings, hooks)
+            }
             _ => modified_newton(
                 &mut scalar,
                 initial.view(),

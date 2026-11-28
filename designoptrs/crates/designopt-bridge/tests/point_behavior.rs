@@ -1310,10 +1310,10 @@ impl HostCallback for QuarterDeficit {
 }
 
 /// The performance-score workflow minimizes the deficit score of a host evaluator and rejects an
-/// unknown rule name.
+/// unknown rule name. `geometric mean` keeps its space under the choice-name rule, so it names no rule.
 ///
-/// Regression: C, C++, and Julia callers cannot run `optimize_performance_score`, or a rule name is
-/// accepted with another spelling than the native one.
+/// Regression: C, C++, and Julia callers cannot run `optimize_performance_score`, or a near miss of a
+/// rule name is accepted.
 #[test]
 fn performance_score_workflow_runs_a_host_evaluator() {
     let registry = Registry::standard();
@@ -1337,7 +1337,7 @@ fn performance_score_workflow_runs_a_host_evaluator() {
     let (_, design) = required(&result, "design").as_real_array().unwrap();
     assert!(design[0] < 1.0, "{design:?}");
     assert!(matches!(required(&result, "objective"), Value::Real(_)));
-    let error = run(vec![("score_good", Value::Text("geometric_mean".into()))]).unwrap_err();
+    let error = run(vec![("score_good", Value::Text("geometric mean".into()))]).unwrap_err();
     assert_eq!(error.kind, ErrorKind::InvalidInput);
 }
 

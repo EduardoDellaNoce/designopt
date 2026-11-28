@@ -702,15 +702,17 @@ impl PyNativeEvaluator {
                 errors: errors.clone(),
             },
         );
-        evaluator.set_physical_policy(match physical_policy {
-            "verify-all" => PhysicalFidelityPolicy::VerifyAll,
-            "trust-low-fidelity" => PhysicalFidelityPolicy::TrustLowFidelity,
-            _ => {
-                return Err(PyValueError::new_err(
-                    "physical_policy must be verify-all or trust-low-fidelity",
-                ));
-            }
-        });
+        evaluator.set_physical_policy(
+            match designopt_core::choice!(physical_policy, ["verify-all", "trust-low-fidelity"]) {
+                Some("verify-all") => PhysicalFidelityPolicy::VerifyAll,
+                Some("trust-low-fidelity") => PhysicalFidelityPolicy::TrustLowFidelity,
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "physical_policy must be verify-all or trust-low-fidelity",
+                    ));
+                }
+            },
+        );
         evaluator.set_retain_evaluations(retain_evaluations);
         Ok(Self {
             inner: SharedEvaluator(Rc::new(RefCell::new(Node::Multi {
@@ -894,13 +896,23 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
     }
     if let Some(value) = dictionary.get_item("supplied")? {
         let metric = if let Ok(name) = value.extract::<String>() {
-            match name.as_str() {
-                "euclidean" => DistanceMetric::Euclidean,
-                "sqeuclidean" => DistanceMetric::SquaredEuclidean,
-                "cityblock" => DistanceMetric::Manhattan,
-                "chebyshev" => DistanceMetric::Chebyshev,
-                "cosine" => DistanceMetric::Cosine,
-                "correlation" => DistanceMetric::Correlation,
+            match designopt_core::choice!(
+                name.as_str(),
+                [
+                    "euclidean",
+                    "sqeuclidean",
+                    "cityblock",
+                    "chebyshev",
+                    "cosine",
+                    "correlation"
+                ]
+            ) {
+                Some("euclidean") => DistanceMetric::Euclidean,
+                Some("sqeuclidean") => DistanceMetric::SquaredEuclidean,
+                Some("cityblock") => DistanceMetric::Manhattan,
+                Some("chebyshev") => DistanceMetric::Chebyshev,
+                Some("cosine") => DistanceMetric::Cosine,
+                Some("correlation") => DistanceMetric::Correlation,
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "invalid parameter-free metric: {name}"
@@ -921,22 +933,25 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
                     "parameterized metric needs one named parameter",
                 ));
             }
-            match tag.extract::<String>()?.as_str() {
-                "minkowski" => DistanceMetric::Minkowski {
+            match designopt_core::choice!(
+                tag.extract::<String>()?.as_str(),
+                ["minkowski", "seuclidean", "mahalanobis"]
+            ) {
+                Some("minkowski") => DistanceMetric::Minkowski {
                     power: checked_extract(
                         &named
                             .get_item("power")?
                             .ok_or_else(|| PyValueError::new_err("missing power"))?,
                     )?,
                 },
-                "seuclidean" => DistanceMetric::StandardizedEuclidean {
+                Some("seuclidean") => DistanceMetric::StandardizedEuclidean {
                     variance: named
                         .get_item("variance")?
                         .ok_or_else(|| PyValueError::new_err("missing variance"))?
                         .extract::<RealArray1>()?
                         .0,
                 },
-                "mahalanobis" => DistanceMetric::Mahalanobis {
+                Some("mahalanobis") => DistanceMetric::Mahalanobis {
                     inverse_covariance: named
                         .get_item("inverse_covariance")?
                         .ok_or_else(|| PyValueError::new_err("missing inverse_covariance"))?
@@ -956,9 +971,12 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
     for (key, value) in pooled {
         match key.extract::<String>()?.as_str() {
             "metric" => {
-                metric = match value.extract::<String>()?.as_str() {
-                    "seuclidean" => StatisticalDistance::StandardizedEuclidean,
-                    "mahalanobis" => StatisticalDistance::Mahalanobis,
+                metric = match designopt_core::choice!(
+                    value.extract::<String>()?.as_str(),
+                    ["seuclidean", "mahalanobis"]
+                ) {
+                    Some("seuclidean") => StatisticalDistance::StandardizedEuclidean,
+                    Some("mahalanobis") => StatisticalDistance::Mahalanobis,
                     _ => return Err(PyValueError::new_err("invalid pooled distance metric")),
                 }
             }
@@ -1127,9 +1145,12 @@ fn compensation_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Comp
                 "requirement_widths" => options.requirement_widths = checked_extract(&value)?,
                 "scoring" => options.scoring = compensation_scoring(Some(value.cast::<PyDict>()?))?,
                 "selection_policy" => {
-                    options.selection_policy = match value.extract::<String>()?.as_str() {
-                        "performance-score" => CompensationSelectionPolicy::PerformanceScore,
-                        "physical-violation-then-performance" => {
+                    options.selection_policy = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["performance-score", "physical-violation-then-performance"]
+                    ) {
+                        Some("performance-score") => CompensationSelectionPolicy::PerformanceScore,
+                        Some("physical-violation-then-performance") => {
                             CompensationSelectionPolicy::PhysicalViolationThenPerformance
                         }
                         _ => {
@@ -1194,9 +1215,12 @@ fn prediction_group(
                     .clone(),
             )
         } else {
-            match range.extract::<String>()?.as_str() {
-                "unrestricted" => PredictionRange::Unrestricted,
-                "reject-all" => PredictionRange::RejectAll,
+            match designopt_core::choice!(
+                range.extract::<String>()?.as_str(),
+                ["unrestricted", "reject-all"]
+            ) {
+                Some("unrestricted") => PredictionRange::Unrestricted,
+                Some("reject-all") => PredictionRange::RejectAll,
                 _ => {
                     return Err(PyValueError::new_err(
                         "prediction range needs PredictionRange, DesignBox, unrestricted, or reject-all",
@@ -1237,9 +1261,9 @@ fn prediction_range_from_training(
     conversion: Option<&Bound<'_, PyDict>>,
     empty_policy: &str,
 ) -> PyResult<PyPredictionRange> {
-    let policy = match empty_policy {
-        "error" => EmptyPredictionRangePolicy::Error,
-        "reject-all" => EmptyPredictionRangePolicy::RejectAll,
+    let policy = match designopt_core::choice!(empty_policy, ["error", "reject-all"]) {
+        Some("error") => EmptyPredictionRangePolicy::Error,
+        Some("reject-all") => EmptyPredictionRangePolicy::RejectAll,
         _ => {
             return Err(PyValueError::new_err(
                 "empty_policy must be error or reject-all",
@@ -1275,12 +1299,21 @@ fn threshold_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ScoreTh
                     threshold.scoring = super::sso::scoring_from_python(value.cast::<PyDict>()?)?
                 }
                 "calibration" => {
-                    threshold.calibration = match value.extract::<String>()?.as_str() {
-                        "unspecified" => CalibrationEvidence::Unspecified,
-                        "observed-errors" => CalibrationEvidence::ObservedErrors,
-                        "no-errors-conservative" => CalibrationEvidence::NoErrorsConservative,
-                        "no-errors-empirical" => CalibrationEvidence::NoErrorsEmpirical,
-                        "insufficient-evidence" => CalibrationEvidence::InsufficientEvidence,
+                    threshold.calibration = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        [
+                            "unspecified",
+                            "observed-errors",
+                            "no-errors-conservative",
+                            "no-errors-empirical",
+                            "insufficient-evidence"
+                        ]
+                    ) {
+                        Some("unspecified") => CalibrationEvidence::Unspecified,
+                        Some("observed-errors") => CalibrationEvidence::ObservedErrors,
+                        Some("no-errors-conservative") => CalibrationEvidence::NoErrorsConservative,
+                        Some("no-errors-empirical") => CalibrationEvidence::NoErrorsEmpirical,
+                        Some("insufficient-evidence") => CalibrationEvidence::InsufficientEvidence,
                         _ => return Err(PyValueError::new_err("invalid calibration evidence")),
                     }
                 }

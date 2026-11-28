@@ -128,6 +128,9 @@ pub use interpolation::{
 };
 mod mapping;
 mod number_format;
+// The choice-name rule of every parser of a named choice. Callers name it as
+// `designopt_core::choice_names`.
+pub mod choice_names;
 pub use number_format::format_general;
 // Opt-in parallel loops with results in input order. Callers name it as `designopt_core::parallel`.
 pub mod parallel;

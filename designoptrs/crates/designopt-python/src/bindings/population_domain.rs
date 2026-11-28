@@ -36,9 +36,12 @@ pub(super) fn feasibility_options(
                     options.max_constraint_evaluations = super::scalars::checked_extract(&value)?
                 }
                 "integer_projection" => {
-                    options.integer_projection = match value.extract::<String>()?.as_str() {
-                        "ties-to-even" => IntegerProjection::TiesToEven,
-                        "ties-away-from-zero" => IntegerProjection::TiesAwayFromZero,
+                    options.integer_projection = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["ties-to-even", "ties-away-from-zero"]
+                    ) {
+                        Some("ties-to-even") => IntegerProjection::TiesToEven,
+                        Some("ties-away-from-zero") => IntegerProjection::TiesAwayFromZero,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "integer_projection must be ties_to_even or ties_away_from_zero",
@@ -47,9 +50,12 @@ pub(super) fn feasibility_options(
                     }
                 }
                 "infeasible_spread" => {
-                    options.infeasible_spread = match value.extract::<String>()?.as_str() {
-                        "continue-search" => InfeasibleSpreadPolicy::ContinueSearch,
-                        "stop-with-evidence" => InfeasibleSpreadPolicy::StopWithEvidence,
+                    options.infeasible_spread = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["continue-search", "stop-with-evidence"]
+                    ) {
+                        Some("continue-search") => InfeasibleSpreadPolicy::ContinueSearch,
+                        Some("stop-with-evidence") => InfeasibleSpreadPolicy::StopWithEvidence,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "infeasible_spread must be continue_search or stop_with_evidence",
@@ -58,9 +64,12 @@ pub(super) fn feasibility_options(
                     }
                 }
                 "infeasible_objective" => {
-                    options.infeasible_objective = match value.extract::<String>()?.as_str() {
-                        "evaluate" => InfeasibleObjectiveEvaluation::Evaluate,
-                        "skip" => InfeasibleObjectiveEvaluation::Skip,
+                    options.infeasible_objective = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["evaluate", "skip"]
+                    ) {
+                        Some("evaluate") => InfeasibleObjectiveEvaluation::Evaluate,
+                        Some("skip") => InfeasibleObjectiveEvaluation::Skip,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "infeasible_objective must be evaluate or skip",
@@ -111,9 +120,12 @@ pub(super) fn direct_options(
         for (key, value) in dictionary {
             match key.extract::<String>()?.as_str() {
                 "outside_points" => {
-                    extension.outside_points = match value.extract::<String>()?.as_str() {
-                        "reject" => SamplingOutsidePolicy::Reject,
-                        "sweep" => SamplingOutsidePolicy::Sweep,
+                    extension.outside_points = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["reject", "sweep"]
+                    ) {
+                        Some("reject") => SamplingOutsidePolicy::Reject,
+                        Some("sweep") => SamplingOutsidePolicy::Sweep,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "outside_points must be reject or sweep",
@@ -498,6 +510,17 @@ fn optimize_population_domain<'py>(
     progress: Option<Bound<'py, PyAny>>,
     vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let method = designopt_core::choice!(
+        method,
+        [
+            "covariance-matrix-adaptation",
+            "genetic-algorithm",
+            "sampling",
+            "differential-evolution",
+            "particle-swarm"
+        ]
+    )
+    .unwrap_or(method);
     if !matches!(
         method,
         "differential-evolution"
@@ -829,8 +852,16 @@ fn optimize_population_domain<'py>(
     };
     let initial = initial.as_ref().map(|array| array.as_array());
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let result = match method {
-        "differential-evolution" => differential_evolution_with_callbacks(
+    let result = match designopt_core::choice!(
+        method,
+        [
+            "differential-evolution",
+            "particle-swarm",
+            "genetic-algorithm",
+            "covariance-matrix-adaptation"
+        ]
+    ) {
+        Some("differential-evolution") => differential_evolution_with_callbacks(
             &mut problem,
             initial,
             &mut rng,
@@ -839,7 +870,7 @@ fn optimize_population_domain<'py>(
             &mut callbacks,
             progress,
         ),
-        "particle-swarm" => particle_swarm_with_callbacks(
+        Some("particle-swarm") => particle_swarm_with_callbacks(
             &mut problem,
             initial,
             &mut rng,
@@ -848,7 +879,7 @@ fn optimize_population_domain<'py>(
             &mut callbacks,
             progress,
         ),
-        "genetic-algorithm" => genetic_algorithm_with_callbacks(
+        Some("genetic-algorithm") => genetic_algorithm_with_callbacks(
             &mut problem,
             initial,
             &mut rng,
@@ -858,7 +889,7 @@ fn optimize_population_domain<'py>(
             &mut genetic_operators,
             progress,
         ),
-        "covariance-matrix-adaptation" => covariance_matrix_adaptation_with_callbacks(
+        Some("covariance-matrix-adaptation") => covariance_matrix_adaptation_with_callbacks(
             &mut problem,
             initial_mean
                 .as_ref()
@@ -1030,8 +1061,8 @@ fn pareto_search_domain<'py>(
                 ));
             }
         }
-        ties = match kind.as_str() {
-            "exact" => {
+        ties = match designopt_core::choice!(kind.as_str(), ["exact", "relative"]) {
+            Some("exact") => {
                 if dictionary.contains("relative")? || dictionary.contains("absolute")? {
                     return Err(PyValueError::new_err(
                         "exact violation ties do not accept relative or absolute controls",
@@ -1039,7 +1070,7 @@ fn pareto_search_domain<'py>(
                 }
                 ParetoViolationTies::Exact
             }
-            "relative" => ParetoViolationTies::Relative {
+            Some("relative") => ParetoViolationTies::Relative {
                 relative: dictionary
                     .get_item("relative")?
                     .map(|value| super::scalars::checked_extract(&value))

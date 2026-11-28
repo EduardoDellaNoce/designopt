@@ -23,9 +23,15 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::{cell::RefCell, rc::Rc};
 
-/// Parse a documented enumeration name, rejecting unsupported names.
-fn invalid_choice(name: &str, value: &str) -> PyErr {
-    PyValueError::new_err(format!("invalid {name}: {value}"))
+/// Return the error for a text that names no choice of an enumeration.
+///
+/// Inputs: the option name, the text that names no choice, and the canonical names. Output: a
+/// `ValueError` that lists the canonical names, the form of DesignOptPy messages.
+fn invalid_choice(name: &str, value: &str, valid: &[&str]) -> PyErr {
+    PyValueError::new_err(format!(
+        "{name} must be one of {}; got '{value}'",
+        designopt_core::choice_names::choice_list(valid)
+    ))
 }
 
 /// Read independent feasible-margin and violation-ranking policies for one group.
@@ -38,12 +44,22 @@ pub(super) fn scoring_from_python(
         let choice: String = super::scalars::checked_extract(&value)?;
         match name.as_str() {
             "good" => {
-                policy.good = GoodScorePolicy::from_name(&choice)
-                    .ok_or_else(|| invalid_choice("good score policy", &choice))?;
+                policy.good = GoodScorePolicy::from_name(&choice).ok_or_else(|| {
+                    invalid_choice(
+                        "good score policy",
+                        &choice,
+                        &["geometric-mean", "worst-case"],
+                    )
+                })?;
             }
             "bad" => {
-                policy.bad = BadScorePolicy::from_name(&choice)
-                    .ok_or_else(|| invalid_choice("bad score policy", &choice))?;
+                policy.bad = BadScorePolicy::from_name(&choice).ok_or_else(|| {
+                    invalid_choice(
+                        "bad score policy",
+                        &choice,
+                        &["euclidean-norm", "worst-case"],
+                    )
+                })?;
             }
             _ => {
                 return Err(PyValueError::new_err(format!(
@@ -79,8 +95,9 @@ fn trim_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<TrimOptions>
                 }
                 "passes" => {
                     let choice = value.extract::<String>()?;
-                    options.passes = TrimmingPasses::from_name(&choice)
-                        .ok_or_else(|| invalid_choice("passes", &choice))?;
+                    options.passes = TrimmingPasses::from_name(&choice).ok_or_else(|| {
+                        invalid_choice("passes", &choice, &["single", "full", "reduced"])
+                    })?;
                 }
                 "workers" => {
                     let count: usize = super::scalars::checked_extract(&value)?;
@@ -110,8 +127,14 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bo
             match name.as_str() {
                 "requirement_space" => {
                     let choice = value.extract::<String>()?;
-                    options.requirement_space = RequirementSpace::from_name(&choice)
-                        .ok_or_else(|| invalid_choice("requirement_space", &choice))?;
+                    options.requirement_space =
+                        RequirementSpace::from_name(&choice).ok_or_else(|| {
+                            invalid_choice(
+                                "requirement_space",
+                                &choice,
+                                &["Omega0", "Omega1", "Omega2", "Omega3"],
+                            )
+                        })?;
                 }
                 "number_samples" => {
                     options.number_samples = super::scalars::checked_extract(&value)?
@@ -187,8 +210,14 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bo
                 }
                 "growth_adaptation" => {
                     let choice = value.extract::<String>()?;
-                    options.growth_adaptation = GrowthAdaptation::from_name(&choice)
-                        .ok_or_else(|| invalid_choice("growth_adaptation", &choice))?;
+                    options.growth_adaptation =
+                        GrowthAdaptation::from_name(&choice).ok_or_else(|| {
+                            invalid_choice(
+                                "growth_adaptation",
+                                &choice,
+                                &["linear", "volume", "volume-conservative"],
+                            )
+                        })?;
                 }
                 "minimum_growth_exponent" => {
                     options.minimum_growth_exponent = super::scalars::checked_extract(&value)?
@@ -212,19 +241,47 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bo
                 }
                 "trimming_order" => {
                     let choice = value.extract::<String>()?;
-                    options.trimming_order = TrimmingOrderMode::from_name(&choice)
-                        .ok_or_else(|| invalid_choice("trimming_order", &choice))?;
+                    options.trimming_order =
+                        TrimmingOrderMode::from_name(&choice).ok_or_else(|| {
+                            invalid_choice(
+                                "trimming_order",
+                                &choice,
+                                &[
+                                    "score-ascending",
+                                    "score-descending",
+                                    "score-ascending-then-descending",
+                                    "random",
+                                ],
+                            )
+                        })?;
                 }
                 "leanness_order" => {
                     let choice = value.extract::<String>()?;
-                    options.leanness_order = TrimmingOrderMode::from_name(&choice)
-                        .ok_or_else(|| invalid_choice("leanness_order", &choice))?;
+                    options.leanness_order =
+                        TrimmingOrderMode::from_name(&choice).ok_or_else(|| {
+                            invalid_choice(
+                                "leanness_order",
+                                &choice,
+                                &[
+                                    "score-ascending",
+                                    "score-descending",
+                                    "score-ascending-then-descending",
+                                    "random",
+                                ],
+                            )
+                        })?;
                 }
                 "trimming" => options.trimming = trim_options(Some(value.cast::<PyDict>()?))?,
                 "apply_leanness" => {
                     let choice = value.extract::<String>()?;
-                    options.apply_leanness = LeannessPolicy::from_name(&choice)
-                        .ok_or_else(|| invalid_choice("apply_leanness", &choice))?;
+                    options.apply_leanness =
+                        LeannessPolicy::from_name(&choice).ok_or_else(|| {
+                            invalid_choice(
+                                "apply_leanness",
+                                &choice,
+                                &["always", "end-only", "never"],
+                            )
+                        })?;
                 }
                 "retain_history" => {
                     options.retain_history = super::scalars::checked_extract(&value)?

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### One matching rule for choice names
+
+- Choice names in bridge calls follow the choice-name rule of `designopt_core::choice_names`: a user-supplied name
+  matches a valid name when both are equal after the ASCII letters `A` to `Z` are lowered and `_` is read as `-`;
+  nothing else changes. The rule reaches C++ through the bridge; no C++ code changes. Result signal: none. Every
+  name that was accepted before selects the same choice and gives the same result; the rule only accepts more
+  spellings.
+
 - The native names and options of the third and fourth parity waves (`designoptrs/crates/designopt-bridge/CHANGELOG.md`)
   reach C++ through the runtime operation metadata: the `face_point_preference` keyword of
   `find_convex_hull_facet_normal_inside`, the hard linear rows of the common-design options and of the prepared family

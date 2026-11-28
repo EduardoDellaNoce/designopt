@@ -219,10 +219,10 @@ fn retained_and_none_policies_reject_an_objective_and_make_no_call() {
 }
 
 /// The reference policy without an objective is an input error, and the policy names round-trip
-/// exactly.
+/// under the choice-name rule.
 ///
 /// Fixture: the one-row trajectory and the policy `Reference` without an objective; the names
-/// `"retained"`, `"reference"`, `"none"`, and the rejected `"Reference"`.
+/// `"retained"`, `"reference"`, `"none"`, `"Reference"` in another letter case, and the near miss `"ref"`.
 /// Regression: a silent missing arrow where the caller asked for a derivative, or a name that
 /// differs from DesignOptPy.
 #[test]
@@ -246,6 +246,10 @@ fn reference_policy_without_objective_is_an_input_error() {
     ] {
         assert_eq!(GradientPolicy::from_name(policy.as_str()), Some(policy));
     }
-    assert_eq!(GradientPolicy::from_name("Reference"), None);
+    assert_eq!(
+        GradientPolicy::from_name("Reference"),
+        Some(GradientPolicy::Reference)
+    );
+    assert_eq!(GradientPolicy::from_name("ref"), None);
     assert_eq!(GradientPolicy::default(), GradientPolicy::Reference);
 }

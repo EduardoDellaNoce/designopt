@@ -73,9 +73,9 @@ pub(super) fn marker_shape(value: &Bound<'_, PyAny>) -> PyResult<MarkerShape> {
 fn growth_target(value: &Bound<'_, PyAny>) -> PyResult<GrowthTarget> {
     if value.is_instance_of::<PyString>() {
         let name: String = value.extract()?;
-        return match name.as_str() {
-            "unrecorded" => Ok(GrowthTarget::Unrecorded),
-            "not-adapted" => Ok(GrowthTarget::NotAdapted),
+        return match designopt_core::choice!(name.as_str(), ["unrecorded", "not-adapted"]) {
+            Some("unrecorded") => Ok(GrowthTarget::Unrecorded),
+            Some("not-adapted") => Ok(GrowthTarget::NotAdapted),
             _ => Err(PyValueError::new_err(
                 "growth_target must be unrecorded, not-adapted, or a target purity",
             )),

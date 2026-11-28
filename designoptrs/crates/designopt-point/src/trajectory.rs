@@ -332,13 +332,17 @@ impl GradientPolicy {
         }
     }
 
-    /// Return the policy with this exact shared name, or `None`; no case folding, no aliases.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 3] = [Self::Retained, Self::Reference, Self::None];
+
+    /// Return the policy that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Retained, Self::Reference, Self::None]
+        Self::ALL
             .into_iter()
-            .find(|policy| policy.as_str() == name)
+            .find(|policy| designopt_core::choice_names::choice_name_matches(name, policy.as_str()))
     }
 }
+designopt_core::assert_choice_names!(GradientPolicy);
 
 /// Finite-difference controls of the reference gradient arrow ([`GradientPolicy::Reference`]).
 ///

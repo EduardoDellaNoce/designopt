@@ -6,6 +6,17 @@
 
 ## Unreleased
 
+### One matching rule for choice names
+
+- Every argument and option value that names a choice matches under the choice-name rule of
+  `designopt_core::choice_names`: a user-supplied name matches a valid name when both are equal after the ASCII
+  letters `A` to `Z` are lowered and `_` is read as `-`; nothing else changes and reaches the native code as its
+  canonical name. Before, the binding compared these names exactly. The SSO option errors for an unknown enumeration
+  name list the canonical names. Error texts that named an underscore form of a hyphenated value, such as `latin_hypercube` or `corner_removal`, now
+  name the canonical value. Option keys and dictionary keys keep their exact names. Result signal: none. Every
+  name that was accepted before selects the same choice and gives the same result; the rule only accepts more
+  spellings.
+
 - `find_convex_hull_facet_normal_inside` passes the keyword `face_point_preference` (`"center"` default, `"vertex"`)
   through `FacePointPreference::from_name` to the native function, which replaced its fixed `FacePointPreference::Center`.
   `find_facet_reference_point_normal` shares the reader and its message `face_point_preference must be center or vertex`.

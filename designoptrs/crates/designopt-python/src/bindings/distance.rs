@@ -27,6 +27,22 @@ pub(super) fn metric_from_python(options: Option<&Bound<'_, PyDict>>) -> PyResul
         if let Some(value) = options.get_item("metric")? {
             metric = value.extract()?;
         }
+        metric = designopt_core::choice!(
+            &metric,
+            [
+                "seuclidean",
+                "mahalanobis",
+                "minkowski",
+                "euclidean",
+                "sqeuclidean",
+                "cityblock",
+                "chebyshev",
+                "cosine",
+                "correlation"
+            ]
+        )
+        .map(str::to_owned)
+        .unwrap_or(metric);
         for (key, value) in options {
             match key.extract::<String>()?.as_str() {
                 "metric" => {}
@@ -59,26 +75,42 @@ pub(super) fn metric_from_python(options: Option<&Bound<'_, PyDict>>) -> PyResul
             "metric parameters must belong to the selected metric",
         ));
     }
-    Ok(match metric.as_str() {
-        "euclidean" => DistanceMetric::Euclidean,
-        "sqeuclidean" => DistanceMetric::SquaredEuclidean,
-        "cityblock" => DistanceMetric::Manhattan,
-        "chebyshev" => DistanceMetric::Chebyshev,
-        "cosine" => DistanceMetric::Cosine,
-        "correlation" => DistanceMetric::Correlation,
-        "minkowski" => DistanceMetric::Minkowski {
-            power: power.ok_or_else(|| PyValueError::new_err("minkowski requires power"))?,
+    Ok(
+        match designopt_core::choice!(
+            metric.as_str(),
+            [
+                "euclidean",
+                "sqeuclidean",
+                "cityblock",
+                "chebyshev",
+                "cosine",
+                "correlation",
+                "minkowski",
+                "seuclidean",
+                "mahalanobis"
+            ]
+        ) {
+            Some("euclidean") => DistanceMetric::Euclidean,
+            Some("sqeuclidean") => DistanceMetric::SquaredEuclidean,
+            Some("cityblock") => DistanceMetric::Manhattan,
+            Some("chebyshev") => DistanceMetric::Chebyshev,
+            Some("cosine") => DistanceMetric::Cosine,
+            Some("correlation") => DistanceMetric::Correlation,
+            Some("minkowski") => DistanceMetric::Minkowski {
+                power: power.ok_or_else(|| PyValueError::new_err("minkowski requires power"))?,
+            },
+            Some("seuclidean") => DistanceMetric::StandardizedEuclidean {
+                variance: variance
+                    .ok_or_else(|| PyValueError::new_err("seuclidean requires variance"))?,
+            },
+            Some("mahalanobis") => DistanceMetric::Mahalanobis {
+                inverse_covariance: inverse_covariance.ok_or_else(|| {
+                    PyValueError::new_err("mahalanobis requires inverse_covariance")
+                })?,
+            },
+            _ => return Err(PyValueError::new_err("unsupported native distance metric")),
         },
-        "seuclidean" => DistanceMetric::StandardizedEuclidean {
-            variance: variance
-                .ok_or_else(|| PyValueError::new_err("seuclidean requires variance"))?,
-        },
-        "mahalanobis" => DistanceMetric::Mahalanobis {
-            inverse_covariance: inverse_covariance
-                .ok_or_else(|| PyValueError::new_err("mahalanobis requires inverse_covariance"))?,
-        },
-        _ => return Err(PyValueError::new_err("unsupported native distance metric")),
-    })
+    )
 }
 /// Copy effective native metric parameters into the canonical flat Python dictionary.
 pub(super) fn metric_to_python<'py>(
@@ -136,9 +168,9 @@ impl PyPreparedDistance {
     #[staticmethod]
     #[pyo3(signature=(samples,*,metric="mahalanobis"))]
     fn from_population(samples: RealArray2, metric: &str) -> PyResult<Self> {
-        let metric = match metric {
-            "mahalanobis" => StatisticalDistance::Mahalanobis,
-            "seuclidean" => StatisticalDistance::StandardizedEuclidean,
+        let metric = match designopt_core::choice!(metric, ["mahalanobis", "seuclidean"]) {
+            Some("mahalanobis") => StatisticalDistance::Mahalanobis,
+            Some("seuclidean") => StatisticalDistance::StandardizedEuclidean,
             _ => {
                 return Err(PyValueError::new_err(
                     "pooled metric must be mahalanobis or seuclidean",

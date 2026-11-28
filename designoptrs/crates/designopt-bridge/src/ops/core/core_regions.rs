@@ -20,15 +20,17 @@ pub(super) fn source(value: &Value) -> BridgeResult<DistanceMetricSource> {
     let name = value
         .field("source")?
         .map_or(Ok("supplied"), Value::as_text)?;
-    match name {
-        "supplied" => Ok(DistanceMetricSource::Supplied(super::distance::metric(
+    match designopt_core::choice!(name, ["supplied", "pooled"]) {
+        Some("supplied") => Ok(DistanceMetricSource::Supplied(super::distance::metric(
             Some(&Value::Record(parameters)),
         )?)),
-        "pooled" => {
+        Some("pooled") => {
             let metric = value
                 .field("metric")?
                 .ok_or_else(|| BridgeError::invalid("pooled metric requires metric"))?
                 .as_text()?;
+            let metric =
+                designopt_core::choice!(metric, ["seuclidean", "mahalanobis"]).unwrap_or(metric);
             parameters.retain(|(key, _)| {
                 !((key == "variance" && metric != "seuclidean")
                     || (key == "inverse_covariance" && metric != "mahalanobis"))
@@ -38,15 +40,19 @@ pub(super) fn source(value: &Value) -> BridgeResult<DistanceMetricSource> {
                     "pooled metrics require only source and metric; supplied parameters remain authoritative",
                 ));
             }
-            Ok(DistanceMetricSource::Pooled(match metric {
-                "seuclidean" => designopt_core::StatisticalDistance::StandardizedEuclidean,
-                "mahalanobis" => designopt_core::StatisticalDistance::Mahalanobis,
-                _ => {
-                    return Err(BridgeError::invalid(
-                        "pooled metric must be seuclidean or mahalanobis",
-                    ));
-                }
-            }))
+            Ok(DistanceMetricSource::Pooled(
+                match designopt_core::choice!(metric, ["seuclidean", "mahalanobis"]) {
+                    Some("seuclidean") => {
+                        designopt_core::StatisticalDistance::StandardizedEuclidean
+                    }
+                    Some("mahalanobis") => designopt_core::StatisticalDistance::Mahalanobis,
+                    _ => {
+                        return Err(BridgeError::invalid(
+                            "pooled metric must be seuclidean or mahalanobis",
+                        ));
+                    }
+                },
+            ))
         }
         _ => Err(BridgeError::invalid(
             "metric source must be supplied or pooled",
@@ -71,15 +77,17 @@ fn boundary_schema(value: &Value) -> BridgeResult<()> {
         .field("source")?
         .map_or(Ok("supplied"), Value::as_text)?;
     let metric = value.field("metric")?.map(Value::as_text).transpose()?;
-    match source {
-        "supplied" => match metric.unwrap_or("euclidean") {
+    match designopt_core::choice!(source, ["supplied", "pooled"]) {
+        Some("supplied") => match metric.unwrap_or("euclidean") {
             "euclidean" | "sqeuclidean" | "cityblock" | "chebyshev" | "cosine" | "correlation"
             | "minkowski" | "seuclidean" | "mahalanobis" => Ok(()),
             _ => Err(BridgeError::invalid("unsupported native distance metric")),
         },
-        "pooled" => {
+        Some("pooled") => {
             let metric =
                 metric.ok_or_else(|| BridgeError::invalid("pooled metric requires metric"))?;
+            let metric =
+                designopt_core::choice!(metric, ["seuclidean", "mahalanobis"]).unwrap_or(metric);
             if !matches!(metric, "seuclidean" | "mahalanobis") {
                 return Err(BridgeError::invalid(
                     "pooled metric must be seuclidean or mahalanobis",

@@ -68,10 +68,13 @@ fn solution_from_python(dictionary: &Bound<'_, PyDict>) -> PyResult<GaussianCova
     let status = dictionary
         .get_item("status")?
         .ok_or_else(|| PyValueError::new_err("Gaussian optimizer report requires status"))?;
-    let status = match status.extract::<String>()?.as_str() {
-        "converged" => GaussianOptimizerStatus::Converged,
-        "line-search-stopped" => GaussianOptimizerStatus::LineSearchStopped,
-        "nonconverged" => GaussianOptimizerStatus::Nonconverged,
+    let status = match designopt_core::choice!(
+        status.extract::<String>()?.as_str(),
+        ["converged", "line-search-stopped", "nonconverged"]
+    ) {
+        Some("converged") => GaussianOptimizerStatus::Converged,
+        Some("line-search-stopped") => GaussianOptimizerStatus::LineSearchStopped,
+        Some("nonconverged") => GaussianOptimizerStatus::Nonconverged,
         _ => {
             return Err(PyValueError::new_err(
                 "Gaussian optimizer status must be converged, line_search_stopped, or nonconverged",
@@ -304,12 +307,21 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 /// Parse a maintained native covariance family name. Unknown names are errors.
 pub(super) fn kernel(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::GaussianKernel> {
     use designopt_surrogate::GaussianKernel as K;
-    match value.extract::<String>()?.as_str() {
-        "squared_exponential" => Ok(K::SquaredExponential),
-        "exponential" => Ok(K::Exponential),
-        "matern32" => Ok(K::Matern32),
-        "matern52" => Ok(K::Matern52),
-        "rational_quadratic" => Ok(K::RationalQuadratic),
+    match designopt_core::choice!(
+        value.extract::<String>()?.as_str(),
+        [
+            "squared_exponential",
+            "exponential",
+            "matern32",
+            "matern52",
+            "rational_quadratic"
+        ]
+    ) {
+        Some("squared_exponential") => Ok(K::SquaredExponential),
+        Some("exponential") => Ok(K::Exponential),
+        Some("matern32") => Ok(K::Matern32),
+        Some("matern52") => Ok(K::Matern52),
+        Some("rational_quadratic") => Ok(K::RationalQuadratic),
         _ => Err(PyValueError::new_err("unknown Gaussian kernel")),
     }
 }
@@ -317,11 +329,14 @@ pub(super) fn kernel(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::
 /// Parse a maintained native trend family. Quadratic contains pure squares and no cross products.
 pub(super) fn basis(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::GaussianBasis> {
     use designopt_surrogate::GaussianBasis as B;
-    match value.extract::<String>()?.as_str() {
-        "zero" => Ok(B::Zero),
-        "constant" => Ok(B::Constant),
-        "linear" => Ok(B::Linear),
-        "quadratic" => Ok(B::Quadratic),
+    match designopt_core::choice!(
+        value.extract::<String>()?.as_str(),
+        ["zero", "constant", "linear", "quadratic"]
+    ) {
+        Some("zero") => Ok(B::Zero),
+        Some("constant") => Ok(B::Constant),
+        Some("linear") => Ok(B::Linear),
+        Some("quadratic") => Ok(B::Quadratic),
         _ => Err(PyValueError::new_err("unknown Gaussian mean basis")),
     }
 }
@@ -479,9 +494,12 @@ pub(super) fn construct_model(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
                 }
                 "standardize" => options.standardize = checked_extract(&value)?,
                 "uncertainty_kind" => {
-                    options.uncertainty_kind = match value.extract::<String>()?.as_str() {
-                        "latent" => designopt_surrogate::UncertaintyKind::Latent,
-                        "response" => designopt_surrogate::UncertaintyKind::Response,
+                    options.uncertainty_kind = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["latent", "response"]
+                    ) {
+                        Some("latent") => designopt_surrogate::UncertaintyKind::Latent,
+                        Some("response") => designopt_surrogate::UncertaintyKind::Response,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "uncertainty_kind must be response or latent",
@@ -503,9 +521,12 @@ pub(super) fn construct_model(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
                 }
                 "search_step_tolerance" => options.search_step_tolerance = checked_extract(&value)?,
                 "fit_failure_action" => {
-                    options.fit_failure_action = match value.extract::<String>()?.as_str() {
-                        "error" => designopt_surrogate::FitFailureAction::Error,
-                        "fallback" => designopt_surrogate::FitFailureAction::Fallback,
+                    options.fit_failure_action = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["error", "fallback"]
+                    ) {
+                        Some("error") => designopt_surrogate::FitFailureAction::Error,
+                        Some("fallback") => designopt_surrogate::FitFailureAction::Fallback,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "fit_failure_action must be error or fallback",

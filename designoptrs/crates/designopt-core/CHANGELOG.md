@@ -15,6 +15,20 @@
 
 ## Unreleased
 
+### One matching rule for choice names
+
+- Add the module `choice_names` with the choice-name rule of `designopt_core::choice_names`: a user-supplied name
+  matches a valid name when both are equal after the ASCII letters `A` to `Z` are lowered and `_` is read as `-`;
+  nothing else changes. `choice_name_matches` compares a name with a valid name without allocation,
+  `canonical_choice` returns the canonical spelling from a list, `choice_key` returns the normalized text,
+  `choice_list` formats the valid names for an error message, and the `const fn` `check_choice_names` rejects a set
+  with two names of one key and names both. The macro `assert_choice_names!(Type)` checks the `ALL` list of an
+  enumeration when the crate compiles, and `choice!(text, [names])` matches a text against an inline list that is
+  checked when the crate compiles. DesignOptPy applies the same rule (`designoptpy.core.choices`).
+- `IndexBaseDirection::from_name`, `GoodScorePolicy::from_name`, and `BadScorePolicy::from_name` match under this
+  rule. Before, they compared exactly. Result signal: none. Every name that was accepted before selects the same
+  choice and gives the same result; the rule only accepts more spellings.
+
 ### Step-mode and need-sized batch rule agree with DesignOptPy (breaking; result signal)
 
 - **Breaking:** `StencilDifferentiationOptions::relative_step` and `DifferentiationOptions::relative_step` are now

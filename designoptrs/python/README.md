@@ -60,6 +60,14 @@ The generator protocol keeps borrowed native evaluation handles inside their Rus
 XRay background factories construct models on their worker thread from captured numerical inputs.
 Their declaration protocol distinguishes observed inputs from unverifiable hidden state.
 
+## Choice names
+
+Every argument that names one choice of a fixed set, such as a method, a metric, a policy, or a plot style, follows the
+choice-name rule of the native crates (`designopt_core::choice_names`) and of DesignOptPy (`designoptpy.core.choices`).
+A name matches a valid name when both are equal after the ASCII letters `A` to `Z` are lowered and `_` is read as `-`.
+Nothing else changes, so `"Quasi_Newton"` names `"quasi-newton"`, while `" quasi-newton"` names nothing.
+Results and error messages show the canonical name. Option keys, record keys, and file paths are not choice names.
+
 ## Core records
 
 ```python

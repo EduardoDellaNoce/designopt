@@ -44,9 +44,9 @@ impl PyResponseLimits {
 
 /// Convert a named scalar optimization direction without guessing its sign convention.
 fn direction(value: &str) -> PyResult<OptimizationDirection> {
-    match value {
-        "minimize" => Ok(OptimizationDirection::Minimize),
-        "maximize" => Ok(OptimizationDirection::Maximize),
+    match designopt_core::choice!(value, ["minimize", "maximize"]) {
+        Some("minimize") => Ok(OptimizationDirection::Minimize),
+        Some("maximize") => Ok(OptimizationDirection::Maximize),
         _ => Err(PyValueError::new_err(
             "direction must be minimize or maximize",
         )),

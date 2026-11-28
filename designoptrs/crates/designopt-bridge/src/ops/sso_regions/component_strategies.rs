@@ -178,11 +178,19 @@ pub(super) fn cut_rank(
     let owned = cut_diagnostic(diagnostic).map_err(native_callback)?;
     let mut services = Services(|name: &str, args: &Value| {
         no_arguments(args)?;
-        match name {
-            "viable-volume" => measure_reply(diagnostic.viable_volume()),
-            "component-measure" => measure_reply(diagnostic.component_measure()),
-            "total-measure" => measure_reply(diagnostic.total_measure()),
-            "weighted-measure" => measure_reply(diagnostic.weighted_measure()),
+        match designopt_core::choice!(
+            name,
+            [
+                "viable-volume",
+                "component-measure",
+                "total-measure",
+                "weighted-measure"
+            ]
+        ) {
+            Some("viable-volume") => measure_reply(diagnostic.viable_volume()),
+            Some("component-measure") => measure_reply(diagnostic.component_measure()),
+            Some("total-measure") => measure_reply(diagnostic.total_measure()),
+            Some("weighted-measure") => measure_reply(diagnostic.weighted_measure()),
             _ => Err(BridgeError::invalid(
                 "unknown lazy component measure request",
             )),
@@ -208,9 +216,9 @@ pub(super) fn pass_rank(
     let owned = pass_diagnostic(diagnostic).map_err(native_callback)?;
     let mut services = Services(|name: &str, args: &Value| {
         no_arguments(args)?;
-        match name {
-            "viable-volume" => measure_reply(diagnostic.viable_volume()),
-            "total-measure" => measure_reply(diagnostic.total_measure()),
+        match designopt_core::choice!(name, ["viable-volume", "total-measure"]) {
+            Some("viable-volume") => measure_reply(diagnostic.viable_volume()),
+            Some("total-measure") => measure_reply(diagnostic.total_measure()),
             _ => Err(BridgeError::invalid(
                 "a pass supports only viable-volume or total-measure",
             )),

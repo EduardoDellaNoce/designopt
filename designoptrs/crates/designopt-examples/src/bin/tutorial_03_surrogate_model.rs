@@ -215,9 +215,12 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
         match flag.as_str() {
             "--seed" => settings.seed = parse(&flag, &value)?,
             "--surrogate-model" => {
-                settings.surrogate_model = match value.as_str() {
-                    "quadratic" => SurrogateModelName::Quadratic,
-                    "feedforward-network" => SurrogateModelName::FeedforwardNetwork,
+                settings.surrogate_model = match designopt_core::choice!(
+                    value.as_str(),
+                    ["quadratic", "feedforward-network"]
+                ) {
+                    Some("quadratic") => SurrogateModelName::Quadratic,
+                    Some("feedforward-network") => SurrogateModelName::FeedforwardNetwork,
                     _ => {
                         return Err(DesignOptError::InvalidInput(
                             "--surrogate-model must be quadratic or feedforward-network".into(),

@@ -162,12 +162,15 @@ pub(super) fn required<'py>(record: &Bound<'py, PyDict>, key: &str) -> PyResult<
 }
 /// Parse an explicit curve ordering policy; no route sorts supplied coordinates.
 fn coordinate_order(value: &str) -> PyResult<CoordinateOrder> {
-    match value {
-        "as-provided" => Ok(CoordinateOrder::AsProvided),
-        "strictly-increasing" => Ok(CoordinateOrder::StrictlyIncreasing),
-        "nondecreasing" => Ok(CoordinateOrder::Nondecreasing),
+    match designopt_core::choice!(
+        value,
+        ["as-provided", "strictly-increasing", "nondecreasing"]
+    ) {
+        Some("as-provided") => Ok(CoordinateOrder::AsProvided),
+        Some("strictly-increasing") => Ok(CoordinateOrder::StrictlyIncreasing),
+        Some("nondecreasing") => Ok(CoordinateOrder::Nondecreasing),
         _ => Err(PyValueError::new_err(
-            "order must be as_provided, strictly_increasing, or nondecreasing",
+            "order must be as-provided, strictly-increasing, or nondecreasing",
         )),
     }
 }
@@ -278,12 +281,12 @@ fn py_history_xy(
     line: &str,
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
-    let order = match order {
-        "strictly-increasing" => HistoryOrder::StrictlyIncreasing,
-        "nondecreasing" => HistoryOrder::Nondecreasing,
+    let order = match designopt_core::choice!(order, ["strictly-increasing", "nondecreasing"]) {
+        Some("strictly-increasing") => HistoryOrder::StrictlyIncreasing,
+        Some("nondecreasing") => HistoryOrder::Nondecreasing,
         _ => {
             return Err(PyValueError::new_err(
-                "history order must be strictly_increasing or nondecreasing",
+                "history order must be strictly-increasing or nondecreasing",
             ));
         }
     };
@@ -397,7 +400,7 @@ fn py_diagnostic(
             "line-and-markers" => SeriesStyle::LineAndMarkers(order),
             _ => {
                 return Err(PyValueError::new_err(
-                    "style must be line, scatter, or line_and_markers",
+                    "style must be line, scatter, or line-and-markers",
                 ));
             }
         };
@@ -446,13 +449,16 @@ fn py_diagnostic(
             .transpose()?
             .unwrap_or(style::NEUTRAL_COLOR);
         native_references.push(
-            match required(&record, "axis")?.extract::<String>()?.as_str() {
-                "x" => ReferenceLine::Vertical {
+            match designopt_core::choice!(
+                required(&record, "axis")?.extract::<String>()?.as_str(),
+                ["x", "y"]
+            ) {
+                Some("x") => ReferenceLine::Vertical {
                     value,
                     label,
                     color,
                 },
-                "y" => ReferenceLine::Horizontal {
+                Some("y") => ReferenceLine::Horizontal {
                     value,
                     label,
                     color,

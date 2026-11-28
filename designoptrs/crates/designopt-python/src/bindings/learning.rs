@@ -206,6 +206,18 @@ fn train_active<'py>(
     #[pyo3(from_py_with=checked_extract)] seed: u64,
     acquisition: Option<Py<PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let strategy = designopt_core::choice!(
+        strategy,
+        [
+            "bayesian-uncertainty",
+            "top-down",
+            "custom",
+            "uncertainty",
+            "distance",
+            "limit"
+        ]
+    )
+    .unwrap_or(strategy);
     let mut run = LearningRunOptions::default();
     let mut candidate_count = 1000;
     let mut retain_candidates = false;
@@ -275,7 +287,7 @@ fn train_active<'py>(
     }
     if limits.is_some() && !matches!(strategy, "limit" | "top-down") {
         return Err(PyValueError::new_err(
-            "limits require limit or top_down strategy",
+            "limits require limit or top-down strategy",
         ));
     }
     if acquisition.is_some() && strategy != "custom" {
@@ -285,8 +297,18 @@ fn train_active<'py>(
     }
     model.errors.borrow_mut().take();
     let errors = model.errors.clone();
-    let mut selected: Box<dyn CandidateStrategy> = match strategy {
-        "uncertainty" | "distance" => Box::new(ExplorationCandidateStrategy {
+    let mut selected: Box<dyn CandidateStrategy> = match designopt_core::choice!(
+        strategy,
+        [
+            "uncertainty",
+            "distance",
+            "limit",
+            "top-down",
+            "bayesian-uncertainty",
+            "custom"
+        ]
+    ) {
+        Some("uncertainty" | "distance") => Box::new(ExplorationCandidateStrategy {
             mode: if strategy == "distance" {
                 ExplorationMode::Distance
             } else {
@@ -296,7 +318,7 @@ fn train_active<'py>(
             candidate_count,
             retain_candidates,
         }),
-        "limit" => Box::new(LimitCandidateStrategy {
+        Some("limit") => Box::new(LimitCandidateStrategy {
             limits: limits
                 .ok_or_else(|| PyValueError::new_err("limit strategy requires limits"))?
                 .inner
@@ -305,10 +327,10 @@ fn train_active<'py>(
             candidate_count,
             retain_candidates,
         }),
-        "top-down" => Box::new(TopDownCandidateStrategy {
+        Some("top-down") => Box::new(TopDownCandidateStrategy {
             limit: LimitCandidateStrategy {
                 limits: limits
-                    .ok_or_else(|| PyValueError::new_err("top_down strategy requires limits"))?
+                    .ok_or_else(|| PyValueError::new_err("top-down strategy requires limits"))?
                     .inner
                     .clone(),
                 exploration_factor,
@@ -323,8 +345,8 @@ fn train_active<'py>(
             },
             limit_count,
         }),
-        "bayesian-uncertainty" => Box::new(bayesian),
-        "custom" => {
+        Some("bayesian-uncertainty") => Box::new(bayesian),
+        Some("custom") => {
             let callback = acquisition
                 .ok_or_else(|| PyValueError::new_err("custom strategy requires acquisition"))?;
             let failures = errors.clone();

@@ -40,12 +40,12 @@ impl GoodScorePolicy {
         }
     }
 
-    /// Parse an exact name, or return None for an unsupported name.
-    /// Accept `geometric-mean` and `worst-case` without aliases or case folding.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `geometric-mean` and `worst-case`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "geometric-mean" => Some(Self::GeometricMean),
-            "worst-case" => Some(Self::WorstCase),
+        match crate::choice!(name, ["geometric-mean", "worst-case"]) {
+            Some("geometric-mean") => Some(Self::GeometricMean),
+            Some("worst-case") => Some(Self::WorstCase),
             _ => None,
         }
     }
@@ -61,12 +61,12 @@ impl BadScorePolicy {
         }
     }
 
-    /// Parse an exact name, or return None for an unsupported name.
-    /// Accept `euclidean-norm` and `worst-case` without aliases or case folding.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `euclidean-norm` and `worst-case`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "euclidean-norm" => Some(Self::EuclideanNorm),
-            "worst-case" => Some(Self::WorstCase),
+        match crate::choice!(name, ["euclidean-norm", "worst-case"]) {
+            Some("euclidean-norm") => Some(Self::EuclideanNorm),
+            Some("worst-case") => Some(Self::WorstCase),
             _ => None,
         }
     }

@@ -29,6 +29,18 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .map(Value::as_text)
         .transpose()?
         .unwrap_or("uncertainty");
+    let strategy = designopt_core::choice!(
+        strategy,
+        [
+            "bayesian-uncertainty",
+            "top-down",
+            "custom",
+            "uncertainty",
+            "distance",
+            "limit"
+        ]
+    )
+    .unwrap_or(strategy);
     let limits = args
         .optional("limits")
         .map(super::acquisition::limits_value)
@@ -102,7 +114,7 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     }
     if limits.is_some() && !matches!(strategy, "limit" | "top-down") {
         return Err(BridgeError::invalid(
-            "limits require limit or top_down strategy",
+            "limits require limit or top-down strategy",
         ));
     }
     if acquisition.is_some() && strategy != "custom" {
@@ -111,8 +123,18 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         ));
     }
     let latch = context.failure_latch.clone();
-    let mut selected: Box<dyn CandidateStrategy> = match strategy {
-        "uncertainty" | "distance" => Box::new(ExplorationCandidateStrategy {
+    let mut selected: Box<dyn CandidateStrategy> = match designopt_core::choice!(
+        strategy,
+        [
+            "uncertainty",
+            "distance",
+            "limit",
+            "top-down",
+            "bayesian-uncertainty",
+            "custom"
+        ]
+    ) {
+        Some("uncertainty" | "distance") => Box::new(ExplorationCandidateStrategy {
             mode: if strategy == "distance" {
                 ExplorationMode::Distance
             } else {
@@ -122,16 +144,16 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             candidate_count,
             retain_candidates,
         }),
-        "limit" => Box::new(LimitCandidateStrategy {
+        Some("limit") => Box::new(LimitCandidateStrategy {
             limits: limits.ok_or_else(|| BridgeError::invalid("limit strategy requires limits"))?,
             exploration_factor,
             candidate_count,
             retain_candidates,
         }),
-        "top-down" => Box::new(TopDownCandidateStrategy {
+        Some("top-down") => Box::new(TopDownCandidateStrategy {
             limit: LimitCandidateStrategy {
                 limits: limits
-                    .ok_or_else(|| BridgeError::invalid("top_down strategy requires limits"))?,
+                    .ok_or_else(|| BridgeError::invalid("top-down strategy requires limits"))?,
                 exploration_factor,
                 candidate_count,
                 retain_candidates,
@@ -144,8 +166,8 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             },
             limit_count,
         }),
-        "bayesian-uncertainty" => Box::new(bayesian),
-        "custom" => {
+        Some("bayesian-uncertainty") => Box::new(bayesian),
+        Some("custom") => {
             let acquisition = acquisition
                 .ok_or_else(|| BridgeError::invalid("custom strategy requires acquisition"))?;
             let latch = latch.clone();

@@ -339,9 +339,9 @@ impl FromValue for ConstrainedOptions {
 impl FromValue for SqpCurvaturePolicy {
     /// Convert between an owned typed boundary value and its exact native field domain.
     fn read(value: &Value) -> BridgeResult<Self> {
-        match value.as_text()? {
-            "diagonal-shift" => Ok(Self::DiagonalShift),
-            "strict" => Ok(Self::Strict),
+        match designopt_core::choice!(value.as_text()?, ["diagonal-shift", "strict"]) {
+            Some("diagonal-shift") => Ok(Self::DiagonalShift),
+            Some("strict") => Ok(Self::Strict),
             _ => Err(BridgeError::invalid(
                 "curvature_policy must be diagonal-shift or strict",
             )),
@@ -537,19 +537,29 @@ fn inner(
     if let Some(kind) = value.field("inner_solver")?
         && !matches!(kind, Value::None)
     {
-        solver = Some(match kind.as_text()? {
-            "differential-evolution" => ConstrainedInnerSolver::default(),
-            "quasi-newton" => ConstrainedInnerSolver::augmented_lagrangian_default(),
-            "limited-memory-bfgs" => FeasibleStartOptions::default().inner_solver,
-            "pattern-search" => {
-                ConstrainedInnerSolver::PatternSearch(PatternSearchOptions::default())
-            }
-            _ => {
-                return Err(BridgeError::invalid(
-                    "inner_solver must be differential-evolution, quasi-newton, limited-memory-bfgs, or pattern-search",
-                ));
-            }
-        });
+        solver = Some(
+            match designopt_core::choice!(
+                kind.as_text()?,
+                [
+                    "differential-evolution",
+                    "quasi-newton",
+                    "limited-memory-bfgs",
+                    "pattern-search"
+                ]
+            ) {
+                Some("differential-evolution") => ConstrainedInnerSolver::default(),
+                Some("quasi-newton") => ConstrainedInnerSolver::augmented_lagrangian_default(),
+                Some("limited-memory-bfgs") => FeasibleStartOptions::default().inner_solver,
+                Some("pattern-search") => {
+                    ConstrainedInnerSolver::PatternSearch(PatternSearchOptions::default())
+                }
+                _ => {
+                    return Err(BridgeError::invalid(
+                        "inner_solver must be differential-evolution, quasi-newton, limited-memory-bfgs, or pattern-search",
+                    ));
+                }
+            },
+        );
     }
     if let Some(value) = value.field("inner_options")? {
         let Some(selected) = solver else {
@@ -685,6 +695,18 @@ fn residual_violation(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<V
 /// Native code owns transformed merit, row admission, qualification, and retained witnesses.
 fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
+    let method = designopt_core::choice!(
+        method,
+        [
+            "slp",
+            "sqp",
+            "mma",
+            "augmented-lagrangian",
+            "penalty",
+            "barrier"
+        ]
+    )
+    .unwrap_or(method);
     if !matches!(
         method,
         "penalty" | "barrier" | "augmented-lagrangian" | "slp" | "sqp" | "mma"
@@ -700,11 +722,21 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .unwrap_or_else(|| Value::Record(vec![]));
     // Omitted common keys keep the native default of the selected method, for example 100 outer
     // iterations for penalty and barrier, not the 50 of the generic `ConstrainedOptions`.
-    let common_base = match method {
-        "slp" | "sqp" => SequentialOptions::default().common,
-        "mma" => MovingAsymptotesOptions::default().common,
-        "augmented-lagrangian" => AugmentedLagrangianOptions::default().common,
-        "penalty" | "barrier" => PenaltyOptions::default().common,
+    let common_base = match designopt_core::choice!(
+        method,
+        [
+            "slp",
+            "sqp",
+            "mma",
+            "augmented-lagrangian",
+            "penalty",
+            "barrier"
+        ]
+    ) {
+        Some("slp" | "sqp") => SequentialOptions::default().common,
+        Some("mma") => MovingAsymptotesOptions::default().common,
+        Some("augmented-lagrangian") => AugmentedLagrangianOptions::default().common,
+        Some("penalty" | "barrier") => PenaltyOptions::default().common,
         _ => unreachable!("validated constrained method"),
     };
     let common = method_common(Some(&settings_value), common_base)?;
@@ -729,8 +761,8 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     moving.common = common.clone();
     let mut penalty = PenaltyOptions {
         common,
-        mode: match method {
-            "barrier" => PenaltyMode::Barrier,
+        mode: match designopt_core::choice!(method, ["barrier"]) {
+            Some("barrier") => PenaltyMode::Barrier,
             _ => PenaltyMode::Exterior,
         },
         ..Default::default()
@@ -794,8 +826,9 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         args.optional("callbacks"),
         &domain,
         &callbacks,
-        |hooks| match method {
-            "augmented-lagrangian" => augmented_lagrangian_with_callbacks(
+        |hooks| match designopt_core::choice!(method, ["augmented-lagrangian", "slp", "sqp", "mma"])
+        {
+            Some("augmented-lagrangian") => augmented_lagrangian_with_callbacks(
                 &mut scalar,
                 initial.view(),
                 &domain,
@@ -804,7 +837,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 hooks,
                 progress,
             ),
-            "slp" | "sqp" => {
+            Some("slp" | "sqp") => {
                 if method == "slp" {
                     sequential_linear_programming_with_callbacks(
                         &mut scalar,
@@ -827,7 +860,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                     )
                 }
             }
-            "mma" => method_of_moving_asymptotes_with_callbacks(
+            Some("mma") => method_of_moving_asymptotes_with_callbacks(
                 &mut scalar,
                 initial.view(),
                 &domain,

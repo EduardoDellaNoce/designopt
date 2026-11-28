@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### One matching rule for choice names
+
+- The workbook options `marker_colors_criterion` and `initial_view` match under the choice-name rule of
+  `designopt_core::choice_names`: a user-supplied name matches a valid name when both are equal after the ASCII
+  letters `A` to `Z` are lowered and `_` is read as `-`; nothing else changes after the surrounding white space is
+  removed. Before, they folded ASCII letter case only. Matplotlib marker and line-style codes stay exact, because
+  Matplotlib distinguishes `x` from `X`. Result signal: none. Every name that was accepted before selects the same
+  choice and gives the same result; the rule only accepts more spellings.
+
 ### Random violation markers draw from their own stream (result signal)
 
 - Result signal: `MarkerCriterion::Random` now draws its markers from stream 1 of the ChaCha8 generator of the seed,

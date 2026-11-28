@@ -19,10 +19,13 @@ fn solution(value: &Value) -> BridgeResult<GaussianCovarianceSolution> {
             "message",
         ],
     )?;
-    let status = match field(value, "status")?.as_text()? {
-        "converged" => GaussianOptimizerStatus::Converged,
-        "line-search-stopped" => GaussianOptimizerStatus::LineSearchStopped,
-        "nonconverged" => GaussianOptimizerStatus::Nonconverged,
+    let status = match designopt_core::choice!(
+        field(value, "status")?.as_text()?,
+        ["converged", "line-search-stopped", "nonconverged"]
+    ) {
+        Some("converged") => GaussianOptimizerStatus::Converged,
+        Some("line-search-stopped") => GaussianOptimizerStatus::LineSearchStopped,
+        Some("nonconverged") => GaussianOptimizerStatus::Nonconverged,
         _ => {
             return Err(BridgeError::invalid(
                 "Gaussian optimizer status must be converged, line_search_stopped, or nonconverged",

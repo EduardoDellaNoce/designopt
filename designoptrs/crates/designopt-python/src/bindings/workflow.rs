@@ -131,129 +131,164 @@ pub(super) fn point_solver(
 ) -> PyResult<PointSolver> {
     let population = ["options", "feasibility", "seed"];
     let gradient = ["options", "evaluation"];
-    Ok(match name {
-        "sqp" => PointSolver::Sqp(super::constrained::sequential_options(options)?),
-        "slp" => PointSolver::Slp(super::constrained::sequential_options(options)?),
-        "augmented-lagrangian" => {
-            PointSolver::AugmentedLagrangian(super::constrained::augmented_options(options)?)
-        }
-        "mma" => PointSolver::MovingAsymptotes(super::constrained::moving_options(options)?),
-        "pattern-search" => {
-            PointSolver::PatternSearch(super::pattern_constraints::options_from_python(options)?)
-        }
-        "nelder-mead" => PointSolver::NelderMead(super::local_methods::simplex_options(options)?),
-        "differential-evolution" | "particle-swarm" | "genetic-algorithm" => {
-            let record = wrapper(options, name, &population)?;
-            let (differential, swarm, genetic) = super::population::scalar_options(
-                name,
-                dictionary_field(record.as_ref(), "options")?.as_ref(),
-            )?;
-            let feasibility = super::population_domain::feasibility_options(
-                dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
-                errors,
-            )?;
-            let seed = seed_field(record.as_ref())?;
-            match name {
-                "differential-evolution" => PointSolver::DifferentialEvolution(PopulationSolver {
-                    options: differential,
-                    feasibility,
-                    seed,
-                }),
-                "particle-swarm" => PointSolver::ParticleSwarm(PopulationSolver {
-                    options: swarm,
-                    feasibility,
-                    seed,
-                }),
-                _ => PointSolver::GeneticAlgorithm(PopulationSolver {
-                    options: genetic,
-                    feasibility,
-                    seed,
-                }),
+    Ok(
+        match designopt_core::choice!(
+            name,
+            [
+                "sqp",
+                "slp",
+                "augmented-lagrangian",
+                "mma",
+                "pattern-search",
+                "nelder-mead",
+                "differential-evolution",
+                "particle-swarm",
+                "genetic-algorithm",
+                "covariance-matrix-adaptation",
+                "sampling",
+                "bayesian",
+                "steepest-descent",
+                "conjugate-gradient",
+                "quasi-newton",
+                "modified-newton",
+                "limited-memory-bfgs",
+                "trust-region"
+            ]
+        ) {
+            Some("sqp") => PointSolver::Sqp(super::constrained::sequential_options(options)?),
+            Some("slp") => PointSolver::Slp(super::constrained::sequential_options(options)?),
+            Some("augmented-lagrangian") => {
+                PointSolver::AugmentedLagrangian(super::constrained::augmented_options(options)?)
             }
-        }
-        "covariance-matrix-adaptation" => {
-            let record = wrapper(options, name, &population)?;
-            PointSolver::CovarianceMatrixAdaptation(PopulationSolver {
-                options: super::population_extra::covariance_options(
-                    py,
+            Some("mma") => {
+                PointSolver::MovingAsymptotes(super::constrained::moving_options(options)?)
+            }
+            Some("pattern-search") => PointSolver::PatternSearch(
+                super::pattern_constraints::options_from_python(options)?,
+            ),
+            Some("nelder-mead") => {
+                PointSolver::NelderMead(super::local_methods::simplex_options(options)?)
+            }
+            Some("differential-evolution" | "particle-swarm" | "genetic-algorithm") => {
+                let record = wrapper(options, name, &population)?;
+                let (differential, swarm, genetic) = super::population::scalar_options(
+                    name,
                     dictionary_field(record.as_ref(), "options")?.as_ref(),
-                )?,
-                feasibility: super::population_domain::feasibility_options(
+                )?;
+                let feasibility = super::population_domain::feasibility_options(
                     dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
                     errors,
-                )?,
-                seed: seed_field(record.as_ref())?,
-            })
-        }
-        "sampling" => {
-            let record = wrapper(
-                options,
-                name,
-                &["options", "direct", "feasibility", "points", "seed"],
-            )?;
-            PointSolver::Sampling(SamplingSolver {
-                options: super::population_extra::brute_options(
-                    py,
-                    dictionary_field(record.as_ref(), "options")?.as_ref(),
-                )?,
-                direct: super::population_domain::direct_options(
-                    dictionary_field(record.as_ref(), "direct")?.as_ref(),
-                )?,
-                feasibility: super::population_domain::feasibility_options(
-                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
-                    errors,
-                )?,
-                points: field(record.as_ref(), "points")?
-                    .map(|value| Ok::<_, PyErr>(value.extract::<RealArray2>()?.0))
-                    .transpose()?,
-                seed: seed_field(record.as_ref())?,
-            })
-        }
-        "bayesian" => {
-            let record = wrapper(options, name, &["options", "seed"])?;
-            PointSolver::Bayesian(BayesianSolver {
-                options: super::bayesian::bayesian_options(
-                    dictionary_field(record.as_ref(), "options")?.as_ref(),
-                )?,
-                seed: seed_field(record.as_ref())?,
-            })
-        }
-        "steepest-descent" | "conjugate-gradient" | "quasi-newton" | "modified-newton" => {
-            let record = wrapper(options, name, &gradient)?;
-            let solver = GradientSolver {
-                options: super::gradient::local_options(
-                    dictionary_field(record.as_ref(), "options")?.as_ref(),
-                )?,
-                evaluation: evaluation_field(record.as_ref(), errors)?,
-            };
-            match name {
-                "steepest-descent" => PointSolver::SteepestDescent(solver),
-                "conjugate-gradient" => PointSolver::ConjugateGradient(solver),
-                "quasi-newton" => PointSolver::QuasiNewton(solver),
-                _ => PointSolver::ModifiedNewton(solver),
+                )?;
+                let seed = seed_field(record.as_ref())?;
+                match designopt_core::choice!(name, ["differential-evolution", "particle-swarm"]) {
+                    Some("differential-evolution") => {
+                        PointSolver::DifferentialEvolution(PopulationSolver {
+                            options: differential,
+                            feasibility,
+                            seed,
+                        })
+                    }
+                    Some("particle-swarm") => PointSolver::ParticleSwarm(PopulationSolver {
+                        options: swarm,
+                        feasibility,
+                        seed,
+                    }),
+                    _ => PointSolver::GeneticAlgorithm(PopulationSolver {
+                        options: genetic,
+                        feasibility,
+                        seed,
+                    }),
+                }
             }
-        }
-        "limited-memory-bfgs" => {
-            let record = wrapper(options, name, &gradient)?;
-            PointSolver::LimitedMemoryBfgs(GradientSolver {
-                options: super::point::options_from_python(
-                    dictionary_field(record.as_ref(), "options")?.as_ref(),
-                    LimitedMemoryBfgsOptions::default(),
-                )?,
-                evaluation: evaluation_field(record.as_ref(), errors)?,
-            })
-        }
-        "trust-region" => {
-            let record = wrapper(options, name, &gradient)?;
-            PointSolver::TrustRegion(GradientSolver {
-                options: super::local_methods::trust_options(
-                    dictionary_field(record.as_ref(), "options")?.as_ref(),
-                )?,
-                evaluation: evaluation_field(record.as_ref(), errors)?,
-            })
-        }
-        _ => return Err(PyValueError::new_err(format!("unknown solver: {name}"))),
-    })
+            Some("covariance-matrix-adaptation") => {
+                let record = wrapper(options, name, &population)?;
+                PointSolver::CovarianceMatrixAdaptation(PopulationSolver {
+                    options: super::population_extra::covariance_options(
+                        py,
+                        dictionary_field(record.as_ref(), "options")?.as_ref(),
+                    )?,
+                    feasibility: super::population_domain::feasibility_options(
+                        dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                        errors,
+                    )?,
+                    seed: seed_field(record.as_ref())?,
+                })
+            }
+            Some("sampling") => {
+                let record = wrapper(
+                    options,
+                    name,
+                    &["options", "direct", "feasibility", "points", "seed"],
+                )?;
+                PointSolver::Sampling(SamplingSolver {
+                    options: super::population_extra::brute_options(
+                        py,
+                        dictionary_field(record.as_ref(), "options")?.as_ref(),
+                    )?,
+                    direct: super::population_domain::direct_options(
+                        dictionary_field(record.as_ref(), "direct")?.as_ref(),
+                    )?,
+                    feasibility: super::population_domain::feasibility_options(
+                        dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                        errors,
+                    )?,
+                    points: field(record.as_ref(), "points")?
+                        .map(|value| Ok::<_, PyErr>(value.extract::<RealArray2>()?.0))
+                        .transpose()?,
+                    seed: seed_field(record.as_ref())?,
+                })
+            }
+            Some("bayesian") => {
+                let record = wrapper(options, name, &["options", "seed"])?;
+                PointSolver::Bayesian(BayesianSolver {
+                    options: super::bayesian::bayesian_options(
+                        dictionary_field(record.as_ref(), "options")?.as_ref(),
+                    )?,
+                    seed: seed_field(record.as_ref())?,
+                })
+            }
+            Some(
+                "steepest-descent" | "conjugate-gradient" | "quasi-newton" | "modified-newton",
+            ) => {
+                let record = wrapper(options, name, &gradient)?;
+                let solver = GradientSolver {
+                    options: super::gradient::local_options(
+                        dictionary_field(record.as_ref(), "options")?.as_ref(),
+                    )?,
+                    evaluation: evaluation_field(record.as_ref(), errors)?,
+                };
+                match designopt_core::choice!(
+                    name,
+                    ["steepest-descent", "conjugate-gradient", "quasi-newton"]
+                ) {
+                    Some("steepest-descent") => PointSolver::SteepestDescent(solver),
+                    Some("conjugate-gradient") => PointSolver::ConjugateGradient(solver),
+                    Some("quasi-newton") => PointSolver::QuasiNewton(solver),
+                    _ => PointSolver::ModifiedNewton(solver),
+                }
+            }
+            Some("limited-memory-bfgs") => {
+                let record = wrapper(options, name, &gradient)?;
+                PointSolver::LimitedMemoryBfgs(GradientSolver {
+                    options: super::point::options_from_python(
+                        dictionary_field(record.as_ref(), "options")?.as_ref(),
+                        LimitedMemoryBfgsOptions::default(),
+                    )?,
+                    evaluation: evaluation_field(record.as_ref(), errors)?,
+                })
+            }
+            Some("trust-region") => {
+                let record = wrapper(options, name, &gradient)?;
+                PointSolver::TrustRegion(GradientSolver {
+                    options: super::local_methods::trust_options(
+                        dictionary_field(record.as_ref(), "options")?.as_ref(),
+                    )?,
+                    evaluation: evaluation_field(record.as_ref(), errors)?,
+                })
+            }
+            _ => return Err(PyValueError::new_err(format!("unknown solver: {name}"))),
+        },
+    )
 }
 
 /// Return the seed of a seeded native variant, or 0 for a solver without a random stream.

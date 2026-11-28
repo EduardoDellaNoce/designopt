@@ -97,7 +97,7 @@ class PopulationStageViewBehavior(unittest.TestCase):
         history = stage_history("genetic_algorithm")
         record = dict(history["records"][0])
         with self.assertRaisesRegex(ValueError, "stage must be differential_evolution, genetic_algorithm, or particle_swarm"):
-            population_stage_svg({**history, "records": [{**record, "stage": "genetic-algorithm"}]})  # type: ignore[typeddict-item]
+            population_stage_svg({**history, "records": [{**record, "stage": "genetic algorithm"}]})  # type: ignore[typeddict-item]
         with self.assertRaisesRegex(ValueError, "unknown plotting field: velocities"):
             population_stage_svg({**history, "records": [{**record, "velocities": START}]})  # type: ignore[typeddict-item]
         mixed = {**history, "records": [*history["records"], *stage_history("particle_swarm")["records"]]}

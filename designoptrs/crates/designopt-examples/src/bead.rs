@@ -582,13 +582,21 @@ impl CycloidSolveTermination {
         }
     }
 
-    /// Parse an exact DesignOptPy value, or return `None`. No case folding, no aliases.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "converged" => Some(Self::Converged),
-            "iteration-limit" => Some(Self::IterationLimit),
-            "evaluation-limit" => Some(Self::EvaluationLimit),
-            "callback-stop" => Some(Self::CallbackStop),
+        match designopt_core::choice!(
+            name,
+            [
+                "converged",
+                "iteration-limit",
+                "evaluation-limit",
+                "callback-stop"
+            ]
+        ) {
+            Some("converged") => Some(Self::Converged),
+            Some("iteration-limit") => Some(Self::IterationLimit),
+            Some("evaluation-limit") => Some(Self::EvaluationLimit),
+            Some("callback-stop") => Some(Self::CallbackStop),
             _ => None,
         }
     }
@@ -619,13 +627,16 @@ impl CycloidCheck {
         }
     }
 
-    /// Parse an exact DesignOptPy value, or return `None`. No case folding, no aliases.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "termination" => Some(Self::Termination),
-            "radius" => Some(Self::Radius),
-            "first-arch" => Some(Self::FirstArch),
-            "endpoint-residual" => Some(Self::EndpointResidual),
+        match designopt_core::choice!(
+            name,
+            ["termination", "radius", "first-arch", "endpoint-residual"]
+        ) {
+            Some("termination") => Some(Self::Termination),
+            Some("radius") => Some(Self::Radius),
+            Some("first-arch") => Some(Self::FirstArch),
+            Some("endpoint-residual") => Some(Self::EndpointResidual),
             _ => None,
         }
     }

@@ -116,7 +116,7 @@ fn search_misses_count_searches_without_witness_or_proof() {
 }
 
 /// `CliqueSelectionMethod::as_str` gives the four DesignOptPy names, which equal the serde names, and
-/// `from_name` reads them back exactly, without case folding.
+/// `from_name` reads them back under the choice-name rule (`Repeat_Search` names `repeat-search`).
 ///
 /// Regression: the method names that cross into the shared clique-policy CSV file drift from DesignOptPy.
 #[test]
@@ -137,8 +137,11 @@ fn clique_method_names_round_trip() {
             serde_json::Value::from(name)
         );
     }
-    assert_eq!(CliqueSelectionMethod::from_name("Auto"), None);
-    assert_eq!(CliqueSelectionMethod::from_name("repeat_search"), None);
+    assert_eq!(
+        CliqueSelectionMethod::from_name("Repeat_Search"),
+        Some(CliqueSelectionMethod::RepeatSearch)
+    );
+    assert_eq!(CliqueSelectionMethod::from_name("repeat search"), None);
 }
 
 /// Read one reference-vector file of this crate as JSON.

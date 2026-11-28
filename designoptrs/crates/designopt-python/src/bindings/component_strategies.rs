@@ -303,18 +303,28 @@ pub(super) fn cut_rank(
     errors: &RefCell<Option<PyErr>>,
 ) -> ComponentStrategyResult<Vec<f64>> {
     let owned = step(cut_to_python(callback.py(), diagnostic), errors)?;
-    rank(callback, owned, errors, |query| match query {
-        "viable-volume" => diagnostic.viable_volume(),
-        "component-measure" => diagnostic.component_measure(),
-        "total-measure" => diagnostic.total_measure(),
-        "weighted-measure" => diagnostic.weighted_measure(),
-        _ => step(
-            Err(PyValueError::new_err(
-                "unknown lazy component measure request",
-            )),
-            errors,
-        )
-        .map_err(ComponentStrategyError::Callback),
+    rank(callback, owned, errors, |query| {
+        match designopt_core::choice!(
+            query,
+            [
+                "viable-volume",
+                "component-measure",
+                "total-measure",
+                "weighted-measure"
+            ]
+        ) {
+            Some("viable-volume") => diagnostic.viable_volume(),
+            Some("component-measure") => diagnostic.component_measure(),
+            Some("total-measure") => diagnostic.total_measure(),
+            Some("weighted-measure") => diagnostic.weighted_measure(),
+            _ => step(
+                Err(PyValueError::new_err(
+                    "unknown lazy component measure request",
+                )),
+                errors,
+            )
+            .map_err(ComponentStrategyError::Callback),
+        }
     })
 }
 
@@ -325,16 +335,18 @@ pub(super) fn pass_rank(
     errors: &RefCell<Option<PyErr>>,
 ) -> ComponentStrategyResult<Vec<f64>> {
     let owned = step(pass_to_python(callback.py(), diagnostic), errors)?;
-    rank(callback, owned, errors, |query| match query {
-        "viable-volume" => diagnostic.viable_volume(),
-        "total-measure" => diagnostic.total_measure(),
-        _ => step(
-            Err(PyValueError::new_err(
-                "a pass supports only viable-volume or total-measure",
-            )),
-            errors,
-        )
-        .map_err(ComponentStrategyError::Callback),
+    rank(callback, owned, errors, |query| {
+        match designopt_core::choice!(query, ["viable-volume", "total-measure"]) {
+            Some("viable-volume") => diagnostic.viable_volume(),
+            Some("total-measure") => diagnostic.total_measure(),
+            _ => step(
+                Err(PyValueError::new_err(
+                    "a pass supports only viable-volume or total-measure",
+                )),
+                errors,
+            )
+            .map_err(ComponentStrategyError::Callback),
+        }
     })
 }
 

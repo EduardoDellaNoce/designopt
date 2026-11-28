@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### One matching rule for choice names
+
+- Every argument and option value that names a choice matches under the choice-name rule of
+  `designopt_core::choice_names`: a user-supplied name matches a valid name when both are equal after the ASCII
+  letters `A` to `Z` are lowered and `_` is read as `-`; nothing else changes and reaches the native code as its
+  canonical name. Before, the bridge compared these names exactly. The errors for an unknown trimming `passes`,
+  `order`, and score policy list the canonical names. Error texts that named an underscore form of a hyphenated value, such as `latin_hypercube` or `corner_removal`, now
+  name the canonical value. Option keys and record keys keep their exact names. Result
+  signal: none. Every name that was accepted before selects the same choice and gives the same result; the rule only
+  accepts more spellings.
+
 ### Exposure of the third and fourth parity waves
 
 These entries expose native additions of the third and fourth parity waves. Results of existing calls do not

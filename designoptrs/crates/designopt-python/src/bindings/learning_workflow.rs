@@ -57,9 +57,12 @@ pub(super) fn workflow_options_from(
                     }
                 }
                 "fit_policy" => {
-                    options.fit_policy = match value.extract::<String>()?.as_str() {
-                        "fresh-fit" => LearningFitPolicy::FreshFit,
-                        "append-update" => LearningFitPolicy::AppendUpdate,
+                    options.fit_policy = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["fresh-fit", "append-update"]
+                    ) {
+                        Some("fresh-fit") => LearningFitPolicy::FreshFit,
+                        Some("append-update") => LearningFitPolicy::AppendUpdate,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "fit_policy must be fresh_fit or append_update",
@@ -68,9 +71,12 @@ pub(super) fn workflow_options_from(
                     }
                 }
                 "batch_policy" => {
-                    options.batch_policy = match value.extract::<String>()?.as_str() {
-                        "configured-batch" => LearningBatchPolicy::ConfiguredBatch,
-                        "all-proposals" => LearningBatchPolicy::AllProposals,
+                    options.batch_policy = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["configured-batch", "all-proposals"]
+                    ) {
+                        Some("configured-batch") => LearningBatchPolicy::ConfiguredBatch,
+                        Some("all-proposals") => LearningBatchPolicy::AllProposals,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "batch_policy must be configured_batch or all_proposals",
@@ -88,11 +94,14 @@ pub(super) fn workflow_options_from(
                         let name: String = key.extract()?;
                         match name.as_str() {
                             "mode" => {
-                                options.snapshot.mode = match value.extract::<String>()?.as_str() {
-                                    "metrics-only" => LearningSnapshotMode::MetricsOnly,
-                                    "parameters" => LearningSnapshotMode::Parameters,
-                                    "checkpoints" => LearningSnapshotMode::Checkpoints,
-                                    "full-models" => LearningSnapshotMode::FullModels,
+                                options.snapshot.mode = match designopt_core::choice!(
+                                    value.extract::<String>()?.as_str(),
+                                    ["metrics-only", "parameters", "checkpoints", "full-models"]
+                                ) {
+                                    Some("metrics-only") => LearningSnapshotMode::MetricsOnly,
+                                    Some("parameters") => LearningSnapshotMode::Parameters,
+                                    Some("checkpoints") => LearningSnapshotMode::Checkpoints,
+                                    Some("full-models") => LearningSnapshotMode::FullModels,
                                     _ => {
                                         return Err(PyValueError::new_err(
                                             "snapshot mode must be metrics_only, parameters, checkpoints, or full_models",
@@ -170,10 +179,10 @@ pub(super) fn options_result<'py>(
 #[pyfunction]
 #[pyo3(signature=(profile="default"))]
 fn learning_workflow_defaults<'py>(py: Python<'py>, profile: &str) -> PyResult<Bound<'py, PyDict>> {
-    let options = match profile {
-        "default" => LearningWorkflowOptions::default(),
-        "top-down" => LearningWorkflowOptions::top_down(),
-        _ => return Err(PyValueError::new_err("profile must be default or top_down")),
+    let options = match designopt_core::choice!(profile, ["default", "top-down"]) {
+        Some("default") => LearningWorkflowOptions::default(),
+        Some("top-down") => LearningWorkflowOptions::top_down(),
+        _ => return Err(PyValueError::new_err("profile must be default or top-down")),
     };
     options_result(py, &options)
 }
@@ -553,6 +562,9 @@ pub(super) fn strategy_options(
     strategy: &str,
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<StrategySettings> {
+    let strategy =
+        designopt_core::choice!(strategy, ["scheduled_top_down", "uncertainty", "distance"])
+            .unwrap_or(strategy);
     let mut options = StrategySettings {
         candidate_count: if strategy == "scheduled_top_down" {
             None
@@ -599,9 +611,10 @@ pub(super) fn strategy_options(
                 }
                 "individual_limit_cadence" => {
                     options.individual_limit_cadence = if let Ok(name) = value.extract::<String>() {
-                        match name.as_str() {
-                            "disabled" => IndividualLimitCadence::Disabled,
-                            "combined-only" => IndividualLimitCadence::CombinedOnly,
+                        match designopt_core::choice!(name.as_str(), ["disabled", "combined-only"])
+                        {
+                            Some("disabled") => IndividualLimitCadence::Disabled,
+                            Some("combined-only") => IndividualLimitCadence::CombinedOnly,
                             _ => {
                                 return Err(PyValueError::new_err(
                                     "individual_limit_cadence must be disabled, combined_only, or a positive integer",
@@ -694,6 +707,8 @@ fn train_learning_workflow<'py>(
     exploration_selector: Option<&PyScheduledSelector>,
     #[pyo3(from_py_with=checked_extract)] seed: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let strategy =
+        designopt_core::choice!(strategy, ["scheduled_top_down", "distance"]).unwrap_or(strategy);
     if !evaluate.bind(py).is_callable() {
         return Err(PyTypeError::new_err("evaluate must be callable"));
     }

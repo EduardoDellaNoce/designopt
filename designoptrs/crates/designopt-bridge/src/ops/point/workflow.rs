@@ -211,134 +211,196 @@ pub(super) fn point_solver(
     options: Option<&Value>,
     callbacks: &Rc<Callbacks>,
 ) -> BridgeResult<PointSolver> {
+    let name = designopt_core::choice!(
+        name,
+        [
+            "sqp",
+            "slp",
+            "augmented-lagrangian",
+            "mma",
+            "pattern-search",
+            "nelder-mead",
+            "differential-evolution",
+            "particle-swarm",
+            "genetic-algorithm",
+            "covariance-matrix-adaptation",
+            "sampling",
+            "bayesian",
+            "steepest-descent",
+            "conjugate-gradient",
+            "quasi-newton",
+            "modified-newton",
+            "limited-memory-bfgs",
+            "trust-region"
+        ]
+    )
+    .unwrap_or(name);
     let record = options.filter(|value| !matches!(value, Value::None));
     let population = ["options", "feasibility", "seed"];
-    Ok(match name {
-        // A supplied `common` record of a constrained method starts from that method's common defaults.
-        "sqp" | "slp" => {
-            let mut options = record_or_default::<SequentialOptions>(record)?;
-            options.common = method_common(record, SequentialOptions::default().common)?;
-            if name == "sqp" {
-                PointSolver::Sqp(options)
-            } else {
-                PointSolver::Slp(options)
+    Ok(
+        match designopt_core::choice!(
+            name,
+            [
+                "sqp",
+                "slp",
+                "augmented-lagrangian",
+                "mma",
+                "pattern-search",
+                "nelder-mead",
+                "differential-evolution",
+                "particle-swarm",
+                "genetic-algorithm",
+                "covariance-matrix-adaptation",
+                "sampling",
+                "bayesian",
+                "steepest-descent",
+                "conjugate-gradient",
+                "quasi-newton",
+                "modified-newton",
+                "limited-memory-bfgs",
+                "trust-region"
+            ]
+        ) {
+            // A supplied `common` record of a constrained method starts from that method's common defaults.
+            Some("sqp" | "slp") => {
+                let mut options = record_or_default::<SequentialOptions>(record)?;
+                options.common = method_common(record, SequentialOptions::default().common)?;
+                if name == "sqp" {
+                    PointSolver::Sqp(options)
+                } else {
+                    PointSolver::Slp(options)
+                }
             }
-        }
-        "augmented-lagrangian" => {
-            let mut options = record_or_default::<AugmentedLagrangianOptions>(record)?;
-            options.common = method_common(record, AugmentedLagrangianOptions::default().common)?;
-            PointSolver::AugmentedLagrangian(options)
-        }
-        "mma" => {
-            let mut options = record_or_default::<MovingAsymptotesOptions>(record)?;
-            options.common = method_common(record, MovingAsymptotesOptions::default().common)?;
-            PointSolver::MovingAsymptotes(options)
-        }
-        "pattern-search" => PointSolver::PatternSearch(record_or_default::<
-            ConstrainedPatternSearchOptions,
-        >(record)?),
-        "nelder-mead" => PointSolver::NelderMead(record_or_default::<NelderMeadOptions>(record)?),
-        "differential-evolution" | "particle-swarm" | "genetic-algorithm" => {
-            let fields = wrapper_fields(record, name, &population)?;
-            let (differential, swarm, genetic) =
-                super::population::scalar_options(name, wrapper_field(&fields, "options"))?;
-            let feasibility = feasibility(wrapper_field(&fields, "feasibility"), callbacks)?;
-            let seed = seed(&fields)?;
-            match name {
-                "differential-evolution" => PointSolver::DifferentialEvolution(PopulationSolver {
-                    options: differential,
-                    feasibility,
-                    seed,
-                }),
-                "particle-swarm" => PointSolver::ParticleSwarm(PopulationSolver {
-                    options: swarm,
-                    feasibility,
-                    seed,
-                }),
-                _ => PointSolver::GeneticAlgorithm(PopulationSolver {
-                    options: genetic,
-                    feasibility,
-                    seed,
-                }),
+            Some("augmented-lagrangian") => {
+                let mut options = record_or_default::<AugmentedLagrangianOptions>(record)?;
+                options.common =
+                    method_common(record, AugmentedLagrangianOptions::default().common)?;
+                PointSolver::AugmentedLagrangian(options)
             }
-        }
-        "covariance-matrix-adaptation" => {
-            let fields = wrapper_fields(record, name, &population)?;
-            PointSolver::CovarianceMatrixAdaptation(PopulationSolver {
-                options: record_or_default::<CovarianceMatrixAdaptationOptions>(wrapper_field(
-                    &fields, "options",
-                ))?,
-                feasibility: feasibility(wrapper_field(&fields, "feasibility"), callbacks)?,
-                seed: seed(&fields)?,
-            })
-        }
-        "sampling" => {
-            let fields = wrapper_fields(
-                record,
-                name,
-                &["options", "direct", "feasibility", "points", "seed"],
-            )?;
-            PointSolver::Sampling(SamplingSolver {
-                options: record_or_default::<BruteForceOptions>(wrapper_field(&fields, "options"))?,
-                direct: record_or_default::<DirectSamplingOptions>(wrapper_field(
-                    &fields, "direct",
-                ))?,
-                feasibility: feasibility(wrapper_field(&fields, "feasibility"), callbacks)?,
-                points: wrapper_field(&fields, "points")
-                    .map(Array2::read)
-                    .transpose()?,
-                seed: seed(&fields)?,
-            })
-        }
-        "bayesian" => {
-            let fields = wrapper_fields(record, name, &["options", "seed"])?;
-            PointSolver::Bayesian(BayesianSolver {
-                options: record_or_default::<BayesianOptions>(wrapper_field(&fields, "options"))?,
-                seed: seed(&fields)?,
-            })
-        }
-        "steepest-descent" | "conjugate-gradient" | "quasi-newton" | "modified-newton" => {
-            let fields = wrapper_fields(record, name, &["options", "evaluation"])?;
-            let solver = GradientSolver {
-                options: record_or_default::<LocalOptions>(wrapper_field(&fields, "options"))?,
-                evaluation: super::merit::evaluation_options(
-                    wrapper_field(&fields, "evaluation"),
-                    callbacks,
-                )?,
-            };
-            match name {
-                "steepest-descent" => PointSolver::SteepestDescent(solver),
-                "conjugate-gradient" => PointSolver::ConjugateGradient(solver),
-                "quasi-newton" => PointSolver::QuasiNewton(solver),
-                _ => PointSolver::ModifiedNewton(solver),
+            Some("mma") => {
+                let mut options = record_or_default::<MovingAsymptotesOptions>(record)?;
+                options.common = method_common(record, MovingAsymptotesOptions::default().common)?;
+                PointSolver::MovingAsymptotes(options)
             }
-        }
-        "limited-memory-bfgs" => {
-            let fields = wrapper_fields(record, name, &["options", "evaluation"])?;
-            PointSolver::LimitedMemoryBfgs(GradientSolver {
-                options: record_or_default::<LimitedMemoryBfgsOptions>(wrapper_field(
-                    &fields, "options",
-                ))?,
-                evaluation: super::merit::evaluation_options(
-                    wrapper_field(&fields, "evaluation"),
-                    callbacks,
-                )?,
-            })
-        }
-        "trust-region" => {
-            let fields = wrapper_fields(record, name, &["options", "evaluation"])?;
-            PointSolver::TrustRegion(GradientSolver {
-                options: record_or_default::<TrustRegionOptions>(wrapper_field(
-                    &fields, "options",
-                ))?,
-                evaluation: super::merit::evaluation_options(
-                    wrapper_field(&fields, "evaluation"),
-                    callbacks,
-                )?,
-            })
-        }
-        _ => return Err(BridgeError::invalid(format!("unknown solver: {name}"))),
-    })
+            Some("pattern-search") => PointSolver::PatternSearch(record_or_default::<
+                ConstrainedPatternSearchOptions,
+            >(record)?),
+            Some("nelder-mead") => {
+                PointSolver::NelderMead(record_or_default::<NelderMeadOptions>(record)?)
+            }
+            Some("differential-evolution" | "particle-swarm" | "genetic-algorithm") => {
+                let fields = wrapper_fields(record, name, &population)?;
+                let (differential, swarm, genetic) =
+                    super::population::scalar_options(name, wrapper_field(&fields, "options"))?;
+                let feasibility = feasibility(wrapper_field(&fields, "feasibility"), callbacks)?;
+                let seed = seed(&fields)?;
+                match designopt_core::choice!(name, ["differential-evolution", "particle-swarm"]) {
+                    Some("differential-evolution") => {
+                        PointSolver::DifferentialEvolution(PopulationSolver {
+                            options: differential,
+                            feasibility,
+                            seed,
+                        })
+                    }
+                    Some("particle-swarm") => PointSolver::ParticleSwarm(PopulationSolver {
+                        options: swarm,
+                        feasibility,
+                        seed,
+                    }),
+                    _ => PointSolver::GeneticAlgorithm(PopulationSolver {
+                        options: genetic,
+                        feasibility,
+                        seed,
+                    }),
+                }
+            }
+            Some("covariance-matrix-adaptation") => {
+                let fields = wrapper_fields(record, name, &population)?;
+                PointSolver::CovarianceMatrixAdaptation(PopulationSolver {
+                    options: record_or_default::<CovarianceMatrixAdaptationOptions>(
+                        wrapper_field(&fields, "options"),
+                    )?,
+                    feasibility: feasibility(wrapper_field(&fields, "feasibility"), callbacks)?,
+                    seed: seed(&fields)?,
+                })
+            }
+            Some("sampling") => {
+                let fields = wrapper_fields(
+                    record,
+                    name,
+                    &["options", "direct", "feasibility", "points", "seed"],
+                )?;
+                PointSolver::Sampling(SamplingSolver {
+                    options: record_or_default::<BruteForceOptions>(wrapper_field(
+                        &fields, "options",
+                    ))?,
+                    direct: record_or_default::<DirectSamplingOptions>(wrapper_field(
+                        &fields, "direct",
+                    ))?,
+                    feasibility: feasibility(wrapper_field(&fields, "feasibility"), callbacks)?,
+                    points: wrapper_field(&fields, "points")
+                        .map(Array2::read)
+                        .transpose()?,
+                    seed: seed(&fields)?,
+                })
+            }
+            Some("bayesian") => {
+                let fields = wrapper_fields(record, name, &["options", "seed"])?;
+                PointSolver::Bayesian(BayesianSolver {
+                    options: record_or_default::<BayesianOptions>(wrapper_field(
+                        &fields, "options",
+                    ))?,
+                    seed: seed(&fields)?,
+                })
+            }
+            Some(
+                "steepest-descent" | "conjugate-gradient" | "quasi-newton" | "modified-newton",
+            ) => {
+                let fields = wrapper_fields(record, name, &["options", "evaluation"])?;
+                let solver = GradientSolver {
+                    options: record_or_default::<LocalOptions>(wrapper_field(&fields, "options"))?,
+                    evaluation: super::merit::evaluation_options(
+                        wrapper_field(&fields, "evaluation"),
+                        callbacks,
+                    )?,
+                };
+                match designopt_core::choice!(
+                    name,
+                    ["steepest-descent", "conjugate-gradient", "quasi-newton"]
+                ) {
+                    Some("steepest-descent") => PointSolver::SteepestDescent(solver),
+                    Some("conjugate-gradient") => PointSolver::ConjugateGradient(solver),
+                    Some("quasi-newton") => PointSolver::QuasiNewton(solver),
+                    _ => PointSolver::ModifiedNewton(solver),
+                }
+            }
+            Some("limited-memory-bfgs") => {
+                let fields = wrapper_fields(record, name, &["options", "evaluation"])?;
+                PointSolver::LimitedMemoryBfgs(GradientSolver {
+                    options: record_or_default::<LimitedMemoryBfgsOptions>(wrapper_field(
+                        &fields, "options",
+                    ))?,
+                    evaluation: super::merit::evaluation_options(
+                        wrapper_field(&fields, "evaluation"),
+                        callbacks,
+                    )?,
+                })
+            }
+            Some("trust-region") => {
+                let fields = wrapper_fields(record, name, &["options", "evaluation"])?;
+                PointSolver::TrustRegion(GradientSolver {
+                    options: record_or_default::<TrustRegionOptions>(wrapper_field(
+                        &fields, "options",
+                    ))?,
+                    evaluation: super::merit::evaluation_options(
+                        wrapper_field(&fields, "evaluation"),
+                        callbacks,
+                    )?,
+                })
+            }
+            _ => return Err(BridgeError::invalid(format!("unknown solver: {name}"))),
+        },
+    )
 }
 
 /// Read the selected solver of an operation: the `solver` name (default `sqp`) and its `options`.

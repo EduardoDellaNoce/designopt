@@ -122,6 +122,16 @@ Unavailable data uses `Option`, whose missing value is `None`.
 Documented infinity and NaN signals retain their numerical meanings.
 Finite samples provide evidence. They do not prove requirements throughout a continuous design region.
 
+Choice names follow one rule, the choice-name rule of `designopt_core::choice_names`, which DesignOptPy applies too.
+A choice option takes one name from a fixed set: a solver, a sampler, a metric, a plot style, a file format, and so on.
+A user-supplied name matches a valid name when both are equal after this normalization: the ASCII letters `A` to `Z` become `a` to `z`, and `_` reads as `-`.
+No other character changes: spaces are not trimmed, no character is removed, and letters outside ASCII keep their case.
+So `"Two_Point"` names `"two-point"`, but `" two-point"` and `"twopoint"` name nothing.
+Every `from_name` function and every binding argument parser (Python, and the bridge for C, C++, and Julia) applies the rule and returns the canonical name.
+Records, logs, result files, `Display` text, and error messages show the canonical name.
+A compile-time check rejects a choice set with two names of one normalized text (`designopt_core::assert_choice_names!` and `designopt_core::choice!`).
+Column and field names of data files and workbooks, option keys, file paths, free-text labels, and Matplotlib marker and line-style codes, which distinguish letter case, are not choice names.
+
 Stochastic methods receive explicit generators or seeds.
 Native ChaCha8 seeds do not produce NumPy's samples.
 History and retained-array controls do not change actual work counts.

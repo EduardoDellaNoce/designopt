@@ -11,9 +11,9 @@ use pyo3::prelude::*;
 
 /// Validate the named native curve rule without silently changing interpolation policy.
 pub(super) fn interpolation_method(method: &str) -> PyResult<InterpolationMethod> {
-    match method {
-        "pchip" => Ok(InterpolationMethod::Pchip),
-        "linear" => Ok(InterpolationMethod::Linear),
+    match designopt_core::choice!(method, ["pchip", "linear"]) {
+        Some("pchip") => Ok(InterpolationMethod::Pchip),
+        Some("linear") => Ok(InterpolationMethod::Linear),
         _ => Err(PyValueError::new_err("method must be pchip or linear")),
     }
 }
@@ -242,6 +242,21 @@ fn py_pairwise_distances<'py>(
     inverse_covariance: Option<RealArray2>,
     #[pyo3(from_py_with = super::scalars::checked_extract)] workers: usize,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let metric = designopt_core::choice!(
+        metric,
+        [
+            "minkowski",
+            "seuclidean",
+            "mahalanobis",
+            "euclidean",
+            "sqeuclidean",
+            "cityblock",
+            "chebyshev",
+            "cosine",
+            "correlation"
+        ]
+    )
+    .unwrap_or(metric);
     let workers = super::distance::worker_count(workers)?;
     if (power.is_some() && metric != "minkowski")
         || (variance.is_some() && metric != "seuclidean")
@@ -251,22 +266,35 @@ fn py_pairwise_distances<'py>(
             "metric parameters must belong to the selected metric",
         ));
     }
-    let metric = match metric {
-        "euclidean" => DistanceMetric::Euclidean,
-        "sqeuclidean" => DistanceMetric::SquaredEuclidean,
-        "cityblock" => DistanceMetric::Manhattan,
-        "chebyshev" => DistanceMetric::Chebyshev,
-        "cosine" => DistanceMetric::Cosine,
-        "correlation" => DistanceMetric::Correlation,
-        "minkowski" => DistanceMetric::Minkowski {
+    let metric = match designopt_core::choice!(
+        metric,
+        [
+            "euclidean",
+            "sqeuclidean",
+            "cityblock",
+            "chebyshev",
+            "cosine",
+            "correlation",
+            "minkowski",
+            "seuclidean",
+            "mahalanobis"
+        ]
+    ) {
+        Some("euclidean") => DistanceMetric::Euclidean,
+        Some("sqeuclidean") => DistanceMetric::SquaredEuclidean,
+        Some("cityblock") => DistanceMetric::Manhattan,
+        Some("chebyshev") => DistanceMetric::Chebyshev,
+        Some("cosine") => DistanceMetric::Cosine,
+        Some("correlation") => DistanceMetric::Correlation,
+        Some("minkowski") => DistanceMetric::Minkowski {
             power: power.ok_or_else(|| PyValueError::new_err("minkowski requires power"))?,
         },
-        "seuclidean" => DistanceMetric::StandardizedEuclidean {
+        Some("seuclidean") => DistanceMetric::StandardizedEuclidean {
             variance: variance
                 .ok_or_else(|| PyValueError::new_err("seuclidean requires variance"))?
                 .0,
         },
-        "mahalanobis" => DistanceMetric::Mahalanobis {
+        Some("mahalanobis") => DistanceMetric::Mahalanobis {
             inverse_covariance: inverse_covariance
                 .ok_or_else(|| PyValueError::new_err("mahalanobis requires inverse_covariance"))?
                 .0,

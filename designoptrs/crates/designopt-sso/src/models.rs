@@ -93,14 +93,14 @@ impl RequirementSpace {
         }
     }
 
-    /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `Omega0`, `Omega1`, `Omega2`, `Omega3`. Do not fold case or add aliases.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `Omega0`, `Omega1`, `Omega2`, `Omega3`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "Omega0" => Some(Self::Omega0),
-            "Omega1" => Some(Self::Omega1),
-            "Omega2" => Some(Self::Omega2),
-            "Omega3" => Some(Self::Omega3),
+        match designopt_core::choice!(name, ["Omega0", "Omega1", "Omega2", "Omega3"]) {
+            Some("Omega0") => Some(Self::Omega0),
+            Some("Omega1") => Some(Self::Omega1),
+            Some("Omega2") => Some(Self::Omega2),
+            Some("Omega3") => Some(Self::Omega3),
             _ => None,
         }
     }
@@ -116,13 +116,13 @@ impl TrimmingPasses {
         }
     }
 
-    /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `single`, `full`, `reduced`. Do not fold case or add aliases.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `single`, `full`, `reduced`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "single" => Some(Self::Single),
-            "full" => Some(Self::Full),
-            "reduced" => Some(Self::Reduced),
+        match designopt_core::choice!(name, ["single", "full", "reduced"]) {
+            Some("single") => Some(Self::Single),
+            Some("full") => Some(Self::Full),
+            Some("reduced") => Some(Self::Reduced),
             _ => None,
         }
     }
@@ -139,14 +139,22 @@ impl TrimmingOrderMode {
         }
     }
 
-    /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `score-ascending`, `score-descending`, `score-ascending-then-descending`, `random`. Do not fold case or add aliases.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `score-ascending`, `score-descending`, `score-ascending-then-descending`, `random`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "score-ascending" => Some(Self::ScoreAscending),
-            "score-descending" => Some(Self::ScoreDescending),
-            "score-ascending-then-descending" => Some(Self::ScoreAscendingThenDescending),
-            "random" => Some(Self::Random),
+        match designopt_core::choice!(
+            name,
+            [
+                "score-ascending",
+                "score-descending",
+                "score-ascending-then-descending",
+                "random"
+            ]
+        ) {
+            Some("score-ascending") => Some(Self::ScoreAscending),
+            Some("score-descending") => Some(Self::ScoreDescending),
+            Some("score-ascending-then-descending") => Some(Self::ScoreAscendingThenDescending),
+            Some("random") => Some(Self::Random),
             _ => None,
         }
     }
@@ -162,13 +170,13 @@ impl LeannessPolicy {
         }
     }
 
-    /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `always`, `end-only`, `never`. Do not fold case or add aliases.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `always`, `end-only`, `never`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "always" => Some(Self::Always),
-            "end-only" => Some(Self::EndOnly),
-            "never" => Some(Self::Never),
+        match designopt_core::choice!(name, ["always", "end-only", "never"]) {
+            Some("always") => Some(Self::Always),
+            Some("end-only") => Some(Self::EndOnly),
+            Some("never") => Some(Self::Never),
             _ => None,
         }
     }
@@ -184,13 +192,13 @@ impl GrowthAdaptation {
         }
     }
 
-    /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `linear`, `volume`, `volume-conservative`. Do not fold case or add aliases.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `linear`, `volume`, `volume-conservative`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "linear" => Some(Self::Linear),
-            "volume" => Some(Self::Volume),
-            "volume-conservative" => Some(Self::VolumeConservative),
+        match designopt_core::choice!(name, ["linear", "volume", "volume-conservative"]) {
+            Some("linear") => Some(Self::Linear),
+            Some("volume") => Some(Self::Volume),
+            Some("volume-conservative") => Some(Self::VolumeConservative),
             _ => None,
         }
     }

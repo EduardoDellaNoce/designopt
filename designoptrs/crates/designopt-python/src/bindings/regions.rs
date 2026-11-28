@@ -163,9 +163,12 @@ pub(super) fn scoring_options(
                     }
                 }
                 "score_good" => {
-                    options.policy.good = match value.extract::<String>()?.as_str() {
-                        "geometric-mean" => designopt_core::GoodScorePolicy::GeometricMean,
-                        "worst-case" => designopt_core::GoodScorePolicy::WorstCase,
+                    options.policy.good = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["geometric-mean", "worst-case"]
+                    ) {
+                        Some("geometric-mean") => designopt_core::GoodScorePolicy::GeometricMean,
+                        Some("worst-case") => designopt_core::GoodScorePolicy::WorstCase,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "score_good must be geometric-mean or worst-case",
@@ -174,9 +177,12 @@ pub(super) fn scoring_options(
                     }
                 }
                 "score_bad" => {
-                    options.policy.bad = match value.extract::<String>()?.as_str() {
-                        "euclidean-norm" => designopt_core::BadScorePolicy::EuclideanNorm,
-                        "worst-case" => designopt_core::BadScorePolicy::WorstCase,
+                    options.policy.bad = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["euclidean-norm", "worst-case"]
+                    ) {
+                        Some("euclidean-norm") => designopt_core::BadScorePolicy::EuclideanNorm,
+                        Some("worst-case") => designopt_core::BadScorePolicy::WorstCase,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "score_bad must be euclidean-norm or worst-case",
@@ -253,9 +259,12 @@ fn planar_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<PlanarRegi
                             .map_err(region_error)?
                 }
                 "growth_direction_type" => {
-                    options.growth_direction = match value.extract::<String>()?.as_str() {
-                        "plane-direction" => PlanarGrowthDirection::PlaneDirection,
-                        "away-from-center" => PlanarGrowthDirection::AwayFromCenter,
+                    options.growth_direction = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["plane-direction", "away-from-center"]
+                    ) {
+                        Some("plane-direction") => PlanarGrowthDirection::PlaneDirection,
+                        Some("away-from-center") => PlanarGrowthDirection::AwayFromCenter,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "growth_direction_type must be plane-direction or away-from-center",
@@ -322,11 +331,14 @@ fn corner_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CornerRegi
                     options.perform_detailed_redundancy_check = checked_extract(&value)?
                 }
                 "growth_direction_type" => {
-                    options.growth_direction = match value.extract::<String>()?.as_str() {
-                        "proportional" => CornerGrowthDirection::Proportional,
-                        "isotropic" => CornerGrowthDirection::Isotropic,
-                        "corner-direction" => CornerGrowthDirection::CornerDirection,
-                        "diagonal" => CornerGrowthDirection::Diagonal,
+                    options.growth_direction = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["proportional", "isotropic", "corner-direction", "diagonal"]
+                    ) {
+                        Some("proportional") => CornerGrowthDirection::Proportional,
+                        Some("isotropic") => CornerGrowthDirection::Isotropic,
+                        Some("corner-direction") => CornerGrowthDirection::CornerDirection,
+                        Some("diagonal") => CornerGrowthDirection::Diagonal,
                         _ => return Err(PyValueError::new_err("unknown corner growth direction")),
                     }
                 }
@@ -894,17 +906,17 @@ fn py_sample_region(
     #[pyo3(from_py_with = checked_extract)] seed: u64,
 ) -> PyResult<Py<PyAny>> {
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let result = match method {
-        "native" => designopt_regions::sample_region(
+    let result = match designopt_core::choice!(method, ["native", "rejection", "hit-and-run"]) {
+        Some("native") => designopt_regions::sample_region(
             &region.inner,
             count,
             &mut rng,
             &sampling_options(options)?,
         ),
-        "rejection" => {
+        Some("rejection") => {
             sample_rejection(&region.inner, count, &mut rng, &sampling_options(options)?)
         }
-        "hit-and-run" => {
+        Some("hit-and-run") => {
             let mut controls = HitAndRunOptions::default();
             if let Some(options) = options {
                 for (key, value) in options {
@@ -994,14 +1006,14 @@ fn region_trimming_candidates(
     geometry_work: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
     geometry_options(geometry_work)?;
-    let proposals = match kind {
-        "planar" => planar_trimming_candidates(
+    let proposals = match designopt_core::choice!(kind, ["planar", "corner-removal"]) {
+        Some("planar") => planar_trimming_candidates(
             samples.as_array(),
             target,
             keep.0.view(),
             &super::components::planar_options(options)?,
         ),
-        "corner-removal" => corner_removal_candidates(
+        Some("corner-removal") => corner_removal_candidates(
             samples.as_array(),
             target,
             keep.0.view(),
@@ -1009,7 +1021,7 @@ fn region_trimming_candidates(
         ),
         _ => {
             return Err(PyValueError::new_err(
-                "kind must be planar or corner_removal",
+                "kind must be planar or corner-removal",
             ));
         }
     }

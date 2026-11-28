@@ -58,9 +58,12 @@ pub(super) fn covariance_options(
                     options.objective_tolerance = super::scalars::checked_extract(&value)?
                 }
                 "boundary_repair" => {
-                    options.boundary_repair = match value.extract::<String>()?.as_str() {
-                        "mirrored" => CovarianceBoundaryRepair::Mirrored,
-                        "clipped" => CovarianceBoundaryRepair::Clipped,
+                    options.boundary_repair = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["mirrored", "clipped"]
+                    ) {
+                        Some("mirrored") => CovarianceBoundaryRepair::Mirrored,
+                        Some("clipped") => CovarianceBoundaryRepair::Clipped,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "boundary_repair must be mirrored or clipped",

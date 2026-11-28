@@ -261,7 +261,9 @@ Follow [Change a promoted behavior](#change-a-promoted-behavior) for each change
   and solution spaces use `maximum_iterations`, as their DesignOptPy components do.
 - A choice is an enum. Its `as_str()` text, and its serde name when the enum derives serde,
   equal the DesignOptPy value exactly. `#[serde(rename_all = "kebab-case")]` gives the usual hyphenated spelling.
-  `from_name` accepts exact names only: no case folding and no aliases.
+  `from_name` matches under the choice-name rule of `designopt_core::choice_names` and accepts no aliases.
+  Check the set when the crate compiles: add `designopt_core::assert_choice_names!(Type)` beside an `ALL` list, or
+  match on `designopt_core::choice!(text, ["a", "b"])`.
 - Interfaces report the native names unchanged.
 - When a DesignOptPy name is wrong, rename it in DesignOptPy first, in its own change, before the promotion.
   Add no alias (`AGENTS.md`, section "General Best Practices").

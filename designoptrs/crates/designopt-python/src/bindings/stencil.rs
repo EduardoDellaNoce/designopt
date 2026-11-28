@@ -18,9 +18,9 @@ use std::collections::BTreeMap;
 
 /// Parse a derivative order without guessing from the requested result shape.
 fn derivative_order(order: &str) -> PyResult<DerivativeOrder> {
-    match order {
-        "jacobian" => Ok(DerivativeOrder::Jacobian),
-        "hessian" => Ok(DerivativeOrder::Hessian),
+    match designopt_core::choice!(order, ["jacobian", "hessian"]) {
+        Some("jacobian") => Ok(DerivativeOrder::Jacobian),
+        Some("hessian") => Ok(DerivativeOrder::Hessian),
         _ => Err(PyValueError::new_err("order must be jacobian or hessian")),
     }
 }
@@ -37,9 +37,9 @@ fn stencil_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<StencilDiffe
                     settings.step_size = if value.is_none() {
                         StencilStepSize::Default
                     } else if let Ok(name) = value.extract::<String>() {
-                        match name.as_str() {
-                            "default" => StencilStepSize::Default,
-                            "automatic" => StencilStepSize::Automatic,
+                        match designopt_core::choice!(name.as_str(), ["default", "automatic"]) {
+                            Some("default") => StencilStepSize::Default,
+                            Some("automatic") => StencilStepSize::Automatic,
                             _ => {
                                 return Err(PyValueError::new_err(
                                     "step_size must be default, automatic, or positive real steps",

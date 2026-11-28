@@ -101,12 +101,12 @@ impl PlotDomain {
         }
     }
 
-    /// Return the domain of an exact shared name, or `None` for any other text (no case folding,
-    /// no alias).
+    /// Return the domain that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for any
+    /// other text. No alias applies.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "training" => Some(Self::Training),
-            "design_space" => Some(Self::DesignSpace),
+        match designopt_core::choice!(name, ["training", "design_space"]) {
+            Some("training") => Some(Self::Training),
+            Some("design_space") => Some(Self::DesignSpace),
             _ => None,
         }
     }

@@ -123,16 +123,17 @@ fn scalarize<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let values = response_matrix(values)?;
     let options = options_from_python(options)?;
-    let aggregation = match aggregation {
-        "linear" => Aggregation::Linear,
-        "quadratic" => Aggregation::Quadratic,
-        "worst-case" => Aggregation::WorstCase,
-        _ => {
-            return Err(PyValueError::new_err(
-                "aggregation must be linear, quadratic, or worst_case",
-            ));
-        }
-    };
+    let aggregation =
+        match designopt_core::choice!(aggregation, ["linear", "quadratic", "worst-case"]) {
+            Some("linear") => Aggregation::Linear,
+            Some("quadratic") => Aggregation::Quadratic,
+            Some("worst-case") => Aggregation::WorstCase,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "aggregation must be linear, quadratic, or worst_case",
+                ));
+            }
+        };
     let result = scalarization::scalarize(values.view(), Some(&options), aggregation, retain_terms)
         .map_err(native_error)?;
     let dictionary = PyDict::new(py);

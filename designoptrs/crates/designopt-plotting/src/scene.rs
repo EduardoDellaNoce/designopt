@@ -97,15 +97,15 @@ impl LinePattern {
         }
     }
 
-    /// Return the pattern of an exact interface name.
+    /// Return the pattern that a name selects under the choice-name rule of `designopt_core::choice_names`.
     ///
     /// Input: `"solid"`, `"dashed"`, or `"dotted"`. Output: the pattern, or `None` for any other
-    /// text. The match is exact: it does no case folding and accepts no alias such as `"--"`.
+    /// text. No alias such as `"--"` applies.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "solid" => Some(Self::Solid),
-            "dashed" => Some(Self::Dashed),
-            "dotted" => Some(Self::Dotted),
+        match designopt_core::choice!(name, ["solid", "dashed", "dotted"]) {
+            Some("solid") => Some(Self::Solid),
+            Some("dashed") => Some(Self::Dashed),
+            Some("dotted") => Some(Self::Dotted),
             _ => None,
         }
     }

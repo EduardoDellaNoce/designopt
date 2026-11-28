@@ -319,11 +319,11 @@ impl PlanarVertexMethod {
         }
     }
 
-    /// Parse a case-insensitive public option name. Unknown names return an input error.
+    /// Parse a public option name under the choice-name rule of `designopt_core::choice_names`. Unknown names return an input error.
     pub fn parse(name: &str) -> RegionResult<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "enumeration" => Ok(Self::Enumeration),
-            "incremental" => Ok(Self::Incremental),
+        match designopt_core::choice!(name, ["enumeration", "incremental"]) {
+            Some("enumeration") => Ok(Self::Enumeration),
+            Some("incremental") => Ok(Self::Incremental),
             _ => Err(RegionError::InvalidInput(
                 "planar_vertex_method must be enumeration or incremental".into(),
             )),

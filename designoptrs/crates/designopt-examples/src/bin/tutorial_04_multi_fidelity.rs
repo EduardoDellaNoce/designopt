@@ -272,9 +272,12 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
         match flag.as_str() {
             "--seed" => settings.seed = parse(&flag, &value)?,
             "--surrogate-model" => {
-                settings.surrogate_model = match value.as_str() {
-                    "polynomial" => SurrogateModelName::Polynomial,
-                    "cascade-forward-network" => SurrogateModelName::CascadeForwardNetwork,
+                settings.surrogate_model = match designopt_core::choice!(
+                    value.as_str(),
+                    ["polynomial", "cascade-forward-network"]
+                ) {
+                    Some("polynomial") => SurrogateModelName::Polynomial,
+                    Some("cascade-forward-network") => SurrogateModelName::CascadeForwardNetwork,
                     _ => {
                         return Err(DesignOptError::InvalidInput(
                             "--surrogate-model must be polynomial or cascade-forward-network"
@@ -285,9 +288,12 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
             }
             "--surrogate-degree" => settings.surrogate_degree = Some(positive(&flag, &value)?),
             "--training-method" => {
-                settings.training_method = match value.as_str() {
-                    "active-learning" => TrainingMethod::ActiveLearning,
-                    "latin-hypercube" => TrainingMethod::LatinHypercube,
+                settings.training_method = match designopt_core::choice!(
+                    value.as_str(),
+                    ["active-learning", "latin-hypercube"]
+                ) {
+                    Some("active-learning") => TrainingMethod::ActiveLearning,
+                    Some("latin-hypercube") => TrainingMethod::LatinHypercube,
                     _ => {
                         return Err(DesignOptError::InvalidInput(
                             "--training-method must be active-learning or latin-hypercube".into(),

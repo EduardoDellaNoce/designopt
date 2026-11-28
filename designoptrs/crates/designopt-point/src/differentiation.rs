@@ -853,12 +853,12 @@ impl BfgsSkipReason {
         }
     }
 
-    /// Return the reason with this exact record name, or `None`. No case folding and no aliases.
+    /// Return the reason that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "no-change" => Some(Self::NoChange),
-            "curvature" => Some(Self::Curvature),
-            "nonfinite" => Some(Self::Nonfinite),
+        match designopt_core::choice!(name, ["no-change", "curvature", "nonfinite"]) {
+            Some("no-change") => Some(Self::NoChange),
+            Some("curvature") => Some(Self::Curvature),
+            Some("nonfinite") => Some(Self::Nonfinite),
             _ => None,
         }
     }

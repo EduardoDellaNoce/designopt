@@ -41,12 +41,12 @@ impl ShapeDefinition {
         }
     }
 
-    /// Parse a case-insensitive public option name. Unknown names return an input error.
+    /// Parse a public option name under the choice-name rule of `designopt_core::choice_names`. Unknown names return an input error.
     pub fn parse(name: &str) -> RegionResult<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "none" => Ok(Self::None),
-            "extremes" => Ok(Self::Extremes),
-            "extremes-and-anchors" => Ok(Self::ExtremesAndAnchors),
+        match designopt_core::choice!(name, ["none", "extremes", "extremes-and-anchors"]) {
+            Some("none") => Ok(Self::None),
+            Some("extremes") => Ok(Self::Extremes),
+            Some("extremes-and-anchors") => Ok(Self::ExtremesAndAnchors),
             _ => Err(RegionError::InvalidInput(
                 "shape_definition must be none, extremes, or extremes-and-anchors".into(),
             )),
@@ -85,11 +85,11 @@ impl PlanarRedundancyRule {
         }
     }
 
-    /// Parse a case-insensitive public option name. Unknown names return an input error.
+    /// Parse a public option name under the choice-name rule of `designopt_core::choice_names`. Unknown names return an input error.
     pub fn parse(name: &str) -> RegionResult<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "exact" => Ok(Self::Exact),
-            "witness" => Ok(Self::Witness),
+        match designopt_core::choice!(name, ["exact", "witness"]) {
+            Some("exact") => Ok(Self::Exact),
+            Some("witness") => Ok(Self::Witness),
             _ => Err(RegionError::InvalidInput(
                 "redundancy_rule must be exact or witness".into(),
             )),
@@ -128,11 +128,11 @@ impl PlanarWitnessSource {
         }
     }
 
-    /// Parse a case-insensitive public option name. Unknown names return an input error.
+    /// Parse a public option name under the choice-name rule of `designopt_core::choice_names`. Unknown names return an input error.
     pub fn parse(name: &str) -> RegionResult<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "evidence" => Ok(Self::Evidence),
-            "anchors" => Ok(Self::Anchors),
+        match designopt_core::choice!(name, ["evidence", "anchors"]) {
+            Some("evidence") => Ok(Self::Evidence),
+            Some("anchors") => Ok(Self::Anchors),
             _ => Err(RegionError::InvalidInput(
                 "witness_source must be evidence or anchors".into(),
             )),

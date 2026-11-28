@@ -444,3 +444,34 @@ fn objective_base_terms_return_the_record_with_target_masks() -> BridgeResult<()
     );
     Ok(())
 }
+
+/// A metric name in another ASCII letter case or with `_` selects the same native metric.
+///
+/// Fixture: two rows `(0, 0)` and `(3, 4)`; the squared Euclidean distance is 25. The bridge
+/// matches choice names under the choice-name rule of `designopt_core::choice_names`, so
+/// `SqEuclidean` names `sqeuclidean`; a name with a space names nothing and fails as an input error.
+///
+/// Regression: the bridge compared choice names exactly, so C, C++, and Julia callers failed on a
+/// spelling that DesignOptPy accepts.
+#[test]
+fn metric_names_match_under_the_choice_name_rule() -> BridgeResult<()> {
+    let registry = Registry::standard();
+    let first = array(&[1, 2], &[0.0, 0.0]);
+    let second = array(&[1, 2], &[3.0, 4.0]);
+    let distance = |metric: &str| {
+        registry.call(
+            "pairwise_distances",
+            &args(
+                vec![first.clone(), second.clone()],
+                vec![("metric", Value::Text(metric.into()))],
+            ),
+        )
+    };
+    let canonical = distance("sqeuclidean")?.value;
+    let variant = distance("SqEuclidean")?.value;
+    assert_eq!(variant.as_real_array()?, canonical.as_real_array()?);
+    assert_eq!(canonical.as_real_array()?.1, &[25.0][..]);
+    let error = distance("sq euclidean").expect_err("a name with a space names no metric");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    Ok(())
+}

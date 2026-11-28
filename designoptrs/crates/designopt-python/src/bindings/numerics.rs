@@ -110,9 +110,9 @@ fn py_differentiate<'py>(
     order: &str,
     options: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let order = match order {
-        "jacobian" => DerivativeOrder::Jacobian,
-        "hessian" => DerivativeOrder::Hessian,
+    let order = match designopt_core::choice!(order, ["jacobian", "hessian"]) {
+        Some("jacobian") => DerivativeOrder::Jacobian,
+        Some("hessian") => DerivativeOrder::Hessian,
         _ => return Err(PyValueError::new_err("order must be jacobian or hessian")),
     };
     let mut settings = DifferentiationOptions::default();
@@ -264,14 +264,25 @@ pub(super) fn integration_options(
             let name: String = key.extract()?;
             match name.as_str() {
                 "method" => {
-                    settings.method = match value.extract::<String>()?.as_str() {
-                        "ForwardEuler" => RungeKuttaMethod::ForwardEuler,
-                        "HeunMethod" => RungeKuttaMethod::Heun,
-                        "MidpointRule" => RungeKuttaMethod::Midpoint,
-                        "3rdOrder" => RungeKuttaMethod::ThirdOrder,
-                        "4thOrder" => RungeKuttaMethod::FourthOrder,
-                        "3/8Rule" => RungeKuttaMethod::ThreeEighths,
-                        "DormandPrince5Fixed" => RungeKuttaMethod::DormandPrince5,
+                    settings.method = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        [
+                            "ForwardEuler",
+                            "HeunMethod",
+                            "MidpointRule",
+                            "3rdOrder",
+                            "4thOrder",
+                            "3/8Rule",
+                            "DormandPrince5Fixed"
+                        ]
+                    ) {
+                        Some("ForwardEuler") => RungeKuttaMethod::ForwardEuler,
+                        Some("HeunMethod") => RungeKuttaMethod::Heun,
+                        Some("MidpointRule") => RungeKuttaMethod::Midpoint,
+                        Some("3rdOrder") => RungeKuttaMethod::ThirdOrder,
+                        Some("4thOrder") => RungeKuttaMethod::FourthOrder,
+                        Some("3/8Rule") => RungeKuttaMethod::ThreeEighths,
+                        Some("DormandPrince5Fixed") => RungeKuttaMethod::DormandPrince5,
                         _ => return Err(PyValueError::new_err("unknown Runge-Kutta method")),
                     }
                 }

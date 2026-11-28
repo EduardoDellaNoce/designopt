@@ -33,8 +33,8 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
         .map(|value| value.extract())
         .transpose()?
         .unwrap_or_else(|| "golden-section".into());
-    match kind.as_str() {
-        "golden-section" => {
+    match designopt_core::choice!(kind.as_str(), ["golden-section", "backtracking_search"]) {
+        Some("golden-section") => {
             let mut options = GoldenSectionOptions::default();
             for (key, value) in dictionary {
                 let name: String = key.extract()?;
@@ -69,7 +69,7 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
             }
             Ok(LineSearchOptions::GoldenSection(options))
         }
-        "backtracking_search" => {
+        Some("backtracking_search") => {
             let mut options = BacktrackingOptions::default();
             for (key, value) in dictionary {
                 let name: String = key.extract()?;
@@ -400,11 +400,19 @@ fn optimize_gradient<'py>(
     inequality_tolerances: Option<RealArray1>,
     equality_tolerances: Option<RealArray1>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let selected = match method {
-        "steepest-descent" => GradientMethod::SteepestDescent,
-        "conjugate-gradient" => GradientMethod::ConjugateGradient,
-        "quasi-newton" => GradientMethod::QuasiNewton,
-        "modified-newton" => GradientMethod::ModifiedNewton,
+    let selected = match designopt_core::choice!(
+        method,
+        [
+            "steepest-descent",
+            "conjugate-gradient",
+            "quasi-newton",
+            "modified-newton"
+        ]
+    ) {
+        Some("steepest-descent") => GradientMethod::SteepestDescent,
+        Some("conjugate-gradient") => GradientMethod::ConjugateGradient,
+        Some("quasi-newton") => GradientMethod::QuasiNewton,
+        Some("modified-newton") => GradientMethod::ModifiedNewton,
         _ => {
             return Err(PyValueError::new_err(
                 "unknown native local gradient method",

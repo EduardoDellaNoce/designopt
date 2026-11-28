@@ -89,8 +89,25 @@ impl NativeFamily {
 
 /// Construct a native family with explicit named controls and unchanged native defaults.
 pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<NativeFamily> {
-    match kind {
-        "linear" => {
+    match designopt_core::choice!(
+        kind,
+        [
+            "linear",
+            "polynomial",
+            "gaussian-process",
+            "radial-basis",
+            "kernel-ridge",
+            "support-vector-regression",
+            "regression-tree",
+            "neural-network",
+            "nonlinear",
+            "stepwise-linear",
+            "random-feature-kernel",
+            "regression-factory",
+            "ensemble-tree"
+        ]
+    ) {
+        Some("linear") => {
             let mut options = LinearOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -111,7 +128,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             }
             Ok(NativeFamily::Linear(LinearSurrogate::new(options)))
         }
-        "polynomial" => {
+        Some("polynomial") => {
             let mut options = PolynomialOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -136,29 +153,42 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             }
             Ok(NativeFamily::Polynomial(PolynomialSurrogate::new(options)))
         }
-        "gaussian-process" => super::gaussian_optimizer::construct_model(dictionary),
-        "radial-basis" => {
+        Some("gaussian-process") => super::gaussian_optimizer::construct_model(dictionary),
+        Some("radial-basis") => {
             let mut options = RadialBasisOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
                     let name = key.clone();
                     match name.as_str() {
                         "basis" => {
-                            options.basis = match checked_extract::<String>(value)?.as_str() {
-                                "gaussian" => RadialBasis::Gaussian,
-                                "inverse-multiquadric" => RadialBasis::InverseMultiquadric,
-                                "multiquadric" => RadialBasis::Multiquadric,
-                                "linear" => RadialBasis::Linear,
-                                "cubic" => RadialBasis::Cubic,
-                                "thin-plate-spline" => RadialBasis::ThinPlateSpline,
+                            options.basis = match designopt_core::choice!(
+                                checked_extract::<String>(value)?.as_str(),
+                                [
+                                    "gaussian",
+                                    "inverse-multiquadric",
+                                    "multiquadric",
+                                    "linear",
+                                    "cubic",
+                                    "thin-plate-spline"
+                                ]
+                            ) {
+                                Some("gaussian") => RadialBasis::Gaussian,
+                                Some("inverse-multiquadric") => RadialBasis::InverseMultiquadric,
+                                Some("multiquadric") => RadialBasis::Multiquadric,
+                                Some("linear") => RadialBasis::Linear,
+                                Some("cubic") => RadialBasis::Cubic,
+                                Some("thin-plate-spline") => RadialBasis::ThinPlateSpline,
                                 _ => return Err(BridgeError::invalid("unknown radial basis")),
                             }
                         }
                         "tail" => {
-                            options.tail = match checked_extract::<String>(value)?.as_str() {
-                                "none" => RadialTail::None,
-                                "constant" => RadialTail::Constant,
-                                "linear" => RadialTail::Linear,
+                            options.tail = match designopt_core::choice!(
+                                checked_extract::<String>(value)?.as_str(),
+                                ["none", "constant", "linear"]
+                            ) {
+                                Some("none") => RadialTail::None,
+                                Some("constant") => RadialTail::Constant,
+                                Some("linear") => RadialTail::Linear,
                                 _ => {
                                     return Err(BridgeError::invalid(
                                         "unknown radial polynomial tail",
@@ -179,7 +209,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             }
             Ok(NativeFamily::Radial(RadialBasisSurrogate::new(options)))
         }
-        "kernel-ridge" => {
+        Some("kernel-ridge") => {
             let mut settings = KernelRidgeOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -201,7 +231,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             }
             Ok(NativeFamily::Kernel(KernelRidgeSurrogate::new(settings)))
         }
-        "support-vector-regression" => {
+        Some("support-vector-regression") => {
             let mut settings = SupportVectorRegressionOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -234,7 +264,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                 settings,
             )))
         }
-        "regression-tree" => {
+        Some("regression-tree") => {
             let mut settings = RegressionTreeOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -262,7 +292,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             }
             Ok(NativeFamily::Tree(RegressionTreeSurrogate::new(settings)))
         }
-        "neural-network" => {
+        Some("neural-network") => {
             let mut settings = NeuralNetworkOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -304,11 +334,14 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                             settings.validation_patience = checked_extract(value)?
                         }
                         "activation" => {
-                            settings.activation = match checked_extract::<String>(value)?.as_str() {
-                                "tanh" => NeuralActivation::Tanh,
-                                "logistic" => NeuralActivation::Logistic,
-                                "relu" => NeuralActivation::Relu,
-                                "identity" => NeuralActivation::Identity,
+                            settings.activation = match designopt_core::choice!(
+                                checked_extract::<String>(value)?.as_str(),
+                                ["tanh", "logistic", "relu", "identity"]
+                            ) {
+                                Some("tanh") => NeuralActivation::Tanh,
+                                Some("logistic") => NeuralActivation::Logistic,
+                                Some("relu") => NeuralActivation::Relu,
+                                Some("identity") => NeuralActivation::Identity,
                                 _ => {
                                     return Err(BridgeError::invalid("unknown neural activation"));
                                 }
@@ -344,7 +377,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                 settings,
             ))))
         }
-        "nonlinear" => {
+        Some("nonlinear") => {
             let mut settings = NonlinearOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -395,7 +428,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             }
             Ok(NativeFamily::Nonlinear(NonlinearSurrogate::new(settings)))
         }
-        "stepwise-linear" => {
+        Some("stepwise-linear") => {
             let mut settings = StepwiseLinearOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -406,9 +439,12 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                         "retain_history" => settings.retain_history = checked_extract(value)?,
                         "workers" => settings.workers = worker_count(value)?,
                         "upper" => {
-                            settings.upper = match checked_extract::<String>(value)?.as_str() {
-                                "linear" => StepwiseUpper::Linear,
-                                "interactions" => StepwiseUpper::Interactions,
+                            settings.upper = match designopt_core::choice!(
+                                checked_extract::<String>(value)?.as_str(),
+                                ["linear", "interactions"]
+                            ) {
+                                Some("linear") => StepwiseUpper::Linear,
+                                Some("interactions") => StepwiseUpper::Interactions,
                                 _ => {
                                     return Err(BridgeError::invalid(
                                         "upper must be linear or interactions",
@@ -417,9 +453,12 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                             }
                         }
                         "screening" => {
-                            settings.screening = match checked_extract::<String>(value)?.as_str() {
-                                "refit" => StepwiseScreening::Refit,
-                                "projection" => StepwiseScreening::Projection,
+                            settings.screening = match designopt_core::choice!(
+                                checked_extract::<String>(value)?.as_str(),
+                                ["refit", "projection"]
+                            ) {
+                                Some("refit") => StepwiseScreening::Refit,
+                                Some("projection") => StepwiseScreening::Projection,
                                 _ => {
                                     return Err(BridgeError::invalid(
                                         "screening must be refit or projection",
@@ -447,11 +486,11 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                 settings,
             )))
         }
-        "random-feature-kernel" => Ok(NativeFamily::RandomFeature(Box::new(
+        Some("random-feature-kernel") => Ok(NativeFamily::RandomFeature(Box::new(
             RandomFeatureKernelSurrogate::new(random_feature_options(dictionary)?),
         ))),
-        "regression-factory" => regression_factory(dictionary),
-        "ensemble-tree" => {
+        Some("regression-factory") => regression_factory(dictionary),
+        Some("ensemble-tree") => {
             let mut settings = EnsembleTreeOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -462,9 +501,12 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                         "seed" => settings.seed = checked_extract(value)?,
                         "workers" => settings.workers = worker_count(value)?,
                         "streams" => {
-                            settings.streams = match checked_extract::<String>(value)?.as_str() {
-                                "shared" => ForestStreams::Shared,
-                                "per-tree" => ForestStreams::PerTree,
+                            settings.streams = match designopt_core::choice!(
+                                checked_extract::<String>(value)?.as_str(),
+                                ["shared", "per-tree"]
+                            ) {
+                                Some("shared") => ForestStreams::Shared,
+                                Some("per-tree") => ForestStreams::PerTree,
                                 _ => {
                                     return Err(BridgeError::invalid(
                                         "forest streams must be shared or per-tree",
@@ -523,6 +565,17 @@ fn random_feature_options(dictionary: Option<&Value>) -> BridgeResult<RandomFeat
 
 /// Construct one supported factory base family from complete native estimator options.
 fn factory_family(kind: &str, dictionary: Option<&Value>) -> BridgeResult<RegressionFactoryFamily> {
+    let kind = designopt_core::choice!(
+        kind,
+        [
+            "svm",
+            "regression-tree",
+            "ensemble-tree",
+            "random-feature-kernel",
+            "neural-network"
+        ]
+    )
+    .unwrap_or(kind);
     if !matches!(
         kind,
         "regression-tree" | "ensemble-tree" | "random-feature-kernel" | "neural-network" | "svm"
@@ -560,9 +613,12 @@ fn regression_factory(dictionary: Option<&Value>) -> BridgeResult<NativeFamily> 
             match name.as_str() {
                 "family" => family = checked_extract(value)?,
                 "search" => {
-                    settings.search = match checked_extract::<String>(value)?.as_str() {
-                        "auto" => RegressionFactorySearch::Automatic,
-                        "none" => RegressionFactorySearch::OneFit,
+                    settings.search = match designopt_core::choice!(
+                        checked_extract::<String>(value)?.as_str(),
+                        ["auto", "none"]
+                    ) {
+                        Some("auto") => RegressionFactorySearch::Automatic,
+                        Some("none") => RegressionFactorySearch::OneFit,
                         _ => {
                             return Err(BridgeError::invalid(
                                 "factory search must be auto or none; use candidates for explicit ordered settings",
@@ -615,20 +671,26 @@ pub(super) fn worker_count(value: &Value) -> BridgeResult<designopt_core::parall
 
 /// Parse a native regression kernel without changing kernel-specific numerical restrictions.
 fn parse_regression_kernel(value: &Value) -> BridgeResult<RegressionKernel> {
-    match checked_extract::<String>(value)?.as_str() {
-        "linear" => Ok(RegressionKernel::Linear),
-        "radial-basis" => Ok(RegressionKernel::RadialBasis),
-        "polynomial" => Ok(RegressionKernel::Polynomial),
-        "sigmoid" => Ok(RegressionKernel::Sigmoid),
+    match designopt_core::choice!(
+        checked_extract::<String>(value)?.as_str(),
+        ["linear", "radial-basis", "polynomial", "sigmoid"]
+    ) {
+        Some("linear") => Ok(RegressionKernel::Linear),
+        Some("radial-basis") => Ok(RegressionKernel::RadialBasis),
+        Some("polynomial") => Ok(RegressionKernel::Polynomial),
+        Some("sigmoid") => Ok(RegressionKernel::Sigmoid),
         _ => Err(BridgeError::invalid("unknown regression kernel")),
     }
 }
 
 /// Parse the explicit numerical recovery policy.
 fn parse_failure_action(value: &Value) -> BridgeResult<FitFailureAction> {
-    match checked_extract::<String>(value)?.as_str() {
-        "error" => Ok(FitFailureAction::Error),
-        "fallback" => Ok(FitFailureAction::Fallback),
+    match designopt_core::choice!(
+        checked_extract::<String>(value)?.as_str(),
+        ["error", "fallback"]
+    ) {
+        Some("error") => Ok(FitFailureAction::Error),
+        Some("fallback") => Ok(FitFailureAction::Fallback),
         _ => Err(BridgeError::invalid(
             "fit_failure_action must be error or fallback",
         )),

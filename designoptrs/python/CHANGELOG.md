@@ -41,6 +41,13 @@
 
 ## Unreleased
 
+### One matching rule for choice names
+
+- Choice names follow one rule, described in the README section "Choice names": ASCII letter case and `_` against `-`
+  do not count, and nothing else changes. Every function and option record that names a choice applies it. Result
+  signal: none. Every name that was accepted before selects the same choice and gives the same result; the rule only
+  accepts more spellings.
+
 - `find_convex_hull_facet_normal_inside` accepts `face_point_preference` (`"center"` default, `"vertex"`): the reference
   point of each facet in `facet_points`, the first indexed vertex with `"vertex"`. Another text raises
   `ValueError("face_point_preference must be center or vertex")` before any hull work. Normals, indices, and the measure

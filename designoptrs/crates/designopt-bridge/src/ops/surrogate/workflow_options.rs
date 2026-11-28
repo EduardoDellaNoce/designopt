@@ -38,9 +38,12 @@ pub(super) fn workflow_options_from(
                     }
                 }
                 "fit_policy" => {
-                    options.fit_policy = match checked_extract::<String>(value)?.as_str() {
-                        "fresh-fit" => LearningFitPolicy::FreshFit,
-                        "append-update" => LearningFitPolicy::AppendUpdate,
+                    options.fit_policy = match designopt_core::choice!(
+                        checked_extract::<String>(value)?.as_str(),
+                        ["fresh-fit", "append-update"]
+                    ) {
+                        Some("fresh-fit") => LearningFitPolicy::FreshFit,
+                        Some("append-update") => LearningFitPolicy::AppendUpdate,
                         _ => {
                             return Err(BridgeError::invalid(
                                 "fit_policy must be fresh_fit or append_update",
@@ -49,9 +52,12 @@ pub(super) fn workflow_options_from(
                     }
                 }
                 "batch_policy" => {
-                    options.batch_policy = match checked_extract::<String>(value)?.as_str() {
-                        "configured-batch" => LearningBatchPolicy::ConfiguredBatch,
-                        "all-proposals" => LearningBatchPolicy::AllProposals,
+                    options.batch_policy = match designopt_core::choice!(
+                        checked_extract::<String>(value)?.as_str(),
+                        ["configured-batch", "all-proposals"]
+                    ) {
+                        Some("configured-batch") => LearningBatchPolicy::ConfiguredBatch,
+                        Some("all-proposals") => LearningBatchPolicy::AllProposals,
                         _ => {
                             return Err(BridgeError::invalid(
                                 "batch_policy must be configured_batch or all_proposals",
@@ -110,6 +116,9 @@ pub(super) fn strategy_options(
     strategy: &str,
     dictionary: Option<&Value>,
 ) -> BridgeResult<StrategySettings> {
+    let strategy =
+        designopt_core::choice!(strategy, ["scheduled_top_down", "uncertainty", "distance"])
+            .unwrap_or(strategy);
     let mut options = StrategySettings {
         candidate_count: if strategy == "scheduled_top_down" {
             None
@@ -158,9 +167,10 @@ pub(super) fn strategy_options(
                     options.individual_limit_cadence = if let Ok(name) =
                         checked_extract::<String>(value)
                     {
-                        match name.as_str() {
-                            "disabled" => IndividualLimitCadence::Disabled,
-                            "combined-only" => IndividualLimitCadence::CombinedOnly,
+                        match designopt_core::choice!(name.as_str(), ["disabled", "combined-only"])
+                        {
+                            Some("disabled") => IndividualLimitCadence::Disabled,
+                            Some("combined-only") => IndividualLimitCadence::CombinedOnly,
                             _ => {
                                 return Err(BridgeError::invalid(
                                     "individual_limit_cadence must be disabled, combined_only, or a positive integer",

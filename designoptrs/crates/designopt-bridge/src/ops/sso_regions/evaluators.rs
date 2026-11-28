@@ -147,9 +147,12 @@ fn compensation_options(dictionary: Option<&Value>) -> BridgeResult<Compensation
                 "requirement_widths" => options.requirement_widths = read(value)?,
                 "scoring" => options.scoring = compensation_scoring(Some(value))?,
                 "selection_policy" => {
-                    options.selection_policy = match value.as_text()? {
-                        "performance-score" => CompensationSelectionPolicy::PerformanceScore,
-                        "physical-violation-then-performance" => {
+                    options.selection_policy = match designopt_core::choice!(
+                        value.as_text()?,
+                        ["performance-score", "physical-violation-then-performance"]
+                    ) {
+                        Some("performance-score") => CompensationSelectionPolicy::PerformanceScore,
+                        Some("physical-violation-then-performance") => {
                             CompensationSelectionPolicy::PhysicalViolationThenPerformance
                         }
                         _ => {
@@ -190,12 +193,21 @@ fn threshold_options(dictionary: Option<&Value>) -> BridgeResult<ScoreThreshold>
                 }
                 "scoring" => threshold.scoring = super::sso::scoring_from_value(value)?,
                 "calibration" => {
-                    threshold.calibration = match value.as_text()? {
-                        "unspecified" => CalibrationEvidence::Unspecified,
-                        "observed-errors" => CalibrationEvidence::ObservedErrors,
-                        "no-errors-conservative" => CalibrationEvidence::NoErrorsConservative,
-                        "no-errors-empirical" => CalibrationEvidence::NoErrorsEmpirical,
-                        "insufficient-evidence" => CalibrationEvidence::InsufficientEvidence,
+                    threshold.calibration = match designopt_core::choice!(
+                        value.as_text()?,
+                        [
+                            "unspecified",
+                            "observed-errors",
+                            "no-errors-conservative",
+                            "no-errors-empirical",
+                            "insufficient-evidence"
+                        ]
+                    ) {
+                        Some("unspecified") => CalibrationEvidence::Unspecified,
+                        Some("observed-errors") => CalibrationEvidence::ObservedErrors,
+                        Some("no-errors-conservative") => CalibrationEvidence::NoErrorsConservative,
+                        Some("no-errors-empirical") => CalibrationEvidence::NoErrorsEmpirical,
+                        Some("insufficient-evidence") => CalibrationEvidence::InsufficientEvidence,
                         _ => return Err(BridgeError::invalid("invalid calibration evidence")),
                     }
                 }
@@ -219,11 +231,14 @@ fn distance_policy(value: &Value) -> BridgeResult<CompensationDistancePolicy> {
     }
     if let Some(value) = value.field("supplied")? {
         let metric = if let Value::Text(name) = value {
-            match name.as_str() {
-                "euclidean" => DistanceMetric::Euclidean,
-                "sqeuclidean" => DistanceMetric::SquaredEuclidean,
-                "cityblock" => DistanceMetric::Manhattan,
-                "chebyshev" => DistanceMetric::Chebyshev,
+            match designopt_core::choice!(
+                name.as_str(),
+                ["euclidean", "sqeuclidean", "cityblock", "chebyshev"]
+            ) {
+                Some("euclidean") => DistanceMetric::Euclidean,
+                Some("sqeuclidean") => DistanceMetric::SquaredEuclidean,
+                Some("cityblock") => DistanceMetric::Manhattan,
+                Some("chebyshev") => DistanceMetric::Chebyshev,
                 _ => return Err(BridgeError::invalid("unsupported supplied distance metric")),
             }
         } else {
@@ -239,14 +254,15 @@ fn distance_policy(value: &Value) -> BridgeResult<CompensationDistancePolicy> {
                     "parameterized metric needs one named parameter",
                 ));
             }
-            match name.as_str() {
-                "minkowski" => DistanceMetric::Minkowski {
+            match designopt_core::choice!(name.as_str(), ["minkowski", "seuclidean", "mahalanobis"])
+            {
+                Some("minkowski") => DistanceMetric::Minkowski {
                     power: read(required(parameters, "power")?)?,
                 },
-                "seuclidean" => DistanceMetric::StandardizedEuclidean {
+                Some("seuclidean") => DistanceMetric::StandardizedEuclidean {
                     variance: vector(required(parameters, "variance")?)?,
                 },
-                "mahalanobis" => DistanceMetric::Mahalanobis {
+                Some("mahalanobis") => DistanceMetric::Mahalanobis {
                     inverse_covariance: matrix(required(parameters, "inverse_covariance")?)?,
                 },
                 _ => return Err(BridgeError::invalid("unsupported parameterized metric")),
@@ -259,11 +275,12 @@ fn distance_policy(value: &Value) -> BridgeResult<CompensationDistancePolicy> {
     for (key, value) in pooled.as_record()? {
         match key.as_str() {
             "metric" => {
-                metric = match value.as_text()? {
-                    "seuclidean" => StatisticalDistance::StandardizedEuclidean,
-                    "mahalanobis" => StatisticalDistance::Mahalanobis,
-                    _ => return Err(BridgeError::invalid("invalid pooled distance metric")),
-                }
+                metric =
+                    match designopt_core::choice!(value.as_text()?, ["seuclidean", "mahalanobis"]) {
+                        Some("seuclidean") => StatisticalDistance::StandardizedEuclidean,
+                        Some("mahalanobis") => StatisticalDistance::Mahalanobis,
+                        _ => return Err(BridgeError::invalid("invalid pooled distance metric")),
+                    }
             }
             name => {
                 return Err(BridgeError::invalid(format!(
@@ -710,8 +727,16 @@ fn leaf(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
 fn prediction_range(value: Option<&Value>) -> BridgeResult<PredictionRange> {
     match value {
         None => Ok(PredictionRange::Unrestricted),
-        Some(Value::Text(name)) if name == "unrestricted" => Ok(PredictionRange::Unrestricted),
-        Some(Value::Text(name)) if name == "reject-all" => Ok(PredictionRange::RejectAll),
+        Some(Value::Text(name))
+            if designopt_core::choice_names::choice_name_matches(name, "unrestricted") =>
+        {
+            Ok(PredictionRange::Unrestricted)
+        }
+        Some(Value::Text(name))
+            if designopt_core::choice_names::choice_name_matches(name, "reject-all") =>
+        {
+            Ok(PredictionRange::RejectAll)
+        }
         Some(Value::Object(object)) if object.class() == "DesignBox" => {
             Ok(PredictionRange::TrainingBox(design_box(value.unwrap())?))
         }

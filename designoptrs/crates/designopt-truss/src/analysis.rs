@@ -402,18 +402,21 @@ pub enum ConditionMethod {
 
 impl ConditionMethod {
     /// Return the stable name: `exact` or `hager-higham-estimate`.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Exact => "exact",
             Self::HagerHighamEstimate => "hager-higham-estimate",
         }
     }
 
-    /// Read a stable name (see `name`). Return an input error for any other text.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 2] = [Self::Exact, Self::HagerHighamEstimate];
+
+    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error for any other text.
     pub fn from_name(name: &str) -> TrussAnalysisResult<Self> {
-        [Self::Exact, Self::HagerHighamEstimate]
+        Self::ALL
             .into_iter()
-            .find(|method| method.name() == name)
+            .find(|method| designopt_core::choice_names::choice_name_matches(name, method.name()))
             .ok_or_else(|| {
                 TrussError::InvalidInput(format!(
                     "unknown condition method {name:?}; use exact or hager-higham-estimate"
@@ -421,6 +424,7 @@ impl ConditionMethod {
             })
     }
 }
+designopt_core::assert_choice_names!(ConditionMethod, name);
 
 /// Controls optional analysis evidence. Sparse solving and equilibrium checks always remain active.
 #[derive(Debug, Clone, Copy, Default)]

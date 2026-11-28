@@ -14,9 +14,9 @@ use rand_chacha::ChaCha8Rng;
 
 /// Read assignment_order inputs with strict typed values and unchanged native defaults.
 fn assignment_order(name: &str) -> BridgeResult<AssignmentOrder> {
-    match name {
-        "by-groups" => Ok(AssignmentOrder::ByGroups),
-        "restricted-growth" => Ok(AssignmentOrder::RestrictedGrowth),
+    match designopt_core::choice!(name, ["by-groups", "restricted-growth"]) {
+        Some("by-groups") => Ok(AssignmentOrder::ByGroups),
+        Some("restricted-growth") => Ok(AssignmentOrder::RestrictedGrowth),
         _ => Err(BridgeError::invalid(
             "order must be by-groups or restricted-growth",
         )),
@@ -33,12 +33,21 @@ fn continuous_options(dictionary: Option<&Value>) -> BridgeResult<ContinuousSear
         for (key, value) in dictionary.as_record()? {
             match key.as_str() {
                 "method" => {
-                    options.method = match value.as_text()? {
-                        "sequential-quadratic-programming" => {
+                    options.method = match designopt_core::choice!(
+                        value.as_text()?,
+                        [
+                            "sequential-quadratic-programming",
+                            "differential-evolution",
+                            "coordinate-poll"
+                        ]
+                    ) {
+                        Some("sequential-quadratic-programming") => {
                             ContinuousSearchMethod::SequentialQuadraticProgramming
                         }
-                        "differential-evolution" => ContinuousSearchMethod::DifferentialEvolution,
-                        "coordinate-poll" => ContinuousSearchMethod::CoordinatePoll,
+                        Some("differential-evolution") => {
+                            ContinuousSearchMethod::DifferentialEvolution
+                        }
+                        Some("coordinate-poll") => ContinuousSearchMethod::CoordinatePoll,
                         _ => return Err(BridgeError::invalid("invalid continuous search method")),
                     }
                 }
@@ -311,9 +320,9 @@ fn assignment_streams(value: &Value) -> BridgeResult<AssignmentStreams> {
 
 /// Read ranking inputs with strict typed values and unchanged native defaults.
 fn ranking(value: &Value) -> BridgeResult<SampleRanking> {
-    match value.as_text()? {
-        "worst-case" => Ok(SampleRanking::WorstCase),
-        "cumulative" => Ok(SampleRanking::Cumulative),
+    match designopt_core::choice!(value.as_text()?, ["worst-case", "cumulative"]) {
+        Some("worst-case") => Ok(SampleRanking::WorstCase),
+        Some("cumulative") => Ok(SampleRanking::Cumulative),
         _ => Err(BridgeError::invalid(
             "ranking must be worst-case or cumulative",
         )),
@@ -637,10 +646,13 @@ fn finder(
             None,
             latch,
         )?;
-        let outcome = match required(&value, "outcome")?.as_text()? {
-            "feasible" => SearchOutcome::Feasible,
-            "certified-infeasible" => SearchOutcome::CertifiedInfeasible,
-            "search-miss" => SearchOutcome::SearchMiss,
+        let outcome = match designopt_core::choice!(
+            required(&value, "outcome")?.as_text()?,
+            ["feasible", "certified-infeasible", "search-miss"]
+        ) {
+            Some("feasible") => SearchOutcome::Feasible,
+            Some("certified-infeasible") => SearchOutcome::CertifiedInfeasible,
+            Some("search-miss") => SearchOutcome::SearchMiss,
             _ => return Err(BridgeError::invalid("invalid finder outcome")),
         };
         let design = setting(Some(&value), "design")?.map(vector).transpose()?;

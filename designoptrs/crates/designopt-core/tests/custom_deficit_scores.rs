@@ -6,7 +6,10 @@ use designopt_core::{
 };
 use ndarray::{Array1, ArrayView1, ArrayView2, array};
 
-/// Workflow names select native policies exactly, without accepting archive spellings or aliases.
+/// Workflow names select native policies under the choice-name rule (`worst_case` names `worst-case`), without
+/// accepting archive spellings such as `WorstCase` or aliases.
+///
+/// Regression: a policy name accepted a near miss or an alias, or rejected a separator variant that DesignOptPy accepts.
 #[test]
 fn workflow_policy_names_preserve_selection_and_reject_unsupported_names() {
     for (policy, name) in [
@@ -25,11 +28,18 @@ fn workflow_policy_names_preserve_selection_and_reject_unsupported_names() {
     }
     assert_eq!(GoodScorePolicy::default().as_str(), "geometric-mean");
     assert_eq!(BadScorePolicy::default().as_str(), "euclidean-norm");
+    assert_eq!(
+        GoodScorePolicy::from_name("Geometric_Mean"),
+        Some(GoodScorePolicy::GeometricMean)
+    );
+    assert_eq!(
+        BadScorePolicy::from_name("WORST_CASE"),
+        Some(BadScorePolicy::WorstCase)
+    );
     for name in [
         "",
         "WorstCase",
-        "worst_case",
-        "geometric_mean",
+        "worst case",
         "max",
         " euclidean-norm",
         "unknown",

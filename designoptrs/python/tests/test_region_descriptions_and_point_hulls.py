@@ -116,7 +116,8 @@ class PointHullBehavior(unittest.TestCase):
 
         With "vertex", each facet point is the first indexed vertex of its facet, and the normals, the facet
         indices, and the measure equal those of the default "center". An unknown name raises before any hull
-        work, so collinear points (a degenerate hull) still give the name error.
+        work, so collinear points (a degenerate hull) still give the name error. Names follow the choice-name
+        rule, so "vertices" is unknown while "Vertex" would name "vertex".
         Regression: the keyword is missing or ignored (the binding passes a fixed center), the vertex choice
         changes the normals, or an invalid name reaches the hull construction.
         """
@@ -131,7 +132,7 @@ class PointHullBehavior(unittest.TestCase):
         self.assertTrue(np.all(vertex["facet_offsets"] >= 0.0))
         with self.assertRaisesRegex(ValueError, "^face_point_preference must be center or vertex$"):
             find_convex_hull_facet_normal_inside(
-                [[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], face_point_preference="Vertex")  # type: ignore[arg-type]
+                [[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], face_point_preference="vertices")  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

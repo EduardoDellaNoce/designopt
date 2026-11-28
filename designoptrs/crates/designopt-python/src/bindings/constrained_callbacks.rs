@@ -733,27 +733,53 @@ fn sequence<T>(
 
 /// Preserve the exact declared native termination category supplied by a custom solver.
 fn optimization_status_from_python(value: &Bound<'_, PyAny>) -> PyResult<OptimizationStatus> {
-    match value.extract::<String>()?.as_str() {
-        "converged" => Ok(OptimizationStatus::Converged),
-        "optimal" => Ok(OptimizationStatus::Optimal),
-        "objective_threshold" => Ok(OptimizationStatus::ObjectiveThreshold),
-        "max_iterations" => Ok(OptimizationStatus::MaxIterations),
-        "max_evaluations" => Ok(OptimizationStatus::MaxEvaluations),
-        "evaluations_completed" => Ok(OptimizationStatus::EvaluationsCompleted),
-        "no_finite_candidate" => Ok(OptimizationStatus::NoFiniteCandidate),
-        "final_objective_threshold_failed" => Ok(OptimizationStatus::FinalObjectiveThresholdFailed),
-        "rejected_design" => Ok(OptimizationStatus::RejectedDesign),
-        "final_feasibility_failed" => Ok(OptimizationStatus::FinalFeasibilityFailed),
-        "best_feasible_selected" => Ok(OptimizationStatus::BestFeasibleSelected),
-        "infeasible" => Ok(OptimizationStatus::Infeasible),
-        "unbounded" => Ok(OptimizationStatus::Unbounded),
-        "no_feasible_step" => Ok(OptimizationStatus::NoFeasibleStep),
-        "no_representable_progress" => Ok(OptimizationStatus::NoRepresentableProgress),
-        "stalled" => Ok(OptimizationStatus::Stalled),
-        "stopped" => Ok(OptimizationStatus::Stopped),
-        "numerical_error" => Ok(OptimizationStatus::NumericalError),
-        "max_model_fits" => Ok(OptimizationStatus::MaxModelFits),
-        "max_acquisition_rows" => Ok(OptimizationStatus::MaxAcquisitionRows),
+    match designopt_core::choice!(
+        value.extract::<String>()?.as_str(),
+        [
+            "converged",
+            "optimal",
+            "objective_threshold",
+            "max_iterations",
+            "max_evaluations",
+            "evaluations_completed",
+            "no_finite_candidate",
+            "final_objective_threshold_failed",
+            "rejected_design",
+            "final_feasibility_failed",
+            "best_feasible_selected",
+            "infeasible",
+            "unbounded",
+            "no_feasible_step",
+            "no_representable_progress",
+            "stalled",
+            "stopped",
+            "numerical_error",
+            "max_model_fits",
+            "max_acquisition_rows"
+        ]
+    ) {
+        Some("converged") => Ok(OptimizationStatus::Converged),
+        Some("optimal") => Ok(OptimizationStatus::Optimal),
+        Some("objective_threshold") => Ok(OptimizationStatus::ObjectiveThreshold),
+        Some("max_iterations") => Ok(OptimizationStatus::MaxIterations),
+        Some("max_evaluations") => Ok(OptimizationStatus::MaxEvaluations),
+        Some("evaluations_completed") => Ok(OptimizationStatus::EvaluationsCompleted),
+        Some("no_finite_candidate") => Ok(OptimizationStatus::NoFiniteCandidate),
+        Some("final_objective_threshold_failed") => {
+            Ok(OptimizationStatus::FinalObjectiveThresholdFailed)
+        }
+        Some("rejected_design") => Ok(OptimizationStatus::RejectedDesign),
+        Some("final_feasibility_failed") => Ok(OptimizationStatus::FinalFeasibilityFailed),
+        Some("best_feasible_selected") => Ok(OptimizationStatus::BestFeasibleSelected),
+        Some("infeasible") => Ok(OptimizationStatus::Infeasible),
+        Some("unbounded") => Ok(OptimizationStatus::Unbounded),
+        Some("no_feasible_step") => Ok(OptimizationStatus::NoFeasibleStep),
+        Some("no_representable_progress") => Ok(OptimizationStatus::NoRepresentableProgress),
+        Some("stalled") => Ok(OptimizationStatus::Stalled),
+        Some("stopped") => Ok(OptimizationStatus::Stopped),
+        Some("numerical_error") => Ok(OptimizationStatus::NumericalError),
+        Some("max_model_fits") => Ok(OptimizationStatus::MaxModelFits),
+        Some("max_acquisition_rows") => Ok(OptimizationStatus::MaxAcquisitionRows),
         _ => Err(PyValueError::new_err("unknown native optimization status")),
     }
 }
