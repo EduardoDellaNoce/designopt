@@ -318,7 +318,7 @@ def _draw_figure(result: BoxFamilyResult, path: Path | None) -> Figure:
             axes.set_xlabel("$x_1$")
             axes.set_ylabel("$x_2$")
             axes.set_title("Component 1 boxes and verified shared designs")
-            figure.legend(loc="outside upper center", ncols=3, frameon=False)
+            figure.legend(loc="outside upper center", ncols=2, frameon=False)
             if path is not None:
                 save_figure(figure, path)
         except BaseException:

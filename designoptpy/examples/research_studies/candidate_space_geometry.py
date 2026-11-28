@@ -1272,7 +1272,7 @@ def _draw_corner_removal(
     handles.insert(0, Patch(facecolor=ITEM_COLORS[1], alpha=0.15, edgecolor=outline, linewidth=1.5))
     labels.insert(0, "trimmed corner-removal region")
     _set_view(axes, np.array([[0.0, 0.0], [1.0, 1.0]]), 0.05)
-    axes.figure.legend(handles, labels, loc="outside lower center", ncols=2, fontsize="small")
+    axes.figure.legend(handles, labels, loc="outside lower center", ncols=1, fontsize="small")
 
 
 def _draw_corner_growth(

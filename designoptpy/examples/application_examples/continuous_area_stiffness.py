@@ -789,7 +789,7 @@ def plot_normalized_measures(
     tendency_figure: Figure | None = None
     try:
         for division_index, division in enumerate(division_counts):
-            figure = plt.figure(figsize=_inches(_FIGURE_SIZE_CM))
+            figure = plt.figure(figsize=_inches(_FIGURE_SIZE_CM), layout="constrained")
             measure_figures.append(figure)
             axes = figure.subplots()
             for method_index, method in enumerate(METHODS):
@@ -836,7 +836,7 @@ def plot_normalized_measures(
             return tuple(measure_figures), None
         box_largest = largest[:, METHODS.index("box")]
         box_largest = np.where(box_largest > 0.0, box_largest, np.nan)
-        tendency_figure = plt.figure(figsize=_inches(_FIGURE_SIZE_CM))
+        tendency_figure = plt.figure(figsize=_inches(_FIGURE_SIZE_CM), layout="constrained")
         axes = tendency_figure.subplots()
         for method_index, method in enumerate(METHODS):
             if method == "box" or np.all(np.isnan(largest[:, method_index])):
@@ -853,7 +853,7 @@ def plot_normalized_measures(
             axes,
             x_label="Number of divisions",
             y_label=r"Normalized measure $V/V_{box}$",
-            title="Two-bar continuous truss, tendency over the divisions",
+            title="Two-bar continuous truss,\ntendency over the divisions",
         )
     except BaseException:
         # A failed drawing closes every figure of this call, so none stays registered.
@@ -929,7 +929,10 @@ def plot_area_distribution(
     sample_color = _METHOD_COLORS["corner"]
     example_color = tuple(0.5 * channel for channel in sample_color)
     grey = tuple(color_palette_tol("grey")[0])
-    figure = plt.figure(figsize=_inches((1.1 * _FIGURE_SIZE_CM[0], 1.1 * _FIGURE_SIZE_CM[1])))
+    figure = plt.figure(
+        figsize=_inches((1.1 * _FIGURE_SIZE_CM[0], 1.1 * _FIGURE_SIZE_CM[1])),
+        layout="constrained",
+    )
     try:
         axes = figure.subplots()
 
@@ -1493,7 +1496,8 @@ def _plot_case_figures(case: ContinuousAreaRun, folder: Path) -> None:
             # Two or three axes are areas of the same scale: a square figure. One area is a
             # strip per method in the golden landscape.
             figure = Figure(
-                figsize=figure_size("square") if division >= 2 else _inches(_FIGURE_SIZE_CM)
+                figsize=figure_size("square") if division >= 2 else _inches(_FIGURE_SIZE_CM),
+                layout="constrained",
             )
             axes: Axes = (
                 cast(Axes, figure.add_subplot(projection="3d"))

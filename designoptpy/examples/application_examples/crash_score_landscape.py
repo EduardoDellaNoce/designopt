@@ -336,6 +336,9 @@ def run(
                     axes = figure.add_subplot(projection="3d")
                     # At most five ticks per axis keep the tick labels of the square view apart.
                     axes.locator_params(nbins=4)
+                    # Matplotlib leaves the labels of 3-D axes out of the layout; a smaller box
+                    # keeps them inside the square figure.
+                    axes.set_box_aspect(None, zoom=0.85)
                     polygon = geometry.polygon
                     # Green marks only the border of good designs, here at height zero.
                     axes.plot(
@@ -371,7 +374,7 @@ def run(
                     axes.set_zlabel("performance score")
                     # Inside the 3D axes, a legend covers tick labels in some views; above the
                     # axes it covers nothing.
-                    legend = figure.legend(loc="outside upper center", ncols=3, frameon=False)
+                    legend = figure.legend(loc="outside upper center", ncols=2, frameon=False)
                     # The cloud points are tiny; a larger legend key keeps the entry readable.
                     cloud_key = legend.legend_handles[1]
                     if isinstance(cloud_key, PathCollection):

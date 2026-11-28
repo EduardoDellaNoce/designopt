@@ -1112,10 +1112,10 @@ def test_figure_windows_hold_every_legend_entry(request: pytest.FixtureRequest) 
 
     Notes
     -----
-    A window shows only the figure canvas; a saved file has a tight bounding box, so it hides
-    this defect. The upper limit 10.5 makes both limits of output 2 finite, so each legend row
-    has five entries. Such a row is wider than the one method column of the results figure and
-    wider than the default snapshot width, so both figures must widen.
+    A window shows only the figure canvas, and so does a saved snapshot file, so a legend entry
+    outside the canvas is lost. The upper limit 10.5 makes both limits of output 2 finite, so
+    each legend row has five entries. Such a row is wider than the one method column of the
+    results figure and wider than the default snapshot width, so both figures must widen.
 
     Regression: a window that cuts off the outer legend entries of a results figure with one
     or two methods, or of a snapshot figure with both limits finite.

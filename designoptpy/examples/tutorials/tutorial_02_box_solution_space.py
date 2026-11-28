@@ -661,7 +661,7 @@ def run(
                         fontsize=10,
                         color=NEUTRAL_COLOR,
                     )
-                    figure.legend(loc="outside upper center", ncols=2, frameon=False)
+                    figure.legend(loc="outside upper center", ncols=1, frameon=False)
                     if archive is not None:
                         assert archive.path is not None
                         save_figure(figure, archive.path / "figure.png")

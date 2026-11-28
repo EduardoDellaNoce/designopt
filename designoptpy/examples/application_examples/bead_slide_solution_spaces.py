@@ -1306,6 +1306,9 @@ def _plot_component_figure(
             axes = cast(Axes3D, figure.add_subplot(projection="3d"))
             # At most five ticks per axis keep the tick labels of the square view apart.
             axes.locator_params(nbins=4)
+            # Matplotlib leaves the labels of 3-D axes out of the layout; a smaller box
+            # keeps them inside the square figure.
+            cast(Axes3D, axes).set_box_aspect(None, zoom=0.85)
             plot_box(axes, restricted, color=colors[0], alpha=0.0)
             plot_region(
                 axes,
@@ -1324,7 +1327,7 @@ def _plot_component_figure(
         axes.grid(True)
         planar_measures, corner_measures = component_measures
         axes.set_title(
-            f"Component {index + 1}: box {box_measure:.4g}, "
+            f"Component {index + 1}: box {box_measure:.4g},\n"
             f"planar trimming {_measure_text(planar_measures, index, '.4g')}, "
             f"corner removal {_measure_text(corner_measures, index, '.4g')}"
         )

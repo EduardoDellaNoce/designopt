@@ -820,7 +820,10 @@ def plot_benchmarking_surrogate(
             if reference is not None:
                 summary.append(_results_figure(record, index, reference))
                 if save_folder is not None:
-                    save_figure(summary[-1], save_folder / f"{stem}-results", formats=formats)
+                    # A panel grid of its own size: the crop keeps the 3-D axis labels.
+                    save_figure(
+                        summary[-1], save_folder / f"{stem}-results", formats=formats, crop=True
+                    )
             if case_figures and reference is not None:
                 assert save_folder is not None
                 for method in record.methods:

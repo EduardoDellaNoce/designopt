@@ -494,7 +494,7 @@ def run(
             # plt.ioff() keeps interactive mode from displaying the figure before the show
             # step; figure_style() gives the figure the font, sizes, and layout of the library.
             with plt.ioff(), plt.rc_context(figure_style()):
-                # 7.2 inches give the two-column legend (about 6.6 inches) a margin on both sides.
+                # One legend column and a three-line title keep the text inside the square.
                 figure = plt.figure(figsize=figure_size("square"))
                 figures.append(figure)
                 try:
@@ -549,10 +549,10 @@ def run(
                     axes.set_ylabel("$x_2$ (A-space)")
                     axes.set_title(
                         "Radius-5 sphere: A-space boxes\n"
-                        "full-design boxes projected onto $x_1$ and $x_2$; "
+                        "full-design boxes projected onto $x_1$ and $x_2$;\n"
                         "dashed: analytic references"
                     )
-                    figure.legend(loc="outside upper center", ncols=2, frameon=False)
+                    figure.legend(loc="outside upper center", ncols=1, frameon=False)
                     if archive is not None and archive.path is not None:
                         save_figure(figure, archive.path / "a_space_boxes.png")
                 except BaseException:

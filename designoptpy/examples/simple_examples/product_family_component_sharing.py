@@ -450,7 +450,7 @@ def _draw_figure(result: ComponentSharingResult, number_variants: int, path: Pat
             )
             figure.legend(
                 loc="outside upper center",
-                ncols=3,
+                ncols=2,
                 frameon=False,
                 title="common bounds: empty" if result.common_bounds is None else None,
             )

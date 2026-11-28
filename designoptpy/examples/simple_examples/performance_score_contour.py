@@ -315,7 +315,7 @@ def _draw_contours(axes: Axes, coordinates: FloatArray, grid: ScoreGrid) -> None
     axes.set_aspect("equal")
     axes.set_xlabel("first measure")
     axes.set_ylabel("second measure")
-    axes.set_title("Requirement score; the good/bad label uses both deficits")
+    axes.set_title("Requirement score;\nthe good/bad label uses both deficits")
 
 
 if __name__ == "__main__":

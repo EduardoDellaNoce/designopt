@@ -351,7 +351,8 @@ def run(
                     _draw_colormaps(figure, gallery.colormaps)
                     if archive is not None:
                         assert archive.path is not None
-                        save_figure(figure, archive.path / "colormaps.png")
+                        # The gallery has no fixed frame; the crop keeps the long titles.
+                        save_figure(figure, archive.path / "colormaps.png", crop=True)
                 except BaseException:
                     for created in figures:
                         plt.close(created)

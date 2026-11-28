@@ -422,7 +422,7 @@ def _draw_region(axes: Axes, region: RegionSamples) -> None:
     axes.set_xlabel("$x_{1}$")
     axes.set_ylabel("$x_{2}$")
     # The legend sits below the axes, so it covers no sample.
-    axes.figure.legend(loc="outside lower center", ncols=3)
+    axes.figure.legend(loc="outside lower center", ncols=2)
     axes.set_title(f"Sampling methods: region {region.name}")
 
 

@@ -337,7 +337,7 @@ def _draw_membership(axes: Axes, comparison: HullMembershipComparison) -> None:
     axes.set_xlabel("$x_{1}$")
     axes.set_ylabel("$x_{2}$")
     # The legend sits below the axes, so it covers no edge or query.
-    axes.figure.legend(loc="outside lower center", ncols=3)
+    axes.figure.legend(loc="outside lower center", ncols=2)
     axes.set_title("Facet-normal membership of four queries")
 
 

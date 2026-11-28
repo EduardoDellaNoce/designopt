@@ -450,7 +450,7 @@ def run(
                     axes.grid(True)
                     axes.set_title(f"{rule.value}: box requirement space")
                     # An "outside" legend location needs a figure legend with constrained layout.
-                    figure.legend(loc="outside upper center", ncols=2, frameon=False)
+                    figure.legend(loc="outside upper center", ncols=1, frameon=False)
                     if run_folder is not None:
                         save_figure(figure, run_folder / "ellipses_and_box.png")
                     # The usual SSO metric views: one figure per metric over the iterations.

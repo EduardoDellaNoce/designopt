@@ -340,7 +340,7 @@ def _draw_boxes(axes: Axes, evidence: BoundingBoxEvidence) -> None:
     axes.set_xlabel("$x_{1}$")
     axes.set_ylabel("$x_{2}$")
     # The legend sits below the axes, so it covers no sample.
-    axes.figure.legend(loc="outside lower center", ncols=3)
+    axes.figure.legend(loc="outside lower center", ncols=2)
     axes.set_title("Strict and relaxed bounding boxes")
 
 

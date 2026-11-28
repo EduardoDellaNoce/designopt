@@ -10,8 +10,11 @@ noninteractive backend, read the written files back, and close every figure they
 from __future__ import annotations
 
 import gc
+import gzip
+import pickle
 import re
 import subprocess
+import warnings
 from collections.abc import Iterator
 from io import BytesIO
 from pathlib import Path
@@ -820,6 +823,51 @@ def test_saved_figure_file_reloads_as_the_same_rotatable_figure(tmp_path: Path) 
     assert not np.array_equal(_rgba_pixels(reloaded, 40), _rgba_pixels(original, 40))
 
 
+def test_failed_figure_load_leaves_the_pyplot_figures_unchanged(tmp_path: Path) -> None:
+    """Check that a load that fails keeps the open figures and the current figure.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for the figure files.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Matplotlib registers a pickled pyplot figure while it unpickles it. Two files fail after
+    that step: a record with another Matplotlib version while a warning filter turns the
+    version warning into an error, and a bare figure without the record. The current figure
+    is the older of two open figures, so a load that only closes the new figure would leave
+    the newer one current.
+
+    Regression: A failed load that leaves an extra figure open or changes the current figure.
+    """
+    stored = plt.figure(figsize=(1.0, 1.0))
+    stored.add_subplot().plot([0.0, 1.0], [0.0, 1.0])
+    other_version = {"matplotlib_version": "0.0", "figure": stored}
+    (tmp_path / "other-version.pickle.gz").write_bytes(gzip.compress(pickle.dumps(other_version)))
+    (tmp_path / "bare.pickle.gz").write_bytes(gzip.compress(pickle.dumps(stored)))
+    plt.close(stored)
+    current = plt.figure()
+    plt.figure()
+    plt.figure(current)
+    numbers = plt.get_fignums()
+    with warnings.catch_warnings():  # restores the warning filters on exit
+        warnings.simplefilter("error", UserWarning)
+        with pytest.raises(UserWarning, match=r"saved with Matplotlib 0\.0"):
+            load_figure(tmp_path / "other-version.pickle.gz")
+    assert plt.get_fignums() == numbers
+    assert plt.gcf() is current
+    with pytest.raises(ValueError, match="does not hold a figure"):
+        load_figure(tmp_path / "bare.pickle.gz")
+    assert plt.get_fignums() == numbers
+    assert plt.gcf() is current
+
+
 def test_unpicklable_figure_still_saves_its_image_and_warns(tmp_path: Path) -> None:
     """Check that a figure with a lambda formatter saves its image with a warning.
 
@@ -867,26 +915,26 @@ def test_default_raster_saves_have_200_pixels_per_inch(figure: Figure, tmp_path:
 
     Notes
     -----
-    Without a tight crop, a 2 by 1 inch figure at 200 dots per inch is 400 by 200 pixels,
-    whatever the figure DPI (here 50). The print function crops tightly, so its image is a
-    little smaller, but it has the same resolution: more than 300 pixels across. It uses the
-    figure DPI (50, at most 100 pixels across) only for a resolution of zero.
+    Both functions save the whole canvas by default, so a 2 by 1 inch figure at 200 dots per
+    inch is 400 by 200 pixels, whatever the figure DPI (here 50), and keeps its 2:1 shape.
+    The print function uses the figure DPI (50, so 100 by 50 pixels) only for a resolution
+    of zero.
 
     Regression: A raster default that follows the 100-DPI figure default gives images below
-    the intended resolution.
+    the intended resolution, or a default crop that changes the shape of the saved image.
     """
     figure.set_size_inches(2.0, 1.0)
     figure.set_dpi(50)
     figure.subplots().plot([0, 1], [0, 1])
-    save_figure(figure, tmp_path / "shared", savefig_options={"bbox_inches": None})
+    save_figure(figure, tmp_path / "shared")
     save_print_figure(figure, tmp_path / "print")
     save_print_figure(figure, tmp_path / "figure-dpi", resolution=0)
     with Image.open(tmp_path / "shared.png") as image:
         assert image.size == (400, 200)
     with Image.open(tmp_path / "print.png") as image:
-        assert image.width > 300
+        assert image.size == (400, 200)
     with Image.open(tmp_path / "figure-dpi.png") as image:
-        assert image.width <= 100
+        assert image.size == (100, 50)
 
 
 def test_basic_render_failure_preserves_existing_destination(tmp_path: Path) -> None:

@@ -640,7 +640,9 @@ def run(
                         # At most five ticks per axis keep the tick labels of the square view apart.
                         axes.locator_params(nbins=4)
                         axes.set_proj_type("persp")
-                        axes.set_box_aspect((1, 1, 1))
+                        # Matplotlib leaves the labels of 3-D axes out of the layout; a
+                        # smaller box keeps them inside the square figure.
+                        axes.set_box_aspect((1, 1, 1), zoom=0.85)
                         for index, result in enumerate(results):
                             surface = plot_region(
                                 axes,

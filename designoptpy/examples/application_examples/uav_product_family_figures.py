@@ -16,7 +16,8 @@ compensation study.
 With a save folder, every figure is saved once per format of ``UavFigureOptions.formats``,
 with the same name: by default as a Portable Network Graphics (PNG) file at 200 dots per inch
 and a Portable Document Format (PDF) file; Scalable Vector Graphics (SVG) is the third choice.
-Each saved figure also gets the editable figure file ``<name>.pickle.gz``.
+Each saved figure also gets the editable figure file ``<name>.pickle.gz``, unless
+``UavFigureOptions.pickle_file`` is false.
 The SSO convergence views use the same formats. The summary figures can also stay open
 (``keep_figures``). They are then pyplot figures, so ``plt.show()`` displays them. The case
 figures number in the hundreds, so each one is saved and closed at once: they need a save
@@ -57,6 +58,7 @@ from numpy.typing import NDArray
 
 from designoptpy.core.plotting import save_figure
 from designoptpy.core.plotting.style import (
+    GOLDEN_RATIO,
     ITEM_COLORS,
     NEUTRAL_COLOR,
     TOL_BRIGHT,
@@ -181,7 +183,11 @@ class _FigureSink:
     """
 
     def __init__(
-        self, save_folder: Path | None, keep: bool, formats: tuple[FigureFormat, ...]
+        self,
+        save_folder: Path | None,
+        keep: bool,
+        formats: tuple[FigureFormat, ...],
+        pickle_file: bool,
     ) -> None:
         """Store the save folder, the keep rule, and the file formats.
 
@@ -194,6 +200,8 @@ class _FigureSink:
             created, also after saving. ``False`` releases each figure after it is saved.
         formats : tuple of {"png", "pdf", "svg"}
             File formats of each saved figure, nonempty.
+        pickle_file : bool
+            Also write the editable figure file ``<name>.pickle.gz`` of each saved figure.
 
         Returns
         -------
@@ -203,6 +211,7 @@ class _FigureSink:
         self.save_folder = save_folder
         self.keep = keep
         self.formats = formats
+        self.pickle_file = pickle_file
         self.kept: list[Figure] = []
         self.saved = 0
 
@@ -246,12 +255,17 @@ class _FigureSink:
         Notes
         -----
         :func:`~designoptpy.core.plotting.save_figure` writes one file per format at 200 dots
-        per inch with a tight bounding box, and the editable figure file ``<name>.pickle.gz``.
-        It renders every format before it replaces a file, so a failed export leaves no partial
-        set. ``saved`` counts figures, not files.
+        per inch, each showing the whole figure, and with ``pickle_file`` the editable figure
+        file ``<name>.pickle.gz``. It renders every format before it replaces a file, so a
+        failed export leaves no partial set. ``saved`` counts figures, not files.
         """
         if self.save_folder is not None:
-            save_figure(figure, self.save_folder / folder / name, formats=self.formats)
+            save_figure(
+                figure,
+                self.save_folder / folder / name,
+                formats=self.formats,
+                pickle_file=self.pickle_file,
+            )
             self.saved += 1
         # A kept figure is already in kept (see new), so it stays open.
         if not self.keep:
@@ -363,9 +377,9 @@ def draw_family_figures(
     if data is None:
         assert isinstance(source, UavFamilyResult)
         data = uav_figure_data(source)
-    summary = _FigureSink(save_folder, keep_figures, settings.formats)
+    summary = _FigureSink(save_folder, keep_figures, settings.formats, settings.pickle_file)
     # The case figures number in the hundreds; each one is saved and released at once.
-    cases = _FigureSink(save_folder, False, settings.formats)
+    cases = _FigureSink(save_folder, False, settings.formats, settings.pickle_file)
     try:
         # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
         # a pyplot figure when it is created. It would display the kept summary figures before
@@ -980,7 +994,8 @@ def _draw_run_distributions(
     options : UavFigureOptions
         Display settings: ``metaheuristic_runtime`` adds the runtime panel,
         ``metaheuristic_median`` the median lines, and ``figure_size`` scales the figure
-        (default ``(4.0 * panels, 4.0)`` inches).
+        (default ``(4.0 * panels, 4.0 / GOLDEN_RATIO)`` inches: golden landscape panels,
+        4.0 by 2.472 inches each).
 
     Returns
     -------
@@ -1034,7 +1049,7 @@ def _draw_run_distributions(
                 None,
             )
         )
-    figure = sink.new(*_size(4.0 * len(panels), 4.0, options))
+    figure = sink.new(*_size(4.0 * len(panels), 4.0 / GOLDEN_RATIO, options))
     figure.suptitle(
         f"{study.name} metaheuristic runs (N = {costs.size}, failed = "
         f"{costs.size - study.finite_runs})"
@@ -1123,14 +1138,14 @@ def _draw_search_metrics(sink: _FigureSink, data: UavFigureData, options: UavFig
             target_accepted_fraction=runs.box.target_accepted_fraction,
             save_folder=_metric_folder(sink.save_folder, product, "box"),
             close_after_saving=True,
-            save_options={"formats": options.formats},
+            save_options={"formats": options.formats, "pickle_file": options.pickle_file},
         )
         component_figures = plot_component_metrics(
             runs.component.metrics,
             target_accepted_fraction=runs.component.target_accepted_fraction,
             save_folder=_metric_folder(sink.save_folder, product, "component"),
             close_after_saving=True,
-            save_options={"formats": options.formats},
+            save_options={"formats": options.formats, "pickle_file": options.pickle_file},
         )
         sink.saved += len(box_figures) + len(component_figures)
         if runs.compensation is not None:
@@ -1140,7 +1155,7 @@ def _draw_search_metrics(sink: _FigureSink, data: UavFigureData, options: UavFig
                 target_accepted_fraction=runs.compensation.target_accepted_fraction,
                 save_folder=_metric_folder(sink.save_folder, product, "compensation"),
                 close_after_saving=True,
-                save_options={"formats": options.formats},
+                save_options={"formats": options.formats, "pickle_file": options.pickle_file},
             )
             sink.saved += len(compensation_figures)
         series = runs.compensation_evaluations

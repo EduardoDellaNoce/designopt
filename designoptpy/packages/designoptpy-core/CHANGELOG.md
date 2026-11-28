@@ -74,6 +74,15 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   `"portrait"` (height / width = `GOLDEN_RATIO`, at most `PORTRAIT_HEIGHT_LIMIT`, 8.5 inches high) sizes of both print widths.
   `FigureShape` names the shapes. Tradeoff: a golden landscape is about 18 % lower than the former default, so its data
   area is shorter.
+- Visible change: `save_figure` and `save_print_figure` save the whole figure canvas. Before, they cut each image to the drawn
+  content (a tight bounding box). An image now has the size and the shape of its figure: at 200 dots per inch, a full-width
+  golden landscape is 1280 by 791 pixels, a square 960 by 960 pixels, and a portrait 1050 by 1700 pixels. The new keyword
+  `crop` (default `False`) restores the cut; EPS output of `save_print_figure` still follows `eps_bounding_box`. Reason: the
+  golden and square shapes apply to the saved image. Tradeoff: an artist that reaches past the canvas, such as a legend wider
+  than the figure, is now cut at the canvas edge; give it room inside the figure (a layout engine, fewer legend columns) or
+  pass `crop=True`.
+- Fix: `save_print_figure(..., eps_bounding_box="loose")` saves the whole figure as EPS. Before, Matplotlib rejected the value
+  and the export raised `AttributeError`.
 - New: `save_figure` and `save_print_figure` also write an editable figure file, `<name>.pickle.gz`: the gzip-compressed
   pickle of the Matplotlib figure and the Matplotlib version (format name `"pickle"`, file ending `FIGURE_FILE_SUFFIX`).
   The new keyword `pickle_file` (default `True`) adds it; `False` leaves it out. The file is written with the same staged
@@ -84,7 +93,8 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
 - New: `load_figure(path)` opens an editable figure file as a live figure, registers it with pyplot as the current figure,
   and returns it, so `plt.show()` shows it and a three-dimensional view can be rotated. It warns when the stored Matplotlib
   version differs from the installed one. Load only trusted files: loading a pickle can run code. Event callbacks are not
-  stored.
+  stored. A failed load, also one whose version warning a warning filter turns into an error, closes the figures that it
+  registered and makes the previous current figure current again.
 - New module `designoptpy.core.plotting.style`: `figure_style()` (Computer Modern via mathtext, Tol item-color cycle,
   constrained layout, a golden landscape of 6.4 x 3.955 in), the color roles `GOOD_COLOR`, `BAD_COLOR`, `ITEM_COLORS`, `NEUTRAL_COLOR`,
   `PHASE_COLOR`, `TOL_BRIGHT`, and the helpers `item_color`, `darker_color`, `is_light_color`.

@@ -255,7 +255,7 @@ def run(
                     axes_2d.set_title("SVM classifier in 2-D")
                     # The five legend entries need much room; inside the axes they would cover
                     # designs inside the circle, so the legend lies above the axes.
-                    figure_2d.legend(loc="outside upper center", ncols=2, frameon=False)
+                    figure_2d.legend(loc="outside upper center", ncols=1, frameon=False)
                     if archive is not None:
                         assert archive.path is not None
                         save_figure(figure_2d, archive.path / "svm_classifier_2d.png")
@@ -273,7 +273,7 @@ def run(
                     axes_3d.set_zlabel("$x_{3}$")
                     axes_3d.set_title("SVM classifier in 3-D")
                     # The same legend as the 2-D view, so each saved file explains its marks.
-                    figure_3d.legend(loc="outside upper center", ncols=2, frameon=False)
+                    figure_3d.legend(loc="outside upper center", ncols=1, frameon=False)
                     if archive is not None:
                         assert archive.path is not None
                         save_figure(figure_3d, archive.path / "svm_classifier_3d.png")

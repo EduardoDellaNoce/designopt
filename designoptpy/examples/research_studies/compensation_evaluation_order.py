@@ -527,8 +527,8 @@ def _draw_order(
     axes.set_ylabel("$a_{2}$")
     axes.minorticks_on()
     axes.grid(True, which="both", alpha=0.3)
-    # The small legend text keeps both columns inside the figure width.
-    axes.figure.legend(loc="outside lower center", ncols=2, fontsize="small")
+    # One column keeps the legend inside the width of the square figure.
+    axes.figure.legend(loc="outside lower center", ncols=1, fontsize="small")
 
 
 if __name__ == "__main__":

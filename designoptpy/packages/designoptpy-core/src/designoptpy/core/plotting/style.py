@@ -201,10 +201,12 @@ def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
     the same shape; many readers find it a balanced frame. A history over the iterations has
     a long horizontal coordinate, so the wide landscape frame shows its trend best. A
     three-dimensional axes keeps a fixed box aspect, and an axes with equal scales keeps the
-    aspect of its data ranges; in a wide frame both leave empty space at the sides, which a
-    tight crop of the saved image then removes. A square frame avoids that loss and keeps
-    the drawn size of a rotating 3-D view constant. The size limits keep a figure and its
-    caption on one page and on one screen.
+    aspect of its data ranges; in a wide frame both leave empty space at the sides. A square
+    frame avoids that loss and keeps the drawn size of a rotating 3-D view constant. The size
+    limits keep a figure and its caption on one page and on one screen. The save functions
+    of :mod:`designoptpy.core.plotting.figures` save the whole canvas by default, so the
+    saved image has the shape too: at :data:`RASTER_DPI`, a full-width landscape is 1280 by
+    791 pixels and a square 960 by 960 pixels.
     """
     layout = column_layout(column)
     if shape == "landscape":

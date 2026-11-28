@@ -546,13 +546,16 @@ def save_figure(
     transparent: bool = False,
     savefig_options: Mapping[str, object] | None = None,
     pickle_file: bool = True,
+    crop: bool = False,
 ) -> tuple[Path, ...]:
     """Save a caller-supplied figure in one or more formats and as an editable figure file.
 
-    The function writes one file per format: ``path`` with the format suffix. It also writes
-    ``<name>.pickle.gz``, the editable figure file that :func:`load_figure` opens again,
-    unless ``pickle_file`` is false. It renders every file to a temporary file before it
-    replaces any destination. A handled rendering failure preserves prior destinations.
+    The function writes one file per format: ``path`` with the format suffix. Each image
+    shows the whole figure canvas, so a raster image has the figure size times ``dpi`` in
+    pixels and the shape of the figure. It also writes ``<name>.pickle.gz``, the editable
+    figure file that :func:`load_figure` opens again, unless ``pickle_file`` is false. It
+    renders every file to a temporary file before it replaces any destination. A handled
+    rendering failure preserves prior destinations.
 
     Parameters
     ----------
@@ -574,10 +577,15 @@ def save_figure(
         Whether to save transparent backgrounds.
     savefig_options : mapping, optional
         Extra keyword arguments for :meth:`Figure.savefig`, overriding the format, dots per
-        inch (DPI), transparency, and tight bounding-box defaults.
+        inch (DPI), transparency, and bounding-box (``"bbox_inches"``) settings.
     pickle_file : bool, default=True
         Whether to add the format ``"pickle"``: the file ``<name>.pickle.gz`` that holds the
         whole figure. False writes it only when ``formats`` names ``"pickle"``.
+    crop : bool, default=False
+        Whether to cut each image to the drawn content plus the margin
+        ``rcParams["savefig.pad_inches"]`` (0.1 inch by default), a tight bounding box,
+        instead of the whole canvas. A cropped image loses the shape of the figure. It also
+        includes artists that reach past the canvas.
 
     Returns
     -------
@@ -608,6 +616,14 @@ def save_figure(
     preserves prior destination bytes and removes newly created outputs. Recovery failures
     retain backups as documented by :func:`designoptpy.core.io.outputs.staged_output_files`. The
     figure remains under the caller's control and is neither closed nor reformatted.
+
+    The whole canvas is the default because the figure size is a layout decision: a figure
+    made with :func:`~designoptpy.core.plotting.style.figure_size` keeps its golden or square
+    shape in the saved image, and its pixel size follows from the size and ``dpi`` alone. A
+    layout engine, such as the constrained layout of
+    :func:`~designoptpy.core.plotting.style.figure_style`, keeps labels and legends inside the
+    canvas. A legend wider than the figure, or an artist placed outside it, is cut at the
+    canvas edge; ``crop=True`` keeps such artists and removes empty margins instead.
 
     The editable figure file is the Matplotlib way to keep a figure for later editing.
     Python's ``pickle`` module stores the figure object with all its axes, artists, data,
@@ -647,7 +663,7 @@ def save_figure(
                 "format": format_name,
                 "dpi": dpi,
                 "transparent": transparent,
-                "bbox_inches": "tight",
+                "bbox_inches": "tight" if crop else None,
             }
             merged.update(options)
             figure.savefig(temporary, **cast(dict[str, Any], merged))
@@ -750,6 +766,11 @@ def load_figure(path: str | Path) -> Figure:
 
     Notes
     -----
+    A failed load leaves pyplot as it was. Matplotlib registers a figure that was made with
+    pyplot while it unpickles it, before the record is checked. On any error, also a warning
+    that a warning filter turns into an error, the function closes the figures that the call
+    registered and makes the previous current figure current again.
+
     Load only files that you made or trust. Loading a pickle can run any code that the file
     asks for, so a file from an unknown source can harm the computer.
 
@@ -764,32 +785,42 @@ def load_figure(path: str | Path) -> Figure:
     DesignOptPy figure therefore draws exactly as saved inside
     ``plt.rc_context(figure_style())``; outside it, such labels take the default font.
     """
-    source = Path(path)
-    with gzip.open(source, "rb") as stream, warnings.catch_warnings():
-        # Matplotlib warns about a different version without the file name; the check below
-        # gives one warning that names the file and both versions.
-        warnings.filterwarnings(
-            "ignore",
-            message="This figure was saved with matplotlib version",
-            category=UserWarning,
-        )
-        record = pickle.load(stream)  # Trusted files only; see Notes.
-    if not isinstance(record, dict) or not isinstance(record.get("figure"), Figure):
-        raise ValueError(f"{source.name} does not hold a figure saved by save_figure")
-    saved_version = record.get("matplotlib_version")
-    if saved_version != matplotlib.__version__:
-        warnings.warn(
-            f"{source.name} was saved with Matplotlib {saved_version} and is loaded with "
-            f"Matplotlib {matplotlib.__version__}; the figure may not draw correctly.",
-            UserWarning,
-            stacklevel=2,
-        )
-    figure = cast(Figure, record["figure"])
     # pyplot is imported here: only the registration needs it, and importing it selects a
     # backend.
     import matplotlib.pyplot as plt
 
-    plt.figure(figure)
+    source = Path(path)
+    numbers_before = set(plt.get_fignums())
+    # plt.gcf() would create a figure when none is open, so it is called only when one is.
+    current_before = plt.gcf() if numbers_before else None
+    try:
+        with gzip.open(source, "rb") as stream, warnings.catch_warnings():
+            # Matplotlib warns about a different version without the file name; the check
+            # below gives one warning that names the file and both versions.
+            warnings.filterwarnings(
+                "ignore",
+                message="This figure was saved with matplotlib version",
+                category=UserWarning,
+            )
+            record = pickle.load(stream)  # Trusted files only; see Notes.
+        if not isinstance(record, dict) or not isinstance(record.get("figure"), Figure):
+            raise ValueError(f"{source.name} does not hold a figure saved by save_figure")
+        saved_version = record.get("matplotlib_version")
+        if saved_version != matplotlib.__version__:
+            warnings.warn(
+                f"{source.name} was saved with Matplotlib {saved_version} and is loaded with "
+                f"Matplotlib {matplotlib.__version__}; the figure may not draw correctly.",
+                UserWarning,
+                stacklevel=2,
+            )
+        figure = cast(Figure, record["figure"])
+        plt.figure(figure)
+    except BaseException:
+        for number in set(plt.get_fignums()) - numbers_before:
+            plt.close(number)
+        if current_before is not None:
+            plt.figure(current_before)
+        raise
     return figure
 
 
@@ -808,12 +839,14 @@ def save_print_figure(
     eps_bounding_box: str = "tight",
     figure_options: Mapping[str, object] | None = None,
     pickle_file: bool = True,
+    crop: bool = False,
 ) -> tuple[Path, ...]:
     """Save a figure in one or more formats with physical size, paper, and color controls.
 
     The function validates controls before changing the figure. Successful exports retain the
     selected figure settings. A failed export restores the figure settings; the Notes give the
-    details. It also writes ``<name>.pickle.gz``, the editable figure file that
+    details. Each image except EPS shows the whole figure canvas, so it has the physical size
+    of the figure. It also writes ``<name>.pickle.gz``, the editable figure file that
     :func:`load_figure` opens again, unless ``pickle_file`` is false.
 
     Parameters
@@ -847,12 +880,17 @@ def save_print_figure(
         :data:`~designoptpy.core.plotting.style.RASTER_DPI` (200); zero uses the current
         figure DPI.
     eps_bounding_box : {"tight", "loose"}, default="tight"
-        Bounding-box mode used for EPS output. ``"loose"`` requires EPS output.
+        Bounding box of EPS output: ``"tight"`` cuts it to the drawn content, ``"loose"``
+        keeps the whole figure. ``"loose"`` requires EPS output.
     figure_options : mapping, optional
         Properties applied through :meth:`Figure.set` before saving.
     pickle_file : bool, default=True
         Whether to add the format ``"pickle"``. The file stores the figure after the size,
         color, and ``figure_options`` are applied, so a reloaded figure has the printed size.
+    crop : bool, default=False
+        Whether to cut the images other than EPS to the drawn content, as in
+        :func:`save_figure`. A cropped image loses the physical size and the shape of the
+        figure.
 
     Returns
     -------
@@ -969,10 +1007,11 @@ def save_print_figure(
             if requested_format == "tif-compressed"
             else destination.with_suffix(suffix)
         )
+        cropped = normalized_bbox == "tight" if output_format == "eps" else crop
         save_options: dict[str, object] = {
             "format": output_format,
             "dpi": dpi,
-            "bbox_inches": normalized_bbox if output_format == "eps" else "tight",
+            "bbox_inches": "tight" if cropped else None,
         }
         if requested_format == "tif-compressed":
             save_options["pil_kwargs"] = {"compression": "tiff_lzw"}

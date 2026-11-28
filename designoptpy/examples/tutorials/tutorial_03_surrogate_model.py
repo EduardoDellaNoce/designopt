@@ -437,7 +437,7 @@ def _draw_training_data(
                 label="not in the final fit",
             )
         axes.set_title(
-            f"Surrogate modeling: active learning, {evaluation_count} evaluated designs; "
+            f"Surrogate modeling: active learning,\n{evaluation_count} evaluated designs; "
             "training data"
         )
         # The legend sits below the axes at the right, so it hides no tick label.

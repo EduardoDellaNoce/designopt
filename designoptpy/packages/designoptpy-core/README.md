@@ -852,7 +852,11 @@ A context manager controls setup and cleanup for a Python `with` block.
   It does not store a graphical window position, so supported window movement can remain.
 - Rotation export restores the original camera view.
   Its GIF writer writes each frame before it captures the next one, so memory does not grow with the frame count.
-- The `savefig_options` of Matplotlib override basic export defaults, including dots per inch (DPI).
+- The `savefig_options` of Matplotlib override basic export defaults, including dots per inch (DPI) and the bounding box (`"bbox_inches"`).
+- `save_figure` and `save_print_figure` save the whole figure canvas by default, so an image has the size and the shape of the figure.
+  `crop=True` cuts each image to the drawn content plus the margin `rcParams["savefig.pad_inches"]` (a tight bounding box).
+  A cropped image keeps artists that reach past the canvas and loses its empty margins, but it no longer has the shape of the figure.
+  EPS output of `save_print_figure` follows `eps_bounding_box` instead: `"tight"` (default) crops, and `"loose"` keeps the whole figure.
 - The export functions write portable formats and change no global graphics defaults.
 - `save_print_figure` offers the controls that Matplotlib implements: format, DPI, bounding box, and EPS paper type and orientation.
   Matplotlib has no control for the renderer, the EPS language level, an EPS preview, the EPS color space, or black-and-white EPS output.
@@ -885,6 +889,9 @@ Tradeoff: a 200-DPI PNG file is about 2.3 times the bytes of a 100-DPI file and 
 A landscape is the golden ratio `GOLDEN_RATIO` = (1 + sqrt(5)) / 2 = 1.6180339887 times wider than high; a portrait is that ratio times higher than wide.
 A square is at most `SQUARE_SIDE_LIMIT` = 4.8 inches, and a portrait at most `PORTRAIT_HEIGHT_LIMIT` = 8.5 inches high, so a figure and its caption fit a page column and a screen.
 The shape applies to the saved image: legends and captions take their room inside the frame, and the axes get the rest.
+The save functions keep the whole canvas, so at 200 DPI a full-width landscape is 1280 by 791 pixels, a square 960 by 960 pixels, and a portrait 1050 by 1700 pixels
+(Matplotlib truncates the pixel size to an integer).
+A legend wider than the figure is cut at the canvas edge, so a square figure gives its legend fewer columns than a landscape.
 A three-dimensional axes keeps a fixed box aspect, and an equal-scale axes the aspect of its data; in a wide frame both leave empty sides, so they get the square.
 Figures whose size follows their panel count or a physical aspect keep their own sizes: projection matrices, tile grids, side-by-side comparisons,
 histories with three or more stacked rows (a height per row), truss drawings, and rotation frames.

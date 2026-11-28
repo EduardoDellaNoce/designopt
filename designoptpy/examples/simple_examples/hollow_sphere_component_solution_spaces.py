@@ -837,7 +837,12 @@ def _draw_figures(
             axes.set_xlabel("$x$")
             axes.set_ylabel("$y$")
             axes.set_zlabel("$z$")
-            axes.set_aspect("equal")
+            # Box sides in proportion to the data ranges give the three axes one scale, as
+            # set_aspect("equal") does. The zoom of 0.85 keeps the 3-D axis labels, which
+            # Matplotlib leaves out of the layout, inside the square figure.
+            axes.set_box_aspect(
+                np.ptp([axes.get_xlim(), axes.get_ylim(), axes.get_zlim()], axis=1), zoom=0.85
+            )
             axes.set_title(f"Hollow sphere: radii {inner_radius:g} and {outer_radius:g}")
             figure.legend(loc="outside upper center", ncols=2, frameon=False)
             save(figure, "spheres")
@@ -872,9 +877,7 @@ def _draw_figures(
             axes.set_ylabel("$y$")
             axes.set_aspect("equal")
             axes.set_title("Component 1 (xy plane)")
-            figure.legend(
-                handles=handles, loc="outside upper center", ncols=len(handles), frameon=False
-            )
+            figure.legend(handles=handles, loc="outside upper center", ncols=2, frameon=False)
             save(figure, "component_1_xy")
 
             # Component 2: one row per series, the box z interval at the bottom.
@@ -940,9 +943,14 @@ def _draw_figures(
             axes.set_xlabel("$x$")
             axes.set_ylabel("$y$")
             axes.set_zlabel("$z$")
-            axes.set_aspect("equal")
+            # Box sides in proportion to the data ranges give the three axes one scale, as
+            # set_aspect("equal") does. The zoom of 0.85 keeps the 3-D axis labels, which
+            # Matplotlib leaves out of the layout, inside the square figure.
+            axes.set_box_aspect(
+                np.ptp([axes.get_xlim(), axes.get_ylim(), axes.get_zlim()], axis=1), zoom=0.85
+            )
             axes.set_title("Solution spaces in 3D")
-            figure.legend(loc="outside upper center", ncols=2, frameon=False)
+            figure.legend(loc="outside upper center", ncols=1, frameon=False)
             save(figure, "solution_spaces_3d")
 
             # The box-versus-component comparison views: unmanaged figures, registered with

@@ -904,13 +904,14 @@ def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
     figures, so ``plt.show()`` can display them. The case figures, which number in the
     hundreds in a full study, are saved and released at once, so no other figure stays open.
     A summary figure that is not kept follows the same release path as the case figures.
-    Every figure is saved in each requested format: PNG and PDF by default, and only SVG
-    when the display settings ask for SVG alone (summary figures only, to keep the test
-    short). Each image also has its editable figure file ``<name>.pickle.gz``.
+    Every figure is saved in each requested format: PNG and PDF by default, each with its
+    editable figure file ``<name>.pickle.gz``, and only SVG when the display settings ask
+    for SVG alone without the figure file (summary figures only, to keep the test short).
 
     Regression: saved runs that skip the summary figures or the compensation convergence
     figures, keep case figures open, close the summary figures that the caller asked to
-    keep, skip a requested format, or write a format that was not requested.
+    keep, skip a requested format, write a format that was not requested, or ignore
+    ``pickle_file``.
     """
     open_before = set(plt.get_fignums())
     default_folder = tmp_path / "default"
@@ -927,26 +928,22 @@ def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
         folder = default_folder / f"component-{index}-{name}"
         assert (folder / "solution-spaces.png").is_file()
         assert (folder / "solution-spaces.pdf").is_file()
+        assert (folder / "solution-spaces.pickle.gz").is_file()
         assert (folder / "cost-vs-number-of-designs.pdf").is_file()
     product = default_folder / "product-1"
     assert (product / "box" / "TotalMeasure.pdf").is_file()
     assert (product / "compensation" / "TotalMeasure.png").is_file()
+    assert (product / "compensation" / "TotalMeasure.pickle.gz").is_file()
     assert (product / "compensation" / "evaluations-per-iteration.pdf").is_file()
     svg_folder = tmp_path / "svg"
     draw_family_figures(
         tiny_study,
         save_folder=svg_folder,
         keep_figures=False,
-        options=UavFigureOptions(formats=("svg",)),
+        options=UavFigureOptions(formats=("svg",), pickle_file=False),
     )
-    # Beside each image, the editable figure file <name>.pickle.gz holds the figure itself.
-    images = [
-        path
-        for path in svg_folder.rglob("*")
-        if path.is_file() and not path.name.endswith(".pickle.gz")
-    ]
-    assert {path.suffix for path in images} == {".svg"}
-    assert all(path.with_suffix(".pickle.gz").is_file() for path in images)
+    suffixes = {path.suffix for path in svg_folder.rglob("*") if path.is_file()}
+    assert suffixes == {".svg"}
 
 
 def _summary_figure(figures: Sequence[Figure], title: str) -> Figure:

@@ -316,8 +316,8 @@ def _draw_ellipse(axes: Axes, classification: EllipseClassification) -> None:
     axes.set_xlabel("$x_{1}$")
     axes.set_ylabel("$x_{2}$")
     # The legend sits below the axes, so it covers no sample.
-    axes.figure.legend(loc="outside lower center", ncols=3)
-    axes.set_title(r"Rotated ellipse: normalized squared radius $\leq 1$ inside")
+    axes.figure.legend(loc="outside lower center", ncols=2)
+    axes.set_title("Rotated ellipse:\n" r"normalized squared radius $\leq 1$ inside")
 
 
 def _draw_ellipsoid(axes: Axes3D, classification: EllipseClassification) -> None:

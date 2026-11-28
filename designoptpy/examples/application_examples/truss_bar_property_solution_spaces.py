@@ -1579,6 +1579,9 @@ def _plot_case_figures(case: BarPropertyCase, folder: Path) -> None:
             # At most five ticks per axis keep the tick labels of the square views apart.
             for axes in axes_list:
                 axes.locator_params(nbins=4)
+                # Matplotlib leaves the labels of 3-D axes out of the layout; a smaller box
+                # keeps them inside the square figure.
+                cast(Axes3D, axes).set_box_aspect(None, zoom=0.85)
         box_artists = plot_component_boxes(axes_list, box, layout, color=NEUTRAL_COLOR)
         if three_d:
             # The surfaces have no edge lines. An edge on every small triangle of the surface

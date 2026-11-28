@@ -882,9 +882,15 @@ def _draw_figures(
                     axes.set_xlabel("$x_1$")
                     axes.set_ylabel("$x_2$")
                     axes.set_zlabel("$x_3$")
-                    axes.set_aspect("equal")
+                    # Box sides in proportion to the data ranges give the three axes one scale, as
+                    # set_aspect("equal") does. The zoom of 0.85 keeps the 3-D axis labels, which
+                    # Matplotlib leaves out of the layout, inside the square figure.
+                    axes.set_box_aspect(
+                        np.ptp([axes.get_xlim(), axes.get_ylim(), axes.get_zlim()], axis=1),
+                        zoom=0.85,
+                    )
                     axes.set_title(title)
-                    figure.legend(loc="outside upper center", ncols=2, frameon=False)
+                    figure.legend(loc="outside upper center", ncols=1, frameon=False)
                     if folder is not None:
                         save_figure(figure, folder / f"{method}_{kind}.png")
         except BaseException:

@@ -360,7 +360,7 @@ def _draw_observations(axes: Axes, result: BayesianOptimizationResult, feasible:
     axes.set_xlabel("x")
     axes.set_ylabel("Objective")
     # The legend sits below the axes, so it covers no observation.
-    axes.figure.legend(loc="outside lower center", ncols=3)
+    axes.figure.legend(loc="outside lower center", ncols=2)
     axes.set_title("Bayesian-search observations; color shows feasibility")
 
 

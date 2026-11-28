@@ -910,7 +910,7 @@ def _draw_region_figure(ellipses: FloatArray, boxes: Sequence[Box]) -> Figure:
                 )
             )
         _format_design_axes(axes)
-        axes.set_title("Product solution spaces and their sampling boxes")
+        axes.set_title("Product solution spaces\nand their sampling boxes")
         axes.legend(loc="center left", bbox_to_anchor=(1.02, 0.5))
     except BaseException:
         plt.close(figure)

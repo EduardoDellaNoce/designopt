@@ -22,6 +22,16 @@ Each component distribution and the X-Ray application has its own changelog:
   overlap. The UAV text rule keeps its form, `12 * min(W / 6.4, H / 3.955)` points, because the default cost figure is now
   6.4 by 3.955 inches. The tutorial 02 measure note takes the free place of the measure view. Tradeoff: the full example run
   writes about twice the PNG bytes and about 0.24 GB of figure files.
+- Examples: saved images show the whole figure, so they have its shape (a landscape is 1280 by 791 pixels, a square 960 by 960).
+  To keep text inside the canvas, the legends of square figures have fewer columns, long titles take two or three lines, square
+  three-dimensional views draw a smaller box (`zoom` 0.8 or 0.85), and the figures of `continuous_area_stiffness.py`
+  and the two-variable projection of `visualize_benchmark_functions.py` use the constrained layout. The color gallery, the
+  results grid of the surrogate benchmark, and the movable-node truss drawings keep their own sizes and a cut to the drawn
+  content (`crop=True`).
+- Examples: the run distributions of the drone product-family study have golden landscape panels, 4.0 by 2.472 inches each
+  (before 4.0 by 4.0). The new field `UavFigureOptions.pickle_file` (default `True`) adds the editable figure file
+  `<name>.pickle.gz` of each saved figure; `False` leaves it out. `UavFigureOptions.formats` selects the image files only, so
+  `formats=("png",)` writes two files per figure unless `pickle_file=False`.
 - Umbrella: `designoptpy` contains no code of its own. It installs `designoptpy-core[all]`, `designoptpy-point[all]`,
   `designoptpy-surrogate`, `designoptpy-sso`, `designoptpy-truss`, and `designoptpy-xray`. It declares no extras.
 - Stability labels: a public item of the five library distributions without a complete DesignOptRs counterpart is marked

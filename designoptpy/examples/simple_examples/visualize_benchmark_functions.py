@@ -1190,7 +1190,10 @@ def plot_benchmark_2d_projection(
 
     from designoptpy.core.plotting.style import figure_size
 
-    figure = Figure(figsize=figure_size("square")) if figure is None else figure
+    # The constrained layout keeps the axis labels inside the saved square.
+    figure = (
+        Figure(figsize=figure_size("square"), layout="constrained") if figure is None else figure
+    )
     axes = figure.add_subplot(1, 1, 1)
     axes.scatter(
         samples[within, 0], samples[within, 1], s=15, c="tab:green", label="Within desired limits"
@@ -1578,8 +1581,8 @@ def run(
     ``pyplot.figure(figure)`` adds each one to the pyplot figure list, so that ``pyplot.show()``
     can display it. The figures are shown only after the run folder closes: while it is open,
     it copies the console output of the whole process, so a waiting window must not hold it
-    open. An error while the figures are drawn or saved closes them. Figures are saved with a
-    tight bounding box.
+    open. An error while the figures are drawn or saved closes them. Each saved image shows the
+    whole figure.
     """
     # Matplotlib loads only when run() is called, so the statistics functions and the plot
     # helpers can be imported without its import time.
