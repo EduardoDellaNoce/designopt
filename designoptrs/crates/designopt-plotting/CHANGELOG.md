@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Equal-scale figures keep their requested size
+
+- A figure with one screen scale on both axes (3D views such as `scene3d_svg` and `truss_diagnostic_svg`, `truss_svg`,
+  `ellipse_svg`, two-coordinate `convex_hull_svg`, `surrogate_svg`, spatial views with one unit or
+  `PlotOptions::equal_aspect`, and the equal-scale panels of the composed views) is now saved at exactly
+  `PlotOptions::width` x `PlotOptions::height` pixels, so it keeps its shape. Wide content keeps its scale (the width
+  of the data area sets it): its lower data area is centered between the bands above and below it, with equal empty
+  bands above and below. The tick labels and axis labels move with the data area; the title, method note, and legend
+  stay at the top, and the count note at the bottom. Before, the canvas shrank the figure height to the content, so
+  `height` was only an upper bound: a square 480 x 480 side view of a flat box was saved at 480 x 252, and with both
+  ranges explicit the figure kept at least 200 pixels with blank space below the axes. Tall content is unchanged
+  (centered between the margins). A figure whose content fills the requested size keeps its exact SVG. Only figures
+  that cap the height of their data area (`intervals_svg` with few rows, the one-variable `candidate_slice_svg`, the
+  panels of `box_history_svg`) stay lower than `height`.
+- Grids: equal-scale panels of one requested size now fill their cells, so the panels of a `svg_grid` row end at one
+  height, and the population stage views and the learning-progress slice grids take the requested panel height for
+  each row. A row whose panels were all lowered (or, with both ranges explicit, raised to the old 200-pixel minimum)
+  gets the requested panel height, so such a composed figure can change its height. In the examples, the 36-coordinate spatial truss figures of
+  `application_truss_movable_node_optimization` (7 of 8 views) go from 2560 x 1795 to 2560 x 1920 pixels, and 15 of the
+  18 product tiles of the three 840 x 1414 solution-space grids of `application_uav_product_family` (motor, battery,
+  propeller) go from 420 x 444 to 420 x 460; the grid sizes do not change, and the count notes of a grid row now line
+  up. The other figures of both runs keep their exact SVG (the run-time figures differ from run to run anyway). The
+  frames of a camera turn keep one size, the requested size. Result signal: none (counts and notes do not change).
+
 ### A 3D view laid out again keeps its figure size
 
 - A 3D view that is laid out again with a smaller box, so that its axis names fit, now keeps the figure size of its
@@ -11,9 +35,9 @@
   420 x 321 to 420 x 420 (the all-products tile of the propeller at 420 x 405 instead of 420 x 460). They now keep
   their first-layout sizes. The data area
   of the new layout now keeps the height of the first data area, and the box with the rooms for its text is centered
-  in it; the scale and the text placement relative to the box do not change. The figure grows only when the text
-  needs more height than a first layout that wide content made lower than `PlotOptions::height`, and at most to
-  `height`. Views whose text fits keep their first layout and their exact SVG. Result signal: none (counts and notes
+  in it; the scale and the text placement relative to the box do not change. The data area grows only when the text
+  needs more height than a first data area that wide content made lower than its room, and at most to that room; the
+  figure keeps its requested size (see "Equal-scale figures keep their requested size"). Views whose text fits keep their first layout and their exact SVG. Result signal: none (counts and notes
   do not change).
 
 ### Room for the axis names beside a 3D box

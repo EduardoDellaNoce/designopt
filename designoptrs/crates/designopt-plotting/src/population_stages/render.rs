@@ -79,7 +79,7 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// `plot`:
 /// - `plot.width` and `plot.height` are the size of each panel in pixels (about 330 by 300
 ///   reproduce the proportions of the DesignOptPy figure). A panel with one screen scale on both
-///   axes is centered in its cell and can be shorter.
+///   axes keeps this size; its data area is centered in the panel.
 /// - `plot.max_points` bounds the total design markers of the figure.
 /// - `plot.title`, when not empty, replaces the first title line (method, pair note, iteration,
 ///   and population size); the connector, highlight, and zoom lines stay, because they explain

@@ -148,8 +148,14 @@ Layout rules:
   breaks their lines and counts in `skipped`.
 - Figures with one screen scale on both axes (`truss_svg`, `ellipse_svg`, `convex_hull_svg` with two
   coordinates, `surrogate_svg`, 3D scenes, and spatial views whose two axis labels end with the same unit in parentheses, such as
-  "(mm)", or set by `PlotOptions::equal_aspect`, and `diagnostic_svg` with `equal_aspect: Some(true)`) share one tick step. Wide content makes such a figure shorter than `height`; tall content
-  is centered at the full `width`. Thus `height` is an upper bound for these figures.
+  "(mm)", or set by `PlotOptions::equal_aspect`, and `diagnostic_svg` with `equal_aspect: Some(true)`) share one tick step. Such a
+  figure is saved at exactly `width` x `height` pixels, so it keeps its shape (square, landscape, or portrait). Wide content
+  fills the width of the data area at one scale and gets a lower data area, centered between the bands above and below it,
+  with equal empty bands above and below; tall content fills the height and is centered between the margins, with empty
+  bands left and right. The tick labels and axis labels move with the data area; the title, method note, and legend stay
+  at the top, and the count note stays at the bottom. Unless both ranges are explicit, a data area of wide content keeps
+  at least the height that it has in a 200-pixel figure, and the vertical range grows to fill it. Only figures that cap
+  the height of their data area, such as `intervals_svg` with few rows, are lower than `height`.
   The contour and pairwise panels of `point_optimization_results_svg` use one scale when their two design spans differ by at most a
   factor of four (with `use_design_space_as_axis_limits`; otherwise independent scales), and the two-variable design panel of
   `pareto_archive_svg` and the projections of `scalarized_objectives_svg` keep independent scales; `equal_aspect` set to `Some`
@@ -608,7 +614,9 @@ of the module `batch` (see "Batch comparison figures").
 The caller selects actual record coordinates and supplies missing evidence explicitly.
 It also selects uncertainty bounds. Shading alone does not establish probability calibration.
 `svg_grid(plots, columns)` combines at most 64 generated panels and 64 MiB of source SVG.
-Panels are 240 to 8192 pixels wide and 100 to 8192 pixels high, because fitted figures can be shorter than `height`.
+Panels are 240 to 8192 pixels wide and 100 to 8192 pixels high, because figures that cap the height of their data area
+(such as `intervals_svg` with few rows) can be lower than `height`. Equal-scale figures keep their requested size, so a grid
+of such panels of one size fills every cell and its rows line up.
 Child view boxes retain their axes and spacing. Independent identifiers prevent cross-panel clipping errors.
 Counts sum child counts. Repeated observations count once per displayed panel.
 `scatter_matrix_svg` renders distinct column pairs with supplied names and optional lower-triangle selection.
@@ -893,10 +901,10 @@ narrowest; two lines, with the name of a mostly vertical axis turned to read upw
 vertical 2D axis. When none fits, the box shrinks below 80 pixels, down to the width at which an axis would lose its
 ticks and name. The rooms below and above the box hold the measured text. The new layout is drawn at exactly the scale
 chosen from the measured text, never larger than the first one, and its text is checked again. The new layout keeps
-the figure size of the first layout: the smaller box and its text are centered in the data height of the first layout.
-The canvas therefore does not trim the empty bands above and below the smaller box, and a square view whose first
-layout fills the square stays square. The figure grows only when the text needs more height than a first layout that
-wide content made lower than `height`, and at most to `height`. At the figure sizes
+the data area of the first layout: the smaller box and its text are centered in the data height of the first layout,
+so the color key keeps its length. The data area grows only when the text needs more height than a first data area
+that wide content made lower than its room, and at most to that room. Every 3D view keeps its requested figure size
+(see the equal-scale rule of "Figure style"). At the figure sizes
 480 x 480, 420 x 460, 420 x 360, and 640 x 396, names as long as `Mass of all four propellers [g]` fit at the tested
 camera angles, with and without a color key. A view whose text fits keeps its layout; explicit `x_limits` or
 `y_limits` keep it too.
