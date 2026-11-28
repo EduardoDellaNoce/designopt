@@ -885,13 +885,17 @@ The room for the box tick labels and axis names comes first from the text height
 and 16 pixels above it at the default sizes. Beside the box the text is horizontal, so it needs its width. When the
 text beside the box comes closer than 8 pixels to a side of the figure, or passes the data area toward a color key,
 `scene3d_svg` lays the view out again with a smaller box, so a long axis name such as `Mass of four [g]` stays inside
-the figure. The box keeps at least 80 pixels of width while the names fit in one of three forms, tried in order: one
-line; two lines, broken at the last space of a name; two lines, with the name of a mostly vertical axis turned to read
-upward along its edge, like the label of a vertical 2D axis. When none fits, the box shrinks below 80 pixels, down to
-the width at which an axis would lose its ticks and name. The new layout is drawn at exactly the scale chosen from the
-measured text, never larger than the first one, and its text is checked again. At the figure sizes 480 x 480,
-420 x 460, 420 x 360, and 640 x 396, names of that length fit at the tested camera angles, with and without a color
-key. A view whose text fits keeps its layout; explicit `x_limits` or `y_limits` keep it too.
+the figure. The text also fits only when it lies between the top and the bottom of the figure and no axis name crosses
+a tick label or another name; each text line is measured as a box one font size high. An axis name that would cross
+one moves outward, away from the box, until it keeps 4 pixels clear. The box keeps at least 80 pixels of width while
+the names fit in one of three forms, tried in order: one line; two lines, broken at the space that keeps the wider line
+narrowest; two lines, with the name of a mostly vertical axis turned to read upward along its edge, like the label of a
+vertical 2D axis. When none fits, the box shrinks below 80 pixels, down to the width at which an axis would lose its
+ticks and name. The rooms below and above the box hold the measured text. The new layout is drawn at exactly the scale
+chosen from the measured text, never larger than the first one, and its text is checked again. At the figure sizes
+480 x 480, 420 x 460, 420 x 360, and 640 x 396, names as long as `Mass of all four propellers [g]` fit at the tested
+camera angles, with and without a color key. A view whose text fits keeps its layout; explicit `x_limits` or
+`y_limits` keep it too.
 Rendering uses parallel viewing rays, called orthographic projection.
 Mean-depth sorting approximates occlusion. Intersecting triangles can render with imperfect occlusion.
 Missing primitives are omitted and counted once. Combined primitive count, including labels, must fit `max_points`.
