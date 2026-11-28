@@ -277,8 +277,22 @@ This distribution provides point optimization: the search for one best design. I
   without a model, and the result then returns no surrogate. Tradeoff: SLSQP has no fixed request count, so the row budget stops a
   search instead of shortening it, and the work of that iteration is lost.
 - `BayesianOptions.warm_start_hyperparameters` (default `False`): each refit of a response starts at the fitted values of its
-  previous fit. It requires `fit_hyperparameters=True` and the built-in fit (a `model_trainer` raises `ValueError`). Tradeoff: fewer
-  likelihood evaluations, but the search can stay near the previous optimum, so models, designs, and work counts can change.
+  previous fit. It requires `fit_hyperparameters=True`. Tradeoff: fewer likelihood evaluations, but the search can stay near the
+  previous optimum, so models, designs, and work counts can change.
+- **Breaking:** a Bayesian `model_trainer` takes a fourth argument, the fit context: `model_trainer(points, values, options, context)`.
+  Before, a trainer took `(points, values, options)` and could not tell the objective from a constraint column. A three-argument
+  trainer now raises `TypeError` at its first fit; no shim accepts the old form. New exported names: `BayesianResponse(kind, column)`
+  names the response of a fit (`kind` is `"objective"`, `"inequality"`, or `"equality"`; `column` is the zero-based constraint column,
+  `None` for the objective), `BayesianFitContext(response, previous)` is the context, and `fit_bayesian_model(points, values, options,
+  *, previous=None)` is the built-in fit that the solver calls. A trainer that returns `fit_bayesian_model(points, values, options,
+  previous=context.previous)` reproduces the built-in fit exactly. A `previous` that is not a `GaussianProcess` raises `TypeError`.
+  Runs without a trainer, and trainer runs without warm starts, keep their results.
+- Result-signal change: `warm_start_hyperparameters=True` with a `model_trainer` is accepted. Before, it raised `ValueError`
+  ("warm_start_hyperparameters applies to the built-in model fit; a model_trainer owns its fitting policy.") before any callback.
+  Now `context.previous` holds the model that the trainer returned at the previous fit of the same response (`None` at the first fit
+  of each response), and the trainer decides how to use it. Reason: a trainer can now warm-start its fits as the built-in fit does.
+  The rule that the option requires `fit_hyperparameters=True` stays. Tradeoff: with the option, the solver keeps the last trainer
+  model of each response until the next fit of that response.
 - Plots: under modeled feasibility, `plot_bayesian_progress_1d` and `plot_bayesian_history` name the plotted score by the record's
   `acquisition_kind`. A frame draws the acquisition times the probability of feasibility (`EI × PF`) or the probability alone, the
   exact score of the search, with the retained feasibility model; the history view draws one series per kind (circles, diamonds,

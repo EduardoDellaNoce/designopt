@@ -108,7 +108,10 @@ Three options change the search of a constrained or a costly problem; all are of
   Both budgets are independent of the evaluation budget, and neither stop is a useful
   completion.
 - Warm-started fits (``warm_start_hyperparameters=True``). Each refit of a response starts its
-  hyperparameter search at the fitted values of the previous fit of the same response.
+  hyperparameter search at the fitted values of the previous fit of the same response. A
+  ``model_trainer`` receives the previous model of the response in its fit context
+  (:class:`BayesianFitContext`) and can pass it to :func:`fit_bayesian_model`, the public
+  built-in fit.
 
 Theory. The product of the improvement and the probability of feasibility is the expected
 feasible improvement (Schonlau, Welch, and Jones 1998; Gardner et al. 2014 call it constrained
@@ -199,8 +202,12 @@ type GaussianBasisName = Literal["zero", "constant", "linear", "quadratic"]
 # Score that the acquisition search of an iteration optimized: the plain acquisition, the
 # acquisition times the probability of feasibility, or the probability alone.
 type BayesianAcquisitionKind = Literal["acquisition", "feasibility_weighted", "feasibility"]
-# Response of one model fit: the objective, or one inequality or equality column.
-type _ResponseKey = str | tuple[str, int]
+# Kinds of the response of one model fit (see BayesianResponse).
+_RESPONSE_KINDS: tuple[Literal["objective", "inequality", "equality"], ...] = (
+    "objective",
+    "inequality",
+    "equality",
+)
 _KERNEL_NAMES: tuple[GaussianKernelName, ...] = (
     "squared_exponential",
     "exponential",
@@ -419,10 +426,13 @@ class BayesianOptions(ImmutableArrayRecord):
         column) at the fitted ``length_scale``, ``signal_variance``, ``noise``, and, for the
         rational-quadratic kernel, ``rational_quadratic_alpha`` of the previous fit of the same
         response. The configured start values apply to the first fit of each response only. It
-        requires ``fit_hyperparameters=True`` and the built-in fit. Tradeoff: fewer likelihood
+        requires ``fit_hyperparameters=True``. With a ``model_trainer``, the solver passes the
+        model that the trainer returned at the previous fit of the same response in
+        :attr:`BayesianFitContext.previous`, and the trainer decides how to use it;
+        :func:`fit_bayesian_model` uses it as the built-in fit does. Tradeoff: fewer likelihood
         evaluations, but the previous values belong to the standardization of the previous data,
         so the search can stay near the previous optimum, and models, selected designs, and work
-        counts can change.
+        counts can change. The solver keeps the last model of each response until its next fit.
     """
 
     allow_repeated_evaluations: bool = False
@@ -924,7 +934,155 @@ AcquisitionOptimizer = Callable[
 ExplorationUpdate = Callable[[float, float, int], float]
 
 
-ModelTrainer = Callable[[FloatArray, FloatArray, BayesianOptions], SurrogateModel]
+@dataclass(frozen=True, slots=True)
+class BayesianResponse:
+    """Name the response of one model fit: the objective or one constraint column.
+
+    The solver fits one model per response. The objective is one response. With
+    ``use_surrogate_constraints``, each inequality and each equality column of the constraint
+    residuals is one response too; with ``modeled_feasibility``, each inequality column is one.
+    A model trainer receives this record in its :class:`BayesianFitContext`, so it can tell the
+    objective from a constraint column. The record is frozen and hashable, so it can be a
+    dictionary key: a trainer can keep its own state per response, or choose another model
+    family for one response.
+
+    Attributes
+    ----------
+    kind : {'objective', 'inequality', 'equality'}
+        Kind of the response. The choice-name rule of :mod:`designoptpy.core.choices` applies
+        (letter case and ``_`` against ``-`` do not count), and the record stores the
+        canonical name.
+    column : int | None
+        Zero-based column in the residual matrix of ``kind``: ``ConstraintValues.inequality``
+        or ``ConstraintValues.equality``. None (default) for the objective. A nonnegative
+        integer for a constraint column.
+
+    Raises
+    ------
+    TypeError
+        ``kind`` is not a string, or ``column`` is not an integer or None.
+    ValueError
+        ``kind`` names no known kind, ``column`` is negative, ``column`` is not None for the
+        objective, or ``column`` is None for a constraint column.
+
+    Notes
+    -----
+    Cross-implementation interface: DesignOptRs keeps the record name, the three kind names,
+    and the zero-based column. Its record is the enumeration
+    ``BayesianResponse { Objective, Inequality(usize), Equality(usize) }`` with the methods
+    ``kind_str()`` and ``column()``.
+
+    Examples
+    --------
+    >>> BayesianResponse("objective")
+    BayesianResponse(kind='objective', column=None)
+    >>> BayesianResponse("Inequality", 0)
+    BayesianResponse(kind='inequality', column=0)
+    """
+
+    kind: Literal["objective", "inequality", "equality"]
+    column: int | None = None
+
+    def __post_init__(self) -> None:
+        """Store the canonical kind and check that the column matches the kind.
+
+        The method has no explicit inputs. It reads ``kind`` and ``column``.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        TypeError
+            ``kind`` is not a string, or ``column`` is not an integer or None.
+        ValueError
+            ``kind`` names no known kind, ``column`` is negative, or ``column`` is None exactly
+            when ``kind`` is not ``'objective'``.
+        """
+        kind = parse_choice(self.kind, _RESPONSE_KINDS, name="kind")
+        object.__setattr__(self, "kind", kind)
+        if kind == "objective":
+            if self.column is not None:
+                raise ValueError("column must be None for the objective response.")
+            return
+        if self.column is None:
+            raise ValueError(f"column must be a nonnegative integer for an {kind} response.")
+        object.__setattr__(self, "column", validate_integer(self.column, "column", minimum=0))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class BayesianFitContext(ImmutableArrayRecord):
+    """State of one model fit that the solver passes to a model trainer.
+
+    The solver builds one context per call of the trainer. ``response`` names what the call
+    fits. ``previous`` is the model that the trainer returned at the previous fit of the same
+    response in the same run, when ``warm_start_hyperparameters`` is true. It is None at the
+    first fit of each response, and always None when the option is false. The trainer decides
+    what to do with it; :func:`fit_bayesian_model` uses it as the start of the likelihood
+    search, as the built-in fit does.
+
+    Attributes
+    ----------
+    response : BayesianResponse
+        Response of this fit.
+    previous : SurrogateModel | None
+        Model of the previous fit of ``response``, or None. The record keeps the object itself,
+        not a copy, so the trainer receives its own object again.
+
+    Raises
+    ------
+    TypeError
+        ``response`` is not a :class:`BayesianResponse`, or ``previous`` is neither None nor an
+        object with a callable ``predict``.
+
+    Notes
+    -----
+    Cross-implementation interface: DesignOptRs keeps the record name and both fields:
+    ``BayesianFitContext { response: BayesianResponse,
+    previous: Option<&Rc<dyn SurrogateModel>> }``.
+    """
+
+    response: BayesianResponse
+    previous: SurrogateModel | None = field(metadata={"immutable": "opaque"})
+
+    def __post_init__(self) -> None:
+        """Check the field types.
+
+        The method has no explicit inputs. It reads ``response`` and ``previous``.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        TypeError
+            ``response`` is not a :class:`BayesianResponse`, or ``previous`` is neither None nor
+            an object with a callable ``predict``.
+        """
+        if not isinstance(self.response, BayesianResponse):
+            raise TypeError("response must be a BayesianResponse.")
+        if self.previous is not None and not callable(getattr(self.previous, "predict", None)):
+            raise TypeError("previous must be None or a model with a callable predict method.")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+ModelTrainer = Callable[
+    [FloatArray, FloatArray, BayesianOptions, BayesianFitContext], SurrogateModel
+]
+"""Caller-supplied model fit: ``(points, values, options, context) -> model``.
+
+The solver calls the trainer once per model fit. ``points`` and ``values`` are copies of the
+training window, the newest ``options.max_training_samples`` observations, with shapes
+``(n_samples, n_variables)`` and ``(n_samples,)``. ``options`` is the BayesianOptions record of
+the run. ``context`` is a :class:`BayesianFitContext`. The returned model must satisfy
+:class:`SurrogateModel`. The one-line trainer
+``lambda points, values, options, context: fit_bayesian_model(points, values, options,
+previous=context.previous)`` reproduces the built-in fit, with and without warm starts.
+"""
 
 
 @account_evaluations
@@ -999,13 +1157,19 @@ def bayesian_optimization(
         its initial value, current value, and one-based (first index is 1) iteration. By default the
         offset is halved after the first iteration.
     model_trainer : ModelTrainer | None
-        Optional ``(copied_points, copied_values, options) -> model`` callback. Points have
-        shape ``(n_samples, n_variables)`` and scalar responses have shape ``(n_samples,)``;
-        they are the newest ``options.max_training_samples`` observations. options is the
-        BayesianOptions record. The model must satisfy :class:`SurrogateModel`: it needs a
+        Optional ``(copied_points, copied_values, options, context) -> model`` callback, called
+        once per model fit. Points have shape ``(n_samples, n_variables)`` and scalar responses
+        have shape ``(n_samples,)``; they are the newest ``options.max_training_samples``
+        observations. options is the BayesianOptions record. context is a
+        :class:`BayesianFitContext`: the :class:`BayesianResponse` of the fit, and, with
+        ``warm_start_hyperparameters``, the model that the trainer returned at the previous
+        fit of the same response (None at the first fit of each response, and always None
+        without the option). The model must satisfy :class:`SurrogateModel`: it needs a
         callable ``predict(points, *, uncertainty_kind)`` that returns a
         :class:`GaussianProcessPrediction`. If omitted, the function uses
-        :meth:`GaussianProcess.fit`.
+        :func:`fit_bayesian_model`. The trainer ``lambda points, values, options, context:
+        fit_bayesian_model(points, values, options, previous=context.previous)`` reproduces
+        this built-in fit, with and without warm starts.
 
     Returns
     -------
@@ -1035,7 +1199,6 @@ def bayesian_optimization(
         raises before any callback; a combined constraint callback whose evaluated initial
         residuals hold an equality column or no inequality column raises after the initial
         evaluation and before any model fit, because only then are its column counts known.
-        ``warm_start_hyperparameters`` with a ``model_trainer`` raises before any callback.
     """
 
     options = BayesianOptions() if options is None else options
@@ -1048,11 +1211,6 @@ def bayesian_optimization(
         # The sources decide before any callback. A combined callback shows its column counts
         # only after the initial evaluation, which is checked there.
         _check_modeled_feasibility_sources(problem)
-    if options.warm_start_hyperparameters and model_trainer is not None:
-        raise ValueError(
-            "warm_start_hyperparameters applies to the built-in model fit; a model_trainer owns "
-            "its fitting policy."
-        )
     # Convert the rng control once and keep the state before the first draw for replay.
     generator = np.random.default_rng(options.rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
@@ -1086,13 +1244,14 @@ def bayesian_optimization(
     model_fits = 0
     acquisition_rows = 0
     rows_denied = False
-    # Last built-in fit of each response, the start of its next fit with warm starts.
-    warm_starts: dict[_ResponseKey, GaussianProcess] = {}
+    # Last model of each response (built-in or from the trainer), kept only with warm starts:
+    # the previous model of the next fit of that response.
+    previous_models: dict[BayesianResponse, SurrogateModel] = {}
 
     def train(
-        train_points: FloatArray, values: FloatArray, response: _ResponseKey
+        train_points: FloatArray, values: FloatArray, response: BayesianResponse
     ) -> tuple[SurrogateModel, int]:
-        """Fit one response column, count the fit, and keep its warm start.
+        """Fit one response column, count the fit, and keep its model for the next warm start.
 
         Parameters
         ----------
@@ -1100,8 +1259,8 @@ def bayesian_optimization(
             All observed design rows, shape (n, n_variables).
         values : FloatArray
             Observed values of the response, shape (n,).
-        response : str or tuple[str, int]
-            ``"objective"``, ``("inequality", j)``, or ``("equality", j)``.
+        response : BayesianResponse
+            Response of the fit: the objective, or one inequality or equality column.
 
         Returns
         -------
@@ -1112,15 +1271,13 @@ def bayesian_optimization(
         """
         nonlocal model_fits
         model_fits += 1
-        fitted, count = _train_model(
-            train_points,
-            values,
-            options,
-            model_trainer,
-            previous=warm_starts.get(response) if options.warm_start_hyperparameters else None,
+        context = BayesianFitContext(
+            response,
+            previous_models.get(response) if options.warm_start_hyperparameters else None,
         )
-        if options.warm_start_hyperparameters and isinstance(fitted, GaussianProcess):
-            warm_starts[response] = fitted
+        fitted, count = _train_model(train_points, values, options, model_trainer, context)
+        if options.warm_start_hyperparameters:
+            previous_models[response] = fitted
         return fitted, count
 
     def request_rows(count: int) -> None:
@@ -1157,7 +1314,7 @@ def bayesian_optimization(
     training_sample_count: int | None = None
     if options.retain_surrogates:
         # The initial fit is always allowed: the budget is at least one.
-        model, training_sample_count = train(points, objectives, "objective")
+        model, training_sample_count = train(points, objectives, BayesianResponse("objective"))
         model_is_current = True
     initial_model = model
     history: list[BayesianIteration] = []
@@ -1201,7 +1358,7 @@ def bayesian_optimization(
             status = OptimizationStatus.MAX_MODEL_FITS
             break
         if model is None or not model_is_current:
-            model, training_sample_count = train(points, objectives, "objective")
+            model, training_sample_count = train(points, objectives, BayesianResponse("objective"))
             model_is_current = True
         if iteration > 1:
             exploration = (
@@ -1474,7 +1631,7 @@ def bayesian_optimization(
             and model_fits >= options.max_model_fits
         )
         if options.retain_surrogates and not refit_denied:
-            model, training_sample_count = train(points, objectives, "objective")
+            model, training_sample_count = train(points, objectives, BayesianResponse("objective"))
             model_is_current = True
             record_training_count = training_sample_count
         best_index, feasible_exists = _best_index(
@@ -3473,7 +3630,7 @@ def _best_index(
 def _constraint_models(
     constraints: ConstraintValues,
     points: FloatArray,
-    train: Callable[[FloatArray, FloatArray, _ResponseKey], tuple[SurrogateModel, int]],
+    train: Callable[[FloatArray, FloatArray, BayesianResponse], tuple[SurrogateModel, int]],
     *,
     fit_inequalities: bool,
     fit_equalities: bool,
@@ -3503,18 +3660,19 @@ def _constraint_models(
         One model per fitted inequality column and one per fitted equality column; an empty
         tuple for a group that is not fitted.
     """
+    # Column j of each residual matrix is the response BayesianResponse(kind, j).
     inequality = (
         tuple(
-            train(points, constraints.inequality[:, index], ("inequality", index))[0]
-            for index in range(constraints.inequality.shape[1])
+            train(points, constraints.inequality[:, j], BayesianResponse("inequality", j))[0]
+            for j in range(constraints.inequality.shape[1])
         )
         if fit_inequalities
         else ()
     )
     equality = (
         tuple(
-            train(points, constraints.equality[:, index], ("equality", index))[0]
-            for index in range(constraints.equality.shape[1])
+            train(points, constraints.equality[:, j], BayesianResponse("equality", j))[0]
+            for j in range(constraints.equality.shape[1])
         )
         if fit_equalities
         else ()
@@ -3522,39 +3680,82 @@ def _constraint_models(
     return inequality, equality
 
 
-def _fit_model(
-    points: FloatArray,
-    values: FloatArray,
+def fit_bayesian_model(
+    points: ArrayLike,
+    values: ArrayLike,
     options: BayesianOptions,
-    previous: GaussianProcess | None = None,
+    *,
+    previous: SurrogateModel | None = None,
 ) -> GaussianProcess:
-    """Fit one Gaussian-process model under the shared Bayesian settings.
+    """Fit one Gaussian process with the model-fit policy of the Bayesian solver.
 
-    The function passes the starting values, the fitting switch, the noise lower bound, the
-    solver budget, the likelihood gradient choice, and the kernel and basis family to
-    :meth:`GaussianProcess.fit`. The same policy applies to objective and constraint columns.
-    With ``previous`` (a warm start), the fitted ``length_scale``, ``signal_variance``,
-    ``noise``, and, for the rational-quadratic kernel, ``rational_quadratic_alpha`` of the
-    previous fit replace the configured start values.
+    This function is the built-in model fit of :func:`bayesian_optimization`, for the objective
+    and for each constraint column. It passes these fields of ``options`` to
+    :meth:`GaussianProcess.fit`: the start values ``kernel_length_scale``, ``signal_variance``,
+    ``noise``, and ``rational_quadratic_alpha``; the switch ``fit_hyperparameters``; the
+    ``noise_standard_deviation_lower_bound``; the iteration limit
+    ``hyperparameter_max_iterations``; the ``likelihood_gradient``; and the ``kernel`` and
+    ``basis`` family. It reads no other field. In particular, the caller chooses the training
+    rows: the solver passes its training window (``max_training_samples``).
+
+    With ``previous`` (a warm start), the fitted ``length_scale``, ``signal_variance``, and
+    ``noise`` of ``previous`` replace the configured start values. When ``options.kernel`` and
+    ``previous.kernel`` are both ``'rational_quadratic'``, the fitted shape of ``previous`` also
+    replaces the configured shape start. With ``fit_hyperparameters=False`` the start values are
+    the fixed settings, so the settings of ``previous`` are then used without a fit.
+
+    A model trainer that returns ``fit_bayesian_model(points, values, options,
+    previous=context.previous)`` reproduces the built-in fit of the solver exactly, with and
+    without ``warm_start_hyperparameters``. A trainer can also post-process the returned model
+    and keep the warm start of the built-in fit.
 
     Parameters
     ----------
-    points : FloatArray
-        Finite training design rows, shape (n, n_variables).
-    values : FloatArray
-        Finite training values, shape (n,).
+    points : array_like
+        Finite training designs, shape ``(n_samples, n_variables)``, one design per row.
+    values : array_like
+        One finite scalar response per design, flattened to ``(n_samples,)``.
     options : BayesianOptions
-        Kernel starting values, fitting switch, noise lower bound, iteration budget,
-        likelihood gradient choice, and family.
-    previous : GaussianProcess | None, default=None
-        Previous fit of the same response, or None for the configured start values.
+        Record that supplies the fit settings listed above.
+    previous : SurrogateModel | None, default=None, keyword-only
+        Previous fit of the same response, a :class:`GaussianProcess`, or None for the
+        configured start values. The annotation accepts any model, so a trainer can pass
+        ``context.previous`` unchanged. A model of another type raises ``TypeError``.
 
     Returns
     -------
     GaussianProcess
-        Fitted model.
+        Model of the family of ``options``, fitted to ``points`` and ``values``.
+
+    Raises
+    ------
+    TypeError
+        ``options`` is not a :class:`BayesianOptions` record, or ``previous`` is neither None
+        nor a :class:`GaussianProcess`.
+    ValueError
+        The training data or a start value is invalid (see :meth:`GaussianProcess.fit`).
+    numpy.linalg.LinAlgError
+        The starting covariance is not positive definite.
+
+    Notes
+    -----
+    Theory of the warm start. The fitted values of ``previous`` belong to the standardized
+    coordinates of its own training rows. This fit standardizes with the current rows, so the
+    start lies near, not at, the previous optimum. The likelihood search then usually needs
+    fewer evaluations. It can also stay in the basin of the previous optimum, so the fitted
+    model can differ from a fit with the configured starts. Tradeoff: in a run, the selected
+    designs and the work counts can change too.
+
+    Cross-implementation interface: DesignOptRs keeps the name, the rule, and the error text
+    ``previous must be a GaussianProcess or None``:
+    ``fit_bayesian_model(points, values, options, previous: Option<&dyn SurrogateModel>)
+    -> Result<GaussianProcess>``.
     """
 
+    if not isinstance(options, BayesianOptions):
+        raise TypeError("options must be a BayesianOptions record.")
+    if previous is not None and not isinstance(previous, GaussianProcess):
+        raise TypeError("previous must be a GaussianProcess or None.")
     return GaussianProcess.fit(
         points,
         values,
@@ -3569,7 +3770,9 @@ def _fit_model(
         basis=options.basis,
         rational_quadratic_alpha=(
             previous.rational_quadratic_alpha
-            if previous is not None and options.kernel == "rational_quadratic"
+            if previous is not None
+            and options.kernel == "rational_quadratic"
+            and previous.kernel == "rational_quadratic"
             else options.rational_quadratic_alpha
         ),
     )
@@ -3580,17 +3783,17 @@ def _train_model(
     values: FloatArray,
     options: BayesianOptions,
     model_trainer: ModelTrainer | None,
-    *,
-    previous: GaussianProcess | None = None,
+    context: BayesianFitContext,
 ) -> tuple[SurrogateModel, int]:
     """Fit a built-in or caller-supplied model to the newest observations.
 
     The function keeps the newest ``options.max_training_samples`` rows (all rows when None), the
     training window. If model_trainer is supplied, it passes copies of these rows with
-    BayesianOptions; otherwise it calls the built-in fitting policy. It requires a callable
-    ``predict``, the structural :class:`SurrogateModel` contract, so acquisition can use the
-    prediction interface. The window bounds the cubic fitting cost; incumbent selection and
-    repeat exclusion still use all rows.
+    BayesianOptions and the fit context; otherwise it calls :func:`fit_bayesian_model` with
+    the previous model of the context. It requires a callable ``predict``, the structural
+    :class:`SurrogateModel` contract, so acquisition can use the prediction interface. The
+    window bounds the cubic fitting cost; incumbent selection and repeat exclusion still use
+    all rows.
 
     Parameters
     ----------
@@ -3602,8 +3805,9 @@ def _train_model(
         Settings passed to the built-in fit or to ``model_trainer``.
     model_trainer : ModelTrainer | None
         Caller-supplied fitting callback, or None.
-    previous : GaussianProcess | None, default=None, keyword-only
-        Previous built-in fit of the same response, the start of a warm-started fit.
+    context : BayesianFitContext
+        Response of the fit and the previous model of that response (None without a warm
+        start). The built-in fit starts at the previous model; a trainer receives the context.
 
     Returns
     -------
@@ -3625,9 +3829,9 @@ def _train_model(
     )
     window_points, window_values = points[-count:], values[-count:]
     model = (
-        _fit_model(window_points, window_values, options, previous)
+        fit_bayesian_model(window_points, window_values, options, previous=context.previous)
         if model_trainer is None
-        else model_trainer(window_points.copy(), window_values.copy(), options)
+        else model_trainer(window_points.copy(), window_values.copy(), options, context)
     )
     if not callable(getattr(model, "predict", None)):
         raise TypeError("model_trainer must return a model with a callable predict method.")

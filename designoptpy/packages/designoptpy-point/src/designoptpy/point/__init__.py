@@ -69,7 +69,9 @@ from designoptpy.point.methods.augmented_lagrangian import (
 from designoptpy.point.methods.bayesian_optimization import (
     AcquisitionOptimizerOutput,
     BayesianAcquisitionKind,
+    BayesianFitContext,
     BayesianOptions,
+    BayesianResponse,
     FeasibilityModel,
     GaussianBasisName,
     GaussianKernelName,
@@ -78,6 +80,7 @@ from designoptpy.point.methods.bayesian_optimization import (
     SurrogateModel,
     bayesian_optimization,
     expected_improvement,
+    fit_bayesian_model,
     probability_of_improvement,
 )
 from designoptpy.point.methods.conjugate_gradient import (
@@ -252,8 +255,10 @@ __all__ = [
     "AugmentedLagrangianResult",
     "BacktrackingOptions",
     "BayesianAcquisitionKind",
+    "BayesianFitContext",
     "BayesianOptimizationResult",
     "BayesianOptions",
+    "BayesianResponse",
     "BfgsInverseUpdateRecord",
     "BfgsUpdateRecord",
     "Bounds",
@@ -370,6 +375,7 @@ __all__ = [
     "finite_difference_gradient_and_hessian",
     "finite_difference_hessian",
     "finite_difference_jacobian",
+    "fit_bayesian_model",
     "fletcher_reeves_coefficient",
     "gauss_newton",
     "genetic_algorithm",
