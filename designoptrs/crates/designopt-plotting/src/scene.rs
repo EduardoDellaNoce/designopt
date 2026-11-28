@@ -329,6 +329,13 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// [`Scene3d::title`] or `options.title`; a figure has one title line, so setting both is an
 /// input error.
 ///
+/// Figure size: the figure is always `options.width` by `options.height` pixels, also in every
+/// frame of a camera turn. The projection has one screen scale in both directions. A projected
+/// scene that is wide for the room of the data area (the figure without the title, note, legend,
+/// and count-note bands) fills its width and is centered between the bands, with equal empty
+/// bands above and below it; a tall one fills its height and is centered, with empty bands left
+/// and right.
+///
 /// Box text: each line of a tick label or an axis name has a text box, the width from the text
 /// width estimate of the crate and the height of one font size (three quarters above the
 /// baseline), turned with a turned name. An axis name whose box would cross a tick label of any
@@ -354,12 +361,11 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// no stage fits, stage 4 stays and the text passes its limits. The new layout is drawn at exactly
 /// the scale chosen from the measured text, never at a larger scale than the first layout, so the
 /// box never grows, and an edge too short for ticks and a name does not get them back; its text
-/// is measured and checked again, up to three new layouts. A new layout keeps the figure size of
+/// is measured and checked again, up to three new layouts. A new layout keeps the data area of
 /// the first layout: its data area keeps the height of the first data area, and the box with the
-/// rooms for its text is centered in it, so the canvas does not trim the empty bands above and
-/// below the smaller box. Only when the text needs more height than the first data area (a first
-/// layout that wide content made lower than `options.height`) does the figure grow, at most to
-/// `options.height`. With names such as `Mass of all four propellers [g]` and the default
+/// rooms for its text is centered in it. Only when the text needs more height than the first data
+/// area (wide content gives a first data area lower than its room) does the data area grow, at
+/// most to its room. With names such as `Mass of all four propellers [g]` and the default
 /// text sizes, the 480 x 480, 420 x 460, 420 x 360, and 640 x 396 figures fit at the tested
 /// camera angles, with and without a color key. A view whose text fits keeps the first layout.
 /// Explicit `options.x_limits` or `options.y_limits` keep the first layout too. Which edge
@@ -1200,8 +1206,8 @@ pub(crate) fn render_scene(
         // the first layout.
         if !turn_frame && options.x_limits.is_none() && options.y_limits.is_none() {
             let key = decor.colorbar.is_some();
-            // The data height of the first layout. A new layout keeps it, so the figure keeps
-            // the size that it has without the new layout.
+            // The data height of the first layout. A new layout keeps it, so the data area and
+            // the color key keep the size that they have without the new layout.
             let first_height = canvas.height;
             let fit_box_text = |canvas: &Canvas, drawn: &BoxText| {
                 // The widest data area: the canvas centers a narrower one between its margins.
@@ -1229,11 +1235,10 @@ pub(crate) fn render_scene(
                 // How far the text may pass the widest data area on each side.
                 let reserve_left = SCENE_MARGIN - TEXT_EDGE;
                 let reserve_right = if key { 0.0 } else { right_margin - TEXT_EDGE };
-                // The tallest data area: the figure height without the bands above and below
-                // the data area. The figure height is rounded to whole pixels, so half a pixel
-                // stays spare.
-                let bands = canvas.figure_height - canvas.height;
-                let tallest_area = options.height as f64 - bands - 0.5;
+                // The tallest data area: the room of the data area, the figure height without
+                // the bands above and below the data area. Half a pixel stays spare for the
+                // rounding of the figure height to whole pixels.
+                let tallest_area = canvas.room_height - 0.5;
                 // The projected box, and the box text at `scale` pixels per projected unit with
                 // the names in the form `names`. The box text layout depends only on screen
                 // distances, so a plain scaled map measures it; its y axis points down.
@@ -1337,12 +1342,11 @@ pub(crate) fn render_scene(
                     // sets it, and the drawn text is the measured text.
                     let free = (widest - box_width * scale).max(0.0);
                     let room_left = (left + (free - left - right) / 2.0).clamp(0.0, free);
-                    // A y range shorter than the data area of the first layout would make the
-                    // canvas trim the empty bands above and below it, so the figure would be
-                    // lower than the same view without the new layout. The y range therefore
-                    // grows to the data height of the first layout, and each side gets its room
-                    // and half of the rest (`spare`): the box and its text stay centered. A range
-                    // that is taller already keeps its height.
+                    // A y range shorter than the data area of the first layout would give a lower
+                    // data area and a shorter color key than the same view without the new
+                    // layout. The y range therefore grows to the data height of the first layout,
+                    // and each side gets its room and half of the rest (`spare`): the box and its
+                    // text stay centered. A range that is taller already keeps its height.
                     let spare =
                         ((first_height - box_height * scale - above - below) / 2.0).max(0.0);
                     return Some((

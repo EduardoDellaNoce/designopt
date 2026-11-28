@@ -491,6 +491,10 @@ pub(crate) struct Canvas {
     pub(crate) top: f64,
     pub(crate) width: f64,
     pub(crate) height: f64,
+    /// Height in pixels of the room for the data area: the figure height without the bands above
+    /// and below the data area. The data area is at most this high. An equal-scale data area of
+    /// wide content is lower and is centered in this room.
+    pub(crate) room_height: f64,
     pub(crate) figure_height: f64,
     /// Text sizes and interpreter of the figure, from its [`PlotOptions`].
     pub(crate) text: FigureText,
@@ -557,7 +561,9 @@ pub(crate) fn scaled_count_note(
     note
 }
 
-/// Smallest figure height in pixels after a figure shrinks to fit its content.
+/// Figure height in pixels that sets the lowest equal-scale data area of wide content: the data
+/// area keeps at least the height that it has in a figure of this height, unless both ranges are
+/// explicit.
 const MIN_FIGURE_HEIGHT: f64 = 200.0;
 
 /// Return the input error "this plot draws linear axes only: set x_scale and y_scale to linear"
@@ -604,11 +610,16 @@ impl Canvas {
     /// Return an input error when the title, legend, color key, and axes leave a data area
     /// smaller than 80 by 60 pixels.
     ///
-    /// A figure with one screen scale on both axes (`equal_aspect`) and an automatic vertical
-    /// axis becomes shorter when its content is wide, so no empty band remains above and below
-    /// the content; `options.height` is then an upper bound. `max_data_height` shortens the
-    /// figure in the same way. Tall content keeps the figure width and is centered, so text keeps
-    /// one size in every figure of the same width.
+    /// A figure with one screen scale on both axes (`equal_aspect`) keeps the requested
+    /// `options.width` and `options.height`. Wide content gets a lower data area at the scale that
+    /// fills the width, centered between the bands above and below the data area, with equal
+    /// empty bands above and below it. Unless both ranges are explicit, the data area keeps at
+    /// least the height that it has in a 200-pixel figure (and 110 pixels beside a color key),
+    /// and the vertical range grows to fill it. Tall content gets a narrower data area, centered
+    /// between the margins, so text keeps one size in every figure of the same width. The tick
+    /// labels and axis labels move with the data area; the title, method note, and legend stay at
+    /// the top, and the count note at the bottom. `max_data_height` caps the data area and makes
+    /// the figure lower than `options.height`.
     ///
     /// With `decor.axis_scales`, `x` and `y` are ranges of scaled values, and the ticks follow
     /// `options.x_scale` and `options.y_scale`. Without it, a scale that is not linear is the input
@@ -740,6 +751,9 @@ impl Canvas {
         if let Some(cap) = decor.max_data_height {
             height = height.min(cap.max(60.0));
         }
+        // The room for the data area. One screen scale can make the data area lower; the figure
+        // keeps the room, and the data area is centered in it below.
+        let room_height = height;
         if height < 60.0 {
             return Err(invalid(
                 "figure is too small for its title, legend, and axes: increase the height or use a figure grid",
@@ -821,14 +835,13 @@ impl Canvas {
                 24.0
             };
         }
-        // An equal-scale figure with both limits given has no height floor on its data area; the
-        // figure itself keeps the smallest figure height, with blank space below the axes.
-        let fixed_scale =
-            decor.equal_aspect && options.x_limits.is_some() && options.y_limits.is_some();
-        figure_height = (top + height + bottom).round();
-        if fixed_scale {
-            figure_height = figure_height.max(MIN_FIGURE_HEIGHT);
-        }
+        // Wide content under one screen scale: the figure keeps the room of the data area, and the
+        // lower data area is centered in it, with equal empty bands above and below. The tick
+        // labels and axis labels move with the data area; the title, method note, and legend stay
+        // at the top, and the count note stays at the bottom. Only `max_data_height` makes the
+        // figure lower than `options.height`.
+        figure_height = (top + room_height + bottom).round();
+        top += (room_height - height) / 2.0;
         let mut width = figure_width - left - right;
         // Tall content under one screen scale: center the data area and drop the side bands.
         let both = options.x_limits.is_some() && options.y_limits.is_some();
@@ -1134,6 +1147,7 @@ impl Canvas {
             top,
             width,
             height,
+            room_height,
             figure_height,
             text,
             items: decor.items,

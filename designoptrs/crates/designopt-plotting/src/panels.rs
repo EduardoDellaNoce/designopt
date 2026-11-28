@@ -12,7 +12,8 @@ use std::fmt::Write;
 /// Compose generated SVG plots into a bounded figure grid without opening figures.
 /// Accept at most 64 plots and 64 MiB of source SVG. Columns range from one to the panel count.
 /// Child dimensions come from their numeric root width/height attributes: width 240 to 8192 pixels,
-/// height 100 to 8192 pixels (fitted figures can be shorter than `PlotOptions::height`).
+/// height 100 to 8192 pixels (figures that cap the height of their data area, such as
+/// [`crate::intervals_svg`] with few rows, can be lower than `PlotOptions::height`).
 /// Each child retains its size, view box, axes, legend, and omission note. Clip identifiers remain
 /// unique. A child is centered horizontally in its cell and aligned to the top, so titles of one
 /// row line up.
@@ -73,7 +74,7 @@ pub fn svg_grid_with_title(
         let root = &p.svg[..end];
         let width = dimension(root, "width")?;
         let height = dimension(root, "height")?;
-        // Figures that fit their content can be shorter than the 200-pixel option minimum.
+        // Figures that cap their data height can be lower than the 200-pixel option minimum.
         if !(240..=8192).contains(&width) || !(100..=8192).contains(&height) {
             return Err(invalid("panel dimensions exceed plot bounds"));
         }

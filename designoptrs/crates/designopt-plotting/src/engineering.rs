@@ -489,8 +489,8 @@ pub fn surrogate_residual_svg(
 /// Optional displacement rows match the nodes. A finite scale multiplies displacement before projection.
 /// With a displacement, the undeformed members stay visible as dashed grey lines. Up to 40 nodes
 /// get node markers; denser trusses show members only.
-/// Both screen axes use one scale, so the drawn geometry keeps its shape; a wide structure gives
-/// a shorter figure than `options.height`.
+/// Both screen axes use one scale, so the drawn geometry keeps its shape; the figure keeps its
+/// requested size, and a wide structure gets a lower data area centered in the figure.
 /// This display uses supplied geometry. It does not perform structural analysis.
 pub fn truss_svg(
     nodes: ArrayView2<'_, f64>,
