@@ -57,7 +57,8 @@ fn training_windows_do_not_truncate_the_observation_ledger() {
     let windows = RefCell::new(Vec::new());
     let mut trainer = |points: ArrayView2<'_, f64>,
                        _: ArrayView1<'_, f64>,
-                       _: &BayesianOptions|
+                       _: &BayesianOptions,
+                       _: &BayesianFitContext<'_>|
      -> Result<Rc<dyn SurrogateModel>> {
         windows.borrow_mut().push(points.to_owned());
         Ok(Rc::new(ConstantPredictor))
@@ -112,7 +113,8 @@ fn lazy_zero_iteration_runs_skip_the_trainer() {
     let mut problem = PopulationProblem::new(&mut objective, &bounds);
     let mut trainer = |_: ArrayView2<'_, f64>,
                        _: ArrayView1<'_, f64>,
-                       _: &BayesianOptions|
+                       _: &BayesianOptions,
+                       _: &BayesianFitContext<'_>|
      -> Result<Rc<dyn SurrogateModel>> {
         panic!("an observation-only run fitted a model")
     };
@@ -167,7 +169,8 @@ fn empty_iteration_stop_request_keeps_priority_over_a_fresh_threshold_hit() {
     };
     let mut trainer = |_: ArrayView2<'_, f64>,
                        _: ArrayView1<'_, f64>,
-                       _: &BayesianOptions|
+                       _: &BayesianOptions,
+                       _: &BayesianFitContext<'_>|
      -> Result<Rc<dyn SurrogateModel>> { Ok(Rc::new(ConstantPredictor)) };
     let mut optimizer = return_start;
     let mut callbacks = BayesianCallbacks {

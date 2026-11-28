@@ -2564,7 +2564,7 @@ def verify_constrained_stationarity(objective: Callable[[FloatArray], float], po
     ...
 
 from .contracts import AcquisitionOptimizer, BayesianAcquisition, BayesianIteration, BayesianModel, BayesianOptimizationResult, BayesianOptions, BayesianPrediction, BayesianSampler, CombinedQuantityMapper, ExplorationUpdate, MappedOptimizationResult, MappedParetoResult, ModelTrainer, ParetoQuantitySolverOptions, QuantityEvaluationOptions, QuantityMapper, ResponseRetention, SolveOptions, SolveResult, SolverName, UncertaintyKind
-__all__ += ['solve', 'optimize_quantities_of_interest', 'optimize_quantities_of_interest_pareto', 'optimize_performance_score', 'BayesianSurrogate', 'FeasibilityModel', 'bayesian_optimization']
+__all__ += ['solve', 'optimize_quantities_of_interest', 'optimize_quantities_of_interest_pareto', 'optimize_performance_score', 'BayesianSurrogate', 'FeasibilityModel', 'bayesian_optimization', 'fit_bayesian_model']
 
 def solve(objective: Objective | VectorizedObjective, initial_design: ArrayLike, bounds: PointBounds | DesignBox, *, solver: SolverName='sqp', options: SolveOptions | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, evaluation_budget: int | None=None, vectorized: bool=False, log_evaluations: bool=False, log_history_limit: int | None=None, return_best_feasible: bool=False, reuse_history_residuals: bool=True, refinement: SolverName | None=None, refinement_options: SolveOptions | None=None, feasible_start: FeasibleStartOptions | None=None, return_constraint_tolerance: float | None=None, constraint_backoff: float=0.0, backoff_tolerance: float | None=None) -> SolveResult:
     """Minimize an objective with one native solver and the workflow policies; details keep the native record."""
@@ -2584,7 +2584,27 @@ def optimize_performance_score(evaluator: DesignEvaluator | NativeEvaluator, ini
 
 @final
 class BayesianSurrogate:
-    """Fitted native Gaussian-process model of a Bayesian optimization run; results and records hold it."""
+    """Fitted native Gaussian-process model of a Bayesian optimization run; results, records, and fit_bayesian_model give it."""
+
+    @property
+    def length_scale(self) -> float | None:
+        """Return the positive fitted length scale in standardized design units, or None for a model that is not a native Gaussian process."""
+        ...
+
+    @property
+    def signal_variance(self) -> float | None:
+        """Return the positive fitted signal variance in standardized response units, or None for a model that is not a native Gaussian process."""
+        ...
+
+    @property
+    def noise(self) -> float | None:
+        """Return the nonnegative fitted noise variance in standardized response units, or None for a model that is not a native Gaussian process."""
+        ...
+
+    @property
+    def rational_quadratic_alpha(self) -> float | None:
+        """Return the positive rational-quadratic shape, or None for another kernel or a model that is not a native Gaussian process."""
+        ...
 
     def predict(self, points: ArrayLike, *, uncertainty_kind: UncertaintyKind='response') -> BayesianPrediction:
         """Return the predictive mean and nonnegative standard deviation of each design row."""
@@ -2610,6 +2630,10 @@ class FeasibilityModel:
 
 def bayesian_optimization(objective: Objective | VectorizedObjective, bounds: DesignBox, *, initial_design: ArrayLike | None=None, options: BayesianOptions | None=None, seed: int=0, vectorized: bool=False, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, sampling_function: BayesianSampler | None=None, acquisition_function: Literal['expected_improvement', 'probability_of_improvement'] | BayesianAcquisition | None=None, acquisition_optimizer: AcquisitionOptimizer | None=None, exploration_update: ExplorationUpdate | None=None, model_trainer: ModelTrainer | None=None, stop_callback: Callable[[BayesianIteration], bool] | None=None) -> BayesianOptimizationResult:
     """Minimize an expensive objective on a finite box with Gaussian-process Bayesian optimization and caller collaborators."""
+    ...
+
+def fit_bayesian_model(points: ArrayLike, values: ArrayLike, options: BayesianOptions | None=None, *, previous: BayesianSurrogate | BayesianModel | None=None) -> BayesianSurrogate:
+    """Fit one native Gaussian process with the built-in fit of bayesian_optimization; previous (a native BayesianSurrogate) is a warm start, another model raises TypeError."""
     ...
 
 def find_feasible_start(constraints: Callable[[FloatArray], ConstraintResiduals], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: FeasibleStartOptions | None=None, callbacks: ConstrainedCallbacks | None=None) -> FeasibleStartResult:

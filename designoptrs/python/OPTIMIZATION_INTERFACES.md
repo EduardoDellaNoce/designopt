@@ -2214,6 +2214,18 @@ Registration: declare `mod bayesian;` and call `bayesian::register(module)?`.
 ```python
 @final
 class BayesianSurrogate:
+    @property
+    def length_scale(self) -> float | None:
+        ...
+    @property
+    def signal_variance(self) -> float | None:
+        ...
+    @property
+    def noise(self) -> float | None:
+        ...
+    @property
+    def rational_quadratic_alpha(self) -> float | None:
+        ...
     def predict(self, points: ArrayLike, *, uncertainty_kind: UncertaintyKind='response') -> BayesianPrediction:
         ...
 
@@ -2231,6 +2243,9 @@ class FeasibilityModel:
 BayesianAcquisitionKind: TypeAlias = Literal['acquisition', 'feasibility_weighted', 'feasibility']
 
 def bayesian_optimization(objective: Objective | VectorizedObjective, bounds: DesignBox, *, initial_design: ArrayLike | None=None, options: BayesianOptions | None=None, seed: int=0, vectorized: bool=False, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, sampling_function: BayesianSampler | None=None, acquisition_function: Literal['expected_improvement', 'probability_of_improvement'] | BayesianAcquisition | None=None, acquisition_optimizer: AcquisitionOptimizer | None=None, exploration_update: ExplorationUpdate | None=None, model_trainer: ModelTrainer | None=None, stop_callback: Callable[[BayesianIteration], bool] | None=None) -> BayesianOptimizationResult:
+    ...
+
+def fit_bayesian_model(points: ArrayLike, values: ArrayLike, options: BayesianOptions | None=None, *, previous: BayesianSurrogate | BayesianModel | None=None) -> BayesianSurrogate:
     ...
 ```
 
@@ -2258,15 +2273,17 @@ The keywords carry the six collaborators of the native `BayesianCallbacks`. Each
   `acquisition_evaluations`; None means not reported). A value that is neither raises `TypeError`. Default: the native SQP search,
   the native analog of SciPy SLSQP. It does not reproduce SLSQP trajectories.
 - `exploration_update(initial, current, iteration) -> offset` runs from iteration 2. Default: halving.
-- `model_trainer(points, values, options) -> model` fits the newest `max_training_samples` rows; `options` is the effective
-  `BayesianOptions` record. The model is a `BayesianSurrogate` or any object with a callable `predict(points, *, uncertainty_kind)`
+- `model_trainer(points, values, options, context) -> model` runs once per model fit on the newest `max_training_samples`
+  rows; `options` is the effective `BayesianOptions` record, and `context` is a `BayesianFitContext` record (see "Custom model
+  trainers" below). The model is a `BayesianSurrogate` or any object with a callable `predict(points, *, uncertainty_kind)`
   that returns `mean` and `standard_deviation` (a record or an object). Default: the native Gaussian-process fit.
 - `stop_callback(record) -> bool` receives each completed `BayesianIteration`; True stops the run with status `stopped`.
 
 A Python object can outlive the call that receives it, so it cannot hold a borrowed native object. The native solver
-therefore gives a custom acquisition a shared handle to the fitted model, not a borrow. The binding wraps the handle: the
-caller's own object for a model of `model_trainer`, which a weak registry of the call finds by the data address of a live
-model, and otherwise a `BayesianSurrogate` that shares the native model. The native solver lends the acquisition problem to
+therefore gives a custom acquisition, and the fit context of a trainer, a shared handle to the fitted model, not a borrow.
+The binding wraps the handle: the caller's own object for a model that `model_trainer` returned (a caller model or a
+`BayesianSurrogate`), which a weak registry of the call finds by the data address of a live model, and otherwise a
+`BayesianSurrogate` that shares the native model. The native solver lends the acquisition problem to
 the acquisition optimizer only for one call, so the optimizer is a request generator, the protocol of the counted derivative
 providers. The native solver then counts every request as its own.
 
@@ -2304,10 +2321,31 @@ change without them.
   Tradeoff: the search does not know its request count in advance, so the budget stops a search instead of shortening
   it, and the work of the last iteration is lost.
 - `warm_start_hyperparameters` (default False) starts each built-in refit of a response at the fitted hyperparameters
-  of the previous fit of that response. It requires `fit_hyperparameters` and rejects a `model_trainer`. Tradeoff: the
-  likelihood search usually needs fewer evaluations, but it can stay near the previous optimum, so models, selected
-  designs, and work counts can change. A callable `acquisition_function` without `model_trainer` keeps the native fit,
-  so the warm start applies, and the callable receives the warm-started models.
+  of the previous fit of that response. It requires `fit_hyperparameters`. With a `model_trainer`, the trainer receives
+  its previous model of the response in `context["previous"]` and decides how to use it. Tradeoff: the likelihood search
+  usually needs fewer evaluations, but it can stay near the previous optimum, so models, selected designs, and work counts
+  can change. A callable `acquisition_function` without `model_trainer` keeps the native fit, so the warm start applies,
+  and the callable receives the warm-started models.
+
+Custom model trainers:
+- `context["response"]` is a `BayesianResponse` record: `kind` is `objective`, `inequality`, or `equality`, and `column`
+  is the zero-based constraint column (None for the objective). In each iteration, the solver fits the objective first
+  (when its model is stale), then the inequality columns in column order, then the equality columns.
+- `context["previous"]` is the object that the trainer returned at the previous fit of the same response, when
+  `warm_start_hyperparameters` is True. It is None at the first fit of each response, and always None without the option.
+  The native solver keeps the last model of each response until the next fit of that response.
+- `fit_bayesian_model(points, values, options=None, *, previous=None)` is the native built-in fit; it returns a new
+  `BayesianSurrogate`. It reads the start values, `fit_hyperparameters`, `noise_standard_deviation_lower_bound`,
+  `hyperparameter_max_iterations`, `kernel`, and `basis` from `options`. A `previous` `BayesianSurrogate` of a native
+  Gaussian process replaces the start values with its fitted values (the shape only when both kernels are
+  `rational_quadratic`); another object raises `TypeError("previous must be a GaussianProcess or None")`. The previous
+  values belong to the standardization of the previous rows, so the start lies near, not at, the previous optimum.
+- The trainer `lambda points, values, options, context: fit_bayesian_model(points, values, options,
+  previous=context["previous"])` reproduces the built-in fit exactly, with and without warm starts. A trainer that wraps
+  or post-processes the returned model keeps the warm start of the built-in fit.
+- `BayesianSurrogate.length_scale`, `signal_variance`, and `noise` (read-only) give the fitted values in standardized
+  units, and `rational_quadratic_alpha` the fitted shape (None for another kernel). Each is None for a model that is not
+  a native Gaussian process.
 
 The statuses `max_model_fits` and `max_acquisition_rows` report a work budget of the surrogate. They are neither a
 success nor a useful completion, and they are independent of the evaluation budget (`max_evaluations`). A custom inner

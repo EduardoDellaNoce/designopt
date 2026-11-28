@@ -39,6 +39,7 @@ fn training_mean(
     _: ArrayView2<'_, f64>,
     values: ArrayView1<'_, f64>,
     _: &BayesianOptions,
+    _: &BayesianFitContext<'_>,
 ) -> Result<Rc<dyn SurrogateModel>> {
     Ok(Rc::new(TrainingMean(values.mean().unwrap())))
 }

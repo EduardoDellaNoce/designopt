@@ -6,10 +6,29 @@
 
 ## Unreleased
 
+- **Breaking:** `bayesian_optimization` calls `model_trainer(points, values, options, context)`: the fourth argument is
+  the fit context `{"response": {"kind", "column"}, "previous"}` of the native `BayesianFitContext`. `kind` is
+  `"objective"`, `"inequality"`, or `"equality"`, `column` the zero-based constraint column (None for the objective),
+  and `previous` the caller's own object of the previous fit of the same response when `warm_start_hyperparameters` is
+  True (else None). A three-argument trainer now raises `TypeError` at its first fit. Result-signal change:
+  `warm_start_hyperparameters` with a `model_trainer` is accepted; it raised `ValueError("warm_start_hyperparameters
+  applies to the built-in model fit; a model_trainer owns its fitting policy")` before any callback.
+- Add `fit_bayesian_model(points, values, options=None, *, previous=None) -> BayesianSurrogate`, the native built-in fit
+  (`designopt_point::bayesian::fit_bayesian_model`). `previous` is None or the `BayesianSurrogate` of a native Gaussian
+  process; another object raises `TypeError("previous must be a GaussianProcess or None")`. A trainer that returns
+  `fit_bayesian_model(points, values, options, previous=context["previous"])` reproduces the built-in warm-started run.
+- `BayesianSurrogate` gains the read-only properties `length_scale`, `signal_variance`, `noise`, and
+  `rational_quadratic_alpha` (None for a model that is not a native Gaussian process; the shape is also None for another
+  kernel).
+- A `BayesianSurrogate` that `model_trainer` returns now reaches the records, a callable acquisition, and the fit
+  context as the caller's own object; before, each of them received a new `BayesianSurrogate` of the same native model.
+  Its predictions still come from the native model without a Python call. Result signal: none. Runs without a trainer,
+  and trainer runs without warm starts, keep their results; a same-seed comparison of six runs before and after the
+  change found no bit difference.
 - `bayesian_optimization` installs its trainer callback only for a caller `model_trainer`. A callable
   `acquisition_function` without `model_trainer` now runs the native built-in fit: the native solver passes a shared
   model handle (`&Rc<dyn SurrogateModel>`), and the binding wraps it as a `BayesianSurrogate`, or gives the caller's
-  object for a model of `model_trainer` (the weak registry now holds Python models only). `warm_start_hyperparameters`
+  object for a model of `model_trainer` (the weak registry holds the trainer models only). `warm_start_hyperparameters`
   with a callable acquisition and no `model_trainer` is accepted and warm-starts the native fits; it raised
   `ValueError` before. The error `the custom acquisition received a model that this call did not train` is gone,
   because every handle is a model of the run. Result signal: without a warm start, the former trainer fit was the

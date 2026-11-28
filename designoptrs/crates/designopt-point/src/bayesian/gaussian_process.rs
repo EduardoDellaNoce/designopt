@@ -214,7 +214,9 @@ impl GaussianProcessPrediction {
 /// The Bayesian solver, the built-in acquisitions, and the surrogate constraints call only
 /// `predict`. Any type with this method can serve as a model, for example a wrapper of a
 /// per-coordinate Gaussian process of another crate. The solver stores models as
-/// `Rc<dyn SurrogateModel>`.
+/// `Rc<dyn SurrogateModel>`. The provided method `gaussian_process` gives the fitted
+/// hyperparameters of a native Gaussian process to `fit_bayesian_model`, which needs them for a
+/// warm start.
 pub trait SurrogateModel {
     /// Return one mean and one standard deviation per row of `points` (one design per row).
     ///
@@ -226,6 +228,16 @@ pub trait SurrogateModel {
         points: ArrayView2<'_, f64>,
         uncertainty_kind: UncertaintyKind,
     ) -> Result<GaussianProcessPrediction>;
+
+    /// Return the native `GaussianProcess` behind this model, or `None` (the default).
+    ///
+    /// `GaussianProcess` returns itself. A wrapper whose predictions come from one
+    /// `GaussianProcess` can return it too. Another model returns `None`, because it has no fitted
+    /// Gaussian-process hyperparameters. `fit_bayesian_model` reads this method to start a warm
+    /// fit at the fitted values of a previous model.
+    fn gaussian_process(&self) -> Option<&GaussianProcess> {
+        None
+    }
 }
 
 /// Hold the fixed covariance settings and the family of `GaussianProcess::new`.
@@ -768,6 +780,11 @@ impl SurrogateModel for GaussianProcess {
         uncertainty_kind: UncertaintyKind,
     ) -> Result<GaussianProcessPrediction> {
         GaussianProcess::predict(self, points, uncertainty_kind)
+    }
+
+    /// Return this model.
+    fn gaussian_process(&self) -> Option<&GaussianProcess> {
+        Some(self)
     }
 }
 
