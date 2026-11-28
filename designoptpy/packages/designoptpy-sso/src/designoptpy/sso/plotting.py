@@ -5358,8 +5358,8 @@ def _metric_views(
                 text_color = to_hex(_darker(item_color)) if _is_light(item_color) else item_color
                 shift = (label_value - value) * points_per_unit
                 # The label sits right of the axes; a leader joins it to the last recorded
-                # value when it moved or when that value lies before the last iteration.
-                leader = shift > 2.0 or end < float(count)
+                # value when it moved up or down or when that value lies before the last iteration.
+                leader = abs(shift) > 2.0 or end < float(count)
                 axis.annotate(
                     item_label(int(item)),
                     xy=(end, value),
