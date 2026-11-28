@@ -19,9 +19,9 @@
 //! deformation, and each optimal truss beside the initial truss without and with both deformations),
 //! `Summary.csv` with one row per problem, and `Results.json` with the settings and the values of every
 //! problem, the last result file. A spatial truss also saves one camera turn of each figure as a
-//! frame sequence `<figure>-rotation/` (150 frames), which the figure index plays with a slider;
-//! `--no-rotating-views` skips the turns. Built with `--features gif-export`, the run also saves
-//! `<figure>.gif`. At its end, the run opens the figure index. `--no-show` saves without opening the index,
+//! frame sequence `<figure>-rotation/` (150 frames), which the figure index plays with a slider; these
+//! figures have no region layers, so they write no GIF file. `--no-rotating-views` skips the turns.
+//! At its end, the run opens the figure index. `--no-show` saves without opening the index,
 //! `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
 //!
 //! Printed values have six significant digits. An unavailable objective (the evaluation budget denied the

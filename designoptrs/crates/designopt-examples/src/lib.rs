@@ -743,6 +743,9 @@ impl RunOutput {
     ///
     /// `file_name` is a relative path that ends in `.svg`, such as `truss.svg` or `cases/case-1.svg`.
     /// Missing subfolders are created. Without a run folder (`--no-save`), the function writes nothing.
+    /// The console line is `SVG: PATH (N items; M skipped)` with `SvgPlot::plotted` and `SvgPlot::skipped`.
+    /// When the figure culls back faces of closed surfaces, which `N` counts, the line adds
+    /// `; K hidden back faces not drawn` (`SvgPlot::hidden_back_faces`) before the parenthesis closes.
     /// With PNG in [`RunOptions::figure_formats`] (feature `figure-export`), the function then writes the PNG copy
     /// with the same stem, at 1.5 raster pixels per SVG pixel, and prints `PNG: PATH`. The figure index keeps
     /// listing the SVG files.
@@ -778,8 +781,14 @@ impl RunOutput {
             })?;
         }
         plot.write(&path)?;
+        // Culled back faces count as items; the line adds how many of them the file leaves out.
+        let hidden = if plot.hidden_back_faces > 0 {
+            format!("; {} hidden back faces not drawn", plot.hidden_back_faces)
+        } else {
+            String::new()
+        };
         self.say(format_args!(
-            "SVG: {} ({} items; {} skipped)",
+            "SVG: {} ({} items; {} skipped{hidden})",
             path.display(),
             plot.plotted,
             plot.skipped

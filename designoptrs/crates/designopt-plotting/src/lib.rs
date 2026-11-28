@@ -750,11 +750,16 @@ impl AxisScale {
 pub struct SvgPlot {
     /// A self-contained XML document with inline presentation attributes.
     pub svg: String,
-    /// Number of finite items emitted. Explicit axis clipping can hide some emitted items.
+    /// Number of finite items drawn. Explicit axis clipping can hide some drawn items. It includes
+    /// the culled back faces of [`SvgPlot::hidden_back_faces`], which belong to drawn surfaces.
     pub plotted: usize,
     /// Number of items omitted because a required numerical value was not finite, or was zero or
     /// negative on a logarithmic axis.
     pub skipped: usize,
+    /// Number of surface triangles that `plotted` counts but the document does not write: back
+    /// faces of closed translucent surfaces, which nearer front faces of the same surfaces always
+    /// cover (back-face culling, see [`scene3d_svg`]). Zero for every figure without such surfaces.
+    pub hidden_back_faces: usize,
 }
 
 impl SvgPlot {

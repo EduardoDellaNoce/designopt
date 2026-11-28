@@ -842,6 +842,27 @@ the box to the data. `Scene3d::title` is an optional title of the scene, such as
 Rendering uses parallel viewing rays, called orthographic projection.
 Mean-depth sorting approximates occlusion. Intersecting triangles can render with imperfect occlusion.
 Missing primitives are omitted and counted once. Combined primitive count, including labels, must fit `max_points`.
+
+The translucent triangles of one color and opacity form one surface, written as one SVG group. The group carries
+the opacity and the shared style (`fill` and `stroke` set to `currentColor`, the seam stroke, and the line join);
+each face writes only its shaded `color` and its vertices, rounded to 0.1 pixel and written as one move and two
+relative steps. A vertex moves by at most 0.05 pixel, and a vertex of two faces stays at one position. Inside the
+group the faces are opaque and drawn far to near, with a 0.4-pixel stroke in the face color that closes the
+anti-aliasing seams between neighbors.
+
+`Triangle3d::closed_surface` marks a face of a closed surface with outward winding. `candidate_slice` sets
+`CandidateSliceData::closed_surface` for its closed 3D surface (marching tetrahedra in `isosurfaces_3d` order each
+face toward the values above the level), and `candidate_slice_scene`, `truss_structure_scene`, and
+`component_evolution_scene` copy the mark to their triangles. A translucent marked face that turns away from the
+viewer, a back face, is not written: a viewing ray enters a closed surface through a front face first, and inside
+the group only the nearest face shows, so a back face never shows. This is called back-face culling. The written
+faces of a closed surface take a 0.8-pixel seam stroke instead, because the back faces no longer fill their seams;
+the silhouette grows by 0.2 pixel. About half of the faces are back faces, so a figure with large region surfaces
+becomes about half as large, and it renders faster. Open surfaces, unmarked faces, and opaque faces keep both sides.
+`plotted` still counts every surface triangle, and `SvgPlot::hidden_back_faces` counts the culled faces. The count
+note adds them, as in `shown: 64 points, 163 segments, 119880 surface triangles (53759 hidden back faces not drawn);
+omitted as nonfinite: 0`; a figure with its own count note, such as the truss figures, appends
+`; hidden back faces not drawn: N`.
 `ellipsoid_scene` builds a bounded surface from a center and three semi-axis vectors.
 Equal orthogonal semi-axis vectors produce a sphere. Segment counts control the approximation detail.
 
@@ -1045,7 +1066,9 @@ region per movable node, so the region of node `j` lies in the coordinates of no
 - Legend: the entries of `truss_structure_svg`, then one entry per layer with a nonempty label (a patch for a layer
   with slices, a line for a layer with boxes only). An empty label adds no entry.
 - Counts: `plotted` adds one per slice triangle (2D) or face (3D) and one per box outline; with at least one layer the
-  note ends with "; region layers: k". With no layer, the output equals that of `truss_structure_svg`, which delegates.
+  note ends with "; region layers: k". A closed 3D slice surface skips its back faces (see the scene section), which
+  `plotted` still counts; the note then ends with "; hidden back faces not drawn: N" and `hidden_back_faces` holds N.
+  With no layer, the output equals that of `truss_structure_svg`, which delegates.
 - Input errors, before drawing: incomplete movable node rows, `GOOD_COLOR` or `BAD_COLOR` (they mean good and bad
   designs), an opacity outside [0, 1], a box or slice count other than zero or one per movable node, nonfinite or
   misordered boxes, slices that do not display every node coordinate, and more primitives than `max_points` (slice
@@ -1602,7 +1625,8 @@ write_gallery_index(&folder, "My study")?;
 ```
 
 GIF files need the optional Cargo feature `gif-export`, which adds `resvg` (SVG rendering) and `gif` (encoding):
-`cargo build -p designopt-plotting --features gif-export`. Default builds have neither dependency.
+`cargo build -p designopt-plotting --features gif-export`. Default builds of this crate have neither dependency;
+`designopt-examples` turns the feature on by default for the GIF turns of its truss figures with region layers.
 `animation::write_gif(path, frame_count, frames_per_second, &GifOptions, render)` and the streaming
 `animation::GifWriter::{create, write_frame, finish}` render each frame on white at `scale` raster pixels per SVG pixel
 (default 1, at most 8), quantize it to at most 256 colors (NeuQuant, `quantization_speed` 1 to 30, default 10), and

@@ -784,6 +784,7 @@ fn section_grid(
         svg,
         plotted,
         skipped: 0,
+        hidden_back_faces: 0,
     })
 }
 
@@ -2002,6 +2003,7 @@ pub fn cross_validation_svg(
         svg,
         plotted,
         skipped,
+        hidden_back_faces: 0,
     })
 }
 

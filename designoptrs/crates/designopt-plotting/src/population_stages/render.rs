@@ -382,6 +382,7 @@ pub fn population_stage_svg(
         svg: document,
         plotted,
         skipped,
+        hidden_back_faces: 0,
     })
 }
 

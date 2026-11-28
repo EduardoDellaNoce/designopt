@@ -28,11 +28,13 @@
 //! and component regions at the nodes they move) and `TrussResult<Label>/InitialRandomTrussComponent<k>`
 //! (a truss sampled inside a region, with both deformations); `Summary.csv` with one row per study and
 //! method; and, as the last result file, `Results.json` with the settings and the values of every study and
-//! method. A spatial truss also saves one camera turn of each truss figure as a frame sequence
-//! `<figure>-rotation/`, which the figure index plays with a slider: 150 frames, or every fifth frame
-//! (30 of 150) for a figure with region layers, because each such frame holds every region triangle;
-//! `--no-rotating-views` skips the turns. Built with `--features gif-export`, the run also saves
-//! `<figure>.gif` with all 150 frames. At its end, the run opens the figure index. `--no-show` saves
+//! method. A spatial truss also saves one camera turn of 150 frames of each truss figure: a figure
+//! without region layers as the frame sequence `<figure>-rotation/`, which the figure index plays with
+//! a slider, and a figure with region layers as one GIF file `<figure>.gif` at half the figure size,
+//! because SVG frames of such a figure, which hold every region triangle, would take hundreds of
+//! megabytes. The GIF needs the Cargo feature `gif-export`, which is on by default; a build with
+//! `--no-default-features` saves no turn of these figures and prints one note.
+//! `--no-rotating-views` skips the turns. At its end, the run opens the figure index. `--no-show` saves
 //! without opening the index, `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS` as
 //! the parent of the run folder.
 //!
@@ -478,6 +480,18 @@ fn main() -> Result<()> {
         let count = options
             .random_truss_count
             .unwrap_or(study.random_truss_count);
+        // The study figures draw region layers, and their camera turn is a GIF file, which needs
+        // the Cargo feature gif-export. A build without it says so once.
+        #[cfg(not(feature = "gif-export"))]
+        if arguments.rotating_views
+            && study.definition.node_positions().ncols() == 3
+            && !result.studies.is_empty()
+        {
+            say!(
+                out,
+                "Note: this build has no Cargo feature gif-export (a default feature of designopt-examples), so the truss figures with region layers save no camera turn."
+            );
+        }
         for run in &result.studies {
             let sampled_method = write_study_trusses(
                 &out,

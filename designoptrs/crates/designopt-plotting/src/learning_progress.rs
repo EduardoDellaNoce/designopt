@@ -1781,6 +1781,7 @@ fn slice_figure(
         svg,
         plotted,
         skipped: 0,
+        hidden_back_faces: 0,
     })
 }
 
@@ -1838,6 +1839,7 @@ fn volume_figure(
                         points: triangle.points,
                         color,
                         opacity,
+                        closed_surface: false,
                     }));
             }
             let level = number_text(limit);

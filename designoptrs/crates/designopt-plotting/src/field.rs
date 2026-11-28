@@ -60,7 +60,10 @@ pub struct ContourData {
 pub struct LevelTriangle {
     /// Requested scalar level.
     pub level: f64,
-    /// Three finite `[x,y,z]` vertices. Winding does not claim an outward model normal.
+    /// Three finite `[x,y,z]` vertices. The vertex order sets the normal
+    /// `(points[1] - points[0]) × (points[2] - points[0])`, which points toward the sampled values
+    /// above the level (see [`isosurfaces_3d`]). This is the outward normal of the region below
+    /// the level in the sampled interpolant, not a normal of the original model.
     pub points: [[f64; 3]; 3],
 }
 
@@ -343,6 +346,17 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
 /// Linear edge intersections form one triangle or a consistently split quadrilateral per tetrahedron.
 /// Missing corners omit the whole voxel. Flat on-level volumes do not define a unique surface.
 /// Returned triangles describe the sampled interpolant, without an error bound for the original model.
+///
+/// Winding: every triangle is ordered so that its normal `(p1 - p0) × (p2 - p0)` points toward the
+/// corners above the level, which is outward for the region below the level. A field that is
+/// below the level inside a region and above it on every grid border, such as the padded
+/// classification of a candidate slice, therefore gives a closed surface with outward normals, and
+/// a renderer can skip its back faces. Theory: the interpolant is linear in one tetrahedron, so its
+/// level set there is a plane that separates the corners below the level from the corners above.
+/// The vector from the mean of the corners below to the mean of the corners above crosses that
+/// plane from the low side to the high side, so the sign of its dot product with the normal
+/// decides the order. A sliver triangle with an almost zero normal can still get either order
+/// from rounding; it covers almost no area.
 pub fn isosurfaces_3d(
     x: &[f64],
     y: &[f64],
@@ -435,6 +449,25 @@ pub fn isosurfaces_3d(
                             triangles = [[ac, ad, bd], [ac, bd, bc]];
                             triangle_count = 2;
                         }
+                        if triangle_count > 0 {
+                            // Outward winding: the normal of each triangle points from the
+                            // corners below the level toward the corners above it.
+                            let mean = |corners: &[usize], axis: usize| {
+                                corners.iter().map(|&c| p[c][axis]).sum::<f64>()
+                                    / corners.len() as f64
+                            };
+                            let toward: [f64; 3] = std::array::from_fn(|axis| {
+                                mean(&above[..above_count], axis)
+                                    - mean(&below[..below_count], axis)
+                            });
+                            for points in &mut triangles[..triangle_count] {
+                                let normal = triangle_normal(points);
+                                let side: f64 = (0..3).map(|i| normal[i] * toward[i]).sum();
+                                if side < 0.0 {
+                                    points.swap(1, 2);
+                                }
+                            }
+                        }
                         for &points in &triangles[..triangle_count] {
                             if points[0] == points[1]
                                 || points[1] == points[2]
@@ -517,6 +550,20 @@ fn interpolate<const N: usize>(
         return Err(invalid("level intersection coordinate overflow"));
     }
     Ok(point)
+}
+
+/// Return the normal `(p1 - p0) × (p2 - p0)` of a triangle, unnormalized.
+///
+/// Input: three finite vertices. Output: a vector whose direction follows the vertex order by the
+/// right-hand rule and whose length is twice the triangle area; zero for a degenerate triangle.
+fn triangle_normal(p: &[[f64; 3]; 3]) -> [f64; 3] {
+    let u: [f64; 3] = std::array::from_fn(|i| p[1][i] - p[0][i]);
+    let v: [f64; 3] = std::array::from_fn(|i| p[2][i] - p[0][i]);
+    [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ]
 }
 
 /// Bound retained boundary geometry before adding the next primitive.

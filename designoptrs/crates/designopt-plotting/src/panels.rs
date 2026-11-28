@@ -55,6 +55,7 @@ pub fn svg_grid_with_title(
     let mut dimensions = Vec::new();
     let mut plotted = 0usize;
     let mut skipped = 0usize;
+    let mut hidden_back_faces = 0usize;
     for p in plots {
         bytes = bytes
             .checked_add(p.svg.len())
@@ -82,6 +83,9 @@ pub fn svg_grid_with_title(
             .ok_or_else(|| invalid("panel counts overflow"))?;
         skipped = skipped
             .checked_add(p.skipped)
+            .ok_or_else(|| invalid("panel counts overflow"))?;
+        hidden_back_faces = hidden_back_faces
+            .checked_add(p.hidden_back_faces)
             .ok_or_else(|| invalid("panel counts overflow"))?;
     }
     let panel_width = dimensions.iter().map(|d| d.1).max().unwrap_or(240);
@@ -135,6 +139,7 @@ pub fn svg_grid_with_title(
         svg,
         plotted,
         skipped,
+        hidden_back_faces,
     })
 }
 
@@ -618,6 +623,7 @@ pub fn scatter_matrix_svg(
         svg,
         plotted,
         skipped,
+        hidden_back_faces: 0,
     })
 }
 
@@ -931,6 +937,7 @@ pub fn box_history_svg(
         svg,
         plotted: shown,
         skipped: omitted,
+        hidden_back_faces: 0,
     })
 }
 

@@ -1023,6 +1023,7 @@ fn hull_scene_3d(
                     points: [point(face[0]), point(pair[0]), point(pair[1])],
                     color,
                     opacity: fill_opacity,
+                    closed_surface: false,
                 });
             }
         }

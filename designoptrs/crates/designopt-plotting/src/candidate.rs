@@ -132,6 +132,13 @@ pub struct CandidateSliceData {
     pub filled_triangles: Vec<[[f64; 2]; 3]>,
     pub vertices: Vec<[f64; 3]>,
     pub faces: Vec<[usize; 3]>,
+    /// True when `vertices` and `faces` form a closed surface with outward winding: the normal
+    /// `(v1 - v0) × (v2 - v0)` of each face points out of the accepted region. Only the 3D
+    /// extraction of [`candidate_slice`] with three noncollapsed envelope axes sets it. False for
+    /// 1D and 2D slices, for the open sheet of a planar envelope, and for an empty surface.
+    /// [`candidate_slice_scene`] copies it to [`crate::Triangle3d::closed_surface`], so the
+    /// renderer can skip the back faces.
+    pub closed_surface: bool,
 }
 
 /// Classify and draw one candidate-region slice without opening a figure.
@@ -150,7 +157,8 @@ pub struct CandidateSliceData {
 /// Its crossing toward a positive score s moves by e/(e+s) of the edge, where e=spacing(border).
 /// This displacement can approach one grid step for scores much smaller than one.
 /// Each 3D vertex stays within one grid step per coordinate of a membership change. Triangle interiors are not certified.
-/// A planar 3D envelope gives one sheet. A line or point envelope gives no triangles and is never widened.
+/// The outside layer makes the 3D surface closed, and its faces wind outward (`closed_surface` is true).
+/// A planar 3D envelope gives one open sheet. A line or point envelope gives no triangles and is never widened.
 pub fn candidate_slice<F>(
     bounds: &DesignBox,
     plot_envelope: &DesignBox,
@@ -237,7 +245,8 @@ where
     } else if k == 2 {
         result.filled_triangles = filled_region(&coordinates, &inside, &score);
     } else {
-        (result.vertices, result.faces) = closed_surface(&envelope, n, &inside, &score)?;
+        (result.vertices, result.faces, result.closed_surface) =
+            closed_surface(&envelope, n, &inside, &score)?;
     }
     Ok(result)
 }
@@ -845,10 +854,27 @@ fn emit_polygon(output: &mut Vec<[[f64; 2]; 3]>, polygon: &[[f64; 2]]) {
     }
 }
 
-/// Physical surface vertices and triangle faces containing zero-based vertex indices.
-type IndexedSurfaceMesh = (Vec<[f64; 3]>, Vec<[usize; 3]>);
+/// Physical surface vertices, triangle faces containing zero-based vertex indices, and the
+/// closed-surface mark (`CandidateSliceData::closed_surface`).
+type IndexedSurfaceMesh = (Vec<[f64; 3]>, Vec<[usize; 3]>, bool);
 
 /// Extract a closed surface on a noncollapsed unit grid, clip the outside layer, and map to the physical envelope.
+///
+/// Inputs: the plot envelope of the three displayed axes, the node count `n` per axis, and the
+/// membership and score of each node (last axis fastest). Output: the physical vertices, the
+/// faces, and the closed-surface mark. Errors: `InvalidInput` when the padded grid or the vertex
+/// count overflows.
+///
+/// With three noncollapsed axes the surface is closed and the mark is true. Theory: the outside
+/// layer has a positive score, so every accepted node lies strictly inside the level-0 surface of
+/// the padded grid, and that surface has no boundary. Marching tetrahedra orders each face so that
+/// its normal points toward positive scores, which is outward here, because accepted nodes have
+/// negative scores. The clamp flattens the faces of the outside layer onto the envelope faces; a
+/// flattened face is the projection of its face onto that plane, which keeps the vertex order. So
+/// the clamped faces still form a closed surface, and every viewing ray that meets it crosses at
+/// least one front face: skipping the back faces leaves no hole. The map to physical coordinates
+/// scales each axis by a positive width, which keeps every winding. A planar envelope (one fixed
+/// axis) keeps only the faces in the plane, an open sheet, so its mark is false.
 fn closed_surface(
     envelope: &DesignBox,
     n: usize,
@@ -859,7 +885,7 @@ fn closed_surface(
         .filter(|&axis| envelope.lower()[axis] == envelope.upper()[axis])
         .collect();
     if fixed.len() > 1 || !inside.iter().any(|&accepted| accepted) {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok((Vec::new(), Vec::new(), false));
     }
     let (prepared, border) = contour_scores(inside, scores);
     let padded = n
@@ -947,7 +973,8 @@ fn closed_surface(
             faces.push(face);
         }
     }
-    Ok((vertices, faces))
+    let closed = fixed.is_empty() && !faces.is_empty();
+    Ok((vertices, faces, closed))
 }
 
 /// Render detached 1D or 2D candidate geometry with native scalable vector graphics (SVG).
@@ -1152,6 +1179,8 @@ pub(crate) fn region_fill() -> [u8; 3] {
 
 /// Copy a detached 3D slice into a native scene without a model query or a hidden triangle-count cap.
 /// The triangles take the good color (green), because the candidate region holds accepted designs.
+/// Each triangle copies `data.closed_surface` into [`Triangle3d::closed_surface`], so a translucent
+/// closed region skips its back faces when it is drawn.
 /// A valid queried envelope (`data.envelope`, three finite ordered intervals) adds its twelve box
 /// edges as dashed grey reference lines, named "queried envelope" in the legend, so the scene
 /// shows the region inside the queried domain and its axes span that domain.
@@ -1183,6 +1212,7 @@ pub fn candidate_slice_scene(data: &CandidateSliceData, opacity: f64) -> Result<
                 points: face.map(|index| data.vertices[index]),
                 color: GOOD_COLOR,
                 opacity,
+                closed_surface: data.closed_surface,
             })
             .collect(),
         legend: vec![SceneLegendEntry {

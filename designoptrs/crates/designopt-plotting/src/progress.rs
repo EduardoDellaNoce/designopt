@@ -688,6 +688,7 @@ pub(crate) fn compose_with_notes(
         svg,
         plotted,
         skipped,
+        hidden_back_faces: 0,
     })
 }
 
