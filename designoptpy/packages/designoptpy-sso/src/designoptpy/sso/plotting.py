@@ -4349,28 +4349,41 @@ LegendHandle = Artist | Container
 
 def _legend_layouts(
     groups: Sequence[Sequence[LegendHandle]],
+    *,
+    balanced_columns: int = 0,
 ) -> list[tuple[list[LegendHandle], list[str], int]]:
-    """Return candidate legend layouts, from the most compact to a single column.
+    """Return candidate legend layouts, from the fewest rows to a single column.
 
     Parameters
     ----------
     groups : sequence of sequence of LegendHandle
         Labeled legend handles in display order, grouped by meaning (for example the series,
         then the line-style key and the phase shading). Empty groups are ignored.
+    balanced_columns : int, default=0
+        Largest column count of the balanced candidates (see Notes). Values below 2 add
+        none.
 
     Returns
     -------
     list of tuple of (list of LegendHandle, list of str, int)
         For each candidate: handles and labels in the column-major order of a Matplotlib
-        legend, padded with invisible entries, and the number of columns.
+        legend, padded with invisible entries, and the number of columns. The candidates are
+        ordered by their number of rows.
 
     Notes
     -----
     A Matplotlib legend fills its columns from top to bottom. Padding each group to whole
     columns keeps related entries in the same column, for example "before trimming" above
-    "after trimming". The candidates first use more rows with the groups kept apart; after
-    that, the groups share columns, down to one column. The caller keeps the first candidate
-    whose drawn width fits the figure.
+    "after trimming". The grouped candidates first use more rows with the groups kept apart;
+    after that, the groups share columns, down to one column. The caller keeps the first
+    candidate whose drawn width fits the figure.
+
+    A long legend of few groups can be tall in the grouped layout: one total line in its own
+    column beside nine stage entries takes nine rows. A balanced candidate puts all entries,
+    in order, into 2 to ``balanced_columns`` columns and spreads them evenly, so the column
+    lengths differ by at most one entry (ten entries in three columns: 4, 3, and 3). Among
+    candidates with the same number of rows, the grouped candidate comes first, so a balanced
+    candidate replaces a grouped one only where it makes the legend lower.
     """
     used = [list(group) for group in groups if group]
     if not used:
@@ -4405,11 +4418,47 @@ def _legend_layouts(
                 labels.append("")
         return handles, labels, sum(-(-len(group) // rows) for group in arranged)
 
+    def balance(columns: int) -> tuple[list[LegendHandle], list[str], int]:
+        """Return all entries, in order, in columns whose lengths differ by at most one.
+
+        Parameters
+        ----------
+        columns : int
+            Number of legend columns, smaller than the number of entries.
+
+        Returns
+        -------
+        tuple of (list of LegendHandle, list of str, int)
+            Handles, labels, and the number of columns.
+        """
+        rows = -(-len(merged) // columns)
+        # The first ``longer`` columns hold ``rows`` entries, the others one entry less.
+        longer = len(merged) - (rows - 1) * columns
+        handles: list[LegendHandle] = []
+        labels: list[str] = []
+        start = 0
+        for column in range(columns):
+            stop = start + (rows if column < longer else rows - 1)
+            for handle in merged[start:stop]:
+                handles.append(handle)
+                labels.append(str(handle.get_label()))
+            for _ in range(rows - (stop - start)):
+                handles.append(Line2D([], [], linestyle="none"))
+                labels.append("")
+            start = stop
+        return handles, labels, columns
+
     tallest = max(len(group) for group in used)
     layouts = [arrange(used, rows) for rows in range(1, tallest + 1)]
     merged = [handle for group in used for handle in group]
     if len(used) > 1:
         layouts.extend(arrange([merged], rows) for rows in range(tallest + 1, len(merged) + 1))
+    layouts.extend(
+        balance(columns) for columns in range(2, balanced_columns + 1) if len(merged) > columns
+    )
+    # A stable sort by the number of rows keeps a grouped candidate before a balanced one of
+    # the same height.
+    layouts.sort(key=lambda layout: len(layout[0]) // layout[2])
     return layouts
 
 
@@ -4467,9 +4516,12 @@ _FRACTION_TICKS = (0.0, 0.5, 1.0)
 # Above this many iterations, a marker or a bar per iteration hides the data: lines lose their
 # markers and get thinner, and bars become step areas.
 _DENSE_ITERATIONS = 40
-# Height in inches of the axes of a one-column view with one axes over the iterations (or one
-# path view): the same in every such view, whatever its legend and caption need.
-_SINGLE_COLUMN_AXES_HEIGHT = 1.92
+# Height in inches of the axes of a view with one axes over the iterations (or one path view).
+# At one column, every such view has this height, whatever its legend and caption need. At the
+# full width, it is the floor: a view whose legend and caption would leave a lower axes grows.
+_PLOT_HEIGHT = 1.92
+# Most columns of a balanced legend at the full width (see _legend_layouts).
+_BALANCED_LEGEND_COLUMNS = 3
 
 
 def _metric_views(
@@ -4717,9 +4769,10 @@ def _metric_views(
         """
         # At the full width, a golden landscape (designoptpy.core.plotting.style.figure_size):
         # the saved image keeps this shape, and the legend and the caption take their room
-        # from the axes. At one column, that frame is 2.1 inches high, and the legend and the
-        # caption, which take more lines there, would leave the axes almost no height; the
-        # figure starts at 3.4 by 2.55 inches (two rows: 3.84) and grows with them instead.
+        # from the axes, down to the floor _PLOT_HEIGHT (see finish). At one column, that
+        # frame is 2.1 inches high, and the legend and the caption, which take more lines
+        # there, would leave the axes almost no height; the figure starts at 3.4 by 2.55
+        # inches (two rows: 3.84) and grows with them instead.
         figure = plt.figure(
             figsize=figure_size("landscape")
             if column == "full"
@@ -4978,10 +5031,11 @@ def _metric_views(
         phase_alone : bool, default=False
             Put the phase entry in its own legend column instead of the last group.
         fixed_height : bool, default=True
-            At one column, set the figure height so that the first axes is
-            ``_SINGLE_COLUMN_AXES_HEIGHT`` inches high, whatever the legend and caption need.
-            Views with several stacked axes or with rows of bars pass False and keep their own
-            height. At the full width, every figure keeps its size.
+            At one column, set the figure height so that the first axes is ``_PLOT_HEIGHT``
+            inches high, whatever the legend and caption need. At the full width, keep the
+            figure size, unless the first axes would be lower than ``_PLOT_HEIGHT``: then the
+            figure grows until the axes has that height. Views with several stacked axes or
+            with rows of bars pass False and keep their own height.
 
         Returns
         -------
@@ -5040,8 +5094,11 @@ def _metric_views(
             else:
                 grouped.append([phase_key(phase_label)])
         # The first layout whose drawn width fits the figure is kept: the legend is measured
-        # with the canvas renderer, or estimated when the canvas cannot measure text.
-        layouts = _legend_layouts(grouped)
+        # with the canvas renderer, or estimated when the canvas cannot measure text. At the
+        # full width, balanced columns may replace a taller grouped layout.
+        layouts = _legend_layouts(
+            grouped, balanced_columns=_BALANCED_LEGEND_COLUMNS if column == "full" else 0
+        )
         get_renderer = getattr(figure.canvas, "get_renderer", None)
         for position, (handles, labels, columns) in enumerate(layouts):
             legend = figure.legend(
@@ -5067,23 +5124,25 @@ def _metric_views(
             if fits:
                 break
             legend.remove()
-        # Stacked panels share one label column. At the full width, the figure keeps its size:
-        # the legend and the caption rows take their room from the axes, so the saved image
-        # keeps its shape.
+        # Stacked panels share one label column.
         figure.align_ylabels()
         # At one column, a view with one axes over the iterations keeps the same plot height in
         # every view: the figure grows or shrinks with its legend and caption rows instead of
-        # the axes. The layout is computed, the axes measured, and the figure height corrected,
-        # twice, because the layout depends a little on the figure height.
+        # the axes. At the full width, the figure keeps its size, so the saved image keeps its
+        # golden shape: the legend and the caption rows take their room from the axes. Only
+        # when the axes would be lower than _PLOT_HEIGHT, which a long legend can cause, does
+        # the figure grow to keep that height, as at one column. The layout is computed, the
+        # axes measured, and the figure height corrected, twice, because the layout depends a
+        # little on the figure height.
         engine = figure.get_layout_engine()
-        if column == "single" and fixed_height and engine is not None and get_renderer is not None:
+        if fixed_height and engine is not None and get_renderer is not None:
             main_axis = figure.axes[0]
             for _ in range(2):
                 engine.execute(figure)
                 drawn_height = main_axis.get_position().height * figure.get_figheight()
-                figure.set_figheight(
-                    figure.get_figheight() + _SINGLE_COLUMN_AXES_HEIGHT - drawn_height
-                )
+                if column == "full" and drawn_height >= _PLOT_HEIGHT:
+                    break
+                figure.set_figheight(figure.get_figheight() + _PLOT_HEIGHT - drawn_height)
         manager = figure.canvas.manager
         if manager is not None:
             manager.set_window_title(name)

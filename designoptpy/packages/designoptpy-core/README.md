@@ -897,6 +897,7 @@ Figures whose size follows their panel count or a physical aspect keep their own
 histories with three or more stacked rows (a height per row), truss drawings, and rotation frames.
 Tradeoff: a golden landscape is about 18 % lower than the former 6.4 by 4.8 inch default, so its data area is shorter.
 A one-column landscape is only 2.1 inches high, so a view whose legend and caption need several lines can keep a fixed axes height and grow instead; the SSO metric views do so at one column.
+At the full width, the same axes height of 1.92 inches is their floor: an SSO metric view whose legend and caption would leave a lower axes grows to keep it.
 
 #### Editable figure files
 

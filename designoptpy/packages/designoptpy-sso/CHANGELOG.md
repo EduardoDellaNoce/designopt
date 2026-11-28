@@ -11,6 +11,13 @@
   with the legend of every run) keep a height per row. The
   one-column views keep their former sizes, because a 2.1-inch golden frame would leave the axes almost no height beside the
   legend and the caption. Tradeoff: the data area of a full-width view is shorter.
+- Visible change: a full-width metric view with one axes over the iterations (or one path view) keeps a plot height of at
+  least 1.92 inches, the plot height of the one-column views. When its legend and caption would leave a lower axes, the
+  figure grows to keep that height, so it is no longer 6.4 by 3.955 inches; views with room keep the golden size. At the full
+  width, a long legend may also fill up to three balanced columns: all entries in order, the column lengths differing by at
+  most one. Such a layout is used only when it is lower than every grouped layout that fits. Reason: in a run with nine
+  timing stages, the legend of `CumulativeTimeElapsed` took nine rows and left the axes 0.9 inches high, lower than its
+  vertical axis label, so the saved image cut the label.
 - Visible change: the SSO figure export saves through `designoptpy.core.plotting.save_figure`. Raster images have 200 dots per
   inch (before 100) unless `save_options` gives `"dpi"`, and the saved image stays the whole figure. Every saved figure also
   gets the editable figure file `<name>.pickle.gz`; the `save_options` entry `"pickle_file": False` leaves it out. When any

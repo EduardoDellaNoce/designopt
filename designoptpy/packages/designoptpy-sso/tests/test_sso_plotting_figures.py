@@ -1844,6 +1844,64 @@ def test_box_timing_views_draw_the_trimming_order_and_leanness_stages() -> None:
     assert not any("not attributed" in label for label in labels)
 
 
+def test_full_width_timing_view_with_nine_stage_entries_keeps_its_y_label_and_plot_height() -> None:
+    """A full-width cumulative timing view with a long legend keeps its axes high enough.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Each of the two iterations takes 0.1 s. Six stages take 2 % or more of the run, three
+    stages take 1 % each and merge into one minor-stages entry, and 25 % of the time is not
+    attributed to a stage. With the consolidation phase, the legend of
+    ``CumulativeTimeElapsed`` holds the total run time and nine stage entries. The legend
+    and the caption must leave the axes at least the plot height of 1.92 inches, and the
+    vertical axis label must lie inside the figure canvas, which a saved image shows whole.
+
+    Regression: a full-width timing view whose tall legend leaves the axes lower than its
+    vertical axis label, so the saved image cuts the label.
+    """
+    stage_times = {
+        "evaluate": 0.03,
+        "label": 0.01,
+        "grow": 0.01,
+        "adapt_growth_rate": 0.008,
+        "measure": 0.008,
+        "generate": 0.006,
+        "count": 0.001,
+        "trim": 0.001,
+        "convergence": 0.001,
+    }
+    metrics = replace(
+        _full_box_metrics(),
+        time_elapsed_iteration=np.array([0.1, 0.1]),
+        **{f"time_elapsed_{stage}": np.array([time, time]) for stage, time in stage_times.items()},
+    )
+    (figure,) = [
+        figure
+        for figure in plot_box_metrics(metrics)
+        if figure.axes and figure.axes[0].get_ylabel().startswith("cumulative run time")
+    ]
+    (key,) = [
+        [text.get_text() for text in legend.get_texts() if text.get_text()]
+        for legend in figure.legends
+        if any(text.get_text().startswith("total run time") for text in legend.get_texts())
+    ]
+    assert len(key) == 10
+    figure.canvas.draw()
+    label = figure.axes[0].yaxis.label.get_window_extent()
+    canvas = figure.bbox
+    assert canvas.x0 <= label.x0 and label.x1 <= canvas.x1
+    assert canvas.y0 <= label.y0 and label.y1 <= canvas.y1
+    plot_height = figure.axes[0].get_position().height * figure.get_figheight()
+    assert plot_height >= 1.92 - 0.01
+
+
 def test_sample_stack_counts_good_samples_not_acceptable_and_useful_ones() -> None:
     """The good and bad stack uses the recorded good counts.
 
