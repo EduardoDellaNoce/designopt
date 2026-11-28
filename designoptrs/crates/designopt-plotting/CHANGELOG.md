@@ -10,9 +10,8 @@
   violation, for example while a virus scanner or the search indexer holds a new frame file open, is tried again for
   up to 1.91 s. Before, one such refusal made the export fail: a release run of `population_progress_views` once stopped
   with "publish ... genetic_algorithm_progress: Access is denied. (os error 5)". Other systems and other errors keep the
-  single rename. The error text of a failed SVG, PNG, or GIF publication no longer carries the prefix "failed to persist
-  temporary file: ", because the retry keeps the operating-system error without the wrapper of `tempfile`. Limit: a
-  refusal that lasts longer still fails, about 2 s later than before. Result signal: none.
+  single rename. The error text of a failed publication is unchanged. Limit: a refusal that lasts longer still fails,
+  about 2 s later than before. Result signal: none.
 
 ### Truthful labels of the Bayesian progress views under modeled feasibility (P60; breaking for struct literals)
 

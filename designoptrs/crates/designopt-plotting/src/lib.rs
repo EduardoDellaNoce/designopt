@@ -786,14 +786,14 @@ impl SvgPlot {
 /// Persist a complete temporary file at `path`, and retry a rename that Windows refuses for a short time.
 ///
 /// Inputs: a temporary sibling of `path` that holds the complete bytes, and the destination path. An existing
-/// file at `path` is replaced. Output: `Ok(())` after the rename. Errors: the `std::io::Error` of the last
-/// `NamedTempFile::persist` attempt; the temporary file is removed when the call fails. The retry rule is the
-/// one of [`designopt_core::retry_staged_rename`]: on Windows, up to 1.91 s of waits after an access-denied
-/// error or a sharing violation; elsewhere one attempt.
+/// file at `path` is replaced. Output: `Ok(())` after the rename. Errors: the `tempfile::PersistError` of the
+/// last `NamedTempFile::persist` attempt, so the error text is the text of one `persist` call; dropping the
+/// error removes the temporary file. The retry rule is the one of [`designopt_core::retry_staged_rename`]: on
+/// Windows, up to 1.91 s of waits after an access-denied error or a sharing violation; elsewhere one attempt.
 pub(crate) fn persist_staged(
     temporary: tempfile::NamedTempFile,
     path: &std::path::Path,
-) -> std::io::Result<()> {
+) -> std::result::Result<(), tempfile::PersistError> {
     // A failed persist returns the temporary file, so the next attempt can repeat the rename.
     let mut staged = Some(temporary);
     designopt_core::retry_staged_rename(|| {
@@ -804,6 +804,13 @@ pub(crate) fn persist_staged(
             staged = Some(failure.file);
             failure.error
         })
+    })
+    // Rebuild the error of the last attempt with its file, as one `persist` call returns it.
+    .map_err(|error| tempfile::PersistError {
+        error,
+        file: staged
+            .take()
+            .expect("the failed last attempt returned the temporary file"),
     })
 }
 

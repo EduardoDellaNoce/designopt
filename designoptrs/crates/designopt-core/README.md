@@ -680,7 +680,8 @@ Then the error of the last attempt is returned unchanged. On other systems, and 
 Windows refuses to rename a file, or a folder that holds a file, while another process holds that file open without permission to delete it.
 Virus scanners and the search indexer open new files for a short time, so a short retry usually succeeds.
 The bound keeps a lasting refusal from stalling the caller. `designopt-io`, `designopt-plotting`, `designopt-examples`, and `designopt-xray`
-publish their staged output through these functions. DesignOptPy `designoptpy.core.io.rename_staged` has the same rule.
+publish their staged output through these functions; on other systems than Windows, the X-Ray bundle export keeps its earlier retry of `PermissionDenied`.
+DesignOptPy `designoptpy.core.io.rename_staged` has the same rule.
 
 ## Qualification
 

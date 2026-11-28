@@ -24,8 +24,9 @@
   attempt is returned unchanged. On other systems, and for other errors, they make one attempt. Windows refuses the
   rename while another process, such as a virus scanner or the search indexer, briefly holds a staged file open. The
   functions use only the standard library, so the core crate gains no dependency. `designopt-io`, `designopt-plotting`,
-  `designopt-examples`, and `designopt-xray` publish their staged output through them. DesignOptPy
-  `designoptpy.core.io.rename_staged` has the same rule. Result signal: none.
+  `designopt-examples`, and `designopt-xray` publish their staged output through them; on other systems than Windows,
+  the X-Ray bundle export keeps its earlier retry of `PermissionDenied`. DesignOptPy `designoptpy.core.io.rename_staged`
+  has the same rule. Result signal: none.
 
 ### Step-mode and need-sized batch rule agree with DesignOptPy (breaking; result signal)
 

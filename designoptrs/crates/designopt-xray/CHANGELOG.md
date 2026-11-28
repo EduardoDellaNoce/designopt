@@ -2,14 +2,14 @@
 
 ## Unreleased
 
-### The bundle export uses the shared staged-rename retry
+### The bundle export uses the shared staged-rename retry on Windows
 
-- `export_bundle` and `BundleEvidence::write` publish the staged bundle folder through `designopt_core::rename_staged`.
-  The retry now applies only on Windows, to the access-denied error (Windows error 5) and the sharing violation (Windows
-  error 32), with waits of 10, 20, 40, 80, 160, 320, 640, and 640 ms (1.91 s in all). Before, the export retried every
-  `PermissionDenied` error on every system, at most 20 times, 50 ms apart (about 1 s in all). Now a permission error on
-  another system returns at once, a sharing violation is also retried, and a longer hold on Windows is covered. All
-  staged outputs of DesignOptRs and DesignOptPy now follow this one rule. Result signal: none.
+- On Windows, `export_bundle` and `BundleEvidence::write` publish the staged bundle folder through
+  `designopt_core::rename_staged`: a rename that fails with the access-denied error (Windows error 5) or the sharing
+  violation (Windows error 32) is tried again after waits of 10, 20, 40, 80, 160, 320, 640, and 640 ms (1.91 s in all).
+  Before, the export retried only the access-denied error (`PermissionDenied`), at most 20 times, 50 ms apart (about 1 s
+  in all). Now a sharing violation is also retried, and a longer hold is covered. Other systems keep the earlier rule:
+  `PermissionDenied`, at most 20 attempts, 50 ms apart. Result signal: none.
 
 ### Random violation markers draw from their own stream (result signal)
 
