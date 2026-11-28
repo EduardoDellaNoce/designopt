@@ -15,8 +15,8 @@ use designopt_plotting::{
 ///
 /// Fixture: a 400 x 300 pixel `diagnostic_svg` plot of one line, written into a temporary folder at scale 1.5.
 /// Expected: the file starts with the PNG signature, and its header gives 600 x 450 pixels; a scale of 0 or 9 is an
-/// input error and writes no file; `FigureFormat` round-trips its three names, and in this build SVG and PNG are
-/// available and PDF is not.
+/// input error and writes no file; `FigureFormat` round-trips its three names, reads `"PNG"` under the choice-name
+/// rule, and rejects an unknown name; in this build SVG and PNG are available and PDF is not.
 /// Regression: an empty or wrongly sized export, an out-of-range scale that reaches the renderer, or a PDF request
 /// that a build without a PDF writer reports as available.
 #[test]
@@ -60,7 +60,8 @@ fn exporter_writes_a_png_of_the_figure() {
     for format in FigureFormat::ALL {
         assert_eq!(FigureFormat::from_name(format.as_str()), Some(format));
     }
-    assert_eq!(FigureFormat::from_name("PNG"), None);
+    assert_eq!(FigureFormat::from_name("PNG"), Some(FigureFormat::Png));
+    assert_eq!(FigureFormat::from_name("jpeg"), None);
     assert!(FigureFormat::Svg.is_available() && FigureFormat::Png.is_available());
     assert!(!FigureFormat::Pdf.is_available());
 }
