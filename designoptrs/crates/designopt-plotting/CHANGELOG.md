@@ -13,6 +13,47 @@
   single rename. The error text of a failed publication is unchanged. Limit: a refusal that lasts longer still fails,
   about 2 s later than before. Result signal: none.
 
+### Golden-ratio figure shapes (breaking for struct literals of `ProgressPlotOptions`)
+
+- Add `style::GOLDEN_RATIO` (1.6180339887), `style::FigureShape` (`Landscape`, the default, `Square`, `Portrait`;
+  `as_str` and `from_name` with the DesignOptPy names `"landscape"`, `"square"`, `"portrait"`), and
+  `style::figure_size(shape, column)`, the counterpart of DesignOptPy `figure_size(shape, column)`: landscape 640 x 396
+  (`Full`) and 453 x 280 (`Single`) pixels, square 480 x 480 and 453 x 453, portrait 525 x 850 and 453 x 733. Add
+  `PlotOptions::with_shape(shape, column)`, the default options at the size of a shape.
+- `PlotOptions::default()` is now the full-width landscape size, 640 x 396 pixels (was 640 x 480). Every figure that
+  takes the default size draws in a frame about 18 % lower, so its data area is shorter; the text sizes keep their
+  pixel values. A 3D view or an equal-scale view should take the square size (`PlotOptions::with_shape`). Result
+  signal: none (counts, notes, and colors do not change).
+- The SSO metric, comparison, and batch comparison views with one or two rows of one panel each are golden landscape
+  figures: 640 x 396 pixels at `Full` and 453 x 280 at `Single`, with the title, legend, and notes inside the frame
+  (the legend no longer grows the figure). The data rows share the rest in proportion to their natural heights, and
+  the view is built again at those heights, so the line-end names and annotations that a view spreads by pixel
+  distances stay apart. A row keeps at least 60 pixels; when the text needs more room, the figure grows instead.
+  `IntervalBounds` with three or more variables, `TotalTimeElapsed` (a height per stage bar), the views with more
+  rows, and the views with side-by-side panels keep their row heights. The line-end names of the comparison history
+  and ratio views now use the drawn row height also in a single column. Result signal: none.
+- The line-end names of the SSO comparison views, of `IntervalSizeNormalized` and `ComponentMeasures`, and of the
+  batch evaluation view stay inside their panel: they keep 14 pixels apart, a stack that would pass the panel top
+  moves down, and one that would pass the panel bottom moves up. A golden frame reserves the height of each name
+  stack in its row, under the rule of the 60-pixel floor: when the stack needs more than the frame gives, the figure
+  grows and the rows keep their proportions (for example, 30 interval names give a 640 x 643 `IntervalSizeNormalized`
+  view, and eight comparison runs that end at purity 1 a 640 x 466 `MeasureRatioPurity` view). A view that keeps its
+  row heights (three or more rows, such as a ratio view with an axis-break strip) grows only a row that is shorter
+  than its stack, to the stack height, and the figure grows by the difference. A stack that fits draws as before. On a
+  logarithmic measure axis the distances are now measured in the drawn coordinate. Before, the names were spread
+  only upward, so in the fitted frame eight runs that end close together put names above the image, and a tall
+  stack put names below it. Result signal: none.
+- A figure with a fixed height (the region-evolution and projection figures and the golden views) now scales every
+  panel row in proportion to reach that height; before, only the first row changed. The one-row figures draw as
+  before.
+- `ProgressPlotOptions` draws its map and volume figures square: `width` and `height` default to 480 x 480 pixels
+  (were 640 x 690). Add `ProgressPlotOptions::slice_width` (default 640, at least 240; error `slice_width must be at
+  least 240`), the width of a slice figure, which `width` set before, so the slice grids keep their width.
+  **Breaking:** struct literals need the field.
+- Document the PNG copy at scale 2 (200 pixels per 100 SVG pixels, the 200 DPI raster resolution of DesignOptPy), and
+  the difference to the reloadable `<name>.pickle.gz` figure files of DesignOptPy: DesignOptRs offers SVG files, frame
+  sequences with a slider, GIF rotations, and the UAV `--redraw` instead.
+
 ### Truthful labels of the Bayesian progress views under modeled feasibility (P60; breaking for struct literals)
 
 - Add `BayesianScoreKind` (`Acquisition`, the default, `FeasibilityWeighted`, `Feasibility`; `as_str` and `from_name` with

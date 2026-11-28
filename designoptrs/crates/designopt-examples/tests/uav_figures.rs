@@ -581,9 +581,9 @@ fn figure_options_select_panels_and_titles() {
 
 /// A figure size that makes a panel too small or too large is rejected before any figure is drawn.
 ///
-/// Fixture: `UavFigureOptions` with only `figure_size` set. Expected: `[300, 200]`, `[405, 880]`, `[1280, 279]`,
-/// `[0, 440]`, and `[20000, 440]` give `InvalidInput`; `None`, `[640, 440]`, and the smallest accepted size
-/// `[406, 280]` validate.
+/// Fixture: `UavFigureOptions` with only `figure_size` set. Expected: `[300, 200]`, `[383, 880]`, `[1280, 319]`,
+/// `[0, 396]`, and `[20000, 396]` give `InvalidInput`; `None`, `[640, 396]`, and the smallest accepted size
+/// `[384, 320]` validate.
 /// Regression: a size at which a figure layout, `PlotOptions::validate`, or the grid composition would fail in the
 /// middle of a run.
 #[test]
@@ -592,7 +592,7 @@ fn figure_size_below_the_panel_limits_is_rejected() {
         figure_size: size,
         ..Default::default()
     };
-    for size in [[300, 200], [405, 880], [1280, 279], [0, 440], [20_000, 440]] {
+    for size in [[300, 200], [383, 880], [1280, 319], [0, 396], [20_000, 396]] {
         assert!(
             matches!(
                 sized(Some(size)).validate(),
@@ -601,15 +601,15 @@ fn figure_size_below_the_panel_limits_is_rejected() {
             "{size:?}"
         );
     }
-    for size in [None, Some([640, 440]), Some([406, 280])] {
+    for size in [None, Some([640, 396]), Some([384, 320])] {
         sized(size).validate().unwrap();
     }
 }
 
 /// The base figure size sets the cost figure, keeps the proportions of the other figures, and scales the text.
 ///
-/// Fixture: the small study of `Study::run`, drawn with `figure_size: Some([1280, 880])`, twice the default
-/// 640 x 440. Expected: the motor cost figure is 1280 x 880 pixels and its title is drawn at 36 pixels (twice 18);
+/// Fixture: the small study of `Study::run`, drawn with `figure_size: Some([1280, 792])`, twice the default
+/// 640 x 396. Expected: the motor cost figure is 1280 x 792 pixels and its title is drawn at 36 pixels (twice 18);
 /// the motor solution-space figure (3D tiles of twice 420 x 460 in two columns and three rows) is 1680 x 2812
 /// pixels, 2760 for the tiles and a title band of `36 + 16`, and its grid title is drawn at 36 pixels.
 /// `UavFigureOptions::largest_figure_sizes` gives these two sizes, and no drawn solution-space, cost, or
@@ -620,14 +620,14 @@ fn figure_size_below_the_panel_limits_is_rejected() {
 fn figure_size_scales_the_figures_and_their_text() {
     let study = Study::run();
     let options = UavFigureOptions {
-        figure_size: Some([1280, 880]),
+        figure_size: Some([1280, 792]),
         ..Default::default()
     };
     let (figures, _) = draw_with(&study.inputs(), FigureSelection::default(), &options);
     let cost = &figure(&figures, "component-1-motor/cost-vs-number-of-designs")
         .plot
         .svg;
-    assert_eq!(root_size(cost), [1280, 880]);
+    assert_eq!(root_size(cost), [1280, 792]);
     assert_eq!(
         text_size(cost, "motor: e = -0.01, complexity cost 3.5e+06"),
         36.0
@@ -662,12 +662,12 @@ fn figure_size_scales_the_figures_and_their_text() {
 /// With PNG copies, a figure size whose largest figure exceeds the PNG raster limits is rejected before the study
 /// runs, and the message names the largest size of the same proportions; SVG-only settings keep the size.
 ///
-/// Fixture: `UavFigureOptions` with `figure_size: Some([1920, 1320])` (three times the default) and the five
+/// Fixture: `UavFigureOptions` with `figure_size: Some([1920, 1188])` (three times the default) and the five
 /// products of the quadrotor study. There, the 2D solution-space figure is 3780 x 2230 pixels, and its PNG copy at
-/// 1.5 raster pixels per SVG pixel (5670 x 3345) holds more than 16,777,216 pixels.
+/// 2 raster pixels per SVG pixel (7560 x 4460) holds more than 16,777,216 pixels.
 /// Expected: `[Svg]` validates; `[Svg, Png]` gives `InvalidInput` that names the 2D solution-space figure and
-/// `1609x1106`; `[1609, 1106]` and the default size validate with PNG, and the next size of these proportions,
-/// `[1610, 1107]`, does not (its 3D solution-space figure needs a PNG copy of 3171 x 5300 pixels).
+/// `1206x746`; `[1206, 746]` and the default size validate with PNG, and the next size of these proportions,
+/// `[1207, 747]`, does not (its 3D solution-space figure needs a PNG copy of 3168 x 5308 pixels).
 /// Regression: a run with PNG copies that fails at its first solution-space figure after the whole study, or a
 /// message that names a size that is not the largest one that fits.
 #[test]
@@ -679,24 +679,24 @@ fn png_figure_size_above_the_raster_limits_is_rejected() {
     let svg = [FigureFormat::Svg];
     let png = [FigureFormat::Svg, FigureFormat::Png];
     let products = uav_problem().unwrap().variant_names.len();
-    sized(Some([1920, 1320]))
+    sized(Some([1920, 1188]))
         .validate_formats(&svg, products)
         .unwrap();
     let Err(DesignOptError::InvalidInput(message)) =
-        sized(Some([1920, 1320])).validate_formats(&png, products)
+        sized(Some([1920, 1188])).validate_formats(&png, products)
     else {
-        panic!("figure_size 1920x1320 with PNG copies must be an input error");
+        panic!("figure_size 1920x1188 with PNG copies must be an input error");
     };
     assert!(
         message.contains("two-coordinate component is 3780x2230 pixels")
-            && message.contains("is 1609x1106"),
+            && message.contains("is 1206x746"),
         "{message}"
     );
-    for size in [None, Some([1609, 1106])] {
+    for size in [None, Some([1206, 746])] {
         sized(size).validate_formats(&png, products).unwrap();
     }
     assert!(
-        sized(Some([1610, 1107]))
+        sized(Some([1207, 747]))
             .validate_formats(&png, products)
             .is_err()
     );

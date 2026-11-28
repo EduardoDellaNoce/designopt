@@ -45,6 +45,28 @@ signed quantity to blue (negative), the mid grey `SIGNED_ZERO_COLOR` (#949494, z
 A diverging key keeps zero grey also for asymmetric limits such as [-1, 3]: each sign has its own arm.
 `darker_color` and `is_light_color` give outlines for the light colors.
 
+Figure shapes and sizes:
+
+`style::figure_size(shape, column)` gives the size `[width, height]` in pixels of a figure of a `style::FigureShape`
+in a `style::FigureColumn` width class. The shapes have the DesignOptPy names of `figure_size(shape, column)`:
+
+| Shape | `Full` | `Single` | Rule | Figure kinds |
+| --- | --- | --- | --- | --- |
+| `Landscape` (`"landscape"`, default) | 640 x 396 | 453 x 280 | width / height = `GOLDEN_RATIO` (1.6180339887) | SSO metric views with one or two rows, single batch histories, convergence and history plots, bar charts, fits, cost figures |
+| `Square` (`"square"`) | 480 x 480 | 453 x 453 | side `min(480, column width)` | every 3D view, two-coordinate views with one screen scale, surrogate prediction-against-truth plots, learning-progress maps |
+| `Portrait` (`"portrait"`) | 525 x 850 | 453 x 733 | height / width = `GOLDEN_RATIO`, height at most 850 | tall single-column content |
+
+At the 100 pixels per inch of the figure sizes, these are the DesignOptPy sizes: landscape 6.4 x 3.955 in, square
+4.8 x 4.8 in, and portrait 5.253 x 8.5 in at full width, and 3.4 in wide in a single column. `PlotOptions::default()`
+takes the full-width landscape size; `PlotOptions::with_shape(shape, column)` gives the default options at another
+shape, for example `..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)` for a 3D view. A 3D view or
+an equal-scale view fills a square region, so a landscape frame would leave empty sides. The size is the size of the
+saved image: the title, the legend, and the notes take their room inside it, and the data area gets the rest.
+Other figures keep a size that follows their content: projection matrices, multi-panel progress views, result
+dashboards, tile grids, SSO metric views with three or more rows (a height per row), side-by-side comparisons, truss
+drawings (drawn to scale), and rotation frames and GIF files. Tradeoff: a landscape frame is about 18 % lower than
+the 640 x 480 pixels of a 4:3 frame, so a landscape data area is shorter.
+
 Text sizes and markup:
 
 `PlotOptions` holds five text sizes in pixels, the SVG user unit (1 pixel = 1/96 inch = 0.75 point). The
@@ -258,8 +280,8 @@ format of every figure and always available.
 PNG copies need the optional Cargo feature `figure-export`: `cargo build -p designopt-plotting --features
 figure-export`. It adds `resvg`, the renderer of the `gif-export` feature, and no other crate; a default build has
 neither. `FigureExporter::new()` loads the system fonts once. `write_png(&plot, path, scale)` rasterizes the SVG on
-white at `scale` raster pixels per SVG pixel (finite in `(0, 8]`; 1.5 gives 150 pixels per 100 SVG pixels, the PNG
-resolution of DesignOptPy) into a PNG of `ceil(width * scale)` by `ceil(height * scale)` pixels, each side at most
+white at `scale` raster pixels per SVG pixel (finite in `(0, 8]`; 2 gives 200 pixels per 100 SVG pixels, the 200 DPI
+raster resolution of DesignOptPy, and is the scale of the example programs) into a PNG of `ceil(width * scale)` by `ceil(height * scale)` pixels, each side at most
 16384 pixels and the area at most 16,777,216 pixels. `png_raster_size(size, scale)` returns that raster size, or the
 error of `write_png` for a copy beyond the limits, in every build; `write_png` checks each figure with it, so a
 caller can check a figure size before it draws, for example with the size of `svg_grid_size`. The file is written
@@ -280,10 +302,23 @@ use designopt_plotting::{FigureExporter, PlotOptions, history_svg};
 
 let plot = history_svg(&[4.0, 2.0, 1.5], &PlotOptions::default())?;
 plot.write("history.svg")?;
-FigureExporter::new().write_png(&plot, "history.png", 1.5)?;
+FigureExporter::new().write_png(&plot, "history.png", 2.0)?;
 # }
 # Ok::<(), designopt_core::DesignOptError>(())
 ```
+
+An SVG file keeps its nominal size, for example 640 x 396 pixels: a vector figure has no resolution, so a viewer draws
+it sharp at any zoom. The nominal size sets the display size and the ratio of text to figure (14-pixel tick labels on
+640 pixels, the ratio of 10 pt on 6.4 in). A PNG copy at scale 2 of that figure has 1280 x 792 pixels.
+
+Reloadable figure files differ between the implementations. DesignOptPy writes `<name>.pickle.gz` next to its image
+files: a pickled Matplotlib figure that `load_figure` opens again as a live figure, which can be edited and rotated in
+3D. DesignOptRs has no Matplotlib and no live figure object, so it writes no such file. It offers instead: the SVG
+file, which a vector editor (for example Inkscape) opens and edits, a 3D view as a fixed projection; azimuth frame
+sequences of a 3D view with a slider and a play button in the run-folder `index.html`, and GIF rotations with the
+`gif-export` feature (see "Animation: frame sequences, index slider, and GIF export"); and, for the UAV product-family
+study of `designopt-examples`, `--redraw RESULTS_FILE`, which draws the figures again from the figure data of a
+saved `Results.json`.
 
 ## Plot functions
 
@@ -367,7 +402,8 @@ and `diagnostic_svg`; every other plot function rejects a scale that is not line
 `equal_aspect` set to `Some(true)` or `Some(false)` overrides the shared-unit rule of the spatial views and
 the one-scale default of `surrogate_svg`, and sets the scales of `diagnostic_svg`; `None` keeps the rule of
 each function, which is independent scales for `diagnostic_svg`.
-Use `PlotOptions::default()` for a 640 by 480 pixel plot on white and 100000-item input limit, with 12-, 14-, 16-,
+Use `PlotOptions::default()` for a 640 by 396 pixel plot (the landscape shape of "Figure shapes and sizes") on white
+and 100000-item input limit, with 12-, 14-, 16-,
 18-, and 14-pixel text (general text, tick labels, axis labels, titles, legend entries) and `TextInterpreter::Tex`.
 The default gives 14-pixel tick labels on a 640-pixel width, the ratio of the Matplotlib defaults.
 For a figure scaled to one journal column, larger text sizes, or a smaller `width` and `height`, give larger text.
@@ -741,7 +777,10 @@ prediction closure.
 `ProgressPlotOptions` holds `interpolation_points`, `isosurface_points`, `plot_domain`, `measure_indices`,
 `iterations`, `design_variable_names`, `measure_names`, `equal_aspect`, `slices`, `max_columns`, `maximum_figures`, and
 `prediction_batch_size` with the names and defaults of DesignOptPy `plot_top_down_iteration_progress`, and `width`,
-`height`, and `max_points`. DesignOptPy `figure_options` and the artist style options have no counterpart, and `slices`
+`height`, `slice_width`, and `max_points`. A map or volume figure is `width` x `height`, by default the square
+480 x 480 pixels: a map of two design variables and a 3D view fill a square region. A slice figure, a grid of slice
+panels, is `slice_width` wide (default 640, the full column width) and takes the height that its panels need.
+DesignOptPy `figure_options` and the artist style options have no counterpart, and `slices`
 is at most 64. `plotted` counts the drawn designs, and `max_points` bounds them in each figure (in a slice figure,
 those that its slabs hold). The rustdoc of `top_down_iteration_progress_svg` shows the
 conversion from a learning result of `designopt-surrogate`.
@@ -1763,14 +1802,16 @@ figure text. `designopt_examples::batch_figures` connects SSO batch cases and ru
 Adaptations from DesignOptPy `plot_batch_box_metrics` and `plot_batch_component_metrics`:
 
 - Names at the line ends of the evaluation view stand at the right edge of the measure panel, stacked without
-  overlap, as in the SSO comparison views.
+  overlap and kept inside the panel, as in the SSO comparison views.
 - The cost view places each label right, left, above, or below its point, references first, then the front, then the
   other runs by crowding; a run without room is named in the caption (`unlabeled (no room): <ID>; see the final-value
   view`). It draws no cluster letters, case numbers, or key below the plot. A guide name stands above its line where it
   covers no point (left end, right end, or middle).
 - Sizes follow the native width classes: 640 pixels (`Full`) or 453 pixels (`Single`) wide, 720 or 453 for the dot
   chart; data heights in pixels times the height scale of the width class, with the DesignOptPy height ratios
-  (evaluation view 1.6 to 1.0; sensitivity 1.5 to 1.0 to 0.8). The dot chart has 28 pixels per row (the box row
+  (evaluation view 1.6 to 1.0; sensitivity 1.5 to 1.0 to 0.8). The evaluation and cost views with one or two rows
+  are golden landscape figures (640 x 396 or 453 x 280; see the SSO run histories below); the evaluation view with
+  the box strip (three rows), the dot chart, and the sensitivity figure keep their row heights. The dot chart has 28 pixels per row (the box row
   counted), so its 14-pixel row names always fit, and the DesignOptPy name shrink above 30 rows is not needed.
 - At `Single`, the dot chart uses the width ratios 1.25, 0.75, 1.25, two outer ticks on a linear measure axis, and
   axis labels broken at 14 characters; count axes have half as many ticks.
@@ -1814,7 +1855,19 @@ purity of the growth adaptation: `Unrecorded`, `NotAdapted`, or `Purity(t)`.
 A history without iterations gives no view. `SsoMetricOptions` holds `target_accepted_fraction` (drawn only when
 the run's own target allows it: `NotAdapted` rejects a value, `Purity(t)` accepts only `t`), `reference_measure`
 and `reference_label`, `column` (`FigureColumn::Full`, 640 pixels, or `Single`, 453 pixels with heights scaled by
-453/640), and `max_points` per view. The stage times stack when no stage value is infinite, the iteration times are
+453/640), and `max_points` per view. A view with one or two rows of panels is a golden landscape figure of
+`style::figure_size`: 640 x 396 pixels at `Full` and 453 x 280 at `Single`. The title, legend, and notes take their
+room inside that frame, and the data rows share the rest in proportion to their natural heights; the view is built
+again at those heights, so labels that it spreads by pixel distances stay apart. The names at the line ends stand
+14 pixels apart and stay inside their panel: a stack that would pass the panel top moves down, and one that would
+pass the bottom moves up. When the text would leave a row less than 60 pixels, or less than the height of its name
+stack (one font size above the top baseline, a quarter font size below the lowest one, and 14 pixels per further
+name), the figure grows instead, and the rows keep their proportions.
+`IntervalBounds` with three or more variables (84 pixels per variable row) and `TotalTimeElapsed` (30 pixels per
+stage bar) keep a height per row. `sso_comparison_views` and
+`batch_comparison_svgs` apply the same frame to their views with one or two rows of one panel each; views with more
+rows or with side-by-side panels keep their row heights, except that a row shorter than its name stack grows to
+the stack height and the figure grows by the difference. The stage times stack when no stage value is infinite, the iteration times are
 finite with a positive sum, and the stages fit inside each iteration; then stages of at least 2 % of the run time
 are major, the others merge into "minor stages", and recorded time that no stage covers reads "not attributed to a
 stage". The box stage table holds the trimming-order and leanness stages, which box runs time too.

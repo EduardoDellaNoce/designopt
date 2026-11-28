@@ -37,7 +37,7 @@ use designopt_examples::pareto_search_demo::{
     archive_line, front_check_svg, pareto_search_demo, target_line,
 };
 use designopt_examples::run_results::{number, numbers, optional_number, unavailable};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_plotting::{
     ParetoArchiveData, ParetoArchivePlotOptions, PlotOptions, pareto_archive_svg,
 };
@@ -199,7 +199,12 @@ fn main() -> Result<()> {
                 upper_bounds: &[2.0, 2.0],
             },
             &ParetoArchivePlotOptions::default(),
-            &PlotOptions::default(),
+            // The archive view keeps its panel size: the panel count sets the frame.
+            &PlotOptions {
+                width: PANEL_SIZE[0],
+                height: PANEL_SIZE[1],
+                ..PlotOptions::default()
+            },
         )?;
         out.write_svg("pareto_archive.svg", &archive)?;
         out.write_svg("front_check.svg", &front_check_svg(default)?)?;

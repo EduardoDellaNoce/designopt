@@ -45,7 +45,7 @@ use std::ffi::OsString;
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use designopt_examples::population_stages::{PopulationStageFigureOptions, population_stage_view};
 use designopt_examples::progress_views::{objective_replay, population_frames, save_frames};
-use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
+use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, RunOutput, say};
 use designopt_plotting::animation::AnimationOptions;
 use designopt_plotting::{
     FieldLimits, LandscapeOptions, ObjectiveProgressOptions, PairContour, PlotOptions,
@@ -310,7 +310,13 @@ fn main() -> Result<()> {
     }
 
     if out.folder().is_some() {
-        let plot = PlotOptions::default();
+        // The progress views keep their panel size: the panel count sets the frame.
+        let [width, height] = PANEL_SIZE;
+        let plot = PlotOptions {
+            width,
+            height,
+            ..PlotOptions::default()
+        };
         let animation = AnimationOptions {
             slider_label: "generation".into(),
             ..AnimationOptions::default()

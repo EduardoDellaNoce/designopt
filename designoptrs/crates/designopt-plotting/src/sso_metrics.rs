@@ -16,6 +16,15 @@
 //! green and red mean good and bad samples; item colors tell variables, components, and stages
 //! apart.
 //!
+//! Size: a view with one or two rows of panels is a golden landscape figure of
+//! [`crate::style::figure_size`] (640 x 396 pixels at full width, 453 x 280 in a single column).
+//! The title, legend, and notes take their room inside that frame, and the data areas get the
+//! rest; when the text would leave a row less than 60 pixels, or less than the height of its
+//! stack of line-end names, the figure grows instead, and the rows keep their proportions.
+//! `IntervalBounds` with three or more variables keeps 84 pixels per variable row, and
+//! `TotalTimeElapsed` keeps 30 pixels per stage bar (both at full width), so their height follows
+//! their rows.
+//!
 //! Theory: sampled purity is the acceptable fraction of the sampled designs, an estimate with a
 //! binomial sampling error; a high purity does not prove that the whole region is acceptable.
 //! Normalized measures compare the candidate region with the design space. Stage timers measure
@@ -26,7 +35,7 @@ use crate::FigureText;
 use crate::frame::{GlyphPaint, text_width};
 use crate::sso_frame::{
     Anchor, AxisSpec, DASHED, DOTTED, FigureSpec, Fill, Hatch, Key, Mark, Panel, PanelRow, Pos,
-    Stroke, TickSpec, TopAxis, render,
+    Stroke, TickSpec, TopAxis, label_stack_height, landscape_frame, render, spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_text::{general, math_number, percent_text, thousands, three_digits, time_unit};
@@ -88,7 +97,9 @@ const DENSE_ITERATIONS: usize = 40;
 const PHASE_ALPHA: f64 = 0.25;
 /// Marker radius of the lines, in pixels.
 const MARKER: f64 = 3.3;
-/// Data-area height of a single-axes view at full width, in pixels.
+/// Natural data-area height of a single-axes view at full width, in pixels. A view with one or
+/// two rows is then fitted to the golden landscape frame (see the module documentation), so this
+/// height sets only the first layout pass and the views with three or more rows.
 const AXES_HEIGHT: f64 = 320.0;
 
 /// Draw the single-run views of an SSO run history.
@@ -146,46 +157,64 @@ pub fn sso_metric_views(
         return Ok(Vec::new());
     }
     let run = Run::new(history, options.column);
+    let timing = Timing::new(history);
     let mut views = Vec::new();
     let limit = options.max_points;
-    let mut push = |name: &str, figure: Option<FigureSpec>| -> Result<()> {
-        if let Some(figure) = figure {
-            if figure.plotted + figure.skipped > limit {
-                return Err(invalid("view records exceed max_points"));
-            }
-            views.push(NamedPlot {
-                name: name.into(),
-                plot: render(&figure)?,
-            });
+    // `build` draws one view from the shared run values, or `None` when its evidence is missing.
+    let mut push = |name: &str, build: &dyn Fn(&Run<'_>) -> Option<FigureSpec>| -> Result<()> {
+        let Some(mut figure) = build(&run) else {
+            return Ok(());
+        };
+        // A view with one or two rows of panels is a golden landscape figure: it is built again
+        // with its row heights scaled to fill the frame. The stage-time bar chart keeps a height
+        // per stage bar.
+        if name != "TotalTimeElapsed"
+            && let Some((height, factor)) = landscape_frame(&figure, options.column)
+        {
+            let fitted = Run {
+                height_scale: run.height_scale * factor,
+                ..run.clone()
+            };
+            figure = build(&fitted).unwrap_or(figure);
+            figure.fixed_height = Some(height);
         }
+        if figure.plotted + figure.skipped > limit {
+            return Err(invalid("view records exceed max_points"));
+        }
+        views.push(NamedPlot {
+            name: name.into(),
+            plot: render(&figure)?,
+        });
         Ok(())
     };
-    push(
-        "TotalMeasure",
+    push("TotalMeasure", &|run| {
         Some(total_measure(
-            &run,
+            run,
             options.reference_measure,
             &options.reference_label,
-        )),
-    )?;
+        ))
+    })?;
     match history.kind {
-        SsoRunKind::Box => push("IntervalSizeNormalized", item_view(&run))?,
-        SsoRunKind::Component => push("ComponentMeasures", item_view(&run))?,
+        SsoRunKind::Box => push("IntervalSizeNormalized", &item_view)?,
+        SsoRunKind::Component => push("ComponentMeasures", &item_view)?,
     }
     if history.kind == SsoRunKind::Box {
-        push("IntervalBounds", interval_bounds(&run))?;
+        push("IntervalBounds", &interval_bounds)?;
     }
-    push("GrowthRate", Some(growth_rate(&run, target)))?;
-    push("NumberLabelSamplePoints", Some(sample_counts(&run)))?;
-    push("TotalMeasureRelativeChange", Some(relative_change(&run)))?;
-    push("NormalizedMeasureSample", Some(measure_sample(&run)))?;
+    push("GrowthRate", &|run| Some(growth_rate(run, target)))?;
+    push("NumberLabelSamplePoints", &|run| Some(sample_counts(run)))?;
+    push("TotalMeasureRelativeChange", &|run| {
+        Some(relative_change(run))
+    })?;
+    push("NormalizedMeasureSample", &|run| Some(measure_sample(run)))?;
     if history.kind == SsoRunKind::Component {
-        push("PaddingRatio", padding_ratio(&run))?;
+        push("PaddingRatio", &padding_ratio)?;
     }
-    let timing = Timing::new(history);
-    push("TimeElapsed", time_elapsed(&run, &timing))?;
-    push("CumulativeTimeElapsed", cumulative_time(&run, &timing))?;
-    push("TotalTimeElapsed", total_time(&run, &timing))?;
+    push("TimeElapsed", &|run| time_elapsed(run, &timing))?;
+    push("CumulativeTimeElapsed", &|run| {
+        cumulative_time(run, &timing)
+    })?;
+    push("TotalTimeElapsed", &|run| total_time(run, &timing))?;
     Ok(views)
 }
 
@@ -217,6 +246,7 @@ fn run_target(recorded: GrowthTarget, given: Option<f64>) -> Result<Option<f64>>
 }
 
 /// Values shared by every view of one run.
+#[derive(Clone)]
 pub(crate) struct Run<'a> {
     /// The validated history.
     pub(crate) history: &'a SsoRunHistory,
@@ -246,7 +276,8 @@ pub(crate) struct Run<'a> {
     pub(crate) normalized_before: Option<Vec<f64>>,
     /// Figure width in pixels.
     pub(crate) width: f64,
-    /// Height scale of the width class.
+    /// Factor of every row height: the height scale of the width class, times the factor of the
+    /// golden landscape frame when a view is built for it.
     pub(crate) height_scale: f64,
 }
 
@@ -898,19 +929,19 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             )),
         });
     }
-    // Labels right of the axes, spread at least one text line apart.
+    // Labels right of the axes, spread at least one text line apart and kept inside the panel.
+    // The series names at the line ends: 13 pixels beside the 12-pixel general text, with the
+    // baseline `dy` below the anchor, one font size of text above the baseline and a quarter
+    // font size below it.
     let height = run.axes_height();
     let per_pixel = top / height;
+    let (size, dy) = (FigureText::STANDARD.text * 13.0 / 12.0, 4.5);
     ends.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut placed: Vec<f64> = Vec::new();
-    for (index, (value, _, _)) in ends.iter().enumerate() {
-        let position = if index == 0 {
-            *value
-        } else {
-            value.max(placed[index - 1] + 14.0 * per_pixel)
-        };
-        placed.push(position);
-    }
+    let values: Vec<f64> = ends.iter().map(|(value, _, _)| *value).collect();
+    let extent = [size - dy, dy + 0.25 * size];
+    let placed = spread_labels(&values, &panel.y, height, 14.0, extent);
+    // A fitted frame grows the row until the stack fits (see `landscape_frame`).
+    panel.min_height = label_stack_height(placed.len(), 14.0, extent);
     let mut room: f64 = 0.0;
     for ((value, j, end), position) in ends.iter().zip(&placed) {
         let color = item_color(*j);
@@ -920,8 +951,6 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             color
         };
         let name = (series.item_name)(*j);
-        // The series names at the line ends: 13 pixels beside the 12-pixel general text.
-        let size = FigureText::STANDARD.text * 13.0 / 12.0;
         room = room.max(text_width(&crate::escape(&name), size) + 12.0);
         if (position - value).abs() / per_pixel > 2.0 || *end < run.n as f64 {
             panel.marks.push(Mark::Line {
@@ -933,7 +962,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             x: Pos::Frac(1.0),
             y: Pos::Data(*position),
             dx: 5.0,
-            dy: 4.5,
+            dy,
             text: name,
             anchor: Anchor::Start,
             color: text_color,

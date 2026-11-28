@@ -583,14 +583,16 @@ pub fn item_pattern(index: usize) -> LinePattern {
 
 /// Return the figure height that leaves the default data area for `labeled` legend entries.
 ///
-/// The legend sits above the axes, its rows are 1.5 times the 14-pixel legend font high (21 pixels), and two
-/// entries of these lessons fit in one row. The height grows by 21 pixels for every two entries above
-/// `default_labeled`, the entry count of the default run, from the default 480 pixels. A legend that leaves less
-/// than 60 pixels of data height is a layout error, so without this growth a valid large input could not draw its
-/// figure. The lessons draw at most 64 labeled entries, the limit of `overlay_svg`; the arithmetic saturates.
-pub fn legend_height(labeled: usize, default_labeled: usize) -> u32 {
+/// Inputs: `base`, the figure height of the default run in pixels (the height of its figure shape, such as 480 for
+/// a square figure); `labeled`, the labeled legend entries of this run; `default_labeled`, the entry count of the
+/// default run. Output: `base` for at most `default_labeled` entries, and 21 more pixels for every two entries
+/// above it. The legend sits above the axes, its rows are 1.5 times the 14-pixel legend font high (21 pixels), and
+/// two entries of these lessons fit in one row. A legend that leaves less than 60 pixels of data height is a layout
+/// error, so without this growth a valid large input could not draw its figure. The lessons draw at most 64
+/// labeled entries, the limit of `overlay_svg`; the arithmetic saturates.
+pub fn legend_height(base: u32, labeled: usize, default_labeled: usize) -> u32 {
     let extra_rows = labeled.saturating_sub(default_labeled).div_ceil(2);
-    480u32.saturating_add(21u32.saturating_mul(u32::try_from(extra_rows).unwrap_or(u32::MAX)))
+    base.saturating_add(21u32.saturating_mul(u32::try_from(extra_rows).unwrap_or(u32::MAX)))
 }
 
 /// Return the four corners of the axis-aligned rectangle from `lower` to `upper` (two coordinates), in boundary

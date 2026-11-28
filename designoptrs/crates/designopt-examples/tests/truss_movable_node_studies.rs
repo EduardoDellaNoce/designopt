@@ -26,7 +26,7 @@ use designopt_examples::truss_movable_nodes::{
     run_movable_node_optimization, run_movable_node_study, study_results_record,
     study_results_settings, write_movable_node_figure,
 };
-use designopt_examples::{Capabilities, RunOptions};
+use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions};
 use designopt_plotting::{
     AzimuthRotationOptions, Camera3d, Line3d, LinePattern, PlotOptions, Scene3d,
     azimuth_rotation_frame,
@@ -577,7 +577,7 @@ fn view_angles_match_the_reference_vector() {
 ///
 /// Fixture: `9-coordinate-spatial` (size multiplier 2) with the initial design only. Expected: an
 /// SVG plot, a scene with the member lines, and a camera at the view angles of the entry with the
-/// millimetre axis labels; the figure options are twice the default size.
+/// millimetre axis labels; the figure options are twice `PANEL_SIZE`, the size that truss drawings keep.
 ///
 /// Regression: a spatial figure without its rotation scene, or a rotation from another view.
 #[test]
@@ -599,10 +599,10 @@ fn spatial_figure_has_a_scene_and_a_camera() {
     let (azimuth, elevation) = movable_node_view_angles(&study).unwrap();
     assert_eq!((camera.azimuth, camera.elevation), (azimuth, elevation));
     assert_eq!(camera.axis_labels[2], "z (mm)");
-    let defaults = PlotOptions::default();
+    let [width, height] = PANEL_SIZE;
     assert_eq!(
         (figure.options.width, figure.options.height),
-        (2 * defaults.width, 2 * defaults.height)
+        (2 * width, 2 * height)
     );
 }
 

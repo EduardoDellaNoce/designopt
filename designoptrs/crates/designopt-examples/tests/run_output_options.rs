@@ -252,9 +252,9 @@ fn figure_formats_option_requires_svg_and_known_names() {
 
 /// With PNG requested, a saved run writes a PNG copy next to each SVG file and records its path.
 ///
-/// Fixture: a lesson with figures, `--figure-formats svg,png --no-show`, saving `cases/figure.svg` (a 640 x 480
-/// scatter plot) into a scratch folder. Built only with the feature `figure-export`. Expected: `cases/figure.png`
-/// starts with the PNG signature and is 960 x 720 pixels (scale 1.5); `Console Output.txt` holds the line
+/// Fixture: a lesson with figures, `--figure-formats svg,png --no-show`, saving `cases/figure.svg` (a scatter plot
+/// at the default 640 x 396 pixels) into a scratch folder. Built only with the feature `figure-export`. Expected:
+/// `cases/figure.png` starts with the PNG signature and is 1280 x 792 pixels (scale 2, 200 pixels per inch); `Console Output.txt` holds the line
 /// `PNG: <path of cases/figure.png>` after the SVG line; the figure index still links the SVG file.
 /// Regression: a requested format that is not written, or a PNG at another resolution.
 #[cfg(feature = "figure-export")]
@@ -276,7 +276,7 @@ fn saved_run_writes_a_png_copy_of_each_figure() {
     let bytes = fs::read(&png).unwrap();
     assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
     let side = |offset: usize| u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
-    assert_eq!((side(16), side(20)), (960, 720));
+    assert_eq!((side(16), side(20)), (1280, 792));
     let record = fs::read_to_string(folder.join(CONSOLE_OUTPUT_FILE)).unwrap();
     assert!(
         record.contains(&format!("PNG: {}", png.display())),

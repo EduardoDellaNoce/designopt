@@ -1608,6 +1608,7 @@ class ProgressPlotOptions(TypedDict, total=False):
     prediction_batch_size: int | None
     width: int
     height: int
+    slice_width: int
     max_points: int
 
 class ProgressFigure(TypedDict):
@@ -1659,8 +1660,10 @@ the measured designs only, and its `ProgressFigure` has `model_available=False`.
 queries the training extrema of each snapshot; `"design_space"` queries the whole box and outlines the training range.
 Every check (options, limits, round numbers, selections, and the figure budget `maximum_figures`) runs before the
 first prediction. Cost: a two-dimensional map costs `interpolation_points**2` predicted rows and a three-dimensional
-view `isosurface_points**3`. Theory: a predicted boundary is a level set of the model prediction, so it needs the model
-state before the update; without a snapshot the figure cannot reconstruct it.
+view `isosurface_points**3`. A map or volume figure is `width` x `height` pixels (default 480 x 480, square, because a
+map of two design variables and a 3D view fill a square region); a slice figure is `slice_width` pixels wide (default
+640) and takes the height that its panels need. Theory: a predicted boundary is a level set of the model prediction, so
+it needs the model state before the update; without a snapshot the figure cannot reconstruct it.
 
 The rounds of a `train_learning_workflow` result with `strategy="scheduled_top_down"` and
 `options={"snapshot": {"mode": "full-models"}}` follow from its retained records. A record whose snapshot is not a

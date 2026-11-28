@@ -397,7 +397,11 @@ fn physical_figure_sizes_convert_at_96_pixels_per_inch() {
             matches!(result, Err(DesignOptError::InvalidInput(_))),
             "{size:?}"
         );
-        assert_eq!((options.width, options.height), (640, 480));
+        let unchanged = PlotOptions::default();
+        assert_eq!(
+            (options.width, options.height),
+            (unchanged.width, unchanged.height)
+        );
     }
 }
 

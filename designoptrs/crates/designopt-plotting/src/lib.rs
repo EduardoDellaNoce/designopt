@@ -278,23 +278,28 @@ pub struct PlotOptions {
     pub interpreter: TextInterpreter,
 }
 
-/// The default size gives text of 14 pixels on a 640-pixel width, the same ratio as the
-/// Matplotlib defaults (10 pt on 6.4 in). Scaled to a 3.4 in journal column, the text is about
-/// 5.4 pt and a 1.8-pixel line about 0.7 pt; set larger text sizes, or a smaller `width` and
-/// `height`, for larger text at that size. The SSO run-history views take a
+/// The default size is the full-width landscape figure of [`style::figure_size`], 640 by 396
+/// pixels (width / height is the golden ratio). It gives text of 14 pixels on a 640-pixel width,
+/// the same ratio as the Matplotlib defaults (10 pt on 6.4 in). Scaled to a 3.4 in journal
+/// column, the text is about 5.4 pt and a 1.8-pixel line about 0.7 pt; set larger text sizes, or
+/// a smaller `width` and `height`, for larger text at that size. A 3D view or an equal-scale view
+/// takes the square size of [`style::figure_size`] instead. The SSO run-history views take a
 /// [`style::FigureColumn`] instead.
 impl Default for PlotOptions {
-    /// Return a 640 by 480 pixel plot on white, automatic linear axes (`AxisScale::Linear`), a
-    /// 100000-item limit, the generic color-key label, the equal-scale rule of each plot function,
-    /// the text sizes 12 (general text), 14 (tick labels), 16 (axis labels), 18 (titles), and 14
-    /// (legend entries) pixels, and the [`TextInterpreter::Tex`] markup.
+    /// Return a 640 by 396 pixel plot on white (the [`style::FigureShape::Landscape`] size at full
+    /// width), automatic linear axes (`AxisScale::Linear`), a 100000-item limit, the generic
+    /// color-key label, the equal-scale rule of each plot function, the text sizes 12 (general
+    /// text), 14 (tick labels), 16 (axis labels), 18 (titles), and 14 (legend entries) pixels, and
+    /// the [`TextInterpreter::Tex`] markup.
     fn default() -> Self {
+        let [width, height] =
+            style::figure_size(style::FigureShape::Landscape, style::FigureColumn::Full);
         Self {
             title: String::new(),
             x_label: "x".into(),
             y_label: "y".into(),
-            width: 640,
-            height: 480,
+            width,
+            height,
             x_limits: None,
             y_limits: None,
             max_points: 100_000,
@@ -313,6 +318,22 @@ impl Default for PlotOptions {
 }
 
 impl PlotOptions {
+    /// Return the default options at the size of a figure shape.
+    ///
+    /// Inputs: a [`style::FigureShape`] and a [`style::FigureColumn`]. Output: [`PlotOptions::default`]
+    /// with `width` and `height` from [`style::figure_size`], for example 480 by 480 pixels for
+    /// `(FigureShape::Square, FigureColumn::Full)`. Use it in a struct update, such as
+    /// `PlotOptions { title, ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full) }`
+    /// for a 3D view.
+    pub fn with_shape(shape: style::FigureShape, column: style::FigureColumn) -> Self {
+        let [width, height] = style::figure_size(shape, column);
+        Self {
+            width,
+            height,
+            ..Self::default()
+        }
+    }
+
     /// Validate finite increasing axes, image dimensions, nonzero item limit, bounded label
     /// lengths, text sizes, and the axis scales.
     ///

@@ -17,8 +17,8 @@ use designopt_examples::lesson_records::{
 };
 use designopt_examples::run_results::{number, unavailable};
 use designopt_examples::sso_figures::box_run_history;
-use designopt_examples::{Capabilities, RunOptions, say, unit_disk};
-use designopt_plotting::style::{GOOD_COLOR, NEUTRAL_COLOR, item_color};
+use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say, unit_disk};
+use designopt_plotting::style::{FigureColumn, FigureShape, GOOD_COLOR, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
     BoxSceneStyle, Camera3d, FieldLimits, LinePattern, PlotOptions, Point3d, ProjectionData,
     ProjectionStyle, SceneLegendEntry, SceneSymbol, SsoMetricOptions, box_scene, ellipsoid_scene,
@@ -418,9 +418,7 @@ fn sphere_scene(
             ..Default::default()
         },
         &PlotOptions {
-            width: 640,
-            height: 560,
-            ..Default::default()
+            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },
     )
 }
@@ -491,6 +489,9 @@ fn sphere_projections(
                     "x{} drawn inside the returned box; {PROJECTION_SAMPLES} samples",
                     hidden + 1
                 ),
+                // A row of projection panels keeps its panel size: the panel count sets the frame.
+                width: PANEL_SIZE[0],
+                height: PANEL_SIZE[1],
                 ..Default::default()
             },
         )?);

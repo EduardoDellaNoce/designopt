@@ -14,6 +14,38 @@
 - `bayesian_progress::bayesian_progress_1d` gives a custom acquisition the retained `previous_surrogate` handle of each
   record, as the `designopt-point` acquisition callback now requires (`&Rc<dyn SurrogateModel>`). Result signal: none.
 
+### Figure shapes and PNG resolution
+
+- PNG copies (`--figure-formats svg,png`, Cargo feature `figure-export`) now render at 2 raster pixels per SVG pixel
+  (was 1.5): 200 pixels per inch of the figure sizes, the 200 DPI raster resolution of DesignOptPy, so a 640 x 396
+  figure gives a 1280 x 792 PNG. SVG files keep their nominal size. Tradeoff: a PNG copy has about 1.8 times the
+  pixels, and its file is larger. Result signal: none.
+- The lesson figures follow the shapes of `designopt_plotting::style::figure_size`: the default plot size is the
+  landscape 640 x 396 pixels; every 3D view, the two-coordinate views with one screen scale (ellipses, sampling
+  regions, bounding boxes, search paths, crash and A-space boxes, product-family designs, the Pareto front check),
+  and the surrogate prediction-against-truth plots take the square 480 x 480 pixels, also the bead-slide component
+  views of two and three heights; a title too wide for a square figure (tutorial 03 training data, the bead-slide
+  component views, component sharing with empty common bounds, the tutorial 04 box scene) moves its first part into
+  a title band inside the square, and the view takes the rest of the height (the new `height_below_title`). The
+  progress views, the result dashboards, the Pareto archive view, the projection rows of tutorial 02 and of
+  `data_to_model_to_solution_space`, the tile grid of tutorial 09, the side-by-side region panels of the
+  area-stiffness study, the two mapping-parity panels of `surrogate_mapping_equivalence` (1280 x 480 together), and
+  the truss drawings keep 640 x 480 pixels per panel through the new constant `PANEL_SIZE`; the other tile grids and
+  the region-evolution figures keep their sizes. The SSO metric and comparison views with one or two rows are golden
+  landscape figures (see the `designopt-plotting` changelog). Result signal: none.
+- `product_family_demos::legend_height` takes the base height of the figure shape as its first input. **Breaking:**
+  callers pass it.
+- UAV product family: the cost and work-count figures are 640 x 396 pixels (were 640 x 440 and 640 x 400), an
+  assignment figure 480 x 480 (was 640 x 500), and a run-distribution panel 400 x 247 (was 400 x 400); the tiles keep
+  420 x 360 and 420 x 460. `UavFigureOptions::figure_size` scales every height by `H / 396` and every text size by
+  `min(W / 640, H / 396)`, so the default text sizes stay. The smallest accepted figure size is 384 x 320 pixels (was
+  406 x 280): below it, a run-distribution panel is smaller than the 240 x 200 panel minimum; a small study draws every
+  figure at 384 x 320. With PNG copies, the largest size of the default proportions is 1206 x 746 pixels (was
+  1609 x 1106). `--figure-size` documents the default 640x396. **Breaking:** a figure size of the former proportions
+  draws taller figures, and the sizes with a height of 280 to 319 pixels, valid before, are now input errors (the
+  message names 384 x 320), while widths of 384 to 405 pixels become valid. Result signal: none (no study result
+  changes).
+
 ### Run-time tables (documentation)
 
 - Documentation: the run-time tables use new measurements of 2026-11-27 and 2026-11-28. A new release-build table

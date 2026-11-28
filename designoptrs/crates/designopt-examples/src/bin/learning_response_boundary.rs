@@ -9,6 +9,7 @@
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_plotting::style::{FigureColumn, FigureShape};
 use designopt_plotting::{PlotOptions, surrogate_svg};
 use designopt_surrogate::{
     GaussianProcessOptions, GaussianProcessSurrogate, LearningRunOptions, LimitCandidateStrategy,
@@ -133,7 +134,7 @@ fn main() -> Result<()> {
                 deviation.as_deref(),
                 &PlotOptions {
                     title: "Response validation after sequential learning".into(),
-                    ..Default::default()
+                    ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
                 },
             )?,
         )?;

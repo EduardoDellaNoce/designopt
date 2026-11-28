@@ -70,7 +70,7 @@ use designopt_examples::lesson_records::{bounds_record, component_reason_text};
 use designopt_examples::run_results::{number, numbers, optional_number, unavailable};
 use designopt_examples::sso_figures::{component_run_history, region_outline_2d};
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{BLUE, NEUTRAL_COLOR, PURPLE};
+use designopt_plotting::style::{BLUE, FigureColumn, FigureShape, NEUTRAL_COLOR, PURPLE};
 use designopt_plotting::{
     CoordinateOrder, PlotOptions, Series2d, SeriesStyle, SsoMetricOptions, diagnostic_svg,
     sso_metric_views,
@@ -499,9 +499,7 @@ fn main() -> Result<()> {
                 x_limits: Some((DESIGN_SPACE.0[0], DESIGN_SPACE.1[0])),
                 y_limits: Some((DESIGN_SPACE.0[1], DESIGN_SPACE.1[1])),
                 equal_aspect: Some(true),
-                // The legend holds up to five entries, so the figure is taller than the box lesson's.
-                height: 600,
-                ..Default::default()
+                ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
             },
         )?;
         out.write_svg("ellipses_and_components.svg", &plot)?;
