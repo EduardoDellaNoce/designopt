@@ -209,8 +209,6 @@ _PANELS: Final[tuple[tuple[str, str], ...]] = (
     ("valid", "Searches that found a valid design"),
     ("failed", "Failed searches"),
 )
-# Saved figure size in centimeters: two stacked panels with the 12-point text of figure_style.
-_FIGURE_SIZE_CM: Final[tuple[float, float]] = (16.0, 12.0)
 _FIGURE_FORMATS: Final[tuple[str, ...]] = ("png", "pdf")
 # Widest line of a summary table, in characters.
 _SUMMARY_LINE_WIDTH: Final[int] = 160
@@ -2102,6 +2100,7 @@ def run_compensation_sweep(
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting.figures import save_print_figure
+    from designoptpy.core.plotting.style import figure_size
 
     # A figure is used only when a file, a window, or the returned record holds it.
     figures_used = results_folder is not None or show_figures or keep_figures
@@ -2161,7 +2160,9 @@ def run_compensation_sweep(
                         save_print_figure(
                             figure,
                             run_folder / f"{key}-ModelEvaluations",
-                            size=_FIGURE_SIZE_CM,
+                            # Two stacked panels: a golden landscape.
+                            units="inches",
+                            size=figure_size("landscape"),
                             print_format=_FIGURE_FORMATS,
                         )
                     if not (show_figures or keep_figures):

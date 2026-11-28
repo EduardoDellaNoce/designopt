@@ -720,7 +720,7 @@ def save_movable_node_figure(
 
     Notes
     -----
-    The PNG file has the size of :func:`movable_node_figure_size` at 150 dots per inch. The
+    The PNG file has the size of :func:`movable_node_figure_size` at 200 dots per inch. The
     rotation turns the camera, not the structure: 150 frames (5 s at 30 frames per second), from
     the azimuth 10 degrees in steps of 2.4 degrees, at the elevation of the static view, with
     no repeated end frame. The camera position of the catalogue is never passed to the

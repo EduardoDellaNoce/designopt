@@ -157,7 +157,7 @@ def _draw_figure(result: SharedIntervalResult, path: Path | None) -> Figure:
     result : SharedIntervalResult
         Results of the lesson.
     path : Path | None
-        PNG file to save at 150 dots per inch, or ``None`` to save nothing.
+        PNG file to save at 200 dots per inch, or ``None`` to save nothing.
 
     Returns
     -------

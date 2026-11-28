@@ -443,7 +443,7 @@ def run(
        planar trimming region (item color 0) and the corner-removal region (item color 1),
        drawn with the grid step 0.02 of each plotted interval. Tradeoff: about 1.3e5 grid
        nodes per region instead of about 1.0e6 at the default step 0.01, so a slightly
-       coarser surface. The PDF file holds the region surfaces as an image of 150 dots per
+       coarser surface. The PDF file holds the region surfaces as an image of 200 dots per
        inch and the axes, texts, and legend as vectors, because about 1e5 vector triangles
        per surface make a file of about 2 MB that takes several times longer to write.
        Shown.

@@ -240,7 +240,7 @@ def _draw_figure(result: BoxFamilyResult, path: Path | None) -> Figure:
     result : BoxFamilyResult
         Results of the lesson.
     path : Path | None
-        PNG file to save at 150 dots per inch, or ``None`` to save nothing.
+        PNG file to save at 200 dots per inch, or ``None`` to save nothing.
 
     Returns
     -------

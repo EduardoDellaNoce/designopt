@@ -177,7 +177,7 @@ def _draw_figure(result: MappingEquivalenceResult, rms: FloatArray, path: Path |
     rms : FloatArray
         Root-mean-square residual of each output, shape ``(2,)``.
     path : Path | None
-        PNG file to save at 150 dots per inch, or ``None`` to save nothing.
+        PNG file to save at 200 dots per inch, or ``None`` to save nothing.
 
     Returns
     -------

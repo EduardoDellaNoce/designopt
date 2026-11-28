@@ -14,8 +14,9 @@ study also of its A-space searches) and the evaluation count of each product of 
 compensation study.
 
 With a save folder, every figure is saved once per format of ``UavFigureOptions.formats``,
-with the same name: by default as a Portable Network Graphics (PNG) file at 150 dots per inch
+with the same name: by default as a Portable Network Graphics (PNG) file at 200 dots per inch
 and a Portable Document Format (PDF) file; Scalable Vector Graphics (SVG) is the third choice.
+Each saved figure also gets the editable figure file ``<name>.pickle.gz``.
 The SSO convergence views use the same formats. The summary figures can also stay open
 (``keep_figures``). They are then pyplot figures, so ``plt.show()`` displays them. The case
 figures number in the hundreds, so each one is saved and closed at once: they need a save
@@ -244,9 +245,10 @@ class _FigureSink:
 
         Notes
         -----
-        :func:`~designoptpy.core.plotting.save_figure` writes one file per format at 150 dots
-        per inch with a tight bounding box. It renders every format before it replaces a file,
-        so a failed export leaves no partial set. ``saved`` counts figures, not files.
+        :func:`~designoptpy.core.plotting.save_figure` writes one file per format at 200 dots
+        per inch with a tight bounding box, and the editable figure file ``<name>.pickle.gz``.
+        It renders every format before it replaces a file, so a failed export leaves no partial
+        set. ``saved`` counts figures, not files.
         """
         if self.save_folder is not None:
             save_figure(figure, self.save_folder / folder / name, formats=self.formats)

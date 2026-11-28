@@ -337,7 +337,7 @@ def _draw_figure(result: ComponentSharingResult, number_variants: int, path: Pat
     number_variants : int
         Number of products, for the title.
     path : Path | None
-        PNG file to save at 150 dots per inch, or ``None`` to save nothing.
+        PNG file to save at 200 dots per inch, or ``None`` to save nothing.
 
     Returns
     -------

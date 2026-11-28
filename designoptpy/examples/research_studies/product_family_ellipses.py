@@ -1176,7 +1176,7 @@ def run(
     results_folder : str | pathlib.Path | None, default="RESULTS"
         Parent of a new ``<results_folder>/product_family_ellipses/<timestamp>`` run folder. A
         relative path starts at the current folder. The run folder receives ``Console
-        Output.txt``, the three figures as Portable Network Graphics (PNG) files at 150 dots per
+        Output.txt``, the three figures as Portable Network Graphics (PNG) files at 200 dots per
         inch, and ``Results.json``. ``None`` writes no file.
     show_figures : bool, default=True
         Show the figures after the run folder closes. Without ``keep_figures``, the call waits

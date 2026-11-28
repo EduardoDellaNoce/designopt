@@ -260,8 +260,7 @@ SAMPLING_BOX_UPPER: Final[tuple[float, ...]] = (
 
 _RUN_NAME: Final[str] = "uav_compensation_benchmark"
 _N_VARIABLES: Final[int] = len(A_SPACE_MASK)
-# Saved figure size in centimeters and its formats: those of the formula study.
-_FIGURE_SIZE_CM: Final[tuple[float, float]] = (16.0, 12.0)
+# Saved figure formats: those of the formula study.
 _FIGURE_FORMATS: Final[tuple[str, ...]] = ("png", "pdf")
 
 type Caps = tuple[int | None, int | None, int | None]
@@ -1582,6 +1581,7 @@ def run(
                 import matplotlib.pyplot as plt
 
                 from designoptpy.core.plotting.figures import save_print_figure
+                from designoptpy.core.plotting.style import figure_size
 
                 # Interactive mode would display the figure when it is created, also without a
                 # window request; plt.ioff() turns it off for the drawing.
@@ -1591,7 +1591,9 @@ def run(
                     save_print_figure(
                         figure,
                         run_folder / f"{BENCHMARK_KEY}-ModelEvaluations",
-                        size=_FIGURE_SIZE_CM,
+                        # Two stacked panels: a golden landscape.
+                        units="inches",
+                        size=figure_size("landscape"),
                         print_format=_FIGURE_FORMATS,
                     )
             elapsed = time.perf_counter() - started

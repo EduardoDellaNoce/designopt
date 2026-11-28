@@ -778,7 +778,7 @@ def run(
         Parent of a new timestamped run folder,
         ``<results_folder>/truss_bar_restrictions/<timestamp>``. A relative path starts at the
         current folder. The run folder holds ``Console Output.txt``, a copy of the console
-        output; the figure ``truss_bar_restrictions.png`` (150 dots per inch);
+        output; the figure ``truss_bar_restrictions.png`` (200 dots per inch);
         ``restrictions.npz`` with the arrays ``radius``, ``thickness_boundaries``,
         ``samples``, ``valid_geometry``, ``satisfies``, and ``satisfies_all``; and
         ``Results.json``, the problem, the counts, the seed, and per requirement its accepted
