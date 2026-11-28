@@ -1,12 +1,13 @@
-//! Protects the GIF file of an azimuth turn: its frame count, frame delays, loop, and the
-//! previous file after a failed export. Run with `cargo test -p designopt-plotting --features
-//! gif-export`.
+//! Protects the GIF file of an azimuth turn: its frame count, frame delays, loop, its bytes for
+//! every thread count, and the previous file after a failed export. Run with `cargo test -p
+//! designopt-plotting --features gif-export`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 #![cfg(feature = "gif-export")]
 
+use designopt_core::parallel::WorkerCount;
 use designopt_plotting::animation::GifOptions;
 use designopt_plotting::{
     AzimuthRotationOptions, Camera3d, DesignOptError, Line3d, LinePattern, PlotOptions, Point3d,
@@ -129,6 +130,48 @@ fn rotation_gif_timing_matches_the_reference_vector() {
             n => gif::Repeat::Finite(n as u16),
         };
         assert_eq!(repeat, expected_repeat, "case {index}");
+    }
+}
+
+/// A turn of 10 frames of the box scene on a 320 by 240 pixel figure, written with 2 threads
+/// (batches of 8 and 2 frames) and with 3 threads (one batch of 10 frames), gives the bytes and
+/// the summary counts of the turn written with one thread.
+///
+/// Regression: frames written out of order, lost or repeated at a batch boundary, or pixels that
+/// depend on the thread that built them.
+#[test]
+fn rotation_gif_bytes_do_not_depend_on_the_thread_count() {
+    let scene = box_scene();
+    let folder = tempfile::tempdir().unwrap();
+    let rotation = AzimuthRotationOptions {
+        duration: 1.0,
+        frames_per_second: 10.0,
+        ..AzimuthRotationOptions::default()
+    };
+    let write = |workers: usize| {
+        let path = folder.path().join(format!("rotation-{workers}.gif"));
+        let gif = GifOptions {
+            workers: WorkerCount::new(workers).expect("positive count"),
+            ..GifOptions::default()
+        };
+        let summary = azimuth_rotation_gif(
+            &scene,
+            &Camera3d::default(),
+            &rotation,
+            &small(),
+            Some(&gif),
+            &path,
+        )
+        .unwrap();
+        let counts = (summary.frame_count, summary.plotted, summary.skipped);
+        (fs::read(&path).unwrap(), counts)
+    };
+    let (serial, counts) = write(1);
+    assert_eq!(counts.0, 10);
+    for workers in [2, 3] {
+        let (parallel, parallel_counts) = write(workers);
+        assert!(parallel == serial, "{workers} threads changed the bytes");
+        assert_eq!(parallel_counts, counts, "{workers} threads");
     }
 }
 

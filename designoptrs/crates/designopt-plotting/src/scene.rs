@@ -621,11 +621,14 @@ pub fn azimuth_rotation_frame(
     })
 }
 
-/// Write one full azimuth turn of a scene as a looping GIF file, one frame at a time.
+/// Write one full azimuth turn of a scene as a looping GIF file, in batches of frames.
 ///
 /// Needs the Cargo feature `gif-export`. The function renders the frames of
-/// [`azimuth_rotation_frame`] and streams them through [`crate::animation::write_gif`]: each frame
-/// is rasterized, quantized to at most 256 colors, and written before the next frame is rendered.
+/// [`azimuth_rotation_frame`] through [`crate::animation::write_gif`]: `gif.workers` threads
+/// (default: every available thread) build, rasterize, and quantize the frames of one batch to at
+/// most 256 colors, and the calling thread writes them in frame order before the next batch
+/// starts. The file is byte-identical for every thread count; `WorkerCount::ONE` renders and
+/// writes one frame at a time.
 ///
 /// Inputs: `scene`, `camera`, `rotation`, and `options` as for [`azimuth_rotation_frame`]; `gif`,
 /// the GIF options, or `None` for [`crate::animation::GifOptions::default`]; and `path`, the file
@@ -641,9 +644,10 @@ pub fn azimuth_rotation_frame(
 /// replaces the rate-based delay. Loop: `gif.loop_count` 0 (default) repeats forever, as
 /// DesignOptPy `gif_options["loop"]` 0 does; `n > 0` repeats `n` times after the first play.
 ///
-/// Memory: the writer holds one raster frame, and each frame call keeps nothing, so memory does
-/// not grow with the frame count and the frame count has no limit. A long turn takes a long time
-/// and makes a large file.
+/// Memory: the writer holds at most one batch of 4 quantized frames per thread (one byte per
+/// pixel) and one frame in work per thread, and each frame call keeps nothing, so memory does not
+/// grow with the frame count and the frame count has no limit. With one thread, it holds one
+/// raster frame. A long turn takes a long time and makes a large file.
 ///
 /// Errors (`InvalidInput`), before any file work, in this order: the errors of
 /// [`AzimuthRotationOptions::validate`]; the errors of [`PlotOptions::validate`]; the errors of

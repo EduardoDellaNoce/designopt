@@ -736,7 +736,9 @@ Every frame must have the size of the first frame.
 schema `FRAME_SEQUENCE_SCHEMA`. It writes into a temporary sibling folder first and replaces an existing folder only
 after every frame is written, so a failure leaves the old folder unchanged. `selected_frames` writes a subset; the
 slider of the run-folder index page then moves over the written frames. `initial_frame=None` shows the last frame.
-`write_gif` renders each frame with `resvg` and encodes it with the `gif` crate. `frame_delay_milliseconds=None` takes
+`write_gif` renders each frame with `resvg` and encodes it with the `gif` crate. Every available thread renders and
+quantizes frames, and the frames are written in list order, so the file does not depend on the thread count.
+`frame_delay_milliseconds=None` takes
 `round(1000 / frames_per_second)`; the file stores hundredths of a second. `loop_count=0` repeats forever.
 `quantization_speed` trades color quality for time: 1 gives the best colors and is the slowest, 30 the fastest.
 `font_faces=0` in the summary means that no font was found, so text was not rendered.
@@ -829,7 +831,8 @@ Every frame of one turn uses one fixed projected window, the circumscribed spher
 the same scale and the same SVG size, as a GIF or a frame slider needs. Explicit `x_limits` and `y_limits` replace it.
 Use `azimuth_rotation_frame` with `write_frame_sequence` for numbered SVG frames: build the list with
 `[azimuth_rotation_frame(scene, camera, k, rotation=rotation)["plot"] for k in range(azimuth_rotation_frame_count(rotation))]`.
-`azimuth_rotation_gif` renders and encodes one frame at a time, so its memory does not grow with the frame count.
+`azimuth_rotation_gif` renders and quantizes the frames in small batches on every available thread and writes them in
+frame order, so its memory does not grow with the frame count and the file does not depend on the thread count.
 `gif_options` takes the shared keys `loop` (repeats after the first play; 0, the default, repeats forever), `duration`
 (the delay of every frame in milliseconds; None takes `round(1000 / frames_per_second)`), and `comment`, and the native
 keys `scale` and `quantization_speed` of `write_gif`. An unknown key raises `ValueError("unknown GIF option: <name>")`.

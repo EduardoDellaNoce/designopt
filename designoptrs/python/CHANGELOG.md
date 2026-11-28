@@ -1,5 +1,11 @@
 # Python interface changes
 
+## GIF frames on several threads
+
+- `write_gif` and `azimuth_rotation_gif` render and quantize their frames on every available thread and write them in
+  frame order, so the same GIF file is written in a shorter time. The file is byte-identical to the file of one thread.
+  Memory holds a small batch of frames per thread and does not grow with the frame count. No keyword changes.
+
 ## Figure shapes
 
 - `PlotOptions` defaults to 640 by 396 pixels (was 640 by 480): the landscape shape of the native figures, whose width /

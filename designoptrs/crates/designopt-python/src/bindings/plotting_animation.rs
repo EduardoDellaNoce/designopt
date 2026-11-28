@@ -7,6 +7,7 @@
 use super::native_error;
 use super::plotting::PySvgPlot;
 use super::scalars::checked_extract;
+use designopt_plotting::SvgPlot;
 use designopt_plotting::animation::{
     AnimationOptions, FRAME_MANIFEST_FILE, FRAME_SEQUENCE_SCHEMA, GifOptions, GifSummary,
     write_frame_sequence, write_gif,
@@ -70,7 +71,8 @@ fn py_write_frame_sequence<'py>(
 }
 
 /// Write a list of SVG frames as one GIF file: `resvg` renders each frame and the `gif` crate
-/// encodes it.
+/// encodes it. Every available thread renders and quantizes frames, and the frames are written in
+/// list order, so the file does not depend on the thread count.
 ///
 /// Inputs: the target `path` (its folder must exist), at least one frame, and the GIF options:
 /// `frames_per_second` (rate of the default delay), `frame_delay_milliseconds` (finite, positive,
@@ -102,9 +104,12 @@ fn py_write_gif<'py>(
         comment,
         scale,
         quantization_speed,
+        ..GifOptions::default()
     };
+    // The worker threads of the writer cannot touch Python objects, so they read native copies.
+    let plots: Vec<SvgPlot> = plots.iter().map(|plot| plot.inner.clone()).collect();
     let summary = write_gif(&path, plots.len(), frames_per_second, &options, |index| {
-        Ok(plots[index].inner.clone())
+        Ok(plots[index].clone())
     })
     .map_err(native_error)?;
     gif_summary(py, &summary)

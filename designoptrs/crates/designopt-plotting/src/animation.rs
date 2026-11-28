@@ -6,12 +6,15 @@
 //! manifest [`FRAME_MANIFEST_FILE`] into a staging folder, and then replaces an earlier `NAME`
 //! folder as one set. [`crate::output::write_gallery_index`] shows such a folder as one figure with
 //! a slider and a play button. With the Cargo feature `gif-export`, `GifWriter` and `write_gif`
-//! render the same frames to pixels and write one animated GIF file. No video is written.
+//! render the same frames to pixels and write one animated GIF file. `write_gif` builds and
+//! rasterizes its frames on several threads (`GifOptions::workers`) and writes them in frame
+//! order, so the file does not depend on the thread count. No video is written.
 //!
 //! Theory: a view computes its layout from the whole data record, not from the shown frame, so
 //! every frame has one width and height; the writers reject a sequence whose frames differ in size,
 //! because a slider or a GIF cannot show them at one scale. Streaming keeps at most one frame in
-//! memory, so long runs do not need memory in proportion to the frame count. The staged publication
+//! memory (one small batch of frames per call when a GIF uses several threads), so long runs do
+//! not need memory in proportion to the frame count. The staged publication
 //! keeps an earlier result whole when a render, a write, or a validation fails; it does not provide
 //! crash durability, as `SvgPlot::write` does not. GIF frames hold at most 256 colors: the encoder
 //! quantizes each rendered frame with the NeuQuant method (a self-organizing color map), so smooth
@@ -408,6 +411,7 @@ pub use gif_export::{GifOptions, GifSummary, GifWriter, write_gif};
 mod gif_export {
     use super::{io_error, svg_size};
     use crate::{DesignOptError, Result, SvgPlot, invalid};
+    use designopt_core::parallel::{WorkerCount, map_ordered};
     use resvg::{tiny_skia, usvg};
     use std::io::{BufWriter, Write};
     use std::path::{Path, PathBuf};
@@ -418,8 +422,12 @@ mod gif_export {
     const MAX_PIXELS: u64 = 16_777_216;
     /// Largest frame delay in milliseconds: 65535 hundredths of a second, the 16-bit GIF field.
     const MAX_DELAY_MILLISECONDS: f64 = 655_350.0;
+    /// Frames per thread in one batch of [`GifWriter::write_frames`]. Several frames per thread
+    /// even out small differences in frame time; a fixed number keeps the memory of a batch
+    /// independent of the frame count.
+    const FRAMES_PER_THREAD: usize = 4;
 
-    /// Timing, loop, comment, scale, and color quantization of a GIF file.
+    /// Timing, loop, comment, scale, color quantization, and thread count of a GIF export.
     #[derive(Clone, Debug)]
     pub struct GifOptions {
         /// Delay of every frame in milliseconds: finite, positive, at most 655350 (65535
@@ -438,10 +446,18 @@ mod gif_export {
         /// NeuQuant sampling speed, `1..=30`. Default 10; 1 gives the best colors and is the
         /// slowest. A faster speed samples fewer pixels and can choose worse colors.
         pub quantization_speed: i32,
+        /// Threads that build, rasterize, and quantize the frames of
+        /// [`GifWriter::write_frames`], which [`write_gif`] and `azimuth_rotation_gif` use.
+        /// Default: [`WorkerCount::available`], every thread that the system reports.
+        /// [`WorkerCount::ONE`] builds and writes each frame on the calling thread before the
+        /// next one. The written file is byte-identical for every count; only the run time and the
+        /// memory change (see [`GifWriter::write_frames`]).
+        pub workers: WorkerCount,
     }
 
     impl Default for GifOptions {
-        /// Return the rate-based delay, an infinite loop, no comment, scale 1, and speed 10.
+        /// Return the rate-based delay, an infinite loop, no comment, scale 1, speed 10, and
+        /// every available thread.
         fn default() -> Self {
             Self {
                 frame_delay_milliseconds: None,
@@ -449,6 +465,7 @@ mod gif_export {
                 comment: None,
                 scale: 1.0,
                 quantization_speed: 10,
+                workers: WorkerCount::available(),
             }
         }
     }
@@ -503,10 +520,80 @@ mod gif_export {
     /// Output of the encoder: a buffered temporary sibling of the target file.
     type Sink = BufWriter<tempfile::NamedTempFile>;
 
-    /// Streaming GIF file: frames go in one at a time and are written at once.
+    /// One frame that a worker thread built, rasterized, and quantized for
+    /// [`GifWriter::write_frames`].
+    struct BuiltFrame {
+        /// Root width and height of the SVG frame, in pixels.
+        shape: (u32, u32),
+        /// Raster width and height, in pixels.
+        raster: (u16, u16),
+        /// The `SvgPlot::plotted` and `SvgPlot::skipped` counts of the frame.
+        counts: (usize, usize),
+        /// The quantized frame, or its parse or allocation error. The writer reports this error
+        /// only after its size check, the order of [`GifWriter::write_frame`].
+        pixels: Result<gif::Frame<'static>>,
+    }
+
+    /// Return the root size of frame `index` and its raster size, `ceil(side * scale)` pixels.
+    ///
+    /// Errors: an input error when the frame is not a generated SVG document, or when the raster
+    /// has a zero side, a side above 16384 pixels, or more than 16,777,216 pixels.
+    fn frame_size(plot: &SvgPlot, index: usize, scale: f64) -> Result<((u32, u32), (u16, u16))> {
+        let shape = svg_size(plot)?;
+        let raster = (
+            (shape.0 as f64 * scale).ceil() as u64,
+            (shape.1 as f64 * scale).ceil() as u64,
+        );
+        if raster.0 > MAX_SIDE as u64
+            || raster.1 > MAX_SIDE as u64
+            || raster.0 * raster.1 > MAX_PIXELS
+            || raster.0 == 0
+            || raster.1 == 0
+        {
+            return Err(invalid(&format!(
+                "GIF frame {index} needs {}x{} pixels; each side must be at most 16384 and the area at most 16777216 pixels",
+                raster.0, raster.1
+            )));
+        }
+        Ok((shape, (raster.0 as u16, raster.1 as u16)))
+    }
+
+    /// Parse frame `index`, render it on white at `raster` pixels and `scale` raster pixels per
+    /// SVG pixel, and quantize it to at most 256 colors with the NeuQuant sampling `speed`.
+    ///
+    /// Input: the raster size from [`frame_size`]. Output: the indexed GIF frame with its own
+    /// palette and a zero delay. The result depends only on the inputs, so every thread gives the
+    /// same frame. Errors: an I/O error that names the frame when parsing or allocation fails.
+    fn rasterize(
+        plot: &SvgPlot,
+        index: usize,
+        raster: (u16, u16),
+        scale: f64,
+        speed: i32,
+        parser: &usvg::Options<'_>,
+    ) -> Result<gif::Frame<'static>> {
+        let tree = usvg::Tree::from_str(&plot.svg, parser)
+            .map_err(|error| DesignOptError::Io(format!("parse GIF frame {index}: {error}")))?;
+        let mut pixmap = tiny_skia::Pixmap::new(raster.0.into(), raster.1.into())
+            .ok_or_else(|| DesignOptError::Io(format!("allocate GIF frame {index}")))?;
+        // An opaque white background makes the premultiplied pixels equal straight RGBA.
+        pixmap.fill(tiny_skia::Color::WHITE);
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(scale as f32, scale as f32),
+            &mut pixmap.as_mut(),
+        );
+        let mut rgba = pixmap.take();
+        Ok(gif::Frame::from_rgba_speed(
+            raster.0, raster.1, &mut rgba, speed,
+        ))
+    }
+
+    /// Streaming GIF file: frames go in one at a time or in batches and are written in order.
     ///
     /// The writer holds the encoder on a temporary sibling file, the canvas size of the first
-    /// frame, the delay, the counts, and one font database. At most one raster frame is in memory.
+    /// frame, the delay, the counts, and one font database. [`GifWriter::write_frame`] holds one
+    /// raster frame; [`GifWriter::write_frames`] holds at most one batch of frames.
     pub struct GifWriter {
         /// Target path, published by rename in [`GifWriter::finish`].
         path: PathBuf,
@@ -589,10 +676,11 @@ mod gif_export {
             })
         }
 
-        /// Rasterize, quantize, and write one frame before returning.
+        /// Rasterize, quantize, and write one frame on the calling thread before returning.
         ///
         /// The SVG is rendered on white at `ceil(width * scale)` by `ceil(height * scale)` pixels,
         /// quantized to at most 256 colors, and written with the delay of the writer.
+        /// [`GifWriter::write_frames`] does the same work for many frames on several threads.
         ///
         /// Errors: an input error when the frame is not a generated SVG document, has another root
         /// size than the first frame, or needs a raster side above 16384 pixels or more than
@@ -600,51 +688,119 @@ mod gif_export {
         /// rendering, or encoding fails.
         pub fn write_frame(&mut self, plot: &SvgPlot) -> Result<()> {
             let index = self.frames;
-            let shape = svg_size(plot)?;
-            let scale = self.options.scale;
-            let raster = (
-                (shape.0 as f64 * scale).ceil() as u64,
-                (shape.1 as f64 * scale).ceil() as u64,
-            );
-            if raster.0 > MAX_SIDE as u64
-                || raster.1 > MAX_SIDE as u64
-                || raster.0 * raster.1 > MAX_PIXELS
-                || raster.0 == 0
-                || raster.1 == 0
-            {
-                return Err(invalid(&format!(
-                    "GIF frame {index} needs {}x{} pixels; each side must be at most 16384 and the area at most 16777216 pixels",
-                    raster.0, raster.1
-                )));
-            }
-            let raster = (raster.0 as u16, raster.1 as u16);
-            match self.size {
-                Some((first, _)) if first != shape => {
-                    return Err(invalid(&format!(
-                        "frame {index} is {}x{} pixels; GIF frames need one size",
-                        shape.0, shape.1
-                    )));
-                }
-                _ => {}
-            }
-            let tree = usvg::Tree::from_str(&plot.svg, &self.parser)
-                .map_err(|error| DesignOptError::Io(format!("parse GIF frame {index}: {error}")))?;
-            let mut pixmap = tiny_skia::Pixmap::new(raster.0.into(), raster.1.into())
-                .ok_or_else(|| DesignOptError::Io(format!("allocate GIF frame {index}")))?;
-            // An opaque white background makes the premultiplied pixels equal straight RGBA.
-            pixmap.fill(tiny_skia::Color::WHITE);
-            resvg::render(
-                &tree,
-                tiny_skia::Transform::from_scale(scale as f32, scale as f32),
-                &mut pixmap.as_mut(),
-            );
-            let mut rgba = pixmap.take();
-            let mut frame = gif::Frame::from_rgba_speed(
-                raster.0,
-                raster.1,
-                &mut rgba,
+            let (shape, raster) = frame_size(plot, index, self.options.scale)?;
+            self.check_size(shape)?;
+            let pixels = rasterize(
+                plot,
+                index,
+                raster,
+                self.options.scale,
                 self.options.quantization_speed,
-            );
+                &self.parser,
+            )?;
+            self.encode(shape, raster, pixels, (plot.plotted, plot.skipped))
+        }
+
+        /// Build, rasterize, quantize, and write `count` frames on `GifOptions::workers` threads.
+        ///
+        /// Inputs: `count`, the number of frames to add (zero adds none), and `render`, which
+        /// returns the SVG of frame `k` of this call for each `k` in `0..count`. `render` must be
+        /// safe to call from several threads at once (`Fn + Sync`). A renderer that is not, such
+        /// as one that changes its own state, gives its frames to [`GifWriter::write_frame`].
+        /// Output: `Ok(())` after the frames are written in the order of `k`.
+        ///
+        /// Behavior: with one worker, the method calls `render(k)` and [`GifWriter::write_frame`]
+        /// for each `k` in turn on the calling thread. With `n` workers, it takes the frames in
+        /// batches of `4 n` frames. The threads build, rasterize, and quantize the frames of one
+        /// batch (`designopt_core::parallel::map_ordered`). Then the calling thread checks them
+        /// and writes them in frame order, and the next batch starts.
+        ///
+        /// Theory: each frame depends only on its index, and the SVG renderer and the NeuQuant
+        /// quantizer are deterministic, so a frame has the same pixels and palette on every thread.
+        /// The encoder receives the frames in frame order. The file is therefore byte-identical for
+        /// every worker count; only the time changes. This property is called determinism under
+        /// scheduling. The batches bound the memory: at most one batch of quantized frames (one
+        /// byte per pixel) and, per thread, one frame in work (its SVG text, its parsed tree, and
+        /// its RGBA raster of four bytes per pixel), whatever `count` is. A batch ends with its
+        /// slowest frame, so threads can wait at the end of a batch. Frames of similar cost, such
+        /// as the views of one turn, keep this wait short.
+        ///
+        /// Errors: the error of the first frame in frame order that fails, as a plain loop of
+        /// `render` and [`GifWriter::write_frame`] returns it; a message names the position of
+        /// the frame in the file. With several workers, `render` can run for later frames of the
+        /// same batch before the error returns; their results are dropped. A panic in `render`
+        /// reaches the caller when its batch ends.
+        pub fn write_frames<F>(&mut self, count: usize, render: F) -> Result<()>
+        where
+            F: Fn(usize) -> Result<SvgPlot> + Sync,
+        {
+            let workers = self.options.workers;
+            if workers.is_serial() {
+                for k in 0..count {
+                    self.write_frame(&render(k)?)?;
+                }
+                return Ok(());
+            }
+            let batch_size = workers.get().saturating_mul(FRAMES_PER_THREAD);
+            let (scale, speed) = (self.options.scale, self.options.quantization_speed);
+            let mut start = 0;
+            while start < count {
+                let batch: Vec<usize> =
+                    (start..count.min(start.saturating_add(batch_size))).collect();
+                // Position in the file of frame `start`, for the error messages.
+                let first = self.frames;
+                let parser = &self.parser;
+                // An error of `render`, of the SVG size, or of the raster limits stops the work of
+                // a frame at once; a parse or allocation error waits in `BuiltFrame::pixels`.
+                let built = map_ordered(workers, &batch, |_, &k| -> Result<BuiltFrame> {
+                    let index = first + (k - start);
+                    let plot = render(k)?;
+                    let (shape, raster) = frame_size(&plot, index, scale)?;
+                    Ok(BuiltFrame {
+                        shape,
+                        raster,
+                        counts: (plot.plotted, plot.skipped),
+                        pixels: rasterize(&plot, index, raster, scale, speed, parser),
+                    })
+                });
+                // Frame order and the check order of `write_frame`: the frame errors, the size of
+                // the first frame, the parse errors, then the encoder.
+                for frame in built {
+                    let frame = frame?;
+                    self.check_size(frame.shape)?;
+                    self.encode(frame.shape, frame.raster, frame.pixels?, frame.counts)?;
+                }
+                start += batch.len();
+            }
+            Ok(())
+        }
+
+        /// Check that the next frame has the root size of the first frame.
+        ///
+        /// Errors: an input error "frame {k} is {w}x{h} pixels; GIF frames need one size", with
+        /// the position `k` of the next frame in the file.
+        fn check_size(&self, shape: (u32, u32)) -> Result<()> {
+            match self.size {
+                Some((first, _)) if first != shape => Err(invalid(&format!(
+                    "frame {} is {}x{} pixels; GIF frames need one size",
+                    self.frames, shape.0, shape.1
+                ))),
+                _ => Ok(()),
+            }
+        }
+
+        /// Write one quantized frame with the delay of the writer, and add its counts.
+        ///
+        /// The first frame creates the encoder with its raster size, the repeat rule, and the
+        /// comment. Errors: an I/O error, naming the position of the frame, when encoding fails.
+        fn encode(
+            &mut self,
+            shape: (u32, u32),
+            raster: (u16, u16),
+            mut frame: gif::Frame<'static>,
+            counts: (usize, usize),
+        ) -> Result<()> {
+            let index = self.frames;
             frame.delay = self.delay_centiseconds;
             if self.encoder.is_none() {
                 let file = self
@@ -682,8 +838,8 @@ mod gif_export {
                 DesignOptError::Io(format!("encode GIF frame {index}: {error}"))
             })?;
             self.frames += 1;
-            self.counts.0 = self.counts.0.saturating_add(plot.plotted);
-            self.counts.1 = self.counts.1.saturating_add(plot.skipped);
+            self.counts.0 = self.counts.0.saturating_add(counts.0);
+            self.counts.1 = self.counts.1.saturating_add(counts.1);
             Ok(())
         }
 
@@ -720,34 +876,35 @@ mod gif_export {
         }
     }
 
-    /// Render frames `0..frame_count` with `render` and write each one through a [`GifWriter`]
-    /// before the next call.
+    /// Render frames `0..frame_count` with `render` and write them as one GIF file in frame order.
     ///
     /// Inputs: the target `path` (its folder must exist), the number of frames (at least one), the
     /// frame rate of the default delay, the GIF options, and the render closure, which is called
-    /// only after every check of [`GifWriter::create`] has passed.
-    /// Output: the [`GifSummary`] of the published file.
+    /// only after every check of [`GifWriter::create`] has passed. `options.workers` threads
+    /// build, rasterize, and quantize the frames in batches ([`GifWriter::write_frames`]), so
+    /// `render` must be safe to call from several threads at once (`Fn + Sync`); a renderer that
+    /// is not writes its frames through [`GifWriter::write_frame`].
+    /// Output: the [`GifSummary`] of the published file. The file is byte-identical for every
+    /// worker count.
     ///
-    /// Errors: an input error for zero frames and the errors of [`GifWriter`] and of `render`. A
-    /// failed export keeps an existing file at `path` and removes the temporary file.
+    /// Errors: an input error for zero frames and the errors of [`GifWriter`] and of `render`, for
+    /// the first frame in frame order that fails. A failed export keeps an existing file at
+    /// `path` and removes the temporary file.
     pub fn write_gif<F>(
         path: impl AsRef<Path>,
         frame_count: usize,
         frames_per_second: f64,
         options: &GifOptions,
-        mut render: F,
+        render: F,
     ) -> Result<GifSummary>
     where
-        F: FnMut(usize) -> Result<SvgPlot>,
+        F: Fn(usize) -> Result<SvgPlot> + Sync,
     {
         if frame_count == 0 {
             return Err(invalid("GIF export needs at least one frame"));
         }
         let mut writer = GifWriter::create(path, frames_per_second, options)?;
-        for frame in 0..frame_count {
-            let plot = render(frame)?;
-            writer.write_frame(&plot)?;
-        }
+        writer.write_frames(frame_count, render)?;
         writer.finish()
     }
 }

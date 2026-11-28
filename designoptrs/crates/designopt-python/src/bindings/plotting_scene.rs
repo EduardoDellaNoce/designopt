@@ -433,14 +433,16 @@ fn rotation_gif_options(
     Ok(result)
 }
 
-/// Write one full azimuth turn of a scene as a looping GIF file, one frame at a time.
+/// Write one full azimuth turn of a scene as a looping GIF file.
 ///
 /// Inputs: the scene, the start `camera`, and the target `path` (its folder must exist), and the
 /// `rotation` and `options` of `azimuth_rotation_frame`. `gif_options` takes `loop`, `duration`,
 /// `comment`, `scale`, and `quantization_speed` (see `rotation_gif_options`). Output: the
-/// `write_gif` summary with `azimuth_rotation_frame_count(rotation)` frames. Memory does not grow
-/// with the frame count. Errors: `ValueError` for invalid values before any file work, and
-/// `OSError` when the file cannot be written; a failed export keeps an existing file at `path`.
+/// `write_gif` summary with `azimuth_rotation_frame_count(rotation)` frames. Every available
+/// thread renders frames in small batches, which are written in frame order, so the file does not
+/// depend on the thread count and memory does not grow with the frame count. Errors:
+/// `ValueError` for invalid values before any file work, and `OSError` when the file cannot be
+/// written; a failed export keeps an existing file at `path`.
 #[pyfunction(name="azimuth_rotation_gif",signature=(scene,camera,path,*,rotation=None,options=None,gif_options=None))]
 fn py_azimuth_rotation_gif<'py>(
     py: Python<'py>,
