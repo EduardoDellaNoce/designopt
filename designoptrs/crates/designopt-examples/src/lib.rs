@@ -96,11 +96,35 @@ pub(crate) const PNG_SCALE: f64 = 2.0;
 /// Panel size in pixels, `[width, height]`, of the figures that keep their size: 640 x 480.
 ///
 /// The progress views, the result dashboards, the Pareto archive view, the rows of projection panels, the tile grid
-/// of tutorial 09, the side-by-side region panels of the area-stiffness study, and the truss drawings keep this size
-/// instead of a figure shape of `designopt_plotting::style::figure_size`: the panel count of a multi-panel figure
-/// sets its frame, and a truss drawing is drawn to scale. The lessons pass it where they would otherwise take the
-/// default (landscape) plot size.
+/// of tutorial 09, the side-by-side region panels of the area-stiffness study, the side-by-side panels of the
+/// mapping-parity comparison, and the truss drawings keep this size instead of a figure shape of
+/// `designopt_plotting::style::figure_size`: the panel count of a multi-panel figure sets its frame, and a truss
+/// drawing is drawn to scale. The lessons pass it where they would otherwise take the default (landscape) plot size.
 pub const PANEL_SIZE: [u32; 2] = [640, 480];
+
+/// Return the height of a view that goes below a grid title inside a frame, so the titled figure keeps the frame size.
+///
+/// Inputs: `frame`, the `[width, height]` in pixels of the saved figure, such as the 480 x 480 square shape (width 240
+/// to 8192, height 100 to 8192); `title_font_size`, the size in pixels of the title of
+/// `designopt_plotting::svg_grid_with_title`, finite and positive. Output: `frame[1]` less the title band of that
+/// grid, `ceil(title_font_size + 16)` pixels (34 pixels at 18, so 446 pixels in a 480-pixel frame). A square figure
+/// whose title is too long for one line puts a part of it into the grid title; with this view height the band takes
+/// its room inside the square instead of above it. The band comes from `designopt_plotting::svg_grid_size`, so both
+/// functions use one rule.
+/// Errors (`InvalidInput`): the errors of `svg_grid_size` for the frame size or the title size, and "the grid title
+/// leaves less than 100 pixels for the view" when the view would be shorter than the panel minimum of the grid.
+pub fn height_below_title(frame: [u32; 2], title_font_size: f64) -> Result<u32> {
+    let [_, titled] = designopt_plotting::svg_grid_size(frame, 1, 1, Some(title_font_size))?;
+    let band = titled - frame[1];
+    frame[1]
+        .checked_sub(band)
+        .filter(|height| *height >= 100)
+        .ok_or_else(|| {
+            DesignOptError::InvalidInput(
+                "the grid title leaves less than 100 pixels for the view".into(),
+            )
+        })
+}
 
 /// The optional command-line options that a lesson uses.
 ///

@@ -11,13 +11,15 @@
 - The lesson figures follow the shapes of `designopt_plotting::style::figure_size`: the default plot size is the
   landscape 640 x 396 pixels; every 3D view, the two-coordinate views with one screen scale (ellipses, sampling
   regions, bounding boxes, search paths, crash and A-space boxes, product-family designs, the Pareto front check),
-  and the surrogate prediction-against-truth plots take the square 480 x 480 pixels; a title too wide for a square
-  figure (tutorial 03 training data, the bead-slide component views, component sharing with empty common bounds)
-  moves its first part into a title band above the figure. The progress views, the result dashboards, the Pareto
-  archive view, the projection rows of tutorial 02 and of `data_to_model_to_solution_space`, the tile grid of
-  tutorial 09, the side-by-side region panels of the area-stiffness study, and the truss drawings keep 640 x 480
-  pixels per panel through the new constant `PANEL_SIZE`; the other tile grids and the region-evolution figures keep
-  their sizes. The SSO metric and comparison views with one or two rows are golden
+  and the surrogate prediction-against-truth plots take the square 480 x 480 pixels, also the bead-slide component
+  views of two and three heights; a title too wide for a square figure (tutorial 03 training data, the bead-slide
+  component views, component sharing with empty common bounds, the tutorial 04 box scene) moves its first part into
+  a title band inside the square, and the view takes the rest of the height (the new `height_below_title`). The
+  progress views, the result dashboards, the Pareto archive view, the projection rows of tutorial 02 and of
+  `data_to_model_to_solution_space`, the tile grid of tutorial 09, the side-by-side region panels of the
+  area-stiffness study, the two mapping-parity panels of `surrogate_mapping_equivalence` (1280 x 480 together), and
+  the truss drawings keep 640 x 480 pixels per panel through the new constant `PANEL_SIZE`; the other tile grids and
+  the region-evolution figures keep their sizes. The SSO metric and comparison views with one or two rows are golden
   landscape figures (see the `designopt-plotting` changelog). Result signal: none.
 - `product_family_demos::legend_height` takes the base height of the figure shape as its first input. **Breaking:**
   callers pass it.

@@ -21,6 +21,12 @@
   `IntervalBounds` with three or more variables, `TotalTimeElapsed` (a height per stage bar), the views with more
   rows, and the views with side-by-side panels keep their row heights. The line-end names of the comparison history
   and ratio views now use the drawn row height also in a single column. Result signal: none.
+- The line-end names of the SSO comparison views, of `IntervalSizeNormalized` and `ComponentMeasures`, and of the
+  batch evaluation view stay inside their panel: they keep 14 pixels apart, a stack that would pass the panel top
+  moves down, and one that would pass the panel bottom moves up. A stack taller than the panel starts at the panel
+  top. On a logarithmic measure axis the distances are now measured in the drawn coordinate. Before, the names were
+  spread only upward, so in the fitted frame eight runs that end close together put names above the image. Result
+  signal: none.
 - A figure with a fixed height (the region-evolution and projection figures and the golden views) now scales every
   panel row in proportion to reach that height; before, only the first row changed. The one-row figures draw as
   before.

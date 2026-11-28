@@ -33,7 +33,7 @@ use crate::sso_comparison::{
 };
 use crate::sso_frame::{
     Anchor, AxisSpec, FigureSpec, Fill, FrameText, Hatch, Key, Mark, Panel, PanelRow, Pos, Stroke,
-    TickSpec, landscape_frame, left_margin, render, right_margin,
+    TickSpec, landscape_frame, left_margin, render, right_margin, spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_metrics::{figure, finite_max, finite_min, finite_or_nan, open};
@@ -1159,7 +1159,8 @@ fn evaluations_view(
             clip: false,
         });
     }
-    // Names at the right edge of the measure panel, at most eight, stacked without overlap.
+    // Names at the right edge of the measure panel, at most eight, stacked without overlap and
+    // kept inside the panel.
     let named: Vec<&(&Run, CurveStyle)> =
         curves.iter().filter(|(_, s)| s.label.is_some()).collect();
     let main_height = 240.0 * height_scale;
@@ -1178,22 +1179,26 @@ fn evaluations_view(
             })
             .collect();
         ends.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let step = 14.0 / main_height;
-        let mut previous = f64::NEG_INFINITY;
+        // The axis fractions of the line ends are values on a linear unit axis. The baseline lies
+        // `dy` below the anchor: one font size of text above the baseline and a quarter font size
+        // below it.
+        let (size, dy) = (FigureText::STANDARD.text, 4.0);
+        let fractions: Vec<f64> = ends.iter().map(|(fraction, _, _)| *fraction).collect();
+        let unit = AxisSpec::linear(0.0, 1.0, "");
+        let extent = [size - dy, dy + 0.25 * size];
+        let placed = spread_labels(&fractions, &unit, main_height, 14.0, extent);
         let mut room: f64 = 0.0;
-        for (fraction, run, color) in ends {
-            let placed = fraction.max(previous + step);
-            previous = placed;
+        for ((_, run, color), placed) in ends.into_iter().zip(placed) {
             let mut name = run.name.clone();
             if run.open() {
                 name.push('°');
             }
-            room = room.max(text_width(&crate::escape(&name), FigureText::STANDARD.text) + 10.0);
+            room = room.max(text_width(&crate::escape(&name), size) + 10.0);
             main.marks.push(Mark::Text {
                 x: Pos::Frac(1.0),
                 y: Pos::Frac(placed),
                 dx: 5.0,
-                dy: 4.0,
+                dy,
                 text: name,
                 anchor: Anchor::Start,
                 color: if is_light_color(color) {
@@ -1201,7 +1206,7 @@ fn evaluations_view(
                 } else {
                     color
                 },
-                size: FigureText::STANDARD.text,
+                size,
                 clip: false,
             });
         }

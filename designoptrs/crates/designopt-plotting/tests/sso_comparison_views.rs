@@ -264,6 +264,55 @@ fn method_band_leaves_unavailable_iterations_open() {
     assert_eq!(bands(&gapped), 3);
 }
 
+/// Return the value of the attribute `name` in one SVG element, such as `y` in `<text y="8.50">`,
+/// or `None` when the element lacks it.
+fn attribute(element: &str, name: &str) -> Option<f64> {
+    let start = element.find(&format!(" {name}=\""))? + name.len() + 3;
+    let end = start + element[start..].find('"')?;
+    element[start..end].parse().ok()
+}
+
+/// Every end name stays inside the saved image when many runs end close together: the name stack
+/// is bounded to its panel. The check reads every run name with its own font size (the end names
+/// and the legend entries); a name occupies one font size above its baseline and a quarter font
+/// size below it (the ascent and descent of the sans-serif face). Fixture: eight box runs
+/// `run1` to `run8` with the measures `[20, 18, 17, 17.5, 17.5]` before and after trimming, unit
+/// purity, and default options.
+///
+/// Regression: the names were spread only upward from their line ends, so in the fitted
+/// 640 x 396 frame the stack passed the top of the image.
+#[test]
+fn end_names_stay_inside_the_image() {
+    let measure = [20.0, 18.0, 17.0, 17.5, 17.5];
+    let runs: Vec<SsoComparisonRun> = (1..=8)
+        .map(|i| SsoComparisonRun {
+            history: run(SsoRunKind::Box, measure, measure, [1.0; 5], [20; 5]),
+            label: Some(format!("run{i}")),
+            ..SsoComparisonRun::default()
+        })
+        .collect();
+    let views = sso_comparison_views(&runs, &[], &SsoComparisonOptions::default()).unwrap();
+    for view in &views {
+        let svg = &view.plot.svg;
+        let height = attribute(&svg[..svg.find('>').unwrap()], "height").unwrap();
+        for piece in svg.split("<text ").skip(1) {
+            let (element, rest) = piece.split_once('>').unwrap();
+            let (Some(y), Some(size)) = (attribute(element, "y"), attribute(element, "font-size"))
+            else {
+                continue;
+            };
+            if !rest.starts_with("run") {
+                continue;
+            }
+            assert!(
+                y - size >= 0.0 && y + 0.25 * size <= height,
+                "{}: a run name at y = {y} leaves the {height}-pixel image",
+                view.name
+            );
+        }
+    }
+}
+
 /// `ComparisonFinal` names every run and writes "unavailable" for a run without a normalized
 /// measure. Fixture: [`runs`] with box run 2 lacking its normalized measure.
 ///

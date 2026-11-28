@@ -34,7 +34,7 @@ use crate::FigureText;
 use crate::frame::{GlyphPaint, text_width};
 use crate::sso_frame::{
     Anchor, AxisSpec, DASHED, DOTTED, FigureSpec, Fill, Hatch, Key, Mark, Panel, PanelRow, Pos,
-    Stroke, TickSpec, TopAxis, landscape_frame, render,
+    Stroke, TickSpec, TopAxis, landscape_frame, render, spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_text::{general, math_number, percent_text, thousands, three_digits, time_unit};
@@ -928,19 +928,17 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             )),
         });
     }
-    // Labels right of the axes, spread at least one text line apart.
+    // Labels right of the axes, spread at least one text line apart and kept inside the panel.
+    // The series names at the line ends: 13 pixels beside the 12-pixel general text, with the
+    // baseline `dy` below the anchor, one font size of text above the baseline and a quarter
+    // font size below it.
     let height = run.axes_height();
     let per_pixel = top / height;
+    let (size, dy) = (FigureText::STANDARD.text * 13.0 / 12.0, 4.5);
     ends.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut placed: Vec<f64> = Vec::new();
-    for (index, (value, _, _)) in ends.iter().enumerate() {
-        let position = if index == 0 {
-            *value
-        } else {
-            value.max(placed[index - 1] + 14.0 * per_pixel)
-        };
-        placed.push(position);
-    }
+    let values: Vec<f64> = ends.iter().map(|(value, _, _)| *value).collect();
+    let extent = [size - dy, dy + 0.25 * size];
+    let placed = spread_labels(&values, &panel.y, height, 14.0, extent);
     let mut room: f64 = 0.0;
     for ((value, j, end), position) in ends.iter().zip(&placed) {
         let color = item_color(*j);
@@ -950,8 +948,6 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             color
         };
         let name = (series.item_name)(*j);
-        // The series names at the line ends: 13 pixels beside the 12-pixel general text.
-        let size = FigureText::STANDARD.text * 13.0 / 12.0;
         room = room.max(text_width(&crate::escape(&name), size) + 12.0);
         if (position - value).abs() / per_pixel > 2.0 || *end < run.n as f64 {
             panel.marks.push(Mark::Line {
@@ -963,7 +959,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             x: Pos::Frac(1.0),
             y: Pos::Data(*position),
             dx: 5.0,
-            dy: 4.5,
+            dy,
             text: name,
             anchor: Anchor::Start,
             color: text_color,

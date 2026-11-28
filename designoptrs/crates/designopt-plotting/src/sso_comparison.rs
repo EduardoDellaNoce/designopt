@@ -25,7 +25,7 @@
 use crate::frame::{GlyphPaint, text_width};
 use crate::sso_frame::{
     Anchor, AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Pos, Stroke, TickSpec,
-    landscape_frame, render,
+    landscape_frame, render, spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_metrics::{figure, finite_max, finite_min, finite_or_nan};
@@ -1036,11 +1036,15 @@ impl<'a> Ctx<'a> {
     }
 
     /// Return the end-name marks of the curves of a panel and the room they need.
+    ///
+    /// Inputs: the drawn runs, their curves, the vertical axis of the panel, its drawn data height
+    /// in pixels, and whether a name gives the method. The names of the curves that end inside the
+    /// axis limits stand 14 pixels apart and stay inside the panel ([`spread_labels`]).
     fn end_names(
         &self,
         members: &[usize],
         curves: &[(Vec<f64>, Vec<f64>)],
-        range: [f64; 2],
+        axis: &AxisSpec,
         height: f64,
         shared: bool,
     ) -> (Vec<Mark>, f64) {
@@ -1048,21 +1052,18 @@ impl<'a> Ctx<'a> {
             .iter()
             .filter_map(|&i| {
                 let y = curves[i].1.last().copied()?;
-                (y.is_finite() && y >= range[0] && y <= range[1]).then_some((y, i))
+                (y.is_finite() && y >= axis.low && y <= axis.high).then_some((y, i))
             })
             .collect();
         ends.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let per_pixel = (range[1] - range[0]) / height;
-        let mut placed: Vec<f64> = Vec::new();
+        // The baseline lies `dy` below the anchor: one font size of text above the baseline and
+        // a quarter font size below it.
+        let (size, dy) = (FigureText::STANDARD.text, 4.0);
+        let values: Vec<f64> = ends.iter().map(|(y, _)| *y).collect();
+        let placed = spread_labels(&values, axis, height, 14.0, [size - dy, dy + 0.25 * size]);
         let mut marks = Vec::new();
         let mut room: f64 = 0.0;
-        for (index, (y, i)) in ends.iter().enumerate() {
-            let position = if index == 0 {
-                *y
-            } else {
-                y.max(placed[index - 1] + 14.0 * per_pixel)
-            };
-            placed.push(position);
+        for ((_, i), &position) in ends.iter().zip(&placed) {
             let s = &self.series[*i];
             let mut name = if shared {
                 s.end_name.clone()
@@ -1072,7 +1073,7 @@ impl<'a> Ctx<'a> {
             if s.open_end() {
                 name.push('°');
             }
-            room = room.max(text_width(&crate::escape(&name), FigureText::STANDARD.text) + 10.0);
+            room = room.max(text_width(&crate::escape(&name), size) + 10.0);
             let color = if is_light_color(s.color) {
                 darker_color(s.color, 0.6)
             } else {
@@ -1082,11 +1083,11 @@ impl<'a> Ctx<'a> {
                 x: Pos::Frac(1.0),
                 y: Pos::Data(position),
                 dx: 5.0,
-                dy: 4.0,
+                dy,
                 text: name,
                 anchor: Anchor::Start,
                 color,
-                size: FigureText::STANDARD.text,
+                size,
                 clip: false,
             });
         }
@@ -1295,9 +1296,8 @@ impl<'a> Ctx<'a> {
             shading.append(&mut main.marks);
             main.marks = shading;
             if view.end_names && members.len() <= 8 {
-                let range = [main.y.low, main.y.high];
                 let drawn = main_height * self.height_scale;
-                let (marks, room) = self.end_names(&members, &curves, range, drawn, shared);
+                let (marks, room) = self.end_names(&members, &curves, &main.y, drawn, shared);
                 named |= self.series.iter().any(|s| s.open_end());
                 main.marks.extend(marks);
                 main.right_room = room;
@@ -1421,7 +1421,7 @@ impl<'a> Ctx<'a> {
                     })
                     .collect();
                 let drawn = 120.0 * self.height_scale;
-                let (marks, room) = self.end_names(&members, &all, [0.0, 1.05], drawn, shared);
+                let (marks, room) = self.end_names(&members, &all, &purity.y, drawn, shared);
                 purity.marks.extend(marks);
                 purity.right_room = room;
                 main.right_room = room;

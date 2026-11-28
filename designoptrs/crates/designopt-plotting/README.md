@@ -1802,7 +1802,7 @@ figure text. `designopt_examples::batch_figures` connects SSO batch cases and ru
 Adaptations from DesignOptPy `plot_batch_box_metrics` and `plot_batch_component_metrics`:
 
 - Names at the line ends of the evaluation view stand at the right edge of the measure panel, stacked without
-  overlap, as in the SSO comparison views.
+  overlap and kept inside the panel, as in the SSO comparison views.
 - The cost view places each label right, left, above, or below its point, references first, then the front, then the
   other runs by crowding; a run without room is named in the caption (`unlabeled (no room): <ID>; see the final-value
   view`). It draws no cluster letters, case numbers, or key below the plot. A guide name stands above its line where it
@@ -1858,9 +1858,11 @@ and `reference_label`, `column` (`FigureColumn::Full`, 640 pixels, or `Single`, 
 453/640), and `max_points` per view. A view with one or two rows of panels is a golden landscape figure of
 `style::figure_size`: 640 x 396 pixels at `Full` and 453 x 280 at `Single`. The title, legend, and notes take their
 room inside that frame, and the data rows share the rest in proportion to their natural heights; the view is built
-again at those heights, so labels that it spreads by pixel distances stay apart. When the text would leave a row
-less than 60 pixels, the figure grows instead. `IntervalBounds` with three or more variables (84 pixels per variable
-row) and `TotalTimeElapsed` (30 pixels per stage bar) keep a height per row. `sso_comparison_views` and
+again at those heights, so labels that it spreads by pixel distances stay apart. The names at the line ends stand
+14 pixels apart and stay inside their panel: a stack that would pass the panel top moves down, and one that would
+pass the bottom moves up. When the text would leave a row less than 60 pixels, the figure grows instead.
+`IntervalBounds` with three or more variables (84 pixels per variable row) and `TotalTimeElapsed` (30 pixels per
+stage bar) keep a height per row. `sso_comparison_views` and
 `batch_comparison_svgs` apply the same frame to their views with one or two rows of one panel each; views with more
 rows or with side-by-side panels keep their row heights. The stage times stack when no stage value is infinite, the iteration times are
 finite with a positive sum, and the stages fit inside each iteration; then stages of at least 2 % of the run time

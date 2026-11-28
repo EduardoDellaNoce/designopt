@@ -56,7 +56,7 @@ use designopt_core::{
     confusion_matrix, format_general, measure_to_deficit, sample_box,
 };
 use designopt_examples::run_results::{number, numbers, optional_number, unavailable};
-use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
+use designopt_examples::{Capabilities, RunOptions, RunOutput, height_below_title, say};
 use designopt_plotting::style::{
     BAD_COLOR, FigureColumn, FigureShape, GOOD_COLOR, NEUTRAL_COLOR, item_color,
 };
@@ -739,8 +739,9 @@ fn camera() -> Camera3d {
 /// first-stage designs, or `None` without a refit; the evaluated design count of all stages, for the title.
 /// Output: one 3-D scene with the limit spheres, the good designs (measured `2 <= d <= 5`) in `GOOD_COLOR`, the
 /// bad designs in `BAD_COLOR` (drawn as crosses, so they differ also without color), and the left-out designs as
-/// small neutral markers (only when any exist), in a square figure; a title too wide for the figure moves its first
-/// part into a grid title above the view. Errors: the input errors of the scene renderer and of the grid.
+/// small neutral markers (only when any exist), in a 480 x 480 square figure; a title too wide for the figure moves
+/// its first part into a grid title band inside the square, above the view. Errors: the input errors of the scene
+/// renderer and of the grid.
 fn training_figure(
     designs: ArrayView2<'_, f64>,
     measures: ArrayView2<'_, f64>,
@@ -779,7 +780,8 @@ fn training_figure(
         })
         .chain(spheres)
         .collect();
-    // A square 3D view; a title wider than the figure is split into a grid title and the panel title.
+    // A square 3D view; a title wider than the figure is split into a grid title and the panel title, and the view
+    // takes the square height less the grid title band.
     let square = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
     let first_line =
         format!("Surrogate modeling: active learning, {evaluation_count} evaluated designs");
@@ -795,11 +797,13 @@ fn training_figure(
         );
     }
     let title_size = square.title_font_size;
+    let height = height_below_title([square.width, square.height], title_size)?;
     let view = scene3d_svg(
         &scene,
         &camera(),
         &PlotOptions {
             title: "training data".into(),
+            height,
             ..square
         },
     )?;

@@ -1003,6 +1003,56 @@ fn text_lines(
     }
 }
 
+/// Return the vertical positions of line-end labels, in data units, spread apart and kept inside
+/// their panel.
+///
+/// Inputs: the line-end values sorted upward, each inside the limits of `axis`; the vertical axis
+/// of the panel; its drawn data height in pixels (positive); the smallest label distance `gap`
+/// in pixels; and the label extent `[above, below]`, the pixels of text above and below the
+/// anchor of a label. Output: one position per value, in the same order, each at least `gap`
+/// pixels above the one before it.
+///
+/// Two passes place the labels. The upward pass puts each label at its value, at least `gap`
+/// above the label below it, and the lowest label at least `below` pixels above the panel
+/// bottom. The downward pass then keeps the highest label at least `above` pixels below the panel
+/// top and moves each lower label down until it is at least `gap` below the label above it. The
+/// distances stay, and each label stays as close to its value as the panel allows. A stack
+/// taller than the panel starts at the panel top and passes the panel bottom, so no label leaves
+/// the top of the image; the rows of a fitted frame keep at least 60 pixels (see
+/// [`landscape_frame`]), which gives room to four 12-pixel labels 14 pixels apart.
+///
+/// Theory: a pixel distance is a fixed distance in the drawn coordinate, which is the value on a
+/// linear axis and `log10` of the value on a logarithmic axis, so both passes work in that
+/// coordinate.
+pub(crate) fn spread_labels(
+    values: &[f64],
+    axis: &AxisSpec,
+    height: f64,
+    gap: f64,
+    [above, below]: [f64; 2],
+) -> Vec<f64> {
+    let drawn = |value: f64| if axis.log { value.log10() } else { value };
+    let (low, high) = (drawn(axis.low), drawn(axis.high));
+    let per_pixel = (high - low) / height;
+    let mut placed: Vec<f64> = Vec::with_capacity(values.len());
+    for &value in values {
+        let floor = match placed.last() {
+            Some(previous) => previous + gap * per_pixel,
+            None => low + below * per_pixel,
+        };
+        placed.push(drawn(value).max(floor));
+    }
+    let mut ceiling = high - above * per_pixel;
+    for position in placed.iter_mut().rev() {
+        *position = position.min(ceiling);
+        ceiling = *position - gap * per_pixel;
+    }
+    if axis.log {
+        placed.iter_mut().for_each(|p| *p = 10f64.powf(*p));
+    }
+    placed
+}
+
 /// Smallest data height of a row in a figure with a fixed height, in pixels.
 const MIN_FIXED_ROW_HEIGHT: f64 = 60.0;
 
