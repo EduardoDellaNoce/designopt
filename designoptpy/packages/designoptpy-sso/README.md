@@ -1908,7 +1908,8 @@ Up to three regions are drawn per figure, so a coarser step, such as 0.004 (63,0
 With `reuse_trimmed_grid=True`, the default, a state that draws the same region object as the state before it reuses that classified grid. The initial region of an iteration is the trimmed region of the iteration before, so consecutive iterations classify about one region in three less. The reuse assumes a deterministic `classify`; pass `False` for a region whose classification can change between calls.
 Metric plotters return figures and close only figures that they created when a step fails. No plotter calls `show`.
 `plot_box_metrics(..., column="single")` and `plot_component_metrics(..., column="single")` draw the views for one column of a paper (3.4 inches wide, 9-point text); the default `"full"` draws them for a full text width (6.4 inches, 12-point text). Save a figure at its own size, so its text keeps the designed size in print.
-A view with one or two stacked axes is a golden landscape (6.4 by 3.955 inches, or 3.4 by 2.101 inches at one column; see [Figure shapes](../designoptpy-core/README.md#figure-shapes)): its legend and caption take their room from the axes, so the saved image keeps the shape.
+At the full width, a view with one or two stacked axes is a golden landscape of 6.4 by 3.955 inches (see [Figure shapes](../designoptpy-core/README.md#figure-shapes)): its legend and caption take their room from the axes, so the saved image keeps the shape.
+At one column, a 2.1-inch golden frame would leave the axes almost no height beside the legend and the caption, so a view with one axes keeps an axes height of 1.92 inches and its figure grows with the legend and the caption.
 `IntervalBounds` with three or more variables and `TotalTimeElapsed` keep a height per row of panels or bars.
 With `save_folder`, every view is saved through `designoptpy.core.plotting.save_figure`: PNG files at 200 dots per inch (unless `save_options` gives `"dpi"`), the whole figure without a tight crop, and the editable figure file `<name>.pickle.gz` (`save_options={"pickle_file": False}` leaves it out).
 When any file of a view would replace an existing file, all files of that view get the same suffix `_1`, `_2`, and so on.
@@ -1934,7 +1935,7 @@ With more than four runs of both methods, the history views stack the two method
 `plot_batch_box_metrics`, `plot_batch_component_metrics`, and `plot_sso_comparison_box_component_metrics` take the same `column` option as the per-run plotters, and pass it on to the per-run views.
 `column="single"` draws every batch view 3.4 inches wide with 9-point text and no text below 7 points.
 At that width, legends take more rows, captions wrap at fewer characters, and each figure grows by its legend and caption, so the axes keep their height.
-The exceptions are the golden landscapes at both widths, a single history block with one or two rows and the Cost view: they keep their shape, and the legend and the caption take room from the axes. The cluster key of a large batch still adds its own height below the Cost view.
+At the full width, a single history block with one or two rows and the Cost view are golden landscapes of 6.4 by 3.955 inches: they keep their shape, and the legend and the caption take room from the axes. The cluster key of a large batch still adds its own height below the Cost view.
 The final-value views write wrapped axis labels under narrower panels and give the measure axis two ticks; the Cost key has two tables side by side, and `PurityNormalizedMeasure` has two small panels per row.
 Caller line options keep their sizes. An unknown `column` raises `ValueError` before any figure is drawn.
 

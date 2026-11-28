@@ -4467,6 +4467,9 @@ _FRACTION_TICKS = (0.0, 0.5, 1.0)
 # Above this many iterations, a marker or a bar per iteration hides the data: lines lose their
 # markers and get thinner, and bars become step areas.
 _DENSE_ITERATIONS = 40
+# Height in inches of the axes of a one-column view with one axes over the iterations (or one
+# path view): the same in every such view, whatever its legend and caption need.
+_SINGLE_COLUMN_AXES_HEIGHT = 1.92
 
 
 def _metric_views(
@@ -4712,9 +4715,16 @@ def _metric_views(
         tuple of (Figure, list of Axes)
             The new figure and its axes from top to bottom.
         """
-        # A golden landscape (designoptpy.core.plotting.style.figure_size): the saved image
-        # keeps this shape, and the legend and the caption take their room from the axes.
-        figure = plt.figure(figsize=figure_size("landscape", column))
+        # At the full width, a golden landscape (designoptpy.core.plotting.style.figure_size):
+        # the saved image keeps this shape, and the legend and the caption take their room
+        # from the axes. At one column, that frame is 2.1 inches high, and the legend and the
+        # caption, which take more lines there, would leave the axes almost no height; the
+        # figure starts at 3.4 by 2.55 inches (two rows: 3.84) and grows with them instead.
+        figure = plt.figure(
+            figsize=figure_size("landscape")
+            if column == "full"
+            else (layout.width, 2.55 if rows == 1 else 4.8 * panel_scale)
+        )
         owned.append(figure)
         grid = figure.subplots(
             rows,
@@ -4950,6 +4960,7 @@ def _metric_views(
         *,
         phase_label: str | None = "consolidation phase",
         phase_alone: bool = False,
+        fixed_height: bool = True,
     ) -> None:
         """Add the figure legend above the axes, then retain the figure.
 
@@ -4966,6 +4977,11 @@ def _metric_views(
             has no shading.
         phase_alone : bool, default=False
             Put the phase entry in its own legend column instead of the last group.
+        fixed_height : bool, default=True
+            At one column, set the figure height so that the first axes is
+            ``_SINGLE_COLUMN_AXES_HEIGHT`` inches high, whatever the legend and caption need.
+            Views with several stacked axes or with rows of bars pass False and keep their own
+            height. At the full width, every figure keeps its size.
 
         Returns
         -------
@@ -5051,9 +5067,23 @@ def _metric_views(
             if fits:
                 break
             legend.remove()
-        # Stacked panels share one label column. The figure keeps its size: the legend and the
-        # caption rows take their room from the axes, so the saved image keeps its shape.
+        # Stacked panels share one label column. At the full width, the figure keeps its size:
+        # the legend and the caption rows take their room from the axes, so the saved image
+        # keeps its shape.
         figure.align_ylabels()
+        # At one column, a view with one axes over the iterations keeps the same plot height in
+        # every view: the figure grows or shrinks with its legend and caption rows instead of
+        # the axes. The layout is computed, the axes measured, and the figure height corrected,
+        # twice, because the layout depends a little on the figure height.
+        engine = figure.get_layout_engine()
+        if column == "single" and fixed_height and engine is not None and get_renderer is not None:
+            main_axis = figure.axes[0]
+            for _ in range(2):
+                engine.execute(figure)
+                drawn_height = main_axis.get_position().height * figure.get_figheight()
+                figure.set_figheight(
+                    figure.get_figheight() + _SINGLE_COLUMN_AXES_HEIGHT - drawn_height
+                )
         manager = figure.canvas.manager
         if manager is not None:
             manager.set_window_title(name)
@@ -5578,7 +5608,7 @@ def _metric_views(
                                 label=f"first {shown} of {variables} variables",
                             )
                         )
-                    finish("IntervalBounds", figure, [bound_keys])
+                    finish("IntervalBounds", figure, [bound_keys], fixed_height=False)
 
             # Growth: the rate adapts to the sample purity, so the purity is drawn below it.
             figure, (axis, purity_axis) = new_figure(2, heights=(3.0, 2.0))
@@ -5689,6 +5719,7 @@ def _metric_views(
                 figure,
                 [notes, reference],
                 phase_label="consolidation (no growth)",
+                fixed_height=False,
             )
 
             # Samples: without requirement spaces the good and bad samples of each iteration
@@ -6662,7 +6693,7 @@ def _metric_views(
                         fontsize=10.0 * text_scale,
                         color=_NEUTRAL_COLOR,
                     )
-                finish("TotalTimeElapsed", figure, [], phase_label=None)
+                finish("TotalTimeElapsed", figure, [], phase_label=None, fixed_height=False)
             return tuple(views)
 
         except BaseException:

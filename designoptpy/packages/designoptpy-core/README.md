@@ -888,6 +888,7 @@ A three-dimensional axes keeps a fixed box aspect, and an equal-scale axes the a
 Figures whose size follows their panel count or a physical aspect keep their own sizes: projection matrices, tile grids, side-by-side comparisons,
 histories with three or more stacked rows (a height per row), truss drawings, and rotation frames.
 Tradeoff: a golden landscape is about 18 % lower than the former 6.4 by 4.8 inch default, so its data area is shorter.
+A one-column landscape is only 2.1 inches high, so a view whose legend and caption need several lines can keep a fixed axes height and grow instead; the SSO metric views do so at one column.
 
 #### Editable figure files
 

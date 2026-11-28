@@ -467,14 +467,14 @@ def _draw_boxes(
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting.geometry import plot_sphere_3d
-    from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_size
+    from designoptpy.core.plotting.style import NEUTRAL_COLOR
     from designoptpy.sso.plotting import plot_box
 
-    figure = plt.figure(figsize=figure_size("square"))
+    # The legend stands beside the three-dimensional view, so the figure is wider than a
+    # square and the view keeps a square region of its own.
+    figure = plt.figure(figsize=(8.4, 6.4))
     try:
         axes = cast("Axes3D", figure.add_subplot(projection="3d"))
-        # At most five ticks per axis keep the tick labels of the square view apart.
-        axes.locator_params(nbins=4)
         plot_sphere_3d(
             axes,
             np.zeros(3),

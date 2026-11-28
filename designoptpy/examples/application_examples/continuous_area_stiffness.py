@@ -1490,8 +1490,11 @@ def _plot_case_figures(case: ContinuousAreaRun, folder: Path) -> None:
     # Plot the component regions of each bar.
     if components and division <= 3:
         for bar in range(2):
-            # Both axes (and the third one) are areas of the same scale: a square figure.
-            figure = Figure(figsize=figure_size("square"))
+            # Two or three axes are areas of the same scale: a square figure. One area is a
+            # strip per method in the golden landscape.
+            figure = Figure(
+                figsize=figure_size("square") if division >= 2 else _inches(_FIGURE_SIZE_CM)
+            )
             axes: Axes = (
                 cast(Axes, figure.add_subplot(projection="3d"))
                 if division == 3

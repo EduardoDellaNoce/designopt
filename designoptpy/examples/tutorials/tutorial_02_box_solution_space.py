@@ -700,9 +700,11 @@ def run(
                         # the note stays clear of the measure and the reference line.
                         note = measure_axes[0].legend(
                             handles=[],
-                            title=f"independent purity of the\nreturned box: {purity:.3f}"
+                            # Lines of at most 20 characters keep the box narrow, so a free
+                            # place beside the data can hold it.
+                            title=f"independent purity\nof the returned box:\n{purity:.3f}"
                             + (
-                                "; its bad\ndesigns let $V$ exceed the\nall-good reference"
+                                "; its bad\ndesigns let $V$\nexceed the all-good\nreference"
                                 if exceeds
                                 else ""
                             ),
@@ -805,7 +807,8 @@ def run(
                             ),
                         ],
                         loc="outside upper center",
-                        ncols=2,
+                        # One column keeps the legend inside the width of the square figure.
+                        ncols=1,
                         frameon=False,
                     )
                     if archive is not None and archive.path is not None:

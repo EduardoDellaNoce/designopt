@@ -612,9 +612,8 @@ _LAYOUT: ContextVar[ColumnLayout] = ContextVar("_LAYOUT", default=COLUMN_LAYOUTS
 # Smallest explicit text size in points of a one-column figure: text below about 7 points
 # is hard to read in print. Full-width sizes are all larger, so they stay unchanged.
 _SMALLEST_TEXT = 7.0
-# Figures drawn as golden landscapes (see _new_figure): their legends and captions take room
-# from the axes, so the saved image keeps its shape. Other figures grow by those blocks at one
-# column (see _grow).
+# Full-width figures drawn as golden landscapes (see _new_figure): their legends and captions
+# take room from the axes, so the saved image keeps its shape.
 _FIXED_SHAPES: WeakSet[Figure] = WeakSet()
 
 
@@ -797,7 +796,8 @@ def _new_figure(
         Grid of axes.
     size : tuple of float or None, default=None
         Figure width and height in inches; ``None`` keeps the default of the print width
-        (6.4 by 3.955 inches at the full width). Ignored when ``landscape`` is true.
+        (6.4 by 3.955 inches at the full width). Ignored at the full width when ``landscape``
+        is true.
     height_ratios : sequence of float or None, default=None
         Relative row heights from top to bottom; ``None`` gives equal heights.
     width_ratios : sequence of float or None, default=None
@@ -805,11 +805,12 @@ def _new_figure(
     sharex, sharey : bool
         Whether the axes share the horizontal or the vertical coordinate.
     landscape : bool, default=False
-        Draw a golden landscape of the print width
+        At the full width, draw a golden landscape
         (:func:`designoptpy.core.plotting.style.figure_size`) whose size stays fixed: the
-        legend and the caption take their room from the axes instead of growing the figure
-        (see :func:`_grow`), so the saved image keeps the golden shape. For views with one
-        or two rows of axes.
+        legend and the caption take their room from the axes, so the saved image keeps the
+        golden shape. For views with one or two rows of axes. At one column, the figure takes
+        ``size`` and grows by its legend and caption (see :func:`_grow`), because a 2.1-inch
+        golden frame would leave the axes almost no height.
 
     Returns
     -------
@@ -822,9 +823,10 @@ def _new_figure(
     large batch does not fill the pyplot figure list. It has an Agg canvas, so the legend
     width can be measured before the figure is saved.
     """
+    fixed_shape = landscape and not _one_column()
     layout = _LAYOUT.get()
-    figure = Figure(figsize=(layout.width, layout.height) if landscape else size)
-    if landscape:
+    figure = Figure(figsize=(layout.width, layout.height) if fixed_shape else size)
+    if fixed_shape:
         _FIXED_SHAPES.add(figure)
     FigureCanvasAgg(figure)
     grid = figure.subplots(
@@ -971,8 +973,8 @@ def _grow(figure: Figure, height: float, *, gap: bool = True) -> None:
     -------
     None
         No return value. The full-width figures keep their size: their heights already
-        include the room for the legend and the caption. Golden landscape figures (see
-        :func:`_new_figure`) keep their size at both widths.
+        include the room for the legend and the caption, or, for golden landscapes (see
+        :func:`_new_figure`), the legend and the caption take room from the axes.
 
     Notes
     -----
@@ -982,7 +984,7 @@ def _grow(figure: Figure, height: float, *, gap: bool = True) -> None:
     block adds its own height. The constrained layout then gives the axes the same height
     for any legend and caption.
     """
-    if _one_column() and figure not in _FIXED_SHAPES:
+    if _one_column():
         added = height + (0.1 if gap else 0.0)
         figure.set_size_inches(figure.get_figwidth(), figure.get_figheight() + added)
 
@@ -1871,8 +1873,8 @@ def _history_figure(
         else 1.6 + count * (2.0 * sum(below) / 1.6 + (0.45 if strip_used else 0.0))
     )
     single_height = 0.9 + count * (1.4 * sum(below) / 1.6 + (0.35 if strip_used else 0.0))
-    # One block of at most two rows is a golden landscape; a peak panel or more blocks keep a
-    # height per row.
+    # At the full width, one block of at most two rows is a golden landscape; a peak panel or
+    # more blocks keep a height per row.
     figure, axes = _new_figure(
         count * len(ratios),
         1,
@@ -3811,14 +3813,16 @@ def _cost_figure(
     # key starts without height; it gets its height, and the figure grows by it, when the
     # labels need it, and it is removed again when they do not.
     many = len(cases) > _MANY_RUNS
-    # A golden landscape; the key of many runs is a table that adds its own height below.
+    # A golden landscape at the full width; the key of many runs is a table that adds its own
+    # height below.
+    size = _figure_size(6.4, 4.8, 2.5)
     if many:
         figure, (axis, key) = _new_figure(
-            2, 1, height_ratios=(1.0, 1e-6), sharex=False, landscape=True
+            2, 1, size=size, height_ratios=(1.0, 1e-6), sharex=False, landscape=True
         )
         key.set_axis_off()
     else:
-        figure, (axis,) = _new_figure(landscape=True)
+        figure, (axis,) = _new_figure(size=size, landscape=True)
     # A run without a finite measure or cost has no place in the cost plane; the final-value
     # view still lists it.
     finite = np.isfinite(measure) & np.isfinite(evaluations)
