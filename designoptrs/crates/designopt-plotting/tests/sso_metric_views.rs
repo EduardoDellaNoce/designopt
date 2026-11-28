@@ -347,6 +347,57 @@ fn one_and_two_row_views_fill_the_golden_frame() {
     assert!(root_size(&bounds_view.plot.svg)[1] > 396);
 }
 
+/// Return the value of the attribute `name` in one SVG element, such as `y` in `<text y="8.50">`,
+/// or `None` when the element lacks it.
+fn attribute(element: &str, name: &str) -> Option<f64> {
+    let start = element.find(&format!(" {name}=\""))? + name.len() + 3;
+    let end = start + element[start..].find('"')?;
+    element[start..end].parse().ok()
+}
+
+/// Every line-end name of `IntervalSizeNormalized` stays inside the saved image when the name
+/// stack is taller than the golden frame allows: the row grows to the stack height, and the
+/// figure grows with it. The check reads every variable name with its own font size (the line-end
+/// names and the legend entries); a name occupies one font size above its baseline and a quarter
+/// font size below it. Fixture: the [`shared`] box series with 30 normalized interval columns,
+/// all 0.9 before and after trimming, and default options.
+///
+/// Regression: the stack kept its spacing by pushing the lower names below the 396-pixel image.
+#[test]
+fn tall_name_stack_grows_the_item_view() {
+    let widths = Array2::from_elem((5, 30), 0.9);
+    let history = SsoRunHistory {
+        normalized_interval_size_before_trim: Some(widths.clone()),
+        normalized_interval_size_after_trim: Some(widths),
+        ..shared(SsoRunKind::Box)
+    };
+    let views = sso_metric_views(&history, &SsoMetricOptions::default()).unwrap();
+    let view = views
+        .iter()
+        .find(|v| v.name == "IntervalSizeNormalized")
+        .unwrap();
+    let svg = &view.plot.svg;
+    let height = f64::from(root_size(svg)[1]);
+    assert!(height > 396.0, "the view keeps the 396-pixel frame");
+    let mut names = 0;
+    for piece in svg.split("<text ").skip(1) {
+        let (element, rest) = piece.split_once('>').unwrap();
+        let (Some(y), Some(size)) = (attribute(element, "y"), attribute(element, "font-size"))
+        else {
+            continue;
+        };
+        if !rest.starts_with('x') {
+            continue;
+        }
+        names += 1;
+        assert!(
+            y - size >= 0.0 && y + 0.25 * size <= height,
+            "a variable name at y = {y} leaves the {height}-pixel image"
+        );
+    }
+    assert!(names >= 30, "only {names} variable names drawn");
+}
+
 /// The growth view draws the target that the run used, and only that one: the run's own target
 /// without a caller value, an error for a different or an unused caller value, and the caller
 /// value for precomputed metrics without a recorded target. Fixture: [`box_fixture`].

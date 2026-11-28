@@ -1860,7 +1860,9 @@ and `reference_label`, `column` (`FigureColumn::Full`, 640 pixels, or `Single`, 
 room inside that frame, and the data rows share the rest in proportion to their natural heights; the view is built
 again at those heights, so labels that it spreads by pixel distances stay apart. The names at the line ends stand
 14 pixels apart and stay inside their panel: a stack that would pass the panel top moves down, and one that would
-pass the bottom moves up. When the text would leave a row less than 60 pixels, the figure grows instead.
+pass the bottom moves up. When the text would leave a row less than 60 pixels, or less than the height of its name
+stack (one font size above the top baseline, a quarter font size below the lowest one, and 14 pixels per further
+name), the figure grows instead, and the rows keep their proportions.
 `IntervalBounds` with three or more variables (84 pixels per variable row) and `TotalTimeElapsed` (30 pixels per
 stage bar) keep a height per row. `sso_comparison_views` and
 `batch_comparison_svgs` apply the same frame to their views with one or two rows of one panel each; views with more

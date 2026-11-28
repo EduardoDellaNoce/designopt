@@ -33,7 +33,8 @@ use crate::sso_comparison::{
 };
 use crate::sso_frame::{
     Anchor, AxisSpec, FigureSpec, Fill, FrameText, Hatch, Key, Mark, Panel, PanelRow, Pos, Stroke,
-    TickSpec, landscape_frame, left_margin, render, right_margin, spread_labels,
+    TickSpec, label_stack_height, landscape_frame, left_margin, render, right_margin,
+    spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_metrics::{figure, finite_max, finite_min, finite_or_nan, open};
@@ -1187,6 +1188,8 @@ fn evaluations_view(
         let unit = AxisSpec::linear(0.0, 1.0, "");
         let extent = [size - dy, dy + 0.25 * size];
         let placed = spread_labels(&fractions, &unit, main_height, 14.0, extent);
+        // A fitted frame grows the row until the stack fits (see `landscape_frame`).
+        main.min_height = label_stack_height(placed.len(), 14.0, extent);
         let mut room: f64 = 0.0;
         for ((_, run, color), placed) in ends.into_iter().zip(placed) {
             let mut name = run.name.clone();

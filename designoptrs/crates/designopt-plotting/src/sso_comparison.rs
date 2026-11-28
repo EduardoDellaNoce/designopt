@@ -25,7 +25,7 @@
 use crate::frame::{GlyphPaint, text_width};
 use crate::sso_frame::{
     Anchor, AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Pos, Stroke, TickSpec,
-    landscape_frame, render, spread_labels,
+    label_stack_height, landscape_frame, render, spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_metrics::{figure, finite_max, finite_min, finite_or_nan};
@@ -1035,11 +1035,14 @@ impl<'a> Ctx<'a> {
         history_scale(curves, allow_break, log_rule, fixed_break, self.dense)
     }
 
-    /// Return the end-name marks of the curves of a panel and the room they need.
+    /// Return the end-name marks of the curves of a panel, the right room they need, and the data
+    /// height their stack needs.
     ///
     /// Inputs: the drawn runs, their curves, the vertical axis of the panel, its drawn data height
     /// in pixels, and whether a name gives the method. The names of the curves that end inside the
-    /// axis limits stand 14 pixels apart and stay inside the panel ([`spread_labels`]).
+    /// axis limits stand 14 pixels apart and stay inside the panel ([`spread_labels`]) when the
+    /// panel is at least the stack height ([`label_stack_height`]); the caller sets that height as
+    /// the [`Panel::min_height`] of the panel.
     fn end_names(
         &self,
         members: &[usize],
@@ -1047,7 +1050,7 @@ impl<'a> Ctx<'a> {
         axis: &AxisSpec,
         height: f64,
         shared: bool,
-    ) -> (Vec<Mark>, f64) {
+    ) -> (Vec<Mark>, f64, f64) {
         let mut ends: Vec<(f64, usize)> = members
             .iter()
             .filter_map(|&i| {
@@ -1060,7 +1063,8 @@ impl<'a> Ctx<'a> {
         // a quarter font size below it.
         let (size, dy) = (FigureText::STANDARD.text, 4.0);
         let values: Vec<f64> = ends.iter().map(|(y, _)| *y).collect();
-        let placed = spread_labels(&values, axis, height, 14.0, [size - dy, dy + 0.25 * size]);
+        let extent = [size - dy, dy + 0.25 * size];
+        let placed = spread_labels(&values, axis, height, 14.0, extent);
         let mut marks = Vec::new();
         let mut room: f64 = 0.0;
         for ((_, i), &position) in ends.iter().zip(&placed) {
@@ -1091,7 +1095,7 @@ impl<'a> Ctx<'a> {
                 clip: false,
             });
         }
-        (marks, room)
+        (marks, room, label_stack_height(placed.len(), 14.0, extent))
     }
 
     /// Return the open-marker and degree captions of a view.
@@ -1297,10 +1301,12 @@ impl<'a> Ctx<'a> {
             main.marks = shading;
             if view.end_names && members.len() <= 8 {
                 let drawn = main_height * self.height_scale;
-                let (marks, room) = self.end_names(&members, &curves, &main.y, drawn, shared);
+                let (marks, room, needed) =
+                    self.end_names(&members, &curves, &main.y, drawn, shared);
                 named |= self.series.iter().any(|s| s.open_end());
                 main.marks.extend(marks);
                 main.right_room = room;
+                main.min_height = needed;
             }
             if view.growth && self.shared_start.is_some() {
                 main.y = AxisSpec::linear(0.0, growth_top(&curves), &view.ylabel)
@@ -1421,9 +1427,11 @@ impl<'a> Ctx<'a> {
                     })
                     .collect();
                 let drawn = 120.0 * self.height_scale;
-                let (marks, room) = self.end_names(&members, &all, &purity.y, drawn, shared);
+                let (marks, room, needed) =
+                    self.end_names(&members, &all, &purity.y, drawn, shared);
                 purity.marks.extend(marks);
                 purity.right_room = room;
+                purity.min_height = needed;
                 main.right_room = room;
             }
             heights.clear();

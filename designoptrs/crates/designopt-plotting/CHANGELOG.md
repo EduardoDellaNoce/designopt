@@ -23,10 +23,14 @@
   and ratio views now use the drawn row height also in a single column. Result signal: none.
 - The line-end names of the SSO comparison views, of `IntervalSizeNormalized` and `ComponentMeasures`, and of the
   batch evaluation view stay inside their panel: they keep 14 pixels apart, a stack that would pass the panel top
-  moves down, and one that would pass the panel bottom moves up. A stack taller than the panel starts at the panel
-  top. On a logarithmic measure axis the distances are now measured in the drawn coordinate. Before, the names were
-  spread only upward, so in the fitted frame eight runs that end close together put names above the image. Result
-  signal: none.
+  moves down, and one that would pass the panel bottom moves up. A golden frame reserves the height of each name
+  stack in its row, under the rule of the 60-pixel floor: when the stack needs more than the frame gives, the figure
+  grows and the rows keep their proportions (for example, 30 interval names give a 640 x 643 `IntervalSizeNormalized`
+  view, and eight comparison runs that end at purity 1 a 640 x 466 `MeasureRatioPurity` view). A stack that fits
+  draws as before. In a row that keeps its height, a stack taller than the panel starts at the panel top. On a
+  logarithmic measure axis the distances are now measured in the drawn coordinate. Before, the names were spread
+  only upward, so in the fitted frame eight runs that end close together put names above the image, and a tall
+  stack put names below it. Result signal: none.
 - A figure with a fixed height (the region-evolution and projection figures and the golden views) now scales every
   panel row in proportion to reach that height; before, only the first row changed. The one-row figures draw as
   before.

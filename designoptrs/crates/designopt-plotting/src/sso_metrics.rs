@@ -19,7 +19,8 @@
 //! Size: a view with one or two rows of panels is a golden landscape figure of
 //! [`crate::style::figure_size`] (640 x 396 pixels at full width, 453 x 280 in a single column).
 //! The title, legend, and notes take their room inside that frame, and the data areas get the
-//! rest; when the text would leave a row less than 60 pixels, the figure grows instead.
+//! rest; when the text would leave a row less than 60 pixels, or less than the height of its
+//! stack of line-end names, the figure grows instead, and the rows keep their proportions.
 //! `IntervalBounds` with three or more variables keeps 84 pixels per variable row, and
 //! `TotalTimeElapsed` keeps 30 pixels per stage bar (both at full width), so their height follows
 //! their rows.
@@ -34,7 +35,7 @@ use crate::FigureText;
 use crate::frame::{GlyphPaint, text_width};
 use crate::sso_frame::{
     Anchor, AxisSpec, DASHED, DOTTED, FigureSpec, Fill, Hatch, Key, Mark, Panel, PanelRow, Pos,
-    Stroke, TickSpec, TopAxis, landscape_frame, render, spread_labels,
+    Stroke, TickSpec, TopAxis, label_stack_height, landscape_frame, render, spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_text::{general, math_number, percent_text, thousands, three_digits, time_unit};
@@ -939,6 +940,8 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     let values: Vec<f64> = ends.iter().map(|(value, _, _)| *value).collect();
     let extent = [size - dy, dy + 0.25 * size];
     let placed = spread_labels(&values, &panel.y, height, 14.0, extent);
+    // A fitted frame grows the row until the stack fits (see `landscape_frame`).
+    panel.min_height = label_stack_height(placed.len(), 14.0, extent);
     let mut room: f64 = 0.0;
     for ((value, j, end), position) in ends.iter().zip(&placed) {
         let color = item_color(*j);

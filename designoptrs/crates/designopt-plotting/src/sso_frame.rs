@@ -566,6 +566,11 @@ pub(crate) struct Panel {
     pub(crate) label_size: Option<f64>,
     /// Text color of the axis labels; `None` keeps the figure text color.
     pub(crate) label_color: Option<[u8; 3]>,
+    /// Smallest data height in pixels that the content of the panel needs, such as its stack of
+    /// line-end names ([`label_stack_height`]); 0 for none. A fitted golden frame
+    /// ([`landscape_frame`]) and a fixed figure height keep the row of the panel at least this
+    /// high, so the figure grows when the stack needs more room than the frame gives.
+    pub(crate) min_height: f64,
 }
 
 impl Panel {
@@ -587,6 +592,7 @@ impl Panel {
             square: false,
             label_size: None,
             label_color: None,
+            min_height: 0.0,
         }
     }
 
@@ -707,8 +713,9 @@ pub(crate) struct FigureSpec {
     /// Records omitted as nonfinite.
     pub(crate) skipped: usize,
     /// Total figure height in pixels; the data heights of the rows grow or shrink in proportion
-    /// to their own heights to reach it, each to at least 60 pixels (so a figure whose text
-    /// leaves less room is taller than this height). `None` keeps the row heights.
+    /// to their own heights to reach it, each to at least 60 pixels and at least the
+    /// [`Panel::min_height`] of its panels (so a figure whose text leaves less room is taller than
+    /// this height). `None` keeps the row heights.
     pub(crate) fixed_height: Option<f64>,
     /// Text sizes and interpreter of the figure. Views with [`crate::PlotOptions`] fill it from
     /// their options; the SSO run-history views use [`FigureText::STANDARD`].
@@ -1016,10 +1023,11 @@ fn text_lines(
 /// above the label below it, and the lowest label at least `below` pixels above the panel
 /// bottom. The downward pass then keeps the highest label at least `above` pixels below the panel
 /// top and moves each lower label down until it is at least `gap` below the label above it. The
-/// distances stay, and each label stays as close to its value as the panel allows. A stack
-/// taller than the panel starts at the panel top and passes the panel bottom, so no label leaves
-/// the top of the image; the rows of a fitted frame keep at least 60 pixels (see
-/// [`landscape_frame`]), which gives room to four 12-pixel labels 14 pixels apart.
+/// distances stay, and each label stays as close to its value as the panel allows. A stack fits
+/// when `height` is at least [`label_stack_height`]; a view sets that height as the
+/// [`Panel::min_height`] of the panel, so a fitted frame ([`landscape_frame`]) grows the row
+/// until the stack fits. In a row that keeps its height, a stack taller than the panel starts
+/// at the panel top and passes the panel bottom, so no label leaves the top of the image.
 ///
 /// Theory: a pixel distance is a fixed distance in the drawn coordinate, which is the value on a
 /// linear axis and `log10` of the value on a logarithmic axis, so both passes work in that
@@ -1053,6 +1061,21 @@ pub(crate) fn spread_labels(
     placed
 }
 
+/// Return the data height in pixels that [`spread_labels`] needs to keep `count` labels inside
+/// their panel: `above + below + (count - 1) * gap`, or 0 for no label.
+///
+/// Inputs: the label count, the smallest label distance `gap` in pixels, and the label extent
+/// `[above, below]` of [`spread_labels`]. Output: the height from the top of the highest label to
+/// the bottom of the lowest label when the labels stand `gap` apart. A view sets it as the
+/// [`Panel::min_height`] of the panel that holds the labels.
+pub(crate) fn label_stack_height(count: usize, gap: f64, [above, below]: [f64; 2]) -> f64 {
+    if count == 0 {
+        0.0
+    } else {
+        above + below + (count - 1) as f64 * gap
+    }
+}
+
 /// Smallest data height of a row in a figure with a fixed height, in pixels.
 const MIN_FIXED_ROW_HEIGHT: f64 = 60.0;
 
@@ -1065,8 +1088,9 @@ const MIN_FIXED_ROW_HEIGHT: f64 = 60.0;
 /// panels, or a wider figure. `height` is the [`FigureShape::Landscape`] height of
 /// [`figure_size`] (396 pixels at full width, 280 in a single column). `factor` scales every row
 /// height so that the rows fill what the title, legend, row bands, and notes leave of `height`.
-/// The factor keeps every row at 60 pixels or more; when the text leaves less room, `height`
-/// grows to the height of the scaled rows.
+/// The factor keeps every row at 60 pixels or more and at least the [`Panel::min_height`] of its
+/// panels (the height of a stack of line-end names); when the frame leaves less room, `height`
+/// grows to the height of the scaled rows, and the rows keep their proportions.
 ///
 /// A view builds its figure again with the row heights times `factor` and sets
 /// [`FigureSpec::fixed_height`] to `height`. Rebuilding, instead of only scaling the rows, keeps
@@ -1080,18 +1104,28 @@ pub(crate) fn landscape_frame(figure: &FigureSpec, column: FigureColumn) -> Opti
         return None;
     }
     let data: f64 = figure.rows.iter().map(|row| row.height).sum();
-    let smallest = figure
-        .rows
-        .iter()
-        .map(|row| row.height)
-        .fold(f64::INFINITY, f64::min);
-    if !(data > 0.0 && smallest > 0.0) {
+    if !(data > 0.0 && figure.rows.iter().all(|row| row.height > 0.0)) {
         return None;
     }
     let bands = total_height(figure) - data;
     let height = f64::from(height);
-    let factor = ((height - bands) / data).max(MIN_FIXED_ROW_HEIGHT / smallest);
+    // The factor that gives every row its floor: 60 pixels, or what its panels need.
+    let needed = figure
+        .rows
+        .iter()
+        .map(|row| row_floor(row) / row.height)
+        .fold(0.0, f64::max);
+    let factor = ((height - bands) / data).max(needed);
     Some((height.max((bands + factor * data).round()), factor))
+}
+
+/// Return the smallest data height of a row in a figure with a fixed height, in pixels: 60
+/// pixels, or the largest [`Panel::min_height`] of its panels when that is more.
+fn row_floor(row: &PanelRow) -> f64 {
+    row.panels
+        .iter()
+        .map(|panel| panel.min_height)
+        .fold(MIN_FIXED_ROW_HEIGHT, f64::max)
 }
 
 /// Return the height in pixels that [`render`] gives a figure with its row heights.
@@ -1156,8 +1190,8 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
             .sum::<f64>()
             .max(f64::MIN_POSITIVE);
         for row in &mut adjusted.rows {
-            row.height =
-                (row.height + (total - natural) * row.height / data).max(MIN_FIXED_ROW_HEIGHT);
+            let floor = row_floor(row);
+            row.height = (row.height + (total - natural) * row.height / data).max(floor);
         }
         return render(&adjusted);
     }
