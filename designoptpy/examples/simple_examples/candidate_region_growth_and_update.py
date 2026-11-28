@@ -1418,6 +1418,8 @@ def run(
         if archive is not None or show_figures or keep_figures:
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
+
             # Interactive mode (plt.ion(), for example in IPython with a window backend)
             # displays a pyplot figure when it is created: before the show step, and also
             # with show_figures=False. plt.ioff() turns it off here and restores it on exit.
@@ -1430,7 +1432,7 @@ def run(
                         assert archive.path is not None
                         stems = ("fit_and_grow", "fit_and_update", "trim_grow_trim")
                         for figure, stem in zip(figures, stems, strict=True):
-                            figure.savefig(archive.path / f"{stem}.png", dpi=150)
+                            save_figure(figure, archive.path / f"{stem}.png")
                 except BaseException:
                     for figure in figures:
                         plt.close(figure)

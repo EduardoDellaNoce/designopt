@@ -819,12 +819,14 @@ def run(
             if figures_used:
                 import matplotlib.pyplot as plt
 
+                from designoptpy.core.plotting.figures import save_figure
+
                 # Interactive mode would display the figure when it is created, also without a
                 # window request; plt.ioff() turns it off for the drawing.
                 with plt.ioff():
                     figure = plot_assignment_scaling(result)
                 if run_folder is not None:
-                    figure.savefig(run_folder / "assignment_scaling.png", dpi=150)
+                    save_figure(figure, run_folder / "assignment_scaling.png")
             elapsed = time.perf_counter() - started
             print(f"Elapsed time: {elapsed:.1f} s.", flush=True)
             if run_folder is not None:

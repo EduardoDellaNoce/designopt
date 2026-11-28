@@ -463,16 +463,18 @@ def run(
             # Matplotlib loads only when a figure is drawn.
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import (
                 BAD_COLOR,
                 GOOD_COLOR,
+                figure_size,
                 figure_style,
                 item_color,
             )
             from designoptpy.sso.plotting import plot_box, plot_box_metrics
 
             with plt.ioff(), plt.rc_context(figure_style()):
-                figure = plt.figure(figsize=(6.4, 5.6))
+                figure = plt.figure(figsize=figure_size("square"))
                 figures.append(figure)
                 try:
                     axes = figure.subplots()
@@ -524,7 +526,7 @@ def run(
                     figure.legend(loc="outside upper center", ncols=2, frameon=False)
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "solution_box.png", dpi=150)
+                        save_figure(figure, archive.path / "solution_box.png")
                     # The measure view draws the analytic optimum as a reference line. A final
                     # measure above it shows that the box holds bad designs. Growth adaptation
                     # is off, so the growth view draws no target.

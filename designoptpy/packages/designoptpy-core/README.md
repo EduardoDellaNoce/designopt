@@ -861,6 +861,63 @@ A context manager controls setup and cleanup for a Python `with` block.
 - `save_gif_video_3d_azimuth_rotation` takes `gif_options` with three keys: `loop` (an integer from 0 to 65535; 0 loops forever),
   `duration` (the frame delay in milliseconds, at most 655350), and `comment` (text or bytes). Other keys raise `ValueError`.
 
+#### Resolution
+
+Every saved raster image (PNG, JPEG, TIFF) has `RASTER_DPI = 200` pixels per inch of figure size.
+`save_figure` uses it as its `dpi` default, and `save_print_figure` uses it for `resolution=None`; `resolution=0` keeps the figure DPI.
+A full-width figure (6.4 inches) is therefore 1280 pixels wide, and a single-column figure (3.4 inches) 680 pixels wide.
+Text, lines, and markers have sizes in points (1/72 inch), so the resolution changes only the sharpness, not the layout.
+Vector files (PDF, SVG, EPS) have no resolution.
+The SSO and point plotting functions save through `save_figure`, so they use the same resolution.
+Tradeoff: a 200-DPI PNG file is about 2.3 times the bytes of a 100-DPI file and takes about 80 ms more to write.
+
+#### Figure shapes
+
+`figure_size(shape, column="full")` returns the width and height in inches of three shapes at the two print widths (`COLUMN_LAYOUTS`):
+
+| Shape | Full width (inches) | Single column (inches) | Use |
+| --- | --- | --- | --- |
+| `"landscape"` | 6.4 by 3.955 | 3.4 by 2.101 | histories over the iterations, bar charts, fits; the default of `figure_style` |
+| `"square"` | 4.8 by 4.8 | 3.4 by 3.4 | three-dimensional views, two-dimensional views with equal axis scales |
+| `"portrait"` | 5.253 by 8.5 | 3.4 by 5.501 | tall content in one column, such as three stacked summaries |
+
+A landscape is the golden ratio `GOLDEN_RATIO` = (1 + sqrt(5)) / 2 = 1.6180339887 times wider than high; a portrait is that ratio times higher than wide.
+A square is at most `SQUARE_SIDE_LIMIT` = 4.8 inches, and a portrait at most `PORTRAIT_HEIGHT_LIMIT` = 8.5 inches high, so a figure and its caption fit a page column and a screen.
+The shape applies to the saved image: legends and captions take their room inside the frame, and the axes get the rest.
+A three-dimensional axes keeps a fixed box aspect, and an equal-scale axes the aspect of its data; in a wide frame both leave empty sides, so they get the square.
+Figures whose size follows their panel count or a physical aspect keep their own sizes: projection matrices, tile grids, side-by-side comparisons,
+histories with three or more stacked rows (a height per row), truss drawings, and rotation frames.
+Tradeoff: a golden landscape is about 18 % lower than the former 6.4 by 4.8 inch default, so its data area is shorter.
+
+#### Editable figure files
+
+`save_figure` and `save_print_figure` also write `<name>.pickle.gz` next to the images (the format name `"pickle"`).
+The file holds the whole Matplotlib figure, stored with Python's object serialization (a pickle) and compressed with gzip.
+`load_figure(path)` opens it again as a live figure, registered with pyplot as the current figure:
+
+```python
+import matplotlib.pyplot as plt
+from designoptpy.core.plotting import load_figure
+
+figure = load_figure("RESULTS/tutorial_02_box_solution_space/<timestamp>/sphere_box.pickle.gz")
+figure.axes[0].view_init(elev=20, azim=45)  # rotate a three-dimensional view
+plt.show()  # the mouse can rotate, zoom, and pan; every property can change
+```
+
+- `pickle_file=False` leaves the file out; the format name `"pickle"` in `formats` (or `print_format`) writes it also then.
+  The SSO and point save options accept the entry `"pickle_file": False` for the same purpose.
+- A figure that cannot be pickled gives a `UserWarning` that starts with "Figure file not written" and names the file and the cause.
+  The images are still written. The usual cause is a local function (a `lambda`, or a function defined inside another function) in a tick formatter or a secondary axis:
+  Python stores a function by its import name, and a local function has none. Use a module-level function, `functools.partial` of one, or a Matplotlib formatter class instead.
+- Load only files that you made or trust: loading a pickle can run any code that the file asks for.
+- Loading needs DesignOptPy and the same Matplotlib version. The file stores the Matplotlib version, and `load_figure` warns when it differs from the installed one.
+  Matplotlib does not support figures pickled by another version, so these files are not for long-term storage; keep the data and the plotting script for that.
+- Event callbacks (connected mouse handlers, slider widgets) are not stored. Animations are not figures and are not stored.
+- Size and time: about 25 KB for a typical two-dimensional figure and up to several megabytes for a dense three-dimensional surface; about 10 ms to write.
+
+DesignOptRs has no Matplotlib, so it has no counterpart of these files.
+Its SVG files are vector drawings that a vector editor can change, and its azimuth frame sequences and redraw commands cover rotation and re-plotting.
+
 ### Run archives
 
 Experimental: the DesignOptRs counterpart is incomplete (file archiving and console capture are lesson code in designopt-examples, no library component). This contract can change in DesignOptPy alone.

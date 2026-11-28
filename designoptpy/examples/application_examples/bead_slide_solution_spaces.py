@@ -1056,13 +1056,9 @@ def _draw_figures(
                 created.append(figure)
                 summary.append((figure, f"component_solution_space_{index + 1}"))
             if run_folder is not None:
+                # Each figure keeps the size it was drawn at.
                 for figure, name in summary:
-                    save_print_figure(
-                        figure,
-                        run_folder / name,
-                        size=_FIGURE_SIZE_CM,
-                        print_format=_FIGURE_FORMATS,
-                    )
+                    save_print_figure(figure, run_folder / name, print_format=_FIGURE_FORMATS)
 
             # A search without iterations has no history, so it gets no metric view.
             save_options = {"formats": _FIGURE_FORMATS}
@@ -1273,12 +1269,16 @@ def _plot_component_figure(
     from matplotlib.patches import Patch
     from mpl_toolkits.mplot3d import Axes3D
 
+    from designoptpy.core.plotting.style import figure_size
     from designoptpy.sso.plotting import plot_box, plot_region
 
     planar, corner = regions
     restricted = Box(box.lower[group], box.upper[group])
     labels = [f"$h_{{{int(height) + 1}}}$ [m]" for height in group]
-    figure = plt.figure(figsize=_inches(_FIGURE_SIZE_CM))
+    # Two or three heights share one scale (meters): a square figure. One height is a strip.
+    figure = plt.figure(
+        figsize=_inches(_FIGURE_SIZE_CM) if group.size == 1 else figure_size("square")
+    )
     try:
         axes: Axes
         if group.size == 1:
@@ -1304,6 +1304,8 @@ def _plot_component_figure(
             axes.set_ylabel(labels[1])
         else:
             axes = cast(Axes3D, figure.add_subplot(projection="3d"))
+            # At most five ticks per axis keep the tick labels of the square view apart.
+            axes.locator_params(nbins=4)
             plot_box(axes, restricted, color=colors[0], alpha=0.0)
             plot_region(
                 axes,

@@ -94,7 +94,13 @@ from designoptpy.core.arrays import ImmutableArrayRecord
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.core.plotting.figures import save_print_figure
-from designoptpy.core.plotting.style import NEUTRAL_COLOR, TOL_BRIGHT, figure_style, item_color
+from designoptpy.core.plotting.style import (
+    NEUTRAL_COLOR,
+    TOL_BRIGHT,
+    figure_size,
+    figure_style,
+    item_color,
+)
 from designoptpy.sso import (
     BoxOptimizationResult,
     BoxSsoOptions,
@@ -162,9 +168,10 @@ _METHOD_FOLDERS: Final[dict[SolutionSpaceMethod, str]] = {
 # The validation generator starts from (seed + offset) % 2**32 by default, so the validation
 # draws stay apart from the search draws, which start from the seed itself.
 _VALIDATION_SEED_OFFSET: Final[int] = 104_729
-# Saved figures use the golden ratio and a height of 8.5 cm, at 150 dots per inch.
+# Saved figures use the golden ratio and a height of 8.5 cm; the three-dimensional views are
+# square (designoptpy.core.plotting.style.figure_size). Raster files have the shared
+# resolution of 200 dots per inch.
 _FIGURE_SIZE_CM: Final[tuple[float, float]] = ((1.0 + math.sqrt(5.0)) / 2.0 * 8.5, 8.5)
-_FIGURE_DPI: Final[int] = 150
 _ELEMENT_LABELS: Final[dict[int, tuple[str, ...]]] = {
     3: ("Element radius [m]", "Element thickness [m]", "Young's modulus [Pa]"),
     2: ("Element thickness [m]", "Young's modulus [Pa]"),
@@ -675,7 +682,6 @@ def run(
                         run_folder / stem,
                         size=_FIGURE_SIZE_CM,
                         print_format=("png",),
-                        resolution=_FIGURE_DPI,
                     )
 
             # Collect and save the results.
@@ -1569,6 +1575,10 @@ def _plot_case_figures(case: BarPropertyCase, folder: Path) -> None:
             cast(Axes, figure.add_subplot(projection="3d")) if three_d else figure.subplots()
             for figure in figures
         ]
+        if three_d:
+            # At most five ticks per axis keep the tick labels of the square views apart.
+            for axes in axes_list:
+                axes.locator_params(nbins=4)
         box_artists = plot_component_boxes(axes_list, box, layout, color=NEUTRAL_COLOR)
         if three_d:
             # The surfaces have no edge lines. An edge on every small triangle of the surface
@@ -1623,9 +1633,9 @@ def _plot_case_figures(case: BarPropertyCase, folder: Path) -> None:
             save_print_figure(
                 figure,
                 folder / f"ElementSolutionSpace{bar + 1:0{digits}d}",
-                size=_FIGURE_SIZE_CM,
+                units="inches" if three_d else "centimeters",
+                size=figure_size("square") if three_d else _FIGURE_SIZE_CM,
                 print_format=("png",),
-                resolution=_FIGURE_DPI,
             )
             figure.clear()
 

@@ -23,7 +23,13 @@ from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator, ScalarFormatter
 
-from designoptpy.core.plotting.style import NEUTRAL_COLOR, FigureColumn, column_layout, item_color
+from designoptpy.core.plotting.style import (
+    NEUTRAL_COLOR,
+    FigureColumn,
+    column_layout,
+    figure_size,
+    item_color,
+)
 from designoptpy.point.results import PopulationIteration, PopulationOptimizationResult
 
 from .animation import (
@@ -1070,7 +1076,7 @@ def _current_next_panels(
     pairs, cells, shown = _population_matrix(full_dimension, selected_variables)
     matrix_size = cells[-1][0] + 1
     if matrix_size == 1:
-        figure, axis = plt.subplots(figsize=(5.6, 5.0))
+        figure, axis = plt.subplots(figsize=figure_size("landscape"))
         axes = (axis,)
     else:
         cell = 2.6

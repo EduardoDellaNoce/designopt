@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Visible change: the metric views of `plot_box_metrics`, `plot_component_metrics`, and the per-run batch views with one or
+  two stacked axes are golden landscapes (`designoptpy.core.plotting.style.figure_size`): 6.4 by 3.955 inches, and 3.4 by 2.101
+  inches at one column. Before, they were 6.4 by 4.8 inches and grew with their legend and caption so that the axes kept a
+  height of 3.2 inches. Now the figure keeps its size and the legend and caption take their room from the axes, so the saved
+  image has the golden ratio. A single batch history block of one or two rows and `PerformanceComparison-Cost` follow the
+  same rule at both widths; `IntervalBounds` with three or more variables, `TotalTimeElapsed`, and stacked history blocks keep
+  a height per row. Tradeoff: the data area of a view is shorter.
+- Visible change: the SSO figure export saves through `designoptpy.core.plotting.save_figure`. Raster images have 200 dots per
+  inch (before 100) unless `save_options` gives `"dpi"`, and the saved image stays the whole figure. Every saved figure also
+  gets the editable figure file `<name>.pickle.gz`; the `save_options` entry `"pickle_file": False` leaves it out. When any
+  file of a figure would replace an existing file, all its files take the same suffix `_1`, `_2`, and so on; before, each
+  format counted on its own.
+- The metric views pickle: the time tick labels, the top evaluation axis, and the normalized measure axis use module-level
+  functions instead of local ones. Their labels do not change.
 - `CommonDesignOptions` accepts `linear_inequalities=(A, b)` and `linear_equalities=(E, e)` (default `None`): hard linear
   requirements `A @ x <= b` and `E @ x = e` of every common-design witness within `feasibility_tolerance`. They qualify the
   known designs and retained samples (`pooled_member_rows` counts only the rows that pass them), constrain the score search as

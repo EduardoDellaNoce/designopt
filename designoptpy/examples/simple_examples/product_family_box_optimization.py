@@ -257,9 +257,11 @@ def _draw_figure(result: BoxFamilyResult, path: Path | None) -> Figure:
     """
     import matplotlib.pyplot as plt
 
+    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.core.plotting.style import (
         GOOD_COLOR,
         darker_color,
+        figure_size,
         figure_style,
         is_light_color,
         item_color,
@@ -269,7 +271,7 @@ def _draw_figure(result: BoxFamilyResult, path: Path | None) -> Figure:
     # plt.ioff() keeps the figure hidden until the show step, also in interactive sessions.
     # figure_style() gives the figure the font, sizes, and layout of the library views.
     with plt.ioff(), plt.rc_context(figure_style()):
-        figure = plt.figure(figsize=(6.4, 5.6))
+        figure = plt.figure(figsize=figure_size("square"))
         try:
             axes = figure.subplots()
             for index in range(result.boxes.shape[2]):
@@ -318,7 +320,7 @@ def _draw_figure(result: BoxFamilyResult, path: Path | None) -> Figure:
             axes.set_title("Component 1 boxes and verified shared designs")
             figure.legend(loc="outside upper center", ncols=3, frameon=False)
             if path is not None:
-                figure.savefig(path, dpi=150)
+                save_figure(figure, path)
         except BaseException:
             # A figure that fails to draw or save does not stay open.
             plt.close(figure)

@@ -699,7 +699,7 @@ Random streams and workers:
 Figures:
 
 - For each component, the summary figures show the solution spaces of all products and of each product, and the family cost against the number of component designs; with step 6, also the distribution of the runs.
-- With a run folder, every figure is saved as a PNG file (150 dots per inch) and a PDF file with the same name.
+- With a run folder, every figure is saved as a PNG file (200 dots per inch), a PDF file, and an editable figure file `<name>.pickle.gz` with the same name.
   `UavFigureOptions.formats` (default `("png", "pdf")`, values `"png"`, `"pdf"`, and `"svg"`) selects the formats; the SSO convergence views use them too.
   Tradeoff: the default writes about twice the figure files of PNG alone and spends more time saving them; `formats=("png",)` restores the former output.
   After the run folder closes, `show_figures=True` (the default) shows them, and `run()` returns when you close the windows.
@@ -714,9 +714,9 @@ Figures:
   with one, the reconstruction still runs once for the figure data of `Results.json`, so the run can be drawn later. The preview with `run_optimization=False` draws no figure.
 - `UavFamilyOptions.figures` holds the display settings, a `UavFigureOptions` record:
     - `figure_size=None` (default) keeps the default sizes. `figure_size=(W, H)` sets the cost figure to `W` by `H` inches and scales every other figure in proportion:
-      each width by `W / 6.4` and each height by `H / 4.4`. The defaults are 12.6 by 8.0 inches (solution spaces of a two-coordinate component),
-      8.4 by 14.6 (three coordinates), 6.4 by 4.4 (cost), 6.4 by 5.0 (one assignment), 4.0 inches per panel by 4.0 (run distributions), and 6.4 by 4.0 (evaluation counts).
-      The text scales with the figures: its base size is `12 * min(W / 6.4, H / 4.4)` points, so `(3.2, 2.2)` gives 6-point text.
+      each width by `W / 6.4` and each height by `H / 3.955`. The defaults are 12.6 by 8.0 inches (solution spaces of a two-coordinate component),
+      8.4 by 14.6 (three coordinates), 6.4 by 3.955 (cost, a golden landscape), 4.8 by 4.8 (one assignment, a square), 4.0 inches per panel by 4.0 (run distributions),
+      and 6.4 by 3.955 (evaluation counts). The text scales with the figures: its base size is `12 * min(W / 6.4, H / 3.955)` points, so `(3.2, 2.2)` gives 6-point text.
       Matplotlib leaves the axis labels of 3-D axes out of the figure layout, so at a fixed text size they would reach the legend or the next tile of a reduced figure.
       Markers and line widths keep their point sizes. The SSO convergence views keep their own sizes.
     - `metaheuristic_median=False` removes the dashed median lines of the run distributions, and `metaheuristic_runtime=False` removes their runtime panel.

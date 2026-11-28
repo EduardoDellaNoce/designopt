@@ -269,6 +269,7 @@ def run(
             import matplotlib.pyplot as plt
 
             from designoptpy.core.plotting import figure_style
+            from designoptpy.core.plotting.figures import save_figure
 
             # Interactive mode (plt.ion(), for example in IPython with a window backend)
             # displays a pyplot figure when it is created: before the show step, and also with
@@ -278,8 +279,8 @@ def run(
                     figures.extend(plot_point_lesson(lesson, summaries))
                     if archive is not None:
                         assert archive.path is not None
-                        figures[0].savefig(archive.path / "search_paths.png", dpi=150)
-                        figures[1].savefig(archive.path / "objective_error.png", dpi=150)
+                        save_figure(figures[0], archive.path / "search_paths.png")
+                        save_figure(figures[1], archive.path / "objective_error.png")
                 except BaseException:
                     for figure in figures:
                         plt.close(figure)

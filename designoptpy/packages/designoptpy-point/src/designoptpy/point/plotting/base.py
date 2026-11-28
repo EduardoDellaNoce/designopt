@@ -44,7 +44,7 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designoptpy.core.io.outputs import staged_output_files
+from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
@@ -327,7 +327,10 @@ class PlotOptions(ImmutableArrayRecord):
     figure_options : Mapping[str, Any] | None
         Dictionary-like named options applied to the ``Figure`` via ``Figure.set``.
     save_options : Mapping[str, Any] | None
-        Dictionary-like named options forwarded to ``Figure.savefig``.
+        Dictionary-like named options forwarded to ``Figure.savefig``. Raster images have
+        200 dots per inch unless ``"dpi"`` is given, and the saved image is the whole figure
+        unless ``"bbox_inches"`` is given. The entry ``"pickle_file"`` is not forwarded:
+        False leaves out the editable figure file (see Notes).
     line_options : Mapping[str, Any] | None
         Dictionary-like named options applied to every line artist on each axes.
     axes_options : Mapping[str, Any] | None
@@ -355,7 +358,10 @@ class PlotOptions(ImmutableArrayRecord):
     A save path without a suffix receives the plot function's default filename.
     The export renders into a temporary file beside the destination and then replaces the
     destination (:func:`designoptpy.core.io.outputs.staged_output_files`). This staged replacement
-    keeps the previous bytes when rendering or replacement fails.
+    keeps the previous bytes when rendering or replacement fails. The export goes through
+    :func:`designoptpy.core.plotting.figures.save_figure`, so it also writes the editable
+    figure file ``<name>.pickle.gz`` beside the image;
+    :func:`designoptpy.core.plotting.load_figure` opens it again as a live figure.
     """
 
     save_path: str | Path | None = None
@@ -443,6 +449,46 @@ def _savefig_keywords(options: Mapping[str, Any] | None) -> dict[str, Any]:
         key: _savefig_keywords(value) if isinstance(value, Mapping) else value
         for key, value in options.items()
     }
+
+
+def _save_point_figure(
+    figure: Figure, target: Path, save_options: Mapping[str, Any] | None
+) -> tuple[Path, ...]:
+    """Save one figure of this package as an image and an editable figure file.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure to save; it stays open.
+    target : Path
+        Image destination; its suffix (for example ``.png``) names the format.
+    save_options : Mapping[str, Any] | None
+        Keywords for ``Figure.savefig``, plus the optional entry ``"pickle_file"`` (default
+        True), which is not forwarded.
+
+    Returns
+    -------
+    tuple of Path
+        The image and, unless ``"pickle_file"`` is False or the figure cannot be pickled,
+        the editable figure file ``<name>.pickle.gz``.
+
+    Notes
+    -----
+    :func:`designoptpy.core.plotting.figures.save_figure` renders every file into a temporary
+    sibling first, so a failed export keeps the previous bytes. Raster images get its default
+    resolution, 200 dots per inch. The saved image is the whole figure, as
+    ``Figure.savefig`` saves it, unless the options give ``"bbox_inches"``: frames of one
+    sequence then keep the same size and the same axes position.
+    """
+    keywords = _savefig_keywords(save_options)
+    pickle_file = bool(keywords.pop("pickle_file", True))
+    return save_figure(
+        figure,
+        target,
+        formats=(target.suffix,),
+        savefig_options={"bbox_inches": None, **keywords},
+        pickle_file=pickle_file,
+    )
 
 
 def _close_new_figures_on_error[**P, T](function: Callable[P, T]) -> Callable[P, T]:
@@ -1961,9 +2007,7 @@ def _field_colorbar(
         colorbar.set_ticks(ticks)
     colorbar.outline.set_edgecolor("#9A9A9A")
     colorbar.outline.set_linewidth(0.5)
-    colorbar.ax.yaxis.set_major_formatter(
-        FuncFormatter(lambda value, _: _number(value, trailing_zeros=False))
-    )
+    colorbar.ax.yaxis.set_major_formatter(FuncFormatter(_tick_number))
 
 
 def _scalar_name(result: OptimizationResult) -> str:
@@ -2600,7 +2644,7 @@ def _iteration_axis(
         return
     # Explicit ticks change the axis decoration only; every retained sample stays drawn.
     axis.xaxis.set_major_locator(FixedLocator(_history_ticks(iterations, maximum_ticks).tolist()))
-    axis.xaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:.0f}"))
+    axis.xaxis.set_major_formatter(FuncFormatter(_whole_number_tick))
 
 
 def _log_if_wide(axis: Axes, values: ArrayLike, *, which: Literal["x", "y"] = "y") -> bool:
@@ -3320,9 +3364,7 @@ def _finalize_plot(
         target = Path(options.save_path)
         if target.suffix == "":
             target = target / default_filename
-        # Render into a temporary sibling first; a failed export keeps the previous bytes.
-        with staged_output_files((target,)) as (staged,):
-            result.figure.savefig(staged, **_savefig_keywords(options.save_options))
+        _save_point_figure(result.figure, target, options.save_options)
         if options.close_after_saving:
             plt.close(result.figure)
     return result
@@ -3390,6 +3432,51 @@ def _number(value: float, *, trailing_zeros: bool = True) -> str:
         mantissa, exponent = text.split("e")
         return f"${mantissa} \\times 10^{{{int(exponent)}}}$"
     return f"${text}$" if value < 0.0 else text
+
+
+def _tick_number(value: float, _position: int | None) -> str:
+    """Return a tick label in the number form of the figures, without trailing zeros.
+
+    Parameters
+    ----------
+    value : float
+        Tick value.
+    _position : int or None
+        Tick index from Matplotlib; not needed.
+
+    Returns
+    -------
+    str
+        ``_number(value, trailing_zeros=False)``.
+
+    Notes
+    -----
+    A module-level function, unlike a ``lambda``, has an import name, so a figure that uses
+    it as a tick formatter can be pickled into an editable figure file.
+    """
+    return _number(value, trailing_zeros=False)
+
+
+def _whole_number_tick(value: float, _position: int | None) -> str:
+    """Return a tick label rounded to a whole number, such as an iteration number.
+
+    Parameters
+    ----------
+    value : float
+        Tick value.
+    _position : int or None
+        Tick index from Matplotlib; not needed.
+
+    Returns
+    -------
+    str
+        The value with no decimals, for example ``"12"``.
+
+    Notes
+    -----
+    A module-level function keeps the figure picklable (see :func:`_tick_number`).
+    """
+    return f"{value:.0f}"
 
 
 def _plot_variable_histories(

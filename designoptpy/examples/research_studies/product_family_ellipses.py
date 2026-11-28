@@ -889,9 +889,9 @@ def _draw_region_figure(ellipses: FloatArray, boxes: Sequence[Box]) -> Figure:
     import matplotlib.pyplot as plt
     from matplotlib.patches import Rectangle
 
-    from designoptpy.core.plotting.style import NEUTRAL_COLOR
+    from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_size
 
-    figure = plt.figure(figsize=(6.4, 5.6))
+    figure = plt.figure(figsize=figure_size("square"))
     try:
         axes = figure.subplots()
         _draw_outlines(axes, ellipses, labeled=True)
@@ -1006,7 +1006,7 @@ def _draw_cost_figure(
     import matplotlib.pyplot as plt
     from matplotlib.ticker import MaxNLocator
 
-    from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
+    from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_size, item_color
 
     costed = [candidate for candidate in exhaustive.candidates if _verified(candidate)]
     counts = [candidate.assignment.number_of_groups for candidate in costed]
@@ -1015,7 +1015,7 @@ def _draw_cost_figure(
     minima: dict[int, float] = {}
     for count, cost in zip(counts, costs, strict=True):
         minima[count] = min(cost, minima.get(count, math.inf))
-    figure = plt.figure(figsize=(6.4, 4.4))
+    figure = plt.figure(figsize=figure_size("landscape"))
     try:
         axes = figure.subplots()
         axes.plot(
@@ -1697,6 +1697,7 @@ def run(
         if folder is not None or flags["show_figures"] or flags["keep_figures"]:
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import figure_style
 
             # plt.ioff() keeps the figures hidden until the show step, also in interactive
@@ -1737,7 +1738,7 @@ def run(
                         figures.append(named[-1][1])
                     if folder is not None:
                         for file_name, figure in named:
-                            figure.savefig(folder / file_name, dpi=150)
+                            save_figure(figure, folder / file_name)
                 except BaseException:
                     # Figures that fail to draw or save do not stay open.
                     for figure in figures:

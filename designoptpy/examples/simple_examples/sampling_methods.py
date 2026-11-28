@@ -267,20 +267,21 @@ def run(
             # Matplotlib loads only when a figure is drawn.
             import matplotlib.pyplot as plt
 
-            from designoptpy.core.plotting.style import figure_style
+            from designoptpy.core.plotting.figures import save_figure
+            from designoptpy.core.plotting.style import figure_size, figure_style
 
             # plt.ioff() keeps an interactive session from showing a figure before the show
             # step. figure_style() gives the figures the font and sizes of the library views.
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
                     for region in regions:
-                        figure = plt.figure(figsize=(6.4, 6.4))
+                        figure = plt.figure(figsize=figure_size("square"))
                         figures.append(figure)
                         _draw_region(figure.subplots(), region)
                         if archive is not None:
                             assert archive.path is not None
                             stem = region.name.replace("-", "_")
-                            figure.savefig(archive.path / f"sampling_{stem}.png", dpi=150)
+                            save_figure(figure, archive.path / f"sampling_{stem}.png")
                 except BaseException:
                     for created in figures:
                         plt.close(created)

@@ -33,6 +33,7 @@ from designoptpy.core.plotting import (
     activate_graphics_object,
     format_figure_text,
     legend_valid,
+    load_figure,
     save_figure,
     save_gif_video_3d_azimuth_rotation,
     save_print_figure,
@@ -575,7 +576,8 @@ def test_print_export_creates_each_requested_format(figure: Figure, tmp_path: Pa
 
     Notes
     -----
-    A successful PNG and PDF request returns both file suffixes and creates both files.
+    A successful PNG and PDF request returns both files and, by default, the editable
+    figure file after them, and creates all three.
 
     Regression: Static export must write every requested output format.
     """
@@ -583,7 +585,7 @@ def test_print_export_creates_each_requested_format(figure: Figure, tmp_path: Pa
     created = save_print_figure(
         figure, tmp_path / "print", print_format=("png", "pdf"), resolution=72
     )
-    assert {path.suffix for path in created} == {".png", ".pdf"}
+    assert [path.name for path in created] == ["print.png", "print.pdf", "print.pickle.gz"]
     assert all(path.is_file() for path in created)
 
 
@@ -615,7 +617,7 @@ def test_print_export_decodes_dotted_alias_and_nonalias_formats(
     figure.subplots().plot([0, 1], [0, 1])
     for spelling, expected_format in ((".PNG", "PNG"), (".jpeg", "JPEG")):
         outputs = save_print_figure(
-            figure, tmp_path / spelling.lstrip("."), print_format=(spelling,)
+            figure, tmp_path / spelling.lstrip("."), print_format=(spelling,), pickle_file=False
         )
         for output in outputs:
             with Image.open(output) as image:
@@ -758,6 +760,133 @@ def test_savefig_options_override_export_defaults(figure: Figure, tmp_path: Path
         savefig_options={"bbox_inches": None, "dpi": 60},
     )
     assert plt.imread(tmp_path / "static.png").shape[:2] == (120, 120)
+
+
+def _rgba_pixels(figure: Figure, dpi: float) -> np.ndarray:
+    """Return the Agg pixels of a figure.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure to render.
+    dpi : float
+        Positive resolution in dots per inch.
+
+    Returns
+    -------
+    numpy.ndarray
+        RGBA pixels, shape (height, width, 4), of the whole figure.
+    """
+    stream = BytesIO()
+    figure.savefig(stream, format="rgba", dpi=dpi)
+    width, height = (figure.get_size_inches() * dpi).round().astype(int)
+    return np.frombuffer(stream.getvalue(), dtype=np.uint8).reshape(height, width, 4)
+
+
+def test_saved_figure_file_reloads_as_the_same_rotatable_figure(tmp_path: Path) -> None:
+    """Check that the editable figure file reopens as a figure with the same pixels.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The shared save function writes the image and ``<name>.pickle.gz``. The loader returns
+    a figure registered with pyplot whose Agg render equals the render of the original, and
+    whose three-dimensional axes accept a new view angle.
+
+    Regression: A save path that drops the figure file, or a loader that returns a figure
+    that draws differently, cannot be rotated, or is not shown by ``plt.show()``.
+    """
+    original = plt.figure(figsize=(2.0, 2.0))
+    axes = original.add_subplot(projection="3d")
+    axes.plot([0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [0.0, 0.5, 1.0])
+    created = save_figure(original, tmp_path / "view", formats=("png",))
+    assert [path.name for path in created] == ["view.png", "view.pickle.gz"]
+    assert all(path.is_file() for path in created)
+    reloaded = load_figure(tmp_path / "view.pickle.gz")
+    assert plt.gcf() is reloaded
+    np.testing.assert_array_equal(_rgba_pixels(reloaded, 40), _rgba_pixels(original, 40))
+    (view,) = reloaded.axes
+    view.view_init(elev=10.0, azim=75.0)  # type: ignore[attr-defined]
+    assert (view.elev, view.azim) == (10.0, 75.0)  # type: ignore[attr-defined]
+    assert not np.array_equal(_rgba_pixels(reloaded, 40), _rgba_pixels(original, 40))
+
+
+def test_unpicklable_figure_still_saves_its_image_and_warns(tmp_path: Path) -> None:
+    """Check that a figure with a lambda formatter saves its image with a warning.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Python pickles a function by its import name; a lambda has none, so the figure file
+    cannot be written. The warning names that file, and the PNG is still written.
+
+    Regression: An unpicklable figure must not lose its image or fail silently.
+    """
+    figure = plt.figure(figsize=(1.0, 1.0))
+    axis = figure.add_subplot()
+    axis.xaxis.set_major_formatter(lambda value, _: f"{value:g}")
+    with pytest.warns(UserWarning, match=r"Figure file not written: lambda[.]pickle[.]gz"):
+        created = save_figure(figure, tmp_path / "lambda")
+    assert created == (tmp_path / "lambda.png",)
+    assert (tmp_path / "lambda.png").is_file()
+    assert not (tmp_path / "lambda.pickle.gz").exists()
+
+
+def test_default_raster_saves_have_200_pixels_per_inch(figure: Figure, tmp_path: Path) -> None:
+    """Check the default resolution of both save functions.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+    tmp_path : Path
+        Pytest-owned temporary directory for generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Without a tight crop, a 2 by 1 inch figure at 200 dots per inch is 400 by 200 pixels,
+    whatever the figure DPI (here 50). The print function crops tightly, so its image is a
+    little smaller, but it has the same resolution: more than 300 pixels across. It uses the
+    figure DPI (50, at most 100 pixels across) only for a resolution of zero.
+
+    Regression: A raster default that follows the 100-DPI figure default gives images below
+    the intended resolution.
+    """
+    figure.set_size_inches(2.0, 1.0)
+    figure.set_dpi(50)
+    figure.subplots().plot([0, 1], [0, 1])
+    save_figure(figure, tmp_path / "shared", savefig_options={"bbox_inches": None})
+    save_print_figure(figure, tmp_path / "print")
+    save_print_figure(figure, tmp_path / "figure-dpi", resolution=0)
+    with Image.open(tmp_path / "shared.png") as image:
+        assert image.size == (400, 200)
+    with Image.open(tmp_path / "print.png") as image:
+        assert image.width > 300
+    with Image.open(tmp_path / "figure-dpi.png") as image:
+        assert image.width <= 100
 
 
 def test_basic_render_failure_preserves_existing_destination(tmp_path: Path) -> None:

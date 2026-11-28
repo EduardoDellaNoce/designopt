@@ -8,6 +8,10 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
 
 - **Breaking:** the distribution is `designoptpy-surrogate` and the import namespace is `designoptpy.surrogate`. Before, they were
   `designopt-surrogate` and `designopt.surrogate`. No alias keeps the old names.
+- Plots: the learning maps of `plot_top_down_iteration_progress` (two design variables or a cube) are squares of
+  4.8 inches (before 6.4 by 6.9 and 6.4 by 6.6), and the history of the learning progress is a golden landscape of 6.4 by
+  3.955 inches (before 6.4 by 5.6); see `designoptpy.core.plotting.style.figure_size`. The share axis of the learning
+  history uses a module-level tick formatter, so the figure can be pickled; its labels do not change.
 - Plots follow the shared DesignOptPy figure style (`designoptpy.core.plotting.style`). Green marks only accepted or good
   designs and red only rejected or bad designs, always with a cross or hatch as a second cue; predictions and boundaries
   use dark grey or the item colors. Default display names are `$x_{i}$` and `$f_{i}$`. Figure-creating functions draw

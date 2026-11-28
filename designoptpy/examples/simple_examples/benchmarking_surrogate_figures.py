@@ -57,6 +57,7 @@ from designoptpy.core.plotting.style import (
     ITEM_LINESTYLES,
     NEUTRAL_COLOR,
     PHASE_COLOR,
+    figure_size,
     item_color,
 )
 from designoptpy.core.validation import validate_integer
@@ -616,7 +617,7 @@ def _comparison_figure(record: SurrogateBenchmarkRecord) -> Figure:
     item color and a line style, so the lines stay apart in grayscale print.
     """
     title = f"{record.benchmark.display_name}, run {record.run}"
-    figure = plt.figure(figsize=(6.5, 4.8))
+    figure = plt.figure(figsize=figure_size("landscape"))
     figure.set_label(f"{title}: comparison")
     axes = figure.add_subplot(1, 1, 1)
     for index, method in enumerate(record.methods):
@@ -815,13 +816,11 @@ def plot_benchmarking_surrogate(
             reference = _reference(record, index) if dimension <= 3 else None
             summary.append(_comparison_figure(record))
             if save_folder is not None:
-                save_figure(summary[-1], save_folder / stem, formats=formats, dpi=150)
+                save_figure(summary[-1], save_folder / stem, formats=formats)
             if reference is not None:
                 summary.append(_results_figure(record, index, reference))
                 if save_folder is not None:
-                    save_figure(
-                        summary[-1], save_folder / f"{stem}-results", formats=formats, dpi=150
-                    )
+                    save_figure(summary[-1], save_folder / f"{stem}-results", formats=formats)
             if case_figures and reference is not None:
                 assert save_folder is not None
                 for method in record.methods:
@@ -831,7 +830,6 @@ def plot_benchmarking_surrogate(
                             case,
                             save_folder / f"{stem}-{method.name}-n{int(count)}",
                             formats=formats,
-                            dpi=150,
                         )
                         plt.close(case)
     except BaseException:

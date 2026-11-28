@@ -215,24 +215,25 @@ def run(
             # Matplotlib loads only when a figure is drawn.
             import matplotlib.pyplot as plt
 
-            from designoptpy.core.plotting.style import figure_style
+            from designoptpy.core.plotting.figures import save_figure
+            from designoptpy.core.plotting.style import figure_size, figure_style
 
             # plt.ioff() keeps an interactive session from showing a figure before the show
             # step. figure_style() gives the figures the font and sizes of the library views.
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
-                    figure = plt.figure(figsize=(6.4, 5.4))
+                    figure = plt.figure(figsize=figure_size("square"))
                     figures.append(figure)
                     _draw_ellipse(figure.subplots(), classification)
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "ellipse_2d.png", dpi=150)
-                    figure = plt.figure(figsize=(6.4, 6.0))
+                        save_figure(figure, archive.path / "ellipse_2d.png")
+                    figure = plt.figure(figsize=figure_size("square"))
                     figures.append(figure)
                     _draw_ellipsoid(figure.add_subplot(projection="3d"), classification)
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "ellipsoid_3d.png", dpi=150)
+                        save_figure(figure, archive.path / "ellipsoid_3d.png")
                 except BaseException:
                     for created in figures:
                         plt.close(created)
@@ -341,6 +342,9 @@ def _draw_ellipsoid(axes: Axes3D, classification: EllipseClassification) -> None
     """
     from designoptpy.core.plotting.geometry import plot_ellipsoid_3d
     from designoptpy.core.plotting.style import item_color
+
+    # At most five ticks per axis keep the tick labels of the square view apart.
+    axes.locator_params(nbins=4)
 
     plot_ellipsoid_3d(
         axes,

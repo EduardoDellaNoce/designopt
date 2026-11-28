@@ -248,16 +248,17 @@ def run(
             # Matplotlib loads only when a figure is drawn.
             import matplotlib.pyplot as plt
 
-            from designoptpy.core.plotting.style import figure_style
+            from designoptpy.core.plotting.figures import save_figure
+            from designoptpy.core.plotting.style import figure_size, figure_style
 
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
-                    figure = plt.figure(figsize=(6.4, 4.4))
+                    figure = plt.figure(figsize=figure_size("landscape"))
                     figures.append(figure)
                     _draw_observations(figure.subplots(), result, feasible)
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "bayesian_observations.png", dpi=150)
+                        save_figure(figure, archive.path / "bayesian_observations.png")
                 except BaseException:
                     for created in figures:
                         plt.close(created)

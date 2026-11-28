@@ -55,7 +55,13 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import NDArray
 
 from designoptpy.core.plotting import save_figure
-from designoptpy.core.plotting.style import ITEM_COLORS, NEUTRAL_COLOR, TOL_BRIGHT, figure_style
+from designoptpy.core.plotting.style import (
+    ITEM_COLORS,
+    NEUTRAL_COLOR,
+    TOL_BRIGHT,
+    figure_size,
+    figure_style,
+)
 from designoptpy.sso import BoxRunMetrics, ComponentRunMetrics
 from designoptpy.sso.plotting import plot_box_metrics, plot_component_metrics
 
@@ -104,9 +110,9 @@ SERIES_STYLE: Final[dict[str, tuple[str, str, str, str]]] = {
     "component": ("Component", "o", TOL_BRIGHT["blue"], "-"),
     "compensation": ("Component + compensation", "D", TOL_BRIGHT["purple"], ":"),
 }
-#: Default size of the cost figure in inches; ``UavFigureOptions.figure_size`` replaces it and
-#: scales every other figure in proportion.
-_COST_FIGURE_SIZE: Final[tuple[float, float]] = (6.4, 4.4)
+#: Default size of the cost figure in inches, a golden landscape of 6.4 by 3.955 inches;
+#: ``UavFigureOptions.figure_size`` replaces it and scales every other figure in proportion.
+_COST_FIGURE_SIZE: Final[tuple[float, float]] = figure_size("landscape")
 
 
 def _size(width: float, height: float, options: UavFigureOptions) -> tuple[float, float]:
@@ -123,7 +129,7 @@ def _size(width: float, height: float, options: UavFigureOptions) -> tuple[float
     -------
     tuple of (float, float)
         ``(width, height)`` for ``figure_size=None``; else ``width * W / 6.4`` and
-        ``height * H / 4.4`` for ``figure_size=(W, H)``, so the cost figure gets ``(W, H)``
+        ``height * H / 3.955`` for ``figure_size=(W, H)``, so the cost figure gets ``(W, H)``
         and every other figure keeps its proportion to it.
     """
     if options.figure_size is None:
@@ -146,9 +152,9 @@ def _text_scale(options: UavFigureOptions) -> float:
     Returns
     -------
     float
-        Positive factor: 1 for ``figure_size=None``; else ``min(W / 6.4, H / 4.4)`` for
+        Positive factor: 1 for ``figure_size=None``; else ``min(W / 6.4, H / 3.955)`` for
         ``figure_size=(W, H)``, the smaller of the two scale factors of :func:`_size`. For
-        example, 0.5 for ``(3.2, 2.2)`` and 2 for ``(12.8, 8.8)``.
+        example, 0.5 for ``(3.2, 2.2)`` and 2 for ``(12.8, 7.91)``.
 
     Notes
     -----
@@ -243,7 +249,7 @@ class _FigureSink:
         so a failed export leaves no partial set. ``saved`` counts figures, not files.
         """
         if self.save_folder is not None:
-            save_figure(figure, self.save_folder / folder / name, formats=self.formats, dpi=150)
+            save_figure(figure, self.save_folder / folder / name, formats=self.formats)
             self.saved += 1
         # A kept figure is already in kept (see new), so it stays open.
         if not self.keep:
@@ -320,10 +326,10 @@ def draw_family_figures(
     (``figure.max_open_warning``).
 
     Sizes: ``options.figure_size = (W, H)`` scales every figure width by ``W / 6.4`` and every
-    height by ``H / 4.4``, so the cost figure has the size ``(W, H)`` and every other figure
+    height by ``H / 3.955``, so the cost figure has the size ``(W, H)`` and every other figure
     keeps its proportion to it. The text scales with the figure: the base text size is
-    ``12 * min(W / 6.4, H / 4.4)`` points (:func:`_text_scale`), so the default size keeps 12
-    points and ``(3.2, 2.2)`` gives 6 points. A figure at another base size is then close to
+    ``12 * min(W / 6.4, H / 3.955)`` points (:func:`_text_scale`), so the default size keeps
+    12 points and ``(3.2, 2.2)`` gives 6 points. A figure at another base size is then close to
     the default figure drawn larger or smaller, and the text keeps its share of the figure.
     This rule is needed for the 3-D figures: Matplotlib leaves the labels of 3-D axes out of
     the constrained layout (``mpl_toolkits/mplot3d/axis3d.py``, ``Axis.get_tightbbox`` with
@@ -731,7 +737,7 @@ def _draw_cost_comparison(
     folder : str
         Relative output folder of the component.
     options : UavFigureOptions
-        Display settings: the figure size (default ``(6.4, 4.4)`` inches) and
+        Display settings: the figure size (default ``(6.4, 3.955)`` inches) and
         ``cost_parameters_in_title``.
 
     Returns
@@ -814,7 +820,8 @@ def _draw_assignments(
     folder : str
         Relative output folder of the component.
     options : UavFigureOptions
-        Display settings; ``figure_size`` scales the figure (default ``(6.4, 5.0)`` inches).
+        Display settings; ``figure_size`` scales the figure (default ``(4.8, 4.8)`` inches, a
+        square for the three-dimensional view).
 
     Returns
     -------
@@ -856,7 +863,7 @@ def _draw_assignments(
             continue
         labels = candidate.groups
         number_of_groups = max(labels) + 1
-        figure = sink.new(*_size(6.4, 5.0, options))
+        figure = sink.new(*_size(*figure_size("square"), options))
         axes = _new_axes(figure, 1, 1, 1, width)
         for product in range(len(products)):
             color = PRODUCT_COLORS[labels[product]]
@@ -1078,9 +1085,9 @@ def _draw_search_metrics(sink: _FigureSink, data: UavFigureData, options: UavFig
     data : UavFigureData
         Figure data of the study with its run histories (``search_metrics``).
     options : UavFigureOptions
-        Display settings; ``figure_size`` scales the work-count figure (default ``(6.4, 4.0)``
-        inches), and ``formats`` sets the file formats of every figure. The convergence views
-        keep their own sizes.
+        Display settings; ``figure_size`` scales the work-count figure (default
+        ``(6.4, 3.955)`` inches), and ``formats`` sets the file formats of every figure. The
+        convergence views keep their own sizes.
 
     Returns
     -------
@@ -1134,7 +1141,7 @@ def _draw_search_metrics(sink: _FigureSink, data: UavFigureData, options: UavFig
             sink.saved += len(compensation_figures)
         series = runs.compensation_evaluations
         if series is not None:
-            figure = sink.new(*_size(6.4, 4.0, options))
+            figure = sink.new(*_size(*figure_size("landscape"), options))
             axes = figure.add_subplot()
             axes.plot(
                 np.arange(1, series.iteration_evaluations.size + 1),

@@ -1011,8 +1011,10 @@ def plot_benchmark_1d(statistics: BenchmarkStatistics, *, figure: Figure | None 
     # table of the script run without its import time.
     from matplotlib.figure import Figure
 
+    from designoptpy.core.plotting.style import figure_size
+
     projection = statistics.projection
-    figure = Figure(figsize=(6.5, 5.0)) if figure is None else figure
+    figure = Figure(figsize=figure_size("landscape")) if figure is None else figure
     axes = figure.add_subplot(1, 1, 1)
     axes.plot(statistics.retained_designs[:, 0], statistics.selected_values, "b-", linewidth=1.5)
     if np.isfinite(projection.lower_limit):
@@ -1100,9 +1102,13 @@ def plot_benchmark_2d_surface(
     # table of the script run without its import time.
     from matplotlib.figure import Figure
 
+    from designoptpy.core.plotting.style import figure_size
+
     projection = statistics.projection
-    figure = Figure(figsize=(6.5, 5.5)) if figure is None else figure
+    figure = Figure(figsize=figure_size("square")) if figure is None else figure
     axes = figure.add_subplot(1, 1, 1, projection="3d")
+    # At most five ticks per axis keep the tick labels of the square view apart.
+    axes.locator_params(nbins=4)
     axes.plot_surface(x1_grid, x2_grid, output_grid, cmap="viridis", edgecolor="none")
     # A limit plane is flat, so its four corners define it: one polygon instead of one per
     # grid cell. Its extent is the extent of the sampled grid.
@@ -1182,7 +1188,9 @@ def plot_benchmark_2d_projection(
     # table of the script run without its import time.
     from matplotlib.figure import Figure
 
-    figure = Figure(figsize=(6.0, 5.5)) if figure is None else figure
+    from designoptpy.core.plotting.style import figure_size
+
+    figure = Figure(figsize=figure_size("square")) if figure is None else figure
     axes = figure.add_subplot(1, 1, 1)
     axes.scatter(
         samples[within, 0], samples[within, 1], s=15, c="tab:green", label="Within desired limits"
@@ -1662,7 +1670,6 @@ def run(
                                     figure,
                                     run_folder / f"{statistics.benchmark_key}_{name}",
                                     formats=formats,
-                                    dpi=150,
                                 )
                 except BaseException:
                     for figure in figures:

@@ -6,16 +6,25 @@
 The functions apply text, size, legend, and view controls to caller-supplied objects.
 Temporary output files preserve completed destinations when rendering fails. Saved property
 values restore views after animation or export.
+
+The two save functions also write an editable figure file, ``<name>.pickle.gz``, next to the
+images. It holds the whole Matplotlib figure in Python's object-serialization format (a
+pickle), compressed with gzip. :func:`load_figure` opens it again as a live figure that can
+be shown, changed, and rotated in three dimensions.
 """
 
 from __future__ import annotations
 
+import gzip
+import pickle
+import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from math import atan2, degrees, hypot
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, cast
 
+import matplotlib
 import numpy as np
 from matplotlib import rcParams
 from matplotlib.artist import Artist, ArtistInspector
@@ -28,10 +37,16 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io.outputs import staged_output_files
-from designoptpy.core.plotting.style import figure_style
+from designoptpy.core.plotting.style import RASTER_DPI, figure_style
 
 if TYPE_CHECKING:
     from PIL import Image
+
+FIGURE_FILE_SUFFIX: Final = ".pickle.gz"
+"""File-name ending of an editable figure file (format name ``"pickle"``)."""
+
+_FIGURE_FILE_WARNING: Final = "Figure file not written"
+"""Start of the warning when a figure cannot be pickled; a warning filter can match it."""
 
 
 def style_axes(axes: Axes, *, font_size: float = 12.0, grid: bool = True) -> Axes:
@@ -527,14 +542,17 @@ def save_figure(
     path: str | Path,
     *,
     formats: Iterable[str] = ("png",),
-    dpi: int = 150,
+    dpi: int = RASTER_DPI,
     transparent: bool = False,
     savefig_options: Mapping[str, object] | None = None,
+    pickle_file: bool = True,
 ) -> tuple[Path, ...]:
-    """Save a caller-supplied figure in one or more portable formats.
+    """Save a caller-supplied figure in one or more formats and as an editable figure file.
 
-    The function renders every format to temporary files before replacing any destination.
-    A handled rendering failure preserves prior destinations.
+    The function writes one file per format: ``path`` with the format suffix. It also writes
+    ``<name>.pickle.gz``, the editable figure file that :func:`load_figure` opens again,
+    unless ``pickle_file`` is false. It renders every file to a temporary file before it
+    replaces any destination. A handled rendering failure preserves prior destinations.
 
     Parameters
     ----------
@@ -543,21 +561,29 @@ def save_figure(
     path : path_like
         Base filename; its existing suffix is replaced for each format.
     formats : iterable of str, default=("png",)
-        Any of Portable Network Graphics (PNG), Portable Document Format (PDF), Scalable
-        Vector Graphics (SVG), Encapsulated PostScript (EPS), Joint Photographic Experts
-        Group (JPEG), or Tagged Image File Format (TIFF) spellings.
-    dpi : int, default=150
-        Pixel-image resolution passed to Matplotlib.
+        Format names: any format that the figure canvas can write
+        (``figure.canvas.get_supported_filetypes()``), for example Portable Network Graphics
+        (``"png"``), Portable Document Format (``"pdf"``), Scalable Vector Graphics
+        (``"svg"``), Encapsulated PostScript (``"eps"``), Joint Photographic Experts Group
+        (``"jpg"``), or Tagged Image File Format (``"tif"``), plus ``"pickle"`` for the
+        editable figure file. Case and leading dots are ignored.
+    dpi : int, default=RASTER_DPI
+        Resolution of raster images in dots per inch (DPI): 200, so a 6.4-inch figure is 1280
+        pixels wide. Vector formats ignore it.
     transparent : bool, default=False
         Whether to save transparent backgrounds.
     savefig_options : mapping, optional
         Extra keyword arguments for :meth:`Figure.savefig`, overriding the format, dots per
         inch (DPI), transparency, and tight bounding-box defaults.
+    pickle_file : bool, default=True
+        Whether to add the format ``"pickle"``: the file ``<name>.pickle.gz`` that holds the
+        whole figure. False writes it only when ``formats`` names ``"pickle"``.
 
     Returns
     -------
     tuple of pathlib.Path
-        Created paths in requested order.
+        Created paths in requested order; the editable figure file comes last when
+        ``pickle_file`` adds it. A figure file that could not be written is not listed.
 
     Raises
     ------
@@ -568,26 +594,55 @@ def save_figure(
     BaseExceptionGroup
         If recovery or temporary-file cleanup also fails.
 
+    Warns
+    -----
+    UserWarning
+        If the figure cannot be pickled. The message starts with "Figure file not written"
+        and names the file and the cause, usually a local function (a ``lambda`` or a
+        function defined inside another function) in a tick formatter or a secondary axis.
+        The other formats are still written.
+
     Notes
     -----
     All formats render before any destination is replaced. A handled rendering or commit failure
     preserves prior destination bytes and removes newly created outputs. Recovery failures
     retain backups as documented by :func:`designoptpy.core.io.outputs.staged_output_files`. The
     figure remains under the caller's control and is neither closed nor reformatted.
+
+    The editable figure file is the Matplotlib way to keep a figure for later editing.
+    Python's ``pickle`` module stores the figure object with all its axes, artists, data,
+    styles, and three-dimensional view angles; gzip compression makes the file several times
+    smaller. Python stores a function by its import name, so a local function, which has no
+    import name, cannot be pickled. See :func:`load_figure` for the limits of the file.
     """
     destination = Path(path)
-    supported = {"png", "pdf", "svg", "eps", "jpg", "jpeg", "tif", "tiff"}
     format_values = (formats,) if isinstance(formats, str) else tuple(formats)
     normalized = tuple(item.lower().lstrip(".") for item in format_values)
+    if pickle_file and "pickle" not in normalized:
+        normalized = (*normalized, "pickle")
+    supported = {*figure.canvas.get_supported_filetypes(), "pickle"}
     invalid = set(normalized) - supported
     if invalid:
         raise ValueError(f"unsupported figure formats: {sorted(invalid)}")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    created = tuple(destination.with_suffix(f".{name}") for name in normalized)
+    figure_file = (
+        _figure_file_bytes(figure, _figure_file_path(destination))
+        if "pickle" in normalized
+        else None
+    )
+    if figure_file is None:
+        normalized = tuple(name for name in normalized if name != "pickle")
+    created = tuple(
+        _figure_file_path(destination) if name == "pickle" else destination.with_suffix(f".{name}")
+        for name in normalized
+    )
     render_formats = tuple(dict.fromkeys(normalized))
     options = dict(savefig_options or {})
     with staged_output_files(tuple(dict.fromkeys(created))) as staged:
         for format_name, temporary in zip(render_formats, staged, strict=True):
+            if format_name == "pickle" and figure_file is not None:
+                temporary.write_bytes(figure_file)
+                continue
             merged = {
                 "format": format_name,
                 "dpi": dpi,
@@ -597,6 +652,140 @@ def save_figure(
             merged.update(options)
             figure.savefig(temporary, **cast(dict[str, Any], merged))
     return created
+
+
+def _figure_file_path(destination: Path) -> Path:
+    """Return the path of the editable figure file for a base filename.
+
+    Parameters
+    ----------
+    destination : pathlib.Path
+        Base filename; its existing suffix is replaced.
+
+    Returns
+    -------
+    pathlib.Path
+        ``destination`` with the suffix ``.pickle.gz``.
+    """
+    return destination.with_suffix(FIGURE_FILE_SUFFIX)
+
+
+def _figure_file_bytes(figure: Figure, output: Path) -> bytes | None:
+    """Return the compressed editable figure file, or warn and return None.
+
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure to store.
+    output : pathlib.Path
+        Destination of the file; only its name is used, in the warning.
+
+    Returns
+    -------
+    bytes or None
+        Gzip-compressed pickle of the record ``{"matplotlib_version": str, "figure":
+        Figure}``. None when the figure cannot be pickled.
+
+    Warns
+    -----
+    UserWarning
+        If pickling fails. The message names ``output`` and the error.
+
+    Notes
+    -----
+    Any error raised while Python serializes the figure means that the figure cannot be
+    stored. The usual cause is a local function, which Python cannot pickle by name, but a
+    third-party artist can raise other errors. The other output formats do not depend on this
+    file, so the failure becomes a warning. Compression level 6 is the usual gzip tradeoff
+    between file size and time. A fixed modification time (``mtime=0``) gives the same bytes
+    for the same figure.
+    """
+    record = {"matplotlib_version": matplotlib.__version__, "figure": figure}
+    try:
+        payload = pickle.dumps(record, protocol=pickle.HIGHEST_PROTOCOL)
+    except Exception as error:
+        warnings.warn(
+            f"{_FIGURE_FILE_WARNING}: {output.name} (the figure cannot be pickled: "
+            f"{type(error).__name__}: {error}). The other formats are saved.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return None
+    return gzip.compress(payload, compresslevel=6, mtime=0)
+
+
+def load_figure(path: str | Path) -> Figure:
+    """Open an editable figure file as a live figure registered with pyplot.
+
+    The function reads ``<name>.pickle.gz``, which :func:`save_figure` or
+    :func:`save_print_figure` writes, and returns the stored figure. The figure joins the
+    figures of :mod:`matplotlib.pyplot` as the current figure, so ``plt.show()`` shows it and
+    the mouse rotates its three-dimensional axes. Every property can change, for example
+    ``figure.axes[0].view_init(elev=20, azim=45)`` or a title, and the figure can be saved
+    again.
+
+    Parameters
+    ----------
+    path : path_like
+        Editable figure file.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The stored figure.
+
+    Raises
+    ------
+    OSError
+        If the file cannot be read or is not gzip data.
+    pickle.UnpicklingError
+        If the content is not a pickle.
+    ValueError
+        If the file does not hold a figure record of these save functions.
+
+    Warns
+    -----
+    UserWarning
+        If the Matplotlib version stored in the file differs from the installed version.
+
+    Notes
+    -----
+    Load only files that you made or trust. Loading a pickle can run any code that the file
+    asks for, so a file from an unknown source can harm the computer.
+
+    The file stores objects by their import names, so loading needs DesignOptPy and the same
+    Matplotlib version. Matplotlib does not support figures pickled by another version; such
+    a figure can draw wrongly or fail. The file is not for long-term storage: keep the data
+    and the plotting script for that. Event callbacks, such as connected mouse handlers or
+    slider widgets, are not stored. An animation is not a figure and is not stored.
+    """
+    source = Path(path)
+    with gzip.open(source, "rb") as stream, warnings.catch_warnings():
+        # Matplotlib warns about a different version without the file name; the check below
+        # gives one warning that names the file and both versions.
+        warnings.filterwarnings(
+            "ignore",
+            message="This figure was saved with matplotlib version",
+            category=UserWarning,
+        )
+        record = pickle.load(stream)  # Trusted files only; see Notes.
+    if not isinstance(record, dict) or not isinstance(record.get("figure"), Figure):
+        raise ValueError(f"{source.name} does not hold a figure saved by save_figure")
+    saved_version = record.get("matplotlib_version")
+    if saved_version != matplotlib.__version__:
+        warnings.warn(
+            f"{source.name} was saved with Matplotlib {saved_version} and is loaded with "
+            f"Matplotlib {matplotlib.__version__}; the figure may not draw correctly.",
+            UserWarning,
+            stacklevel=2,
+        )
+    figure = cast(Figure, record["figure"])
+    # pyplot is imported here: only the registration needs it, and importing it selects a
+    # backend.
+    import matplotlib.pyplot as plt
+
+    plt.figure(figure)
+    return figure
 
 
 def save_print_figure(
@@ -613,12 +802,14 @@ def save_print_figure(
     resolution: int | None = None,
     eps_bounding_box: str = "tight",
     figure_options: Mapping[str, object] | None = None,
+    pickle_file: bool = True,
 ) -> tuple[Path, ...]:
     """Save a figure in one or more formats with physical size, paper, and color controls.
 
     The function validates controls before changing the figure. Successful exports retain the
     selected figure settings. A failed export restores the figure settings; the Notes give the
-    details.
+    details. It also writes ``<name>.pickle.gz``, the editable figure file that
+    :func:`load_figure` opens again, unless ``pickle_file`` is false.
 
     Parameters
     ----------
@@ -644,19 +835,26 @@ def save_print_figure(
         Orientation used for EPS output when not ``"current"``.
     print_format : iterable of str, default=("png",)
         Requested formats: ``"jpg"`` (or ``"jpeg"``), ``"png"``, ``"tif"`` (or ``"tiff"``),
-        ``"tif-compressed"``, ``"pdf"``, ``"eps"``, and ``"svg"``. Case and leading dots are
-        ignored.
+        ``"tif-compressed"``, ``"pdf"``, ``"eps"``, ``"svg"``, and ``"pickle"`` (the editable
+        figure file ``<name>.pickle.gz``). Case and leading dots are ignored.
     resolution : int, optional
-        Pixel-image dots per inch (DPI); ``None`` or zero uses the current figure DPI.
+        Pixel-image dots per inch (DPI). ``None`` uses
+        :data:`~designoptpy.core.plotting.style.RASTER_DPI` (200); zero uses the current
+        figure DPI.
     eps_bounding_box : {"tight", "loose"}, default="tight"
         Bounding-box mode used for EPS output. ``"loose"`` requires EPS output.
     figure_options : mapping, optional
         Properties applied through :meth:`Figure.set` before saving.
+    pickle_file : bool, default=True
+        Whether to add the format ``"pickle"``. The file stores the figure after the size,
+        color, and ``figure_options`` are applied, so a reloaded figure has the printed size.
 
     Returns
     -------
     tuple of pathlib.Path
-        Created output paths in de-duplicated format order.
+        Created output paths in de-duplicated format order; the editable figure file comes
+        last when ``pickle_file`` adds it. A figure file that could not be written is not
+        listed.
 
     Raises
     ------
@@ -666,6 +864,12 @@ def save_print_figure(
         If filesystem staging or replacement fails.
     BaseExceptionGroup
         If recovery or temporary-file cleanup also fails.
+
+    Warns
+    -----
+    UserWarning
+        If the figure cannot be pickled, as described in :func:`save_figure`. The other
+        formats are still written.
 
     Notes
     -----
@@ -707,21 +911,26 @@ def save_print_figure(
     print_values = (print_format,) if isinstance(print_format, str) else tuple(print_format)
     normalized_formats = tuple(str(item).casefold().lstrip(".") for item in print_values)
     requested = tuple(format_aliases.get(item, item) for item in normalized_formats)
-    supported = {"jpg", "png", "tif", "tif-compressed", "pdf", "eps", "svg"}
+    supported = {"jpg", "png", "tif", "tif-compressed", "pdf", "eps", "svg", "pickle"}
     invalid = set(requested) - supported
     if invalid:
         raise ValueError(f"unsupported figure formats: {sorted(invalid)}")
-    requested = tuple(dict.fromkeys(requested))
-    if normalized_bbox != "tight" and "eps" not in requested:
-        raise ValueError("EPS-specific options require EPS output")
     if not requested:
         raise ValueError("at least one print format is required")
+    requested = tuple(dict.fromkeys((*requested, "pickle") if pickle_file else requested))
+    if normalized_bbox != "tight" and "eps" not in requested:
+        raise ValueError("EPS-specific options require EPS output")
     if not np.all(np.isfinite(to_rgba(cast(Any, color)))):
         raise ValueError("color must contain finite channels")
 
     destination = Path(filename)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    dpi = round(figure.dpi) if resolution in {None, 0} else resolution
+    if resolution is None:
+        dpi = RASTER_DPI
+    elif resolution == 0:
+        dpi = round(figure.dpi)
+    else:
+        dpi = resolution
     # These aliases change size or layout. Their canonical properties are saved instead.
     property_aliases = {
         "figwidth",
@@ -740,8 +949,12 @@ def save_print_figure(
     original_layout_settings = (
         None if original_layout_engine is None else original_layout_engine.get().copy()
     )
+    figure_file_output = _figure_file_path(destination)
     render_plans: list[tuple[Path, dict[str, object]]] = []
     for requested_format in requested:
+        if requested_format == "pickle":
+            render_plans.append((figure_file_output, {}))
+            continue
         output_format = (
             "tiff" if requested_format in {"tif", "tif-compressed"} else requested_format
         )
@@ -762,15 +975,24 @@ def save_print_figure(
             save_options["orientation"] = normalized_orientation
             save_options["papertype"] = paper_type.casefold()
         render_plans.append((output, save_options))
-    created = tuple(output for output, _ in render_plans)
     try:
         if size is not None or position is not None:
             set_figure_size(figure, size, units=units, position=position)
         figure.set_facecolor(cast(Any, color))
         if figure_options:
             figure.set(**cast(dict[str, Any], dict(figure_options)))
+        # The figure file stores the figure as printed, after the changes above.
+        figure_file = (
+            _figure_file_bytes(figure, figure_file_output) if "pickle" in requested else None
+        )
+        if figure_file is None:
+            render_plans = [plan for plan in render_plans if plan[0] != figure_file_output]
+        created = tuple(output for output, _ in render_plans)
         with staged_output_files(created) as staged:
-            for temporary, (_, save_options) in zip(staged, render_plans, strict=True):
+            for temporary, (output, save_options) in zip(staged, render_plans, strict=True):
+                if output == figure_file_output and figure_file is not None:
+                    temporary.write_bytes(figure_file)
+                    continue
                 figure.savefig(temporary, **cast(dict[str, Any], save_options))
     except BaseException:
         # Compare at each assignment: restoring one property can change another property.

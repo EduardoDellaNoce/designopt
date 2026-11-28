@@ -188,9 +188,15 @@ def run(
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
             from matplotlib.colors import to_rgba
-            from matplotlib.ticker import FuncFormatter
+            from matplotlib.ticker import StrMethodFormatter
 
-            from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_style, item_color
+            from designoptpy.core.plotting.figures import save_figure
+            from designoptpy.core.plotting.style import (
+                NEUTRAL_COLOR,
+                figure_size,
+                figure_style,
+                item_color,
+            )
             from designoptpy.surrogate.plotting import plot_surrogate_sections
 
             # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
@@ -270,10 +276,9 @@ def run(
                         )
                         error_axes.set_ylabel("prediction error")
                         # The tick labels of the library panel have no trailing zeros; the
-                        # added panel uses the same format, as mathematical text.
-                        error_axes.yaxis.set_major_formatter(
-                            FuncFormatter(lambda value, _: f"${value:g}$")
-                        )
+                        # added panel uses the same format, as mathematical text. A format
+                        # string, unlike a lambda, keeps the figure picklable.
+                        error_axes.yaxis.set_major_formatter(StrMethodFormatter("${x:g}$"))
                         error_axes.set_title(
                             "prediction error = prediction $-$ true response\n"
                             r"dotted band: Gaussian process $\pm 2$ standard deviations about zero",
@@ -283,7 +288,7 @@ def run(
                         error_axes.set_xlabel(axes.get_xlabel())
                         axes.set_xlabel("")
                         axes.tick_params(labelbottom=False)
-                        figure.set_size_inches(6.4, 6.6)
+                        figure.set_size_inches(figure_size("landscape"))
                         figure.align_ylabels()
                         # Replace the library legend with one that also names the added lines.
                         for legend in list(figure.legends):
@@ -302,7 +307,7 @@ def run(
                         )
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "figure.png", dpi=150)
+                        save_figure(figure, archive.path / "figure.png")
                 except BaseException:
                     # A figure that fails to draw or save does not stay open.
                     plt.close(figure)

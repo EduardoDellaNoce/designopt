@@ -467,12 +467,14 @@ def _draw_boxes(
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting.geometry import plot_sphere_3d
-    from designoptpy.core.plotting.style import NEUTRAL_COLOR
+    from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_size
     from designoptpy.sso.plotting import plot_box
 
-    figure = plt.figure(figsize=(8.4, 6.4))
+    figure = plt.figure(figsize=figure_size("square"))
     try:
         axes = cast("Axes3D", figure.add_subplot(projection="3d"))
+        # At most five ticks per axis keep the tick labels of the square view apart.
+        axes.locator_params(nbins=4)
         plot_sphere_3d(
             axes,
             np.zeros(3),
@@ -931,6 +933,7 @@ def run(
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import figure_style, item_color
 
             # Interactive mode (plt.ion(), for example in IPython with a window backend)
@@ -948,8 +951,8 @@ def run(
                     figures.append(_draw_projections(boxes, analytical_box))
                     if archive is not None:
                         assert archive.path is not None
-                        figures[0].savefig(archive.path / "boxes.png", dpi=150)
-                        figures[1].savefig(archive.path / "projections.png", dpi=150)
+                        save_figure(figures[0], archive.path / "boxes.png")
+                        save_figure(figures[1], archive.path / "projections.png")
                 except BaseException:
                     # Figures that fail to draw or save do not stay open.
                     for created in figures:

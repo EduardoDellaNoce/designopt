@@ -619,7 +619,7 @@ def run(
             from matplotlib.patches import Patch
 
             from designoptpy.core.plotting import save_figure
-            from designoptpy.core.plotting.style import figure_style, item_color
+            from designoptpy.core.plotting.style import figure_size, figure_style, item_color
             from designoptpy.sso.batch_plotting import plot_sso_comparison_box_component_metrics
             from designoptpy.sso.plotting import (
                 plot_component_evolution,
@@ -634,9 +634,11 @@ def run(
                 try:
                     # 1. One 3D figure per component with both regions.
                     for component, branch in enumerate(SPRING_BRANCHES):
-                        figure = plt.figure(figsize=(6.4, 5.4))
+                        figure = plt.figure(figsize=figure_size("square"))
                         figures.append(figure)
                         axes = figure.add_subplot(projection="3d")
+                        # At most five ticks per axis keep the tick labels of the square view apart.
+                        axes.locator_params(nbins=4)
                         axes.set_proj_type("persp")
                         axes.set_box_aspect((1, 1, 1))
                         for index, result in enumerate(results):

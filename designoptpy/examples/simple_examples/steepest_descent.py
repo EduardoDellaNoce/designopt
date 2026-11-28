@@ -137,6 +137,7 @@ def run(
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.point.plotting import (
                 PlotResult,
                 plot_point_line_search_progress,
@@ -157,8 +158,8 @@ def run(
                     figures.append(line_search.figure)
                     if archive is not None:
                         assert archive.path is not None
-                        dashboard.figure.savefig(archive.path / "dashboard.png", dpi=150)
-                        line_search.figure.savefig(archive.path / "line_search.png", dpi=150)
+                        save_figure(dashboard.figure, archive.path / "dashboard.png")
+                        save_figure(line_search.figure, archive.path / "line_search.png")
                 except BaseException:
                     # Figures that fail to draw or save do not stay open.
                     for figure in figures:

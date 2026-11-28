@@ -609,6 +609,7 @@ def run(
             # Matplotlib loads only when a figure is drawn.
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import figure_style
 
             # plt.ioff() keeps an interactive session from showing the figures before the
@@ -623,7 +624,7 @@ def run(
                     if archive is not None:
                         assert archive.path is not None
                         for stem, figure in drawn:
-                            figure.savefig(archive.path / f"{stem}.png", dpi=150)
+                            save_figure(figure, archive.path / f"{stem}.png")
                 except BaseException:
                     for created in figures:
                         plt.close(created)
@@ -972,6 +973,8 @@ def _draw_figures(
     """
     import matplotlib.pyplot as plt
 
+    from designoptpy.core.plotting.style import figure_size
+
     hull_vertices = geometry.hull.vertices
     assert hull_vertices is not None
     # The region fills use the grid spacing of the score grids.
@@ -999,31 +1002,33 @@ def _draw_figures(
 
     try:
         corner_grid = _score_grid(geometry.corner, grid_points)
-        _draw_hull_membership(new_axes("hull_membership", (6.4, 6.0)), geometry, n_defining_designs)
-        _draw_hull_growth(new_axes("hull_growth", (6.4, 6.0)), geometry)
+        _draw_hull_membership(
+            new_axes("hull_membership", figure_size("square")), geometry, n_defining_designs
+        )
+        _draw_hull_growth(new_axes("hull_growth", figure_size("square")), geometry)
         _draw_score(
-            new_axes("hull_score", (6.4, 6.0)),
+            new_axes("hull_score", figure_size("square")),
             _score_grid(geometry.hull, grid_points),
             boundary=_hull_polygon(hull_vertices),
         )
         _draw_score(
-            new_axes("planar_score", (6.4, 6.0)),
+            new_axes("planar_score", figure_size("square")),
             _score_grid(geometry.planar, grid_points),
             boundary=None,
         )
         _draw_corner_removal(
-            new_axes("corner_removal", (6.4, 6.0)), geometry, corner_grid, step_size
+            new_axes("corner_removal", figure_size("square")), geometry, corner_grid, step_size
         )
         _draw_corner_growth(
-            new_axes("corner_growth", (6.4, 6.0)),
+            new_axes("corner_growth", figure_size("square")),
             geometry,
             corner_grid,
             _score_grid(geometry.grown_corner, grid_points),
             step_size,
         )
         # The corner region is not convex, so its boundary is the zero level line.
-        _draw_score(new_axes("corner_score", (6.4, 6.0)), corner_grid, boundary=None)
-        figure = plt.figure(figsize=(6.4, 4.6))
+        _draw_score(new_axes("corner_score", figure_size("square")), corner_grid, boundary=None)
+        figure = plt.figure(figsize=figure_size("landscape"))
         drawn.append(("trimming_order", figure))
         _draw_trimming_order(figure, geometry, step_size)
     except BaseException:

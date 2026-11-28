@@ -15,6 +15,15 @@ This distribution provides point optimization: the search for one best design. I
   (positive finite real scalars), and the validation do not change. Reason: with the new `use_relative_step_size=False` these fields hold
   absolute steps, and the new names match `LocalOptions` and `LeastSquaresOptions`. `DerivativePolicy` is now an immutable array record
   with exact value comparison, so a policy with an array `typical_x` compares and copies safely.
+- Visible change: `PlotOptions.save_path` and the `save_folder` of `plot_bayesian_progress_1d` save through
+  `designoptpy.core.plotting.save_figure`: raster images have 200 dots per inch (before 100) unless `save_options` gives
+  `"dpi"`, the saved image stays the whole figure, and each image gets the editable figure file `<name>.pickle.gz`. The
+  `save_options` entry `"pickle_file": False` leaves the file out and is not passed to `Figure.savefig`.
+- Plots: the Bayesian frames and history and the one-pair population view are golden landscapes, 6.4 by 3.955 inches (before
+  6.4 by 6.0, 6.4 by 5.2, and 5.6 by 5.0). The three stacked panels of `plot_point_design_variable_summaries` are a golden
+  portrait, 5.253 by 8.5 inches (before 4.8 by 8.4). Figures with side-by-side panels keep their sizes.
+- The colorbar, line-search, iteration, and coordinate tick labels use module-level formatters instead of local functions,
+  so their figures can be pickled. The labels do not change.
 - Plots: every point plot that creates its own figure uses the shared DesignOptPy figure style (Computer Modern, Paul Tol colors, constrained layout).
   Caller axes keep the caller's style. Green marks only feasible, accepted, or kept designs, and red only infeasible, rejected, or discarded ones, each with a second cue.
   Legends sit above the panels. Default variable names are math text (`$x_{1}$`).

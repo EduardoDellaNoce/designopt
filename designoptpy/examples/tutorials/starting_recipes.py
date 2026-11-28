@@ -350,6 +350,8 @@ def run_region(
             # pay its import time.
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
+
             # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
             # a pyplot figure when it is created: before the show step, and also with
             # show_figures=False. plt.ioff() turns it off here and restores it on exit.
@@ -362,7 +364,7 @@ def run_region(
                     axes.set_aspect("equal")
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "figure.png", dpi=150)
+                        save_figure(figure, archive.path / "figure.png")
                 except BaseException:
                     # A figure that fails to draw or save does not stay open.
                     plt.close(figure)

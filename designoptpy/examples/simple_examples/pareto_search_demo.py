@@ -547,6 +547,7 @@ def run(
             import matplotlib.pyplot as plt
 
             from designoptpy.core.plotting import figure_style
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.point.plotting import plot_point_multiobjective_optimization_results
 
             # Interactive mode (plt.ion(), for example in IPython with a window backend)
@@ -561,8 +562,8 @@ def run(
                     figures.append(plot_front_check(default))
                     if archive is not None:
                         assert archive.path is not None
-                        view.figure.savefig(archive.path / "pareto_archive.png", dpi=150)
-                        figures[-1].savefig(archive.path / "front_check.png", dpi=150)
+                        save_figure(view.figure, archive.path / "pareto_archive.png")
+                        save_figure(figures[-1], archive.path / "front_check.png")
                 except BaseException:
                     for figure in figures:
                         plt.close(figure)

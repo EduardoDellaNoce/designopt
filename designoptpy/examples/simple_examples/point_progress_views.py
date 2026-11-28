@@ -299,6 +299,7 @@ def run(
             import matplotlib.pyplot as plt
 
             from designoptpy.core.plotting import figure_style
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.point.plotting import (
                 AnimationController,
                 plot_constraint_optimization_progress,
@@ -342,7 +343,7 @@ def run(
                             ),
                             strict=True,
                         ):
-                            view.figure.savefig(archive.path / f"{name}.png", dpi=150)
+                            save_figure(view.figure, archive.path / f"{name}.png")
                 except BaseException:
                     for view in views:
                         if isinstance(view, AnimationController):

@@ -275,27 +275,28 @@ def run(
             # Matplotlib loads only when a figure is drawn.
             import matplotlib.pyplot as plt
 
-            from designoptpy.core.plotting.style import figure_style
+            from designoptpy.core.plotting.figures import save_figure
+            from designoptpy.core.plotting.style import figure_size, figure_style
 
             # plt.ioff() keeps an interactive session from showing the figures before the
             # show step. figure_style() gives the figures the font and sizes of the library views.
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
-                    figure = plt.figure(figsize=(6.4, 4.4))
+                    figure = plt.figure(figsize=figure_size("square"))
                     figures.append(figure)
                     _draw_variant_regions(figure.subplots())
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "variant_regions.png", dpi=150)
+                        save_figure(figure, archive.path / "variant_regions.png")
                     for n_variants in range(1, len(regions) + 1):
-                        figure = plt.figure(figsize=(6.4, 6.2))
+                        figure = plt.figure(figsize=figure_size("square"))
                         figures.append(figure)
                         _draw_scores(figure.subplots(), result, n_variants)
                         if archive is not None:
                             assert archive.path is not None
-                            figure.savefig(
+                            save_figure(
+                                figure,
                                 archive.path / f"partial_commonality_score_{n_variants}.png",
-                                dpi=150,
                             )
                 except BaseException:
                     for created in figures:

@@ -409,13 +409,19 @@ def run(
             # Matplotlib and the plotting views load only when a figure is drawn.
             import matplotlib.pyplot as plt
 
-            from designoptpy.core.plotting.style import ITEM_COLORS, NEUTRAL_COLOR, figure_style
+            from designoptpy.core.plotting.figures import save_figure
+            from designoptpy.core.plotting.style import (
+                ITEM_COLORS,
+                NEUTRAL_COLOR,
+                figure_size,
+                figure_style,
+            )
             from designoptpy.sso.plotting import plot_box, plot_box_metrics
 
             # Interactive mode would display a figure when it is created; plt.ioff() turns it
             # off here and restores it on exit. figure_style() gives the library look.
             with plt.ioff(), plt.rc_context(figure_style()):
-                figure = plt.figure(figsize=(6.4, 5.2))
+                figure = plt.figure(figsize=figure_size("square"))
                 figures.append(figure)
                 try:
                     axes = figure.subplots()
@@ -446,7 +452,7 @@ def run(
                     # An "outside" legend location needs a figure legend with constrained layout.
                     figure.legend(loc="outside upper center", ncols=2, frameon=False)
                     if run_folder is not None:
-                        figure.savefig(run_folder / "ellipses_and_box.png", dpi=150)
+                        save_figure(figure, run_folder / "ellipses_and_box.png")
                     # The usual SSO metric views: one figure per metric over the iterations.
                     figures.extend(
                         plot_box_metrics(

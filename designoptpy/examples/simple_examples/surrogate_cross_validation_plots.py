@@ -265,6 +265,7 @@ def run(
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.surrogate.plotting import (
                 plot_cross_validation_predictions,
                 plot_data_scatter_full,
@@ -294,7 +295,7 @@ def run(
                             figures,
                             strict=True,
                         ):
-                            figure.savefig(archive.path / f"{stem}.png", dpi=150)
+                            save_figure(figure, archive.path / f"{stem}.png")
                 except BaseException:
                     # A figure that fails to draw or save does not stay open.
                     for created in figures:

@@ -29,6 +29,7 @@ from numpy.testing import assert_allclose
 
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import read_run_results, write_run_results
+from designoptpy.core.plotting.style import GOLDEN_RATIO
 from designoptpy.point import OptimizationResult, OptimizationStatus
 from designoptpy.sso.family import (
     AssignmentScheme,
@@ -1021,7 +1022,7 @@ def test_uav_figure_options_select_panels_lines_and_titles(
 def test_uav_figure_size_sets_the_cost_figure_and_keeps_the_proportions(
     tiny_study: UavFamilyResult,
 ) -> None:
-    """A base size of (3.2, 2.2) inches halves every default figure size.
+    """A base size of half the default cost figure halves every default figure size.
 
     Parameters
     ----------
@@ -1035,17 +1036,19 @@ def test_uav_figure_size_sets_the_cost_figure_and_keeps_the_proportions(
 
     Notes
     -----
-    The base size is the cost-figure size; the default is (6.4, 4.4) inches. Half of it
-    scales every width and every height by one half, so the cost figure is (3.2, 2.2) and the
-    solution-space figure of the three-coordinate motor is half of its default (8.4, 14.6).
+    The base size is the cost-figure size; the default is the golden landscape (6.4, 3.955)
+    inches. Half of it scales every width and every height by one half, so the cost figure is
+    (3.2, 1.978) and the solution-space figure of the three-coordinate motor is half of its
+    default (8.4, 14.6).
 
     Regression: a size that applies to one figure only, or swaps width and height.
     """
+    half = (3.2, 0.5 * 6.4 / GOLDEN_RATIO)
     kept = draw_family_figures(
-        tiny_study, keep_figures=True, options=UavFigureOptions(figure_size=(3.2, 2.2))
+        tiny_study, keep_figures=True, options=UavFigureOptions(figure_size=half)
     )
     cost = _summary_figure(kept, "motor: e = -0.01, complexity cost 3.5e+06")
-    assert_allclose(cost.get_size_inches(), [3.2, 2.2], rtol=0.0, atol=1e-9)
+    assert_allclose(cost.get_size_inches(), half, rtol=0.0, atol=1e-9)
     spaces = _summary_figure(kept, "Component 1: motor solution spaces")
     assert_allclose(spaces.get_size_inches(), [4.2, 7.3], rtol=0.0, atol=1e-9)
 

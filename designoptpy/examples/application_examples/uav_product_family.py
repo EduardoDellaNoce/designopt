@@ -262,26 +262,27 @@ class UavFigureOptions:
     figure_size : tuple of (float, float) or None, default=None
         Width and height in inches of the cost figure. Every other figure keeps its
         proportion to it: each width scales by ``width / 6.4`` and each height by
-        ``height / 4.4``, the default cost-figure size. ``None`` keeps the default sizes:
+        ``height / 3.955``, the default cost-figure size. ``None`` keeps the default sizes:
         solution spaces ``(12.6, 8.0)`` for a two-coordinate component and ``(8.4, 14.6)`` for
-        a three-coordinate component, cost ``(6.4, 4.4)``, one assignment ``(6.4, 5.0)``, run
-        distributions ``(4.0 * panels, 4.0)``, and compensation work counts ``(6.4, 4.0)``.
-        Both numbers must be positive and finite. The text scales with the figures: for
-        ``figure_size=(W, H)``, its base size is ``12 * scale`` points with
-        ``scale = min(W / 6.4, H / 4.4)``, so ``None`` keeps 12 points and ``(3.2, 2.2)``
-        gives 6 points. Reason: Matplotlib leaves the axis labels of 3-D axes out of the
-        constrained layout (``mpl_toolkits/mplot3d/axis3d.py``), so at a fixed text size the
-        3-D labels of a reduced figure reach the legend below the axes or the title of the
-        next tile. Tradeoff: markers and line widths keep their point sizes, so they are
-        relatively larger in a reduced figure. Below the default size, a 3-D solution-space
-        figure also gets a right margin of ``(1 - scale) * 25`` points for its z labels. The
-        SSO convergence views keep their own sizes and their own style.
+        a three-coordinate component, cost ``(6.4, 3.955)`` (a golden landscape), one
+        assignment ``(4.8, 4.8)`` (a square), run distributions ``(4.0 * panels, 4.0)``, and
+        compensation work counts ``(6.4, 3.955)``. Both numbers must be positive and finite.
+        The text scales with the figures: for ``figure_size=(W, H)``, its base size is
+        ``12 * scale`` points with ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 12
+        points and ``(3.2, 2.2)`` gives 6 points. Reason: Matplotlib leaves the axis labels of
+        3-D axes out of the constrained layout (``mpl_toolkits/mplot3d/axis3d.py``), so at a
+        fixed text size the 3-D labels of a reduced figure reach the legend below the axes or
+        the title of the next tile. Tradeoff: markers and line widths keep their point sizes,
+        so they are relatively larger in a reduced figure. Below the default size, a 3-D
+        solution-space figure also gets a right margin of ``(1 - scale) * 25`` points for its
+        z labels. The SSO convergence views keep their own sizes and their own style.
     formats : tuple of {"png", "pdf", "svg"}, default=("png", "pdf")
         File formats of each saved figure, also of the SSO convergence views: one file per
-        format with the same name, Portable Network Graphics (PNG) at 150 dots per inch,
+        format with the same name, Portable Network Graphics (PNG) at 200 dots per inch,
         Portable Document Format (PDF), or Scalable Vector Graphics (SVG). A nonempty tuple of
-        distinct values; a list is converted to a tuple. Tradeoff: the default writes about
-        twice the files of ``("png",)`` and spends more time saving them.
+        distinct values; a list is converted to a tuple. Every saved figure also gets the
+        editable figure file ``<name>.pickle.gz``. Tradeoff: the default writes about twice
+        the image files of ``("png",)`` and spends more time saving them.
     metaheuristic_median : bool, default=True
         Draw the dashed ``Median`` line in the final-cost and the runtime panels of the
         run-distribution figure.

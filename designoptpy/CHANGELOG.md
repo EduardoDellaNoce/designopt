@@ -13,6 +13,15 @@ Each component distribution and the X-Ray application has its own changelog:
   `designoptpy-core`, `designoptpy-point`, `designoptpy-surrogate`, `designoptpy-sso`, and `designoptpy-truss`, the application is
   `designoptpy-xray`, and the import namespace is `designoptpy`. Before, they were `designopt`, `designopt-*`, and `designopt`.
   No alias keeps the old names. The component folders are `packages/designoptpy-*` and `apps/designoptpy-xray`.
+- Examples: every saved figure goes through `designoptpy.core.plotting.save_figure` or `save_print_figure`, so a run folder
+  holds PNG files at 200 dots per inch (before 100 or 150) and an editable figure file `<name>.pickle.gz` beside each figure;
+  `designoptpy.core.plotting.load_figure` opens it again. Example figures use the shared shapes of `figure_size`: golden
+  landscapes for histories and plots over one coordinate, 4.8-inch squares for three-dimensional views and views with equal
+  axis scales (also the three-dimensional views of the centimeter-sized studies), and their own sizes for grids, side-by-side
+  panels, and truss drawings. Square three-dimensional views have at most five ticks per axis, so their tick labels do not
+  overlap. The UAV text rule keeps its form, `12 * min(W / 6.4, H / 3.955)` points, because the default cost figure is now
+  6.4 by 3.955 inches. The tutorial 02 measure note takes the free place of the measure view. Tradeoff: the full example run
+  writes about twice the PNG bytes and about 0.24 GB of figure files.
 - Umbrella: `designoptpy` contains no code of its own. It installs `designoptpy-core[all]`, `designoptpy-point[all]`,
   `designoptpy-surrogate`, `designoptpy-sso`, `designoptpy-truss`, and `designoptpy-xray`. It declares no extras.
 - Stability labels: a public item of the five library distributions without a complete DesignOptRs counterpart is marked

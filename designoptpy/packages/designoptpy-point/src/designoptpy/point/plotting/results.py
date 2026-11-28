@@ -33,7 +33,13 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR, darker_color, item_color
+from designoptpy.core.plotting.style import (
+    NEUTRAL_COLOR,
+    PHASE_COLOR,
+    darker_color,
+    figure_size,
+    item_color,
+)
 from designoptpy.point.differentiation import (
     DEFAULT_GRADIENT_STEP,
     FirstDerivativeStencil,
@@ -92,6 +98,7 @@ from .base import (
     _set_design_axis_limits,
     _set_grid,
     _target_axes,
+    _tick_number,
     _unavailable_symbols,
     _variable_names,
 )
@@ -1173,9 +1180,7 @@ def _recorded_value_colorbar(
     colorbar.ax.tick_params(labelsize=0.85 * plt.rcParams["font.size"])
     colorbar.outline.set_edgecolor("#9A9A9A")
     colorbar.outline.set_linewidth(0.5)
-    colorbar.ax.yaxis.set_major_formatter(
-        FuncFormatter(lambda value, _: _number(value, trailing_zeros=False))
-    )
+    colorbar.ax.yaxis.set_major_formatter(FuncFormatter(_tick_number))
 
 
 @_close_new_figures_on_error
@@ -1283,7 +1288,8 @@ def plot_point_design_variable_summaries(
             suffix = " (history range)"
         normalized = (values - lower) / (upper - lower) if upper > lower else np.zeros_like(values)
         with _figure_context(True):
-            figure, axes_array = plt.subplots(3, 1, sharex=True, figsize=(4.8, 8.4))
+            # Three stacked summaries of one variable: a golden portrait.
+            figure, axes_array = plt.subplots(3, 1, sharex=True, figsize=figure_size("portrait"))
             axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
             value_axis, difference_axis, normalized_axis = axes
             for axis, data in (
@@ -1774,9 +1780,7 @@ def plot_point_multiobjective_optimization_results(
         design_axis.set_xlabel(design_names[0])
         # Tick labels in the number form of the figure (powers of ten below 0.001).
         for coordinate_axis in (design_axis.xaxis, design_axis.yaxis):
-            coordinate_axis.set_major_formatter(
-                FuncFormatter(lambda value, _: _number(value, trailing_zeros=False))
-            )
+            coordinate_axis.set_major_formatter(FuncFormatter(_tick_number))
         if dimension == 1:
             design_title = f"objectives of the Pareto designs over {design_names[0]}"
         else:

@@ -76,6 +76,7 @@ from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.core.plotting.colors import color_palette_tol
 from designoptpy.core.plotting.figures import save_print_figure
+from designoptpy.core.plotting.style import figure_size
 from designoptpy.sso import (
     BoxOptimizationResult,
     BoxSsoOptions,
@@ -1489,12 +1490,15 @@ def _plot_case_figures(case: ContinuousAreaRun, folder: Path) -> None:
     # Plot the component regions of each bar.
     if components and division <= 3:
         for bar in range(2):
-            figure = Figure(figsize=_inches(_FIGURE_SIZE_CM))
+            # Both axes (and the third one) are areas of the same scale: a square figure.
+            figure = Figure(figsize=figure_size("square"))
             axes: Axes = (
                 cast(Axes, figure.add_subplot(projection="3d"))
                 if division == 3
                 else figure.subplots()
             )
+            # At most five ticks per axis keep the tick labels of the square view apart.
+            axes.locator_params(nbins=4)
             handles: list[Patch] = []
             for level, search in enumerate(components):
                 region = cast(ComponentOptimizationResult, search.result).candidate_regions[bar]
@@ -1538,7 +1542,6 @@ def _plot_case_figures(case: ContinuousAreaRun, folder: Path) -> None:
             save_print_figure(
                 figure,
                 folder / f"ComponentSolutionSpace{bar + 1}",
-                size=_FIGURE_SIZE_CM,
                 print_format=_FIGURE_FORMATS,
             )
             figure.clear()

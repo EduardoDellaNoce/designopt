@@ -355,10 +355,12 @@ def _draw_figure(result: ComponentSharingResult, number_variants: int, path: Pat
     import matplotlib.pyplot as plt
     from matplotlib.patches import Circle, Rectangle
 
+    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.core.plotting.style import (
         GOOD_COLOR,
         NEUTRAL_COLOR,
         darker_color,
+        figure_size,
         figure_style,
         is_light_color,
         item_color,
@@ -367,7 +369,7 @@ def _draw_figure(result: ComponentSharingResult, number_variants: int, path: Pat
     # plt.ioff() keeps the figure hidden until the show step, also in interactive sessions.
     # figure_style() gives the figure the font, sizes, and layout of the library views.
     with plt.ioff(), plt.rc_context(figure_style()):
-        figure = plt.figure(figsize=(6.4, 5.6))
+        figure = plt.figure(figsize=figure_size("square"))
         try:
             axes = figure.subplots()
             for index in range(len(result.regions)):
@@ -453,7 +455,7 @@ def _draw_figure(result: ComponentSharingResult, number_variants: int, path: Pat
                 title="common bounds: empty" if result.common_bounds is None else None,
             )
             if path is not None:
-                figure.savefig(path, dpi=150)
+                save_figure(figure, path)
         except BaseException:
             # A figure that fails to draw or save does not stay open.
             plt.close(figure)

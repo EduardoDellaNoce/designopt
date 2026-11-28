@@ -878,17 +878,17 @@ def run(
             import matplotlib.pyplot as plt
 
             from designoptpy.core.plotting import save_figure
-            from designoptpy.core.plotting.style import figure_style
+            from designoptpy.core.plotting.style import figure_size, figure_style
 
             # plt.ioff() keeps interactive mode from displaying the figure before the show
             # step; figure_style() gives the figure the font, sizes, and layout of the library.
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
-                    figure = plt.figure(figsize=(6.4, 4.8))
+                    figure = plt.figure(figsize=figure_size("landscape"))
                     figures.append(figure)
                     plot_bar_restrictions(figure.add_subplot(), result)
                     if folder is not None:
-                        save_figure(figure, folder / "truss_bar_restrictions.png", dpi=150)
+                        save_figure(figure, folder / "truss_bar_restrictions.png")
                 except BaseException:
                     # A figure that fails to draw or save does not stay open.
                     for created in figures:

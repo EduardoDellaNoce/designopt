@@ -440,6 +440,7 @@ def run(
             from matplotlib.lines import Line2D
             from matplotlib.patches import Patch
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.geometry import plot_circle_2d
             from designoptpy.core.plotting.style import ITEM_COLORS, NEUTRAL_COLOR, figure_style
             from designoptpy.sso.plotting import (
@@ -542,7 +543,7 @@ def run(
                         frameon=False,
                     )
                     if archive is not None and archive.path is not None:
-                        figure.savefig(archive.path / "components.png", dpi=150)
+                        save_figure(figure, archive.path / "components.png")
                     # The usual SSO convergence views of the component search.
                     figures.extend(
                         plot_component_metrics(

@@ -271,18 +271,19 @@ def run(
             # Matplotlib loads only when a figure is drawn.
             import matplotlib.pyplot as plt
 
-            from designoptpy.core.plotting.style import figure_style
+            from designoptpy.core.plotting.figures import save_figure
+            from designoptpy.core.plotting.style import figure_size, figure_style
 
             # plt.ioff() keeps an interactive session from showing the figure before the
             # show step. figure_style() gives the figure the font and sizes of the library views.
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
-                    figure = plt.figure(figsize=(6.4, 4.4))
+                    figure = plt.figure(figsize=figure_size("landscape"))
                     figures.append(figure)
                     _draw_positions(figure.subplots(), comparison)
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "oscillator_position.png", dpi=150)
+                        save_figure(figure, archive.path / "oscillator_position.png")
                 except BaseException:
                     for created in figures:
                         plt.close(created)

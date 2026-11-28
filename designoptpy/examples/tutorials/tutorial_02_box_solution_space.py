@@ -501,6 +501,7 @@ def run(
             from matplotlib.patches import Circle, Patch, PathPatch
             from matplotlib.path import Path as DrawingPath
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.geometry import plot_sphere_3d
             from designoptpy.core.plotting.style import (
                 BAD_COLOR,
@@ -508,6 +509,7 @@ def run(
                 ITEM_COLORS,
                 NEUTRAL_COLOR,
                 darker_color,
+                figure_size,
                 figure_style,
             )
             from designoptpy.sso.plotting import (
@@ -535,7 +537,7 @@ def run(
                             save_folder=archive.path / "sphere_metrics",
                             close_after_saving=True,
                         )
-                    figure = plt.figure(figsize=(6.4, 6.6))
+                    figure = plt.figure(figsize=figure_size("square"))
                     figures.append(figure)
                     axes = figure.subplots()
                     last = result.iterations[-1]
@@ -662,7 +664,7 @@ def run(
                     figure.legend(loc="outside upper center", ncols=2, frameon=False)
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "figure.png", dpi=150)
+                        save_figure(figure, archive.path / "figure.png")
 
                     def explain_measure(view: Figure) -> None:
                         """Add the validation purity below the measure view.
@@ -690,26 +692,26 @@ def run(
                         ]
                         if not measure_axes:
                             return
-                        # The lower middle of the axes, left of the consolidation phase, is
-                        # free: there the measure lies well above the axis.
                         # The purity is always reported; the explanation of a measure above
                         # the reference is added only when the measure is above it.
                         exceeds = float(np.prod(2.0 * half_widths)) > (2.0 * reference) ** 2
-                        measure_axes[0].text(
-                            0.2,
-                            0.04,
-                            f"independent purity of the\nreturned box: {purity:.3f}"
+                        # A legend with only a title is a text box that Matplotlib places
+                        # where it covers the fewest data points and lines (loc="best"), so
+                        # the note stays clear of the measure and the reference line.
+                        note = measure_axes[0].legend(
+                            handles=[],
+                            title=f"independent purity of the\nreturned box: {purity:.3f}"
                             + (
                                 "; its bad\ndesigns let $V$ exceed the\nall-good reference"
                                 if exceeds
                                 else ""
                             ),
-                            transform=measure_axes[0].transAxes,
-                            ha="left",
-                            va="bottom",
-                            fontsize=10,
-                            color=NEUTRAL_COLOR,
+                            title_fontproperties={"size": 10},
+                            alignment="left",
+                            loc="best",
+                            frameon=False,
                         )
+                        note.get_title().set_color(NEUTRAL_COLOR)
 
                     # The usual SSO convergence views: one figure per metric over the
                     # iterations, such as the box measure, its growth rate, the sample
@@ -738,9 +740,11 @@ def run(
                     )
                     # The sphere, the returned box, the largest cube, and the initial design.
                     # pyplot registers the figure, so plt.show() can display it in a window.
-                    sphere_figure = plt.figure(figsize=(6.4, 5.6))
+                    sphere_figure = plt.figure(figsize=figure_size("square"))
                     figures.append(sphere_figure)
                     scene = cast("Axes3D", sphere_figure.add_subplot(projection="3d"))
+                    # At most five ticks per axis keep the tick labels of the square view apart.
+                    scene.locator_params(nbins=4)
                     # Green marks good designs: the ball holds every good design.
                     plot_sphere_3d(scene, np.zeros(3), SPHERE_RADIUS, color=GOOD_COLOR, alpha=0.15)
                     plot_box(scene, sphere_box, color=ITEM_COLORS[0], alpha=0.25)
@@ -805,7 +809,7 @@ def run(
                         frameon=False,
                     )
                     if archive is not None and archive.path is not None:
-                        sphere_figure.savefig(archive.path / "sphere_box.png", dpi=150)
+                        save_figure(sphere_figure, archive.path / "sphere_box.png")
                     # Each panel varies one coordinate pair over the design space and draws the
                     # third coordinate inside the returned box. The samples continue the
                     # generator of the sphere search, so they never change the box.
@@ -822,7 +826,7 @@ def run(
                     figures.append(projection.figure)
                     sphere_projections = projection.projections
                     if archive is not None and archive.path is not None:
-                        projection.figure.savefig(archive.path / "sphere_projection.png", dpi=150)
+                        save_figure(projection.figure, archive.path / "sphere_projection.png")
                 except BaseException:
                     # A figure that fails to draw or save does not stay open.
                     for created in figures:

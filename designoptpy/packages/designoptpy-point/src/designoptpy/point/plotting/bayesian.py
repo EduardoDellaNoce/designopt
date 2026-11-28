@@ -33,8 +33,7 @@ from matplotlib.ticker import FuncFormatter, MaxNLocator
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array
-from designoptpy.core.io.outputs import staged_output_files
-from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
+from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_size, item_color
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.methods.bayesian_optimization import (
     AcquisitionFunction,
@@ -57,7 +56,9 @@ from .base import (
     _legend_above,
     _log_if_wide,
     _number,
+    _save_point_figure,
     _target_axes,
+    _tick_number,
 )
 
 type ObjectiveCurve = Literal["evaluate", "omit"] | ArrayLike
@@ -553,7 +554,7 @@ def _bayesian_progress_frame(
     mean_label = "surrogate mean (updated)" if with_acquisition else "surrogate mean"
     # Every frame has the acquisition panel, so the layout stays the same from frame to frame.
     figure, (axis, acquisition_axis) = plt.subplots(
-        2, 1, sharex=True, figsize=(6.4, 6.0), height_ratios=(3.0, 1.6)
+        2, 1, sharex=True, figsize=figure_size("landscape"), height_ratios=(3.0, 1.6)
     )
     if figure_options is not None:
         figure.set(**dict(figure_options))
@@ -800,7 +801,10 @@ def plot_bayesian_progress_1d(
     close_figure_after_saving : bool
         Whether to close each figure once it has been saved.
     save_options : Mapping[str, Any] | None
-        Dictionary-like named options forwarded to :meth:`Figure.savefig`.
+        Dictionary-like named options forwarded to :meth:`Figure.savefig`. Raster images
+        have 200 dots per inch unless ``"dpi"`` is given. Each image also gets the editable
+        figure file ``<name>.pickle.gz``; the entry ``"pickle_file"`` set to False leaves it
+        out and is not forwarded.
     include_legend : bool
         Whether to add the legend entries of every frame.
     retain_figures : bool
@@ -976,8 +980,7 @@ def plot_bayesian_progress_1d(
             frame_axis.set_position((FRAME_LEFT, box.y0, box.x1 - FRAME_LEFT, box.height))
         if folder is not None:
             # Render into a temporary sibling first; a failed frame keeps the previous bytes.
-            with staged_output_files((folder / filename,)) as (staged,):
-                figure.savefig(staged, **keyword_save_options)
+            _save_point_figure(figure, folder / filename, keyword_save_options)
             if close_figure_after_saving:
                 plt.close(figure)
         if retain_figures:
@@ -1077,9 +1080,7 @@ def plot_bayesian_progress_1d(
                 acquisition_axis.set_ylim(0.0, 1.05 * top or 1.0)
                 # Tick labels in the number form of the figure, without an offset text.
                 acquisition_axis.yaxis.set_major_locator(MaxNLocator(3))
-                acquisition_axis.yaxis.set_major_formatter(
-                    FuncFormatter(lambda value, _: _number(value, trailing_zeros=False))
-                )
+                acquisition_axis.yaxis.set_major_formatter(FuncFormatter(_tick_number))
             finish(figure, axis, f"Iteration-{record.iteration:0{digits}d}.png")
     return tuple(plots)
 
@@ -1196,7 +1197,7 @@ def plot_bayesian_history(
     )
     with _figure_context(True):
         figure, (objective_axis, acquisition_axis) = plt.subplots(
-            2, 1, sharex=True, figsize=(6.4, 5.2)
+            2, 1, sharex=True, figsize=figure_size("landscape")
         )
         (objective_line,) = objective_axis.plot(
             *_with_gaps(iterations, best_objective),

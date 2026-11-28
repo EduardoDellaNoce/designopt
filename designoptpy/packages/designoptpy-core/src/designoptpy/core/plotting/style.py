@@ -31,10 +31,23 @@ A figure has one of two print widths (:data:`COLUMN_LAYOUTS`). The full width (6
 single-column width (3.4 inches, 9-point text) is drawn at the size of one column of a
 two-column paper, so its text keeps its size in print. Functions that create figures take a
 ``column`` option with these two values and read the sizes from :func:`column_layout`.
+
+A figure also has one of three shapes (:func:`figure_size`). A landscape figure is the golden
+ratio (:data:`GOLDEN_RATIO`, about 1.618) times wider than high; it suits a history over the
+iterations, a bar chart, or a fit. A portrait figure is the golden ratio times higher than
+wide; it suits tall content in one column. A square figure suits a three-dimensional (3-D)
+view and a two-dimensional view whose two axes have the same scale. Figures whose size follows
+their panel count or a physical aspect, such as a projection matrix or a truss drawing to
+scale, keep their own sizes.
+
+Every saved raster image (PNG, JPEG, or TIFF) has :data:`RASTER_DPI` pixels per inch of
+figure size, so a full-width figure is 1280 pixels wide. Vector files (PDF, SVG, and EPS) have
+no resolution.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal
@@ -49,6 +62,30 @@ if TYPE_CHECKING:
 type FigureColumn = Literal["full", "single"]
 """Print width of a figure: ``"full"`` (6.4 inches) or ``"single"`` (one paper column)."""
 
+type FigureShape = Literal["landscape", "square", "portrait"]
+"""Shape of a figure: golden landscape, square, or golden portrait (see :func:`figure_size`)."""
+
+GOLDEN_RATIO: Final[float] = (1.0 + math.sqrt(5.0)) / 2.0
+"""The golden ratio, (1 + sqrt(5)) / 2 = 1.6180339887..., the side ratio of the golden shapes."""
+
+RASTER_DPI: Final[int] = 200
+"""Resolution of every saved raster image in dots (pixels) per inch (DPI) of figure size.
+
+At 200 DPI a full-width figure (6.4 inches) is 1280 pixels wide and a single-column figure
+(3.4 inches) 680 pixels wide. Text, lines, and markers have sizes in points (1/72 inch), so the
+resolution changes only the sharpness of a saved image, not its layout.
+"""
+
+PORTRAIT_HEIGHT_LIMIT: Final[float] = 8.5
+"""Largest height in inches of a portrait figure, so that a figure and its caption fit a page."""
+
+SQUARE_SIDE_LIMIT: Final[float] = 4.8
+"""Largest side in inches of a square figure: three quarters of the full width.
+
+A three-dimensional view in a 4.8-inch square has about the drawn size it has in a 6.4 by 4.8
+inch frame, and the square fits a page column and a screen without scrolling.
+"""
+
 
 @dataclass(frozen=True)
 class ColumnLayout:
@@ -59,7 +96,8 @@ class ColumnLayout:
     width : float
         Figure width in inches.
     height : float
-        Default figure height in inches (three quarters of the width).
+        Default figure height in inches: the width divided by the golden ratio, so the
+        default figure is a golden landscape.
     text_scale : float
         Factor on the text sizes of the full-width figure.
     line_scale : float
@@ -77,9 +115,19 @@ class ColumnLayout:
 
 COLUMN_LAYOUTS: Final[Mapping[FigureColumn, ColumnLayout]] = MappingProxyType(
     {
-        "full": ColumnLayout(width=6.4, height=4.8, text_scale=1.0, line_scale=1.0, mark_scale=1.0),
+        "full": ColumnLayout(
+            width=6.4,
+            height=6.4 / GOLDEN_RATIO,
+            text_scale=1.0,
+            line_scale=1.0,
+            mark_scale=1.0,
+        ),
         "single": ColumnLayout(
-            width=3.4, height=2.55, text_scale=0.75, line_scale=0.85, mark_scale=0.7
+            width=3.4,
+            height=3.4 / GOLDEN_RATIO,
+            text_scale=0.75,
+            line_scale=0.85,
+            mark_scale=0.7,
         ),
     }
 )
@@ -89,7 +137,8 @@ One column of a two-column paper is about 3.4 inches wide. A 6.4-inch figure sca
 width shrinks 12-point text to about 6.4 points, below the size of the paper text. The
 single-column layout is drawn at 3.4 inches instead: its text is 9 points (0.75 of the full
 size), so it prints at 9 points without scaling. Lines keep 0.85 of their width and markers
-0.7 of their size, so markers along a line do not touch on the narrower axes.
+0.7 of their size, so markers along a line do not touch on the narrower axes. The default
+heights (6.4 by 3.955 inches and 3.4 by 2.101 inches) make golden landscapes.
 """
 
 
@@ -117,6 +166,55 @@ def column_layout(column: str) -> ColumnLayout:
     if column == "single":
         return COLUMN_LAYOUTS["single"]
     raise ValueError("column must be 'full' or 'single'")
+
+
+def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
+    """Return the width and height in inches of a figure shape at a print width.
+
+    Parameters
+    ----------
+    shape : {"landscape", "square", "portrait"}
+        Figure shape. ``"landscape"``: width / height = :data:`GOLDEN_RATIO` at the column
+        width. ``"square"``: equal sides, the column width but at most
+        :data:`SQUARE_SIDE_LIMIT`. ``"portrait"``: height / width = :data:`GOLDEN_RATIO`, at
+        most the column width wide and at most :data:`PORTRAIT_HEIGHT_LIMIT` high.
+    column : {"full", "single"}, default="full"
+        Print width (see :data:`COLUMN_LAYOUTS`).
+
+    Returns
+    -------
+    tuple of (float, float)
+        Positive ``(width, height)`` in inches for ``figsize`` or
+        :meth:`matplotlib.figure.Figure.set_size_inches`. Full width: landscape
+        6.4 by 3.955, square 4.8 by 4.8, portrait 5.253 by 8.5. Single column: landscape
+        3.4 by 2.101, square 3.4 by 3.4, portrait 3.4 by 5.501.
+
+    Raises
+    ------
+    ValueError
+        If ``shape`` or ``column`` is not one of the listed values.
+
+    Notes
+    -----
+    The golden ratio is the side ratio whose rectangle, less a square, leaves a rectangle of
+    the same shape; many readers find it a balanced frame. A history over the iterations has
+    a long horizontal coordinate, so the wide landscape frame shows its trend best. A
+    three-dimensional axes keeps a fixed box aspect, and an axes with equal scales keeps the
+    aspect of its data ranges; in a wide frame both leave empty space at the sides, which a
+    tight crop of the saved image then removes. A square frame avoids that loss and keeps
+    the drawn size of a rotating 3-D view constant. The size limits keep a figure and its
+    caption on one page and on one screen.
+    """
+    layout = column_layout(column)
+    if shape == "landscape":
+        return (layout.width, layout.height)
+    if shape == "square":
+        side = min(layout.width, SQUARE_SIDE_LIMIT)
+        return (side, side)
+    if shape == "portrait":
+        width = min(layout.width, PORTRAIT_HEIGHT_LIMIT / GOLDEN_RATIO)
+        return (width, width * GOLDEN_RATIO)
+    raise ValueError("shape must be 'landscape', 'square', or 'portrait'")
 
 
 TOL_BRIGHT: Final[dict[str, str]] = {
@@ -286,9 +384,10 @@ def figure_style(
         Base text size of the full-width figure in points. Axis labels are 1.125 times larger
         and legends 0.92 times as large. The single-column layout scales all three by 0.75.
     column : {"full", "single"}, default="full"
-        Print width (see :data:`COLUMN_LAYOUTS`): ``"full"`` gives a 6.4 by 4.8 inch figure;
-        ``"single"`` a 3.4 by 2.55 inch figure for one column of a two-column paper, with
-        9-point text, lines at 0.85 of their width, and markers at 0.7 of their size.
+        Print width (see :data:`COLUMN_LAYOUTS`): ``"full"`` gives a 6.4 by 3.955 inch figure
+        (a golden landscape); ``"single"`` a 3.4 by 2.101 inch figure for one column of a
+        two-column paper, with 9-point text, lines at 0.85 of their width, and markers at 0.7
+        of their size. Pass ``figsize`` with :func:`figure_size` for another shape.
 
     Returns
     -------
@@ -308,8 +407,8 @@ def figure_style(
     each time it draws, also outside this context.
 
     The line colors cycle through :data:`ITEM_COLORS`, so a series without an explicit color
-    is never green or red. The full-width text sizes keep labels readable when a 6.4 by 4.8
-    inch figure is scaled down to a report page; for one column of a paper, the
+    is never green or red. The full-width text sizes keep labels readable when a 6.4-inch
+    wide figure is scaled down to a report page; for one column of a paper, the
     single-column layout draws the figure at its print size instead. The constrained layout
     reserves room for legends and colorbars.
 

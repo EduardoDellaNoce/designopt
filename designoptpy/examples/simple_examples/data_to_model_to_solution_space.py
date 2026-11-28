@@ -1558,6 +1558,7 @@ def run(
                 # Matplotlib and the plotting views load only when a figure is drawn.
                 import matplotlib.pyplot as plt
 
+                from designoptpy.core.plotting.figures import save_figure
                 from designoptpy.core.plotting.style import figure_style
                 from designoptpy.sso.plotting import plot_selective_projection
                 from designoptpy.surrogate.plotting import (
@@ -1617,7 +1618,7 @@ def run(
                         if archive is not None:
                             assert archive.path is not None
                             for stem, created in drawn:
-                                created.savefig(archive.path / f"{stem}.png", dpi=150)
+                                save_figure(created, archive.path / f"{stem}.png")
                     except BaseException:
                         # A figure that fails to draw or save does not stay open.
                         for created in figures:

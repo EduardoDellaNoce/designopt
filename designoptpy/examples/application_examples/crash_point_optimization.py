@@ -655,10 +655,12 @@ def run(
             from matplotlib.colors import CenteredNorm
 
             from designoptpy.core import deficit_to_label_score
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import (
                 BAD_COLOR,
                 GOOD_COLOR,
                 SIGNED_COLORMAP,
+                figure_size,
                 figure_style,
                 item_color,
             )
@@ -673,7 +675,7 @@ def run(
                 np.all(evaluator.evaluate(start[None, :]).performance_deficit <= 0)
             )
             with plt.ioff(), plt.rc_context(figure_style()):
-                figure = plt.figure(figsize=(6.4, 5.6))
+                figure = plt.figure(figsize=figure_size("landscape"))
                 figures.append(figure)
                 try:
                     axes = figure.subplots()
@@ -735,7 +737,7 @@ def run(
                     figure.legend(loc="outside upper center", ncols=2, frameon=False)
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "crash_candidates.png", dpi=150)
+                        save_figure(figure, archive.path / "crash_candidates.png")
                 except BaseException:
                     # A figure that fails to draw or save does not stay open.
                     for created in figures:

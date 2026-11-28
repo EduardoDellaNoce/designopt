@@ -758,7 +758,13 @@ def _draw_figures(
     from matplotlib.patches import Patch
 
     from designoptpy.core.plotting import plot_convex_hull_3d, plot_sphere_3d
-    from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_style, item_color
+    from designoptpy.core.plotting.figures import save_figure
+    from designoptpy.core.plotting.style import (
+        NEUTRAL_COLOR,
+        figure_size,
+        figure_style,
+        item_color,
+    )
     from designoptpy.sso.batch_plotting import plot_sso_comparison_box_component_metrics
     from designoptpy.sso.plotting import (
         plot_box,
@@ -788,7 +794,7 @@ def _draw_figures(
             No return value.
         """
         if folder is not None:
-            figure.savefig(folder / f"{name}.png", dpi=150)
+            save_figure(figure, folder / f"{name}.png")
 
     # Interactive mode (plt.ion()) would display each pyplot figure when it is created.
     # plt.ioff() turns it off here and restores it on exit. figure_style() gives the figures
@@ -807,9 +813,11 @@ def _draw_figures(
                     )
 
             # The two reference spheres: grey, the outer one lighter.
-            figure = plt.figure(figsize=(6.4, 5.4))
+            figure = plt.figure(figsize=figure_size("square"))
             figures.append(figure)
             axes = figure.add_subplot(projection="3d")
+            # At most five ticks per axis keep the tick labels of the square view apart.
+            axes.locator_params(nbins=4)
             plot_sphere_3d(
                 axes,
                 (0.0, 0.0, 0.0),
@@ -835,7 +843,7 @@ def _draw_figures(
             save(figure, "spheres")
 
             # Component 1: the box projected on (x, y) and each defined xy region.
-            figure = plt.figure(figsize=(6.4, 5.4))
+            figure = plt.figure(figsize=figure_size("square"))
             figures.append(figure)
             axes = figure.subplots()
             (box_patch,) = plot_box(
@@ -870,7 +878,7 @@ def _draw_figures(
             save(figure, "component_1_xy")
 
             # Component 2: one row per series, the box z interval at the bottom.
-            figure = plt.figure(figsize=(6.4, 3.2))
+            figure = plt.figure(figsize=figure_size("landscape"))
             figures.append(figure)
             axes = figure.subplots()
             plot_box(axes, box, dimensions=(2,), y_value=-1.0, color=NEUTRAL_COLOR)
@@ -896,9 +904,11 @@ def _draw_figures(
             save(figure, "component_2_z")
 
             # The solution spaces in 3D: the spheres, the box, and each closed product surface.
-            figure = plt.figure(figsize=(6.4, 5.4))
+            figure = plt.figure(figsize=figure_size("square"))
             figures.append(figure)
             axes = figure.add_subplot(projection="3d")
+            # At most five ticks per axis keep the tick labels of the square view apart.
+            axes.locator_params(nbins=4)
             plot_sphere_3d(
                 axes,
                 (0.0, 0.0, 0.0),

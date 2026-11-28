@@ -969,6 +969,7 @@ def run(
             import matplotlib.pyplot as plt
 
             from designoptpy.core.plotting import figure_style
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.point.plotting import plot_point_optimization_results
 
             # Interactive mode (plt.ion(), for example in IPython with a window backend)
@@ -990,7 +991,7 @@ def run(
                         view.figure.set_label(summary.run.method)
                         if archive is not None:
                             assert archive.path is not None
-                            view.figure.savefig(archive.path / f"{name}.png", dpi=150)
+                            save_figure(view.figure, archive.path / f"{name}.png")
                 except BaseException:
                     for figure in figures:
                         plt.close(figure)

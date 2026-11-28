@@ -496,7 +496,7 @@ def test_frame_names_pad_to_the_largest_retained_iteration(tmp_path: Path) -> No
         save_options={"dpi": 40},
         figure_options={"facecolor": "#eeeeee"},
     )
-    assert sorted(path.name for path in tmp_path.iterdir()) == [
+    assert sorted(path.name for path in tmp_path.glob("*.png")) == [
         "InitialData.png",
         "Iteration-01.png",
         "Iteration-10.png",

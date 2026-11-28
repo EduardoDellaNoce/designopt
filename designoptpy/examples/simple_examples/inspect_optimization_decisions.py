@@ -33,6 +33,7 @@ from matplotlib.figure import Figure
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
+from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point.least_squares import LeastSquaresProblem
 from designoptpy.point.methods.augmented_lagrangian import (
     AugmentedLagrangianIteration,
@@ -421,13 +422,11 @@ def run(
                     figures.extend(frame.figure for frame in frames)
                     if archive is not None:
                         assert archive.path is not None
-                        stages.figure.savefig(
-                            archive.path / "differential_evolution_stages.png", dpi=150
+                        save_figure(
+                            stages.figure, archive.path / "differential_evolution_stages.png"
                         )
                         for index, frame in enumerate(frames):
-                            frame.figure.savefig(
-                                archive.path / f"bayesian_frame_{index}.png", dpi=150
-                            )
+                            save_figure(frame.figure, archive.path / f"bayesian_frame_{index}.png")
                 except BaseException:
                     for figure in figures:
                         plt.close(figure)

@@ -395,11 +395,13 @@ def _draw_training_data(
     """
     import matplotlib.pyplot as plt
 
-    from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, NEUTRAL_COLOR
+    from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, NEUTRAL_COLOR, figure_size
 
-    figure = plt.figure(figsize=(6.4, 6.0))
+    figure = plt.figure(figsize=figure_size("square"))
     try:
         axes = cast("Axes3D", figure.add_subplot(projection="3d"))
+        # At most five ticks per axis keep the tick labels of the square view apart.
+        axes.locator_params(nbins=4)
         _draw_limit_spheres(axes)
         designs = final_stage.design_samples
         distance = final_stage.measures[:, 0]
@@ -802,6 +804,7 @@ def run(
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import figure_style
 
             # Interactive mode (plt.ion(), for example in IPython with a window backend)
@@ -836,8 +839,8 @@ def run(
                     figures.append(_draw_incorrect_predictions(panels))
                     if archive is not None:
                         assert archive.path is not None
-                        figures[0].savefig(archive.path / "training_data.png", dpi=150)
-                        figures[1].savefig(archive.path / "incorrect_predictions.png", dpi=150)
+                        save_figure(figures[0], archive.path / "training_data.png")
+                        save_figure(figures[1], archive.path / "incorrect_predictions.png")
                 except BaseException:
                     # Figures that fail to draw or save do not stay open.
                     for created in figures:

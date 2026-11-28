@@ -56,6 +56,7 @@ from designoptpy.core.plotting.style import (
     NEUTRAL_COLOR,
     PHASE_COLOR,
     darker_color,
+    figure_size,
     figure_style,
     is_light_color,
     item_color,
@@ -441,6 +442,29 @@ def _tick_label(value: float, _: object) -> str:
         return "$0$"
     text = f"{value:.10g}"
     return _number(value) if "e" in text else f"${text}$"
+
+
+def _general_math_tick(value: float, _position: int | None) -> str:
+    """Return a tick label in the shortest general format, as mathematical text.
+
+    Parameters
+    ----------
+    value : float
+        Tick value.
+    _position : int or None
+        Tick index from Matplotlib; not needed.
+
+    Returns
+    -------
+    str
+        ``f"${value:g}$"``, for example ``"$0.1$"`` or ``"$100$"``.
+
+    Notes
+    -----
+    A module-level function, unlike a ``lambda``, can be pickled with the figure into an
+    editable figure file.
+    """
+    return f"${value:g}$"
 
 
 def _keep_off_edges(figure: Figure) -> None:
@@ -2757,9 +2781,8 @@ def plot_top_down_iteration_progress(
                             figures,
                         )
                         continue
-                    figure = _new_figure(
-                        (6.4, 6.9) if dimension == 2 else (6.4, 6.6), figure_options, figures
-                    )
+                    # A map of two design variables or a cube: a square figure.
+                    figure = _new_figure(figure_size("square"), figure_options, figures)
                     handles: list[Artist | _OverlayKey] = []
                     unreached: list[str] = []
                     if dimension == 2:
@@ -2990,7 +3013,7 @@ def _observation_figure(
     box_lower, box_upper = box
     observed, selected = designs
     dimension = box_lower.shape[0]
-    figure = _new_figure((6.4, 6.9) if dimension == 2 else (6.4, 6.6), figure_options, figures)
+    figure = _new_figure(figure_size("square"), figure_options, figures)
     regions: list[Artist | _OverlayKey] = []
     if dimension == 2:
         axis: Axes = figure.add_subplot(111)
@@ -3759,7 +3782,8 @@ def plot_top_down_learning_history(
     dense = numbers.size > _DENSE_POINTS
     initial = 0 if result.initial_designs is None else int(result.initial_designs.shape[0])
     with plt.rc_context(cast(Any, figure_style())):
-        figure = plt.figure(figsize=(6.4, 5.6))
+        # Two histories over the rounds: a golden landscape.
+        figure = plt.figure(figsize=figure_size("landscape"))
         try:
             share_axis, count_axis = figure.subplots(
                 2, 1, sharex=True, gridspec_kw={"height_ratios": [1.6, 1.0]}
@@ -3810,7 +3834,7 @@ def plot_top_down_learning_history(
                 )
             )
             share_axis.yaxis.set_minor_locator(NullLocator())
-            share_axis.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"${value:g}$"))
+            share_axis.yaxis.set_major_formatter(FuncFormatter(_general_math_tick))
             (floor,) = share_axis.plot(
                 [],
                 [],

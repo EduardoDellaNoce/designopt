@@ -897,6 +897,7 @@ def run(
             # Matplotlib loads only when a figure is drawn.
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import figure_style
 
             # plt.ioff() keeps an interactive session from showing the figures before the
@@ -909,7 +910,7 @@ def run(
                         draw(figure)
                         if archive is not None:
                             assert archive.path is not None
-                            figure.savefig(archive.path / f"{stem}.png", dpi=150)
+                            save_figure(figure, archive.path / f"{stem}.png")
                 except BaseException:
                     for created in figures:
                         plt.close(created)

@@ -770,11 +770,13 @@ def _draw_figures(
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import plot_sphere_3d
+    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.core.plotting.style import (
         BAD_COLOR,
         GOOD_COLOR,
         NEUTRAL_COLOR,
         PHASE_COLOR,
+        figure_size,
         figure_style,
         item_color,
     )
@@ -790,9 +792,11 @@ def _draw_figures(
             for method, result in validations.items():
                 label = _LABELS[method]
                 for kind in ("training", "errors", "boundary"):
-                    figure = plt.figure(figsize=(6.4, 6.2))
+                    figure = plt.figure(figsize=figure_size("square"))
                     figures.append(figure)
                     axes = figure.add_subplot(projection="3d")
+                    # At most five ticks per axis keep the tick labels of the square view apart.
+                    axes.locator_params(nbins=4)
                     # The real spheres; the inner one is a point, not a sphere, at radius 0.
                     prefix = "real " if kind == "boundary" else ""
                     if inner_radius > 0.0:
@@ -882,7 +886,7 @@ def _draw_figures(
                     axes.set_title(title)
                     figure.legend(loc="outside upper center", ncols=2, frameon=False)
                     if folder is not None:
-                        figure.savefig(folder / f"{method}_{kind}.png", dpi=150)
+                        save_figure(figure, folder / f"{method}_{kind}.png")
         except BaseException:
             # A figure that fails to draw or save does not stay open.
             for figure in figures:

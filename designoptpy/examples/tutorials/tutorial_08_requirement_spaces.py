@@ -440,6 +440,7 @@ def run(
             from matplotlib.lines import Line2D
             from matplotlib.patches import Patch
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.geometry import plot_sphere_3d
             from designoptpy.core.plotting.style import (
                 GOOD_COLOR,
@@ -546,7 +547,7 @@ def run(
                         frameon=False,
                     )
                     if archive is not None and archive.path is not None:
-                        figure.savefig(archive.path / "requirement_space_boxes.png", dpi=150)
+                        save_figure(figure, archive.path / "requirement_space_boxes.png")
                 except BaseException:
                     # A figure that fails to draw or save does not stay open.
                     for created in figures:

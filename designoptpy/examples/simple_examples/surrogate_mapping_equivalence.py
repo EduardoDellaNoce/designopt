@@ -194,6 +194,7 @@ def _draw_figure(result: MappingEquivalenceResult, rms: FloatArray, path: Path |
     """
     import matplotlib.pyplot as plt
 
+    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_style, item_color
 
     # plt.ioff() keeps the figure hidden until the show step, also in interactive sessions.
@@ -231,7 +232,7 @@ def _draw_figure(result: MappingEquivalenceResult, rms: FloatArray, path: Path |
                 axes.set_title(f"output {output + 1}: RMS residual {rms[output]:.1e}")
             figure.legend(loc="outside upper center", ncols=2, frameon=False)
             if path is not None:
-                figure.savefig(path, dpi=150)
+                save_figure(figure, path)
         except BaseException:
             # A figure that fails to draw or save does not stay open.
             plt.close(figure)

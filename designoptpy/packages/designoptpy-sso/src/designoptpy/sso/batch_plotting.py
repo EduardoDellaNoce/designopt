@@ -42,6 +42,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import quote
+from weakref import WeakSet
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -611,6 +612,10 @@ _LAYOUT: ContextVar[ColumnLayout] = ContextVar("_LAYOUT", default=COLUMN_LAYOUTS
 # Smallest explicit text size in points of a one-column figure: text below about 7 points
 # is hard to read in print. Full-width sizes are all larger, so they stay unchanged.
 _SMALLEST_TEXT = 7.0
+# Figures drawn as golden landscapes (see _new_figure): their legends and captions take room
+# from the axes, so the saved image keeps its shape. Other figures grow by those blocks at one
+# column (see _grow).
+_FIXED_SHAPES: WeakSet[Figure] = WeakSet()
 
 
 @contextmanager
@@ -779,6 +784,7 @@ def _new_figure(
     width_ratios: Sequence[float] | None = None,
     sharex: bool | Literal["row", "col"] = True,
     sharey: bool | Literal["row", "col"] = False,
+    landscape: bool = False,
 ) -> tuple[Figure, list[Axes]]:
     """Create one unmanaged figure with a grid of axes in the DesignOptPy style.
 
@@ -791,13 +797,19 @@ def _new_figure(
         Grid of axes.
     size : tuple of float or None, default=None
         Figure width and height in inches; ``None`` keeps the default of the print width
-        (6.4 by 4.8 inches at the full width).
+        (6.4 by 3.955 inches at the full width). Ignored when ``landscape`` is true.
     height_ratios : sequence of float or None, default=None
         Relative row heights from top to bottom; ``None`` gives equal heights.
     width_ratios : sequence of float or None, default=None
         Relative column widths from left to right; ``None`` gives equal widths.
     sharex, sharey : bool
         Whether the axes share the horizontal or the vertical coordinate.
+    landscape : bool, default=False
+        Draw a golden landscape of the print width
+        (:func:`designoptpy.core.plotting.style.figure_size`) whose size stays fixed: the
+        legend and the caption take their room from the axes instead of growing the figure
+        (see :func:`_grow`), so the saved image keeps the golden shape. For views with one
+        or two rows of axes.
 
     Returns
     -------
@@ -810,7 +822,10 @@ def _new_figure(
     large batch does not fill the pyplot figure list. It has an Agg canvas, so the legend
     width can be measured before the figure is saved.
     """
-    figure = Figure(figsize=size)
+    layout = _LAYOUT.get()
+    figure = Figure(figsize=(layout.width, layout.height) if landscape else size)
+    if landscape:
+        _FIXED_SHAPES.add(figure)
     FigureCanvasAgg(figure)
     grid = figure.subplots(
         rows,
@@ -956,7 +971,8 @@ def _grow(figure: Figure, height: float, *, gap: bool = True) -> None:
     -------
     None
         No return value. The full-width figures keep their size: their heights already
-        include the room for the legend and the caption.
+        include the room for the legend and the caption. Golden landscape figures (see
+        :func:`_new_figure`) keep their size at both widths.
 
     Notes
     -----
@@ -966,7 +982,7 @@ def _grow(figure: Figure, height: float, *, gap: bool = True) -> None:
     block adds its own height. The constrained layout then gives the axes the same height
     for any legend and caption.
     """
-    if _one_column():
+    if _one_column() and figure not in _FIXED_SHAPES:
         added = height + (0.1 if gap else 0.0)
         figure.set_size_inches(figure.get_figwidth(), figure.get_figheight() + added)
 
@@ -1855,12 +1871,15 @@ def _history_figure(
         else 1.6 + count * (2.0 * sum(below) / 1.6 + (0.45 if strip_used else 0.0))
     )
     single_height = 0.9 + count * (1.4 * sum(below) / 1.6 + (0.35 if strip_used else 0.0))
+    # One block of at most two rows is a golden landscape; a peak panel or more blocks keep a
+    # height per row.
     figure, axes = _new_figure(
         count * len(ratios),
         1,
         size=_figure_size(6.4, height, single_height),
         height_ratios=ratios * count,
         sharex=True,
+        landscape=count * len(ratios) <= 2,
     )
     # Matching panels of the blocks share their vertical scale.
     for index in range(len(ratios), len(axes)):
@@ -3342,7 +3361,7 @@ def _comparison_figures(
     # The legend of named runs and the caption take up to four lines each: the figure is
     # 0.6 inch higher, so the two panels keep room for their two-line axis labels. A
     # one-column figure grows by its legend and caption instead (see _grow).
-    if not _one_column():
+    if not _one_column() and figure not in _FIXED_SHAPES:
         figure.set_size_inches(figure.get_figwidth(), figure.get_figheight() + 0.6)
     figures.append(figure)
     top = measure_axes[-1]
@@ -3666,11 +3685,34 @@ def _thousands_axis(
         MaxNLocator(nbins=bins // 2 if _one_column() else bins, steps=_TICK_STEPS, integer=True)
     )
     if largest >= 1e4:
-        coordinate.set_major_formatter(FuncFormatter(lambda value, _: f"{value / 1000:g}"))
+        coordinate.set_major_formatter(FuncFormatter(_thousands_tick))
         text = f"{label}\n(thousands)" if narrow else f"{label} (thousands)"
     else:
         text = label
     (axis.set_xlabel if which == "x" else axis.set_ylabel)(text)
+
+
+def _thousands_tick(value: float, _position: int | None) -> str:
+    """Return a count tick label in thousands, for example ``"20"`` for 20 000.
+
+    Parameters
+    ----------
+    value : float
+        Tick value.
+    _position : int or None
+        Tick index from Matplotlib; not needed.
+
+    Returns
+    -------
+    str
+        ``value / 1000`` in the shortest general format.
+
+    Notes
+    -----
+    A module-level function, unlike a ``lambda``, can be pickled with the figure into an
+    editable figure file.
+    """
+    return f"{value / 1000:g}"
 
 
 def _run_marker_keys(groups: Sequence[tuple[list[int], dict[str, Any], str]]) -> list[Artist]:
@@ -3769,12 +3811,14 @@ def _cost_figure(
     # key starts without height; it gets its height, and the figure grows by it, when the
     # labels need it, and it is removed again when they do not.
     many = len(cases) > _MANY_RUNS
-    size = _figure_size(6.4, 4.8, 2.5)
+    # A golden landscape; the key of many runs is a table that adds its own height below.
     if many:
-        figure, (axis, key) = _new_figure(2, 1, size=size, height_ratios=(1.0, 1e-6), sharex=False)
+        figure, (axis, key) = _new_figure(
+            2, 1, height_ratios=(1.0, 1e-6), sharex=False, landscape=True
+        )
         key.set_axis_off()
     else:
-        figure, (axis,) = _new_figure(size=size)
+        figure, (axis,) = _new_figure(landscape=True)
     # A run without a finite measure or cost has no place in the cost plane; the final-value
     # view still lists it.
     finite = np.isfinite(measure) & np.isfinite(evaluations)
@@ -4635,7 +4679,11 @@ def plot_batch_box_metrics(
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
         one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`.
+        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
+        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
+        editable figure file ``<name>.pickle.gz``
+        (:func:`designoptpy.core.plotting.load_figure` opens it); a
+        ``"pickle_file"`` entry set to False leaves it out.
     plot_families : collection of BatchPlotFamily or str, or one of them, default=all three
         Figure families to draw: ``"individual"`` (the single-run views),
         ``"comparison"``, and ``"sensitivity"``, as :class:`~designoptpy.sso.batch.BatchPlotFamily`
@@ -4849,7 +4897,11 @@ def plot_batch_component_metrics(
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
         one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`.
+        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
+        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
+        editable figure file ``<name>.pickle.gz``
+        (:func:`designoptpy.core.plotting.load_figure` opens it); a
+        ``"pickle_file"`` entry set to False leaves it out.
     plot_families : collection of BatchPlotFamily or str, or one of them, default=all three
         Figure families to draw, as in :func:`plot_batch_box_metrics`. Each run adds about
         ten pyplot figures to the ``individual`` family; ``("comparison", "sensitivity")``
@@ -5451,7 +5503,11 @@ def plot_sso_comparison_box_component_metrics(
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
         one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`.
+        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
+        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
+        editable figure file ``<name>.pickle.gz``
+        (:func:`designoptpy.core.plotting.load_figure` opens it); a
+        ``"pickle_file"`` entry set to False leaves it out.
     box_labels : Sequence[str] | None
         Legend labels of the box runs; ``None`` gives ``"box 1"``, ``"box 2"``, and so on.
     component_labels : Sequence[str] | None

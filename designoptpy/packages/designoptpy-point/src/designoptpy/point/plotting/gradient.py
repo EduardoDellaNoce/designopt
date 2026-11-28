@@ -74,6 +74,7 @@ from .base import (
     _set_grid,
     _set_marker_offsets,
     _target_axes,
+    _tick_number,
     _unavailable_symbols,
     _variable_names,
 )
@@ -1344,9 +1345,7 @@ def plot_point_line_search_progress(
         _mark_persistent(accepted_line)
         axis.set_xlim(*_finite_limits(0.0, maximum_step))
         # Tick labels in the number form of the figure (powers of ten below 0.001).
-        axis.xaxis.set_major_formatter(
-            FuncFormatter(lambda value, _: _number(value, trailing_zeros=False))
-        )
+        axis.xaxis.set_major_formatter(FuncFormatter(_tick_number))
         axis.set_xlabel(r"step size $\alpha$")
         axis.set_ylabel("objective")
         _set_grid(axis, True)

@@ -19,6 +19,7 @@ import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
+from functools import partial
 from itertools import combinations, product
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -67,6 +68,7 @@ from designoptpy.core.plotting.style import (
     PHASE_COLOR,
     column_layout,
     darker_color,
+    figure_size,
     figure_style,
 )
 from designoptpy.core.validation import is_binary_label_array, validate_integer
@@ -2861,7 +2863,11 @@ def plot_selective_projection(
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
         one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`.
+        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
+        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
+        editable figure file ``<name>.pickle.gz``
+        (:func:`designoptpy.core.plotting.load_figure` opens it); a
+        ``"pickle_file"`` entry set to False leaves it out.
     figure_formatter : Callable[[Figure], object] | None
         Function applied to the figure before it is saved.
 
@@ -3488,35 +3494,98 @@ def _scaled_tick_formatter(axis: Axis, factor: float) -> FuncFormatter:
     Notes
     -----
     The decimals come from the tick step when the axis draws, so one axis never mixes "1"
-    with "1.75". The step is written in positional notation, without ``e``.
+    with "1.75". The step is written in positional notation, without ``e``. The formatter
+    holds a :func:`functools.partial` of the module-level :func:`_scaled_tick_text`, not a
+    local function, so the figure can be pickled into an editable figure file.
     """
+    return FuncFormatter(partial(_scaled_tick_text, axis=axis, factor=factor))
 
-    def text(value: float, _position: int | None) -> str:
-        """Return the label of one tick.
 
-        Parameters
-        ----------
-        value : float
-            Tick value in data units.
-        _position : int or None
-            Tick index from Matplotlib; not needed.
+def _scaled_tick_text(value: float, _position: int | None, *, axis: Axis, factor: float) -> str:
+    """Return the label of one tick, scaled, with the decimals of the tick step.
 
-        Returns
-        -------
-        str
-            The scaled value with the decimals of the tick step.
-        """
-        steps = np.abs(np.diff(np.asarray(axis.get_majorticklocs(), dtype=float))) * factor
-        steps = steps[steps > 0.0]
-        step = float(np.min(steps)) if steps.size else 0.0
-        decimals = (
-            len(np.format_float_positional(step, precision=6, trim="-").partition(".")[2])
-            if step > 0.0
-            else 0
-        )
-        return f"{value * factor:.{decimals}f}"
+    Parameters
+    ----------
+    value : float
+        Tick value in data units.
+    _position : int or None
+        Tick index from Matplotlib; not needed.
+    axis : Axis
+        Axis whose major tick locations give the tick step.
+    factor : float
+        Positive factor from the data values to the display unit.
 
-    return FuncFormatter(text)
+    Returns
+    -------
+    str
+        ``value * factor`` with the decimals of the smallest positive scaled tick step.
+    """
+    steps = np.abs(np.diff(np.asarray(axis.get_majorticklocs(), dtype=float))) * factor
+    steps = steps[steps > 0.0]
+    step = float(np.min(steps)) if steps.size else 0.0
+    decimals = (
+        len(np.format_float_positional(step, precision=6, trim="-").partition(".")[2])
+        if step > 0.0
+        else 0
+    )
+    return f"{value * factor:.{decimals}f}"
+
+
+def _identity(value: ArrayLike) -> ArrayLike:
+    """Return the values unchanged: the conversion of a secondary axis on the same scale.
+
+    Parameters
+    ----------
+    value : array_like
+        Coordinates.
+
+    Returns
+    -------
+    array_like
+        ``value``.
+
+    Notes
+    -----
+    Without explicit functions, Matplotlib gives a secondary axis local identity functions,
+    which cannot be pickled; this module-level function can.
+    """
+    return value
+
+
+def _times(value: FloatArray, *, factor: float) -> FloatArray:
+    """Return the values multiplied by a factor (a picklable secondary-axis conversion).
+
+    Parameters
+    ----------
+    value : FloatArray
+        Coordinates.
+    factor : float
+        Finite factor.
+
+    Returns
+    -------
+    FloatArray
+        ``value * factor`` as floats.
+    """
+    return np.asarray(value, dtype=float) * factor
+
+
+def _divided_by(value: FloatArray, *, divisor: float) -> FloatArray:
+    """Return the values divided by a divisor (the inverse of :func:`_times`).
+
+    Parameters
+    ----------
+    value : FloatArray
+        Coordinates.
+    divisor : float
+        Finite nonzero divisor.
+
+    Returns
+    -------
+    FloatArray
+        ``value / divisor`` as floats.
+    """
+    return np.asarray(value, dtype=float) / divisor
 
 
 def _is_light(color: str) -> bool:
@@ -4398,9 +4467,6 @@ _FRACTION_TICKS = (0.0, 0.5, 1.0)
 # Above this many iterations, a marker or a bar per iteration hides the data: lines lose their
 # markers and get thinner, and bars become step areas.
 _DENSE_ITERATIONS = 40
-# Height in inches of the axes of a view with one axes over the iterations (or one path
-# view): the same in every such view, whatever its legend and caption need.
-_AXES_HEIGHT = 3.2
 
 
 def _metric_views(
@@ -4468,7 +4534,6 @@ def _metric_views(
     layout = column_layout(column)
     size_scale = layout.width / COLUMN_LAYOUTS["full"].width
     text_scale = layout.text_scale
-    axes_height = _AXES_HEIGHT * (0.6 if column == "single" else 1.0)
     # Stacked panels and rows of bars keep more of their height: their text lines and panel
     # labels need about the same room as at full width.
     panel_scale = 0.8 if column == "single" else 1.0
@@ -4647,9 +4712,9 @@ def _metric_views(
         tuple of (Figure, list of Axes)
             The new figure and its axes from top to bottom.
         """
-        figure = plt.figure(
-            figsize=(6.4 * size_scale, 4.8 * (size_scale if rows == 1 else panel_scale))
-        )
+        # A golden landscape (designoptpy.core.plotting.style.figure_size): the saved image
+        # keeps this shape, and the legend and the caption take their room from the axes.
+        figure = plt.figure(figsize=figure_size("landscape", column))
         owned.append(figure)
         grid = figure.subplots(
             rows,
@@ -4737,7 +4802,7 @@ def _metric_views(
             return
         if only_if_varying and np.ptp(np.diff(np.concatenate(([0.0], spent)))) == 0.0:
             return
-        top = axis.secondary_xaxis("top")
+        top = axis.secondary_xaxis("top", functions=(_identity, _identity))
         ticks = [
             float(tick)
             for tick in axis.get_xticks()
@@ -4885,7 +4950,6 @@ def _metric_views(
         *,
         phase_label: str | None = "consolidation phase",
         phase_alone: bool = False,
-        fixed_height: bool = True,
     ) -> None:
         """Add the figure legend above the axes, then retain the figure.
 
@@ -4902,10 +4966,6 @@ def _metric_views(
             has no shading.
         phase_alone : bool, default=False
             Put the phase entry in its own legend column instead of the last group.
-        fixed_height : bool, default=True
-            Set the figure height so that the first axes is ``_AXES_HEIGHT`` inches high,
-            whatever the legend and caption need. Views with several stacked axes or with
-            rows of bars pass False and keep their own height.
 
         Returns
         -------
@@ -4991,19 +5051,9 @@ def _metric_views(
             if fits:
                 break
             legend.remove()
-        # Stacked panels share one label column.
+        # Stacked panels share one label column. The figure keeps its size: the legend and the
+        # caption rows take their room from the axes, so the saved image keeps its shape.
         figure.align_ylabels()
-        # A view with one axes over the iterations keeps the same plot height in every view:
-        # the figure grows or shrinks with its legend and caption rows instead of the axes.
-        # The layout is computed, the axes measured, and the figure height corrected, twice,
-        # because the layout depends a little on the figure height.
-        engine = figure.get_layout_engine()
-        if fixed_height and engine is not None and get_renderer is not None:
-            main_axis = figure.axes[0]
-            for _ in range(2):
-                engine.execute(figure)
-                drawn_height = main_axis.get_position().height * figure.get_figheight()
-                figure.set_figheight(figure.get_figheight() + axes_height - drawn_height)
         manager = figure.canvas.manager
         if manager is not None:
             manager.set_window_title(name)
@@ -5302,15 +5352,9 @@ def _metric_views(
             axis.set_ylabel(f"{region} measure $V$")
             iteration_axis(axis)
             if scale is not None:
-                # The conversion functions read this name when the figure draws, so it must not
-                # be reused for another value later in this function.
-                inverse_design_measure = scale
                 secondary = axis.secondary_yaxis(
                     "right",
-                    functions=(
-                        lambda value: np.asarray(value, dtype=float) * inverse_design_measure,
-                        lambda value: np.asarray(value, dtype=float) / inverse_design_measure,
-                    ),
+                    functions=(partial(_times, factor=scale), partial(_divided_by, divisor=scale)),
                 )
                 secondary.set_ylabel("normalized measure $V/V_{\\mathrm{ds}}$")
                 secondary.tick_params(labelfontfamily="cmr10", labelsize=12.0 * text_scale)
@@ -5534,7 +5578,7 @@ def _metric_views(
                                 label=f"first {shown} of {variables} variables",
                             )
                         )
-                    finish("IntervalBounds", figure, [bound_keys], fixed_height=False)
+                    finish("IntervalBounds", figure, [bound_keys])
 
             # Growth: the rate adapts to the sample purity, so the purity is drawn below it.
             figure, (axis, purity_axis) = new_figure(2, heights=(3.0, 2.0))
@@ -5645,7 +5689,6 @@ def _metric_views(
                 figure,
                 [notes, reference],
                 phase_label="consolidation (no growth)",
-                fixed_height=False,
             )
 
             # Samples: without requirement spaces the good and bad samples of each iteration
@@ -6063,15 +6106,16 @@ def _metric_views(
                     linewidths=0.8,
                     zorder=4,
                 )
+            finish("NormalizedMeasureSample", figure, [order_keys, entries], phase_label=None)
+            if count:
                 # The callouts are placed in points, so they need the final axes size: the
-                # layout runs now (the colorbar takes its width), and the height is the fixed
-                # plot height that the figure gets when it is finished.
+                # layout runs now, after the legend and the caption took their room.
                 engine = figure.get_layout_engine()
                 if engine is not None:
                     engine.execute(figure)
                 final_size = (
                     72.0 * axis.get_position().width * figure.get_figwidth(),
-                    72.0 * axes_height,
+                    72.0 * axis.get_position().height * figure.get_figheight(),
                 )
                 _label_iterations(
                     axis,
@@ -6084,7 +6128,6 @@ def _metric_views(
                     # Ring area in square points; the radius is half the diameter.
                     ring_radius=0.5 * float(np.sqrt(ring_area)),
                 )
-            finish("NormalizedMeasureSample", figure, [order_keys, entries], phase_label=None)
 
             if component:
                 padding = _metric_series(metrics, "padding_ratio")
@@ -6619,7 +6662,7 @@ def _metric_views(
                         fontsize=10.0 * text_scale,
                         color=_NEUTRAL_COLOR,
                     )
-                finish("TotalTimeElapsed", figure, [], phase_label=None, fixed_height=False)
+                finish("TotalTimeElapsed", figure, [], phase_label=None)
             return tuple(views)
 
         except BaseException:
@@ -6940,7 +6983,11 @@ def plot_box_metrics(
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
         one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`.
+        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
+        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
+        editable figure file ``<name>.pickle.gz``
+        (:func:`designoptpy.core.plotting.load_figure` opens it); a
+        ``"pickle_file"`` entry set to False leaves it out.
     figure_formatter : Callable[[Figure], object] | None
         Function applied to every figure before it is saved.
     target_accepted_fraction : float or None, default=None
@@ -7079,7 +7126,11 @@ def plot_component_metrics(
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
         one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`.
+        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
+        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
+        editable figure file ``<name>.pickle.gz``
+        (:func:`designoptpy.core.plotting.load_figure` opens it); a
+        ``"pickle_file"`` entry set to False leaves it out.
     figure_formatter : Callable[[Figure], object] | None
         Function applied to every figure before it is saved.
     target_accepted_fraction : float or None, default=None
@@ -7543,7 +7594,11 @@ def plot_component_evolution(
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
         one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`.
+        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
+        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
+        editable figure file ``<name>.pickle.gz``
+        (:func:`designoptpy.core.plotting.load_figure` opens it); a
+        ``"pickle_file"`` entry set to False leaves it out.
     figure_formatter : Callable[[Figure], object] | None
         Function applied to every figure before it is saved.
 

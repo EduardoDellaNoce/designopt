@@ -333,6 +333,7 @@ def run(
         if archive is not None or show_figures or keep_figures:
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import figure_style
 
             # plt.ioff() keeps an interactive session from showing a figure before the show
@@ -344,13 +345,13 @@ def run(
                     _draw_palettes(figure, gallery.palettes)
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "palettes.png", dpi=150)
+                        save_figure(figure, archive.path / "palettes.png")
                     figure = plt.figure(figsize=(9.0, 7.6), dpi=100)
                     figures.append(figure)
                     _draw_colormaps(figure, gallery.colormaps)
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "colormaps.png", dpi=150)
+                        save_figure(figure, archive.path / "colormaps.png")
                 except BaseException:
                     for created in figures:
                         plt.close(created)

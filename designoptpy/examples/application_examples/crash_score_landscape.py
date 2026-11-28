@@ -321,13 +321,21 @@ def run(
             import matplotlib.pyplot as plt
             from matplotlib.collections import PathCollection
 
-            from designoptpy.core.plotting.style import GOOD_COLOR, figure_style, item_color
+            from designoptpy.core.plotting.figures import save_figure
+            from designoptpy.core.plotting.style import (
+                GOOD_COLOR,
+                figure_size,
+                figure_style,
+                item_color,
+            )
 
             with plt.ioff(), plt.rc_context(figure_style()):
-                figure = plt.figure(figsize=(6.4, 5.2))
+                figure = plt.figure(figsize=figure_size("square"))
                 figures.append(figure)
                 try:
                     axes = figure.add_subplot(projection="3d")
+                    # At most five ticks per axis keep the tick labels of the square view apart.
+                    axes.locator_params(nbins=4)
                     polygon = geometry.polygon
                     # Green marks only the border of good designs, here at height zero.
                     axes.plot(
@@ -370,7 +378,7 @@ def run(
                         cloud_key.set_sizes([20.0])
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "performance_score.png", dpi=150)
+                        save_figure(figure, archive.path / "performance_score.png")
                 except BaseException:
                     # A figure that fails to draw or save does not stay open.
                     for created in figures:

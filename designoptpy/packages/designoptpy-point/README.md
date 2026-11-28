@@ -2134,6 +2134,8 @@ Figure style:
   Each pair takes a two-by-two grid of its four stages, and particle-swarm panels take two columns. Without `selected_pairs`, the figure shows four panels: the first pair of a staged figure, or the first four particle-swarm pairs.
   Long titles, legend entries, and the footnote break into lines. The default `column="full"` keeps the full-width figure. The generic view (`stage="none"`) rejects `"single"`.
 The single-view functions `plot_line_search`, `plot_point_line_search_progress`, `plot_bayesian`, and `plot_point_optimization_contour_2d` accept `ax=` to draw into an existing axes.
+The Bayesian frames and history and the one-pair population view are golden landscapes (6.4 by 3.955 inches); the variable summaries of `plot_point_design_variable_summaries` (three stacked panels) are golden portraits (5.253 by 8.5 inches); figures with side-by-side panels keep their sizes (see [Figure shapes](../designoptpy-core/README.md#figure-shapes)).
+`PlotOptions.save_path` and the `save_folder` of the Bayesian frames save through `designoptpy.core.plotting.save_figure`: raster images at 200 dots per inch unless `save_options` gives `"dpi"`, the whole figure without a tight crop, and the editable figure file `<name>.pickle.gz` beside each image (`save_options={"pickle_file": False}` leaves it out).
 The other views create their own figure.
 Constraint boundaries:
 

@@ -398,11 +398,13 @@ def _draw_candidates(distance_design: FloatArray, score_design: FloatArray) -> F
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting.geometry import plot_sphere_3d
-    from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
+    from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_size, item_color
 
-    figure = plt.figure(figsize=(8.0, 6.0))
+    figure = plt.figure(figsize=figure_size("square"))
     try:
         axes = cast("Axes3D", figure.add_subplot(projection="3d"))
+        # At most five ticks per axis keep the tick labels of the square view apart.
+        axes.locator_params(nbins=4)
         for radius, label in (
             # Math text: the text font of the figure style has no "<" or ">" glyph.
             (UPPER_LIMIT, r"boundary r = 5 (good: distance $\leq$ 5)"),
@@ -642,6 +644,7 @@ def run(
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import figure_style
 
             # Interactive mode (plt.ion(), for example in IPython with a window backend)
@@ -652,7 +655,7 @@ def run(
                     figures.append(_draw_candidates(distance.design, score.design))
                     if archive is not None:
                         assert archive.path is not None
-                        figures[0].savefig(archive.path / "candidates.png", dpi=150)
+                        save_figure(figures[0], archive.path / "candidates.png")
                 except BaseException:
                     # A figure that fails to draw or save does not stay open.
                     for created in figures:

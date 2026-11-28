@@ -481,15 +481,21 @@ def run(
             # Matplotlib and the plotting views load only when a figure is drawn.
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.geometry import plot_circle_2d
-            from designoptpy.core.plotting.style import ITEM_COLORS, NEUTRAL_COLOR, figure_style
+            from designoptpy.core.plotting.style import (
+                ITEM_COLORS,
+                NEUTRAL_COLOR,
+                figure_size,
+                figure_style,
+            )
             from designoptpy.sso.plotting import plot_box
 
             # plt.ioff() keeps interactive mode from displaying the figure before the show
             # step; figure_style() gives the figure the font, sizes, and layout of the library.
             with plt.ioff(), plt.rc_context(figure_style()):
                 # 7.2 inches give the two-column legend (about 6.6 inches) a margin on both sides.
-                figure = plt.figure(figsize=(7.2, 7.0))
+                figure = plt.figure(figsize=figure_size("square"))
                 figures.append(figure)
                 try:
                     axes = figure.subplots()
@@ -548,7 +554,7 @@ def run(
                     )
                     figure.legend(loc="outside upper center", ncols=2, frameon=False)
                     if archive is not None and archive.path is not None:
-                        figure.savefig(archive.path / "a_space_boxes.png", dpi=150)
+                        save_figure(figure, archive.path / "a_space_boxes.png")
                 except BaseException:
                     # A figure that fails to draw or save does not stay open.
                     plt.close(figure)

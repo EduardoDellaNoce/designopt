@@ -105,11 +105,10 @@ _CORNER_LABEL: Final[str] = "corner-removal component solution spaces"
 _LEGEND_ANCHOR: Final[tuple[float, float]] = (1.0, 0.5)
 _LEGEND_OPTIONS: Final[dict[str, object]] = {"loc": "center left", "bbox_to_anchor": _LEGEND_ANCHOR}
 _LEGEND_WIDTH_FACTOR: Final[float] = 1.6
-# Saved figures use the golden ratio and a height of 8.5 cm, at 150 dots per inch, times the
-# figure size multiplier of the catalogue entry.
+# Saved figures use the golden ratio and a height of 8.5 cm, times the figure size multiplier
+# of the catalogue entry. Raster files have the shared resolution of 200 dots per inch.
 _GOLDEN_RATIO: Final[float] = (1.0 + math.sqrt(5.0)) / 2.0
 _FIGURE_HEIGHT_CM: Final[float] = 8.5
-_FIGURE_DPI: Final[int] = 150
 
 
 class MovableNodeLayers(TypedDict, total=False):
@@ -733,7 +732,6 @@ def save_movable_node_figure(
         path,
         size=movable_node_figure_size(study),
         print_format=("png",),
-        resolution=_FIGURE_DPI,
     )
     if not rotating_views or study.definition.node_positions.shape[1] != 3:
         return written

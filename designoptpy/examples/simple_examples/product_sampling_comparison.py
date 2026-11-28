@@ -524,6 +524,8 @@ def run(
         if archive is not None or show_figures or keep_figures:
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.figures import save_figure
+
             # Interactive mode (plt.ion(), for example in IPython with a window backend)
             # displays a pyplot figure when it is created: before the show step, and also
             # with show_figures=False. plt.ioff() turns it off here and restores it on exit.
@@ -533,7 +535,7 @@ def run(
                     figures.append(figure)
                     if archive is not None:
                         assert archive.path is not None
-                        figure.savefig(archive.path / "product_sampling_comparison.png", dpi=150)
+                        save_figure(figure, archive.path / "product_sampling_comparison.png")
                 except BaseException:
                     for figure in figures:
                         plt.close(figure)

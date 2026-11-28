@@ -176,9 +176,11 @@ def _draw_figure(result: SharedIntervalResult, path: Path | None) -> Figure:
     """
     import matplotlib.pyplot as plt
 
+    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.core.plotting.style import (
         PHASE_COLOR,
         darker_color,
+        figure_size,
         figure_style,
         is_light_color,
         item_color,
@@ -190,7 +192,7 @@ def _draw_figure(result: SharedIntervalResult, path: Path | None) -> Figure:
     # plt.ioff() keeps the figure hidden until the show step, also in interactive sessions.
     # figure_style() gives the figure the font, sizes, and layout of the library views.
     with plt.ioff(), plt.rc_context(figure_style()):
-        figure = plt.figure(figsize=(6.4, 4.8))
+        figure = plt.figure(figsize=figure_size("landscape"))
         try:
             axes = figure.subplots()
             bars = axes.bar(
@@ -240,7 +242,7 @@ def _draw_figure(result: SharedIntervalResult, path: Path | None) -> Figure:
                 title=f"{len(overlays)} of {feasible_count} feasible patterns shown",
             )
             if path is not None:
-                figure.savefig(path, dpi=150)
+                save_figure(figure, path)
         except BaseException:
             # A figure that fails to draw or save does not stay open.
             plt.close(figure)

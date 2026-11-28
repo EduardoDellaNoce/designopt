@@ -226,7 +226,8 @@ def run(
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
 
-            from designoptpy.core.plotting.style import figure_style
+            from designoptpy.core.plotting.figures import save_figure
+            from designoptpy.core.plotting.style import figure_size, figure_style
             from designoptpy.surrogate.classifier_plotting import (
                 plot_classifier_decision_boundary_2d,
                 plot_classifier_decision_boundary_3d,
@@ -241,7 +242,7 @@ def run(
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
                     # pyplot registers the figures, so plt.show() can display them in windows.
-                    figure_2d = plt.figure()
+                    figure_2d = plt.figure(figsize=figure_size("square"))
                     figures.append(figure_2d)
                     axes_2d = figure_2d.subplots()
                     # Training designs and support vectors first, then the zero-score contour
@@ -257,11 +258,13 @@ def run(
                     figure_2d.legend(loc="outside upper center", ncols=2, frameon=False)
                     if archive is not None:
                         assert archive.path is not None
-                        figure_2d.savefig(archive.path / "svm_classifier_2d.png", dpi=150)
+                        save_figure(figure_2d, archive.path / "svm_classifier_2d.png")
 
-                    figure_3d = plt.figure()
+                    figure_3d = plt.figure(figsize=figure_size("square"))
                     figures.append(figure_3d)
                     axes_3d = figure_3d.add_subplot(projection="3d")
+                    # At most five ticks per axis keep the tick labels of the square view apart.
+                    axes_3d.locator_params(nbins=4)
                     # The isosurface on a 41-per-axis grid; the plotter sets the library view.
                     plot_classifier_training_data_3d(axes_3d, model_3d, designs_3d, labels_3d)
                     plot_classifier_decision_boundary_3d(axes_3d, model_3d, designs_3d)
@@ -273,7 +276,7 @@ def run(
                     figure_3d.legend(loc="outside upper center", ncols=2, frameon=False)
                     if archive is not None:
                         assert archive.path is not None
-                        figure_3d.savefig(archive.path / "svm_classifier_3d.png", dpi=150)
+                        save_figure(figure_3d, archive.path / "svm_classifier_3d.png")
                 except BaseException:
                     # A figure that fails to draw or save does not stay open.
                     for created in figures:

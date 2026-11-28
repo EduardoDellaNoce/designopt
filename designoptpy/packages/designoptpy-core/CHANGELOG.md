@@ -62,15 +62,37 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   not a library component. Their docstrings and the README sections "Run archives" and "Run results files" carry the
   marker, and their contract can change in DesignOptPy alone. The workspace README section "Stability labels" defines
   the labels.
+- Visible change: every saved raster image has 200 dots per inch (`RASTER_DPI`, new in
+  `designoptpy.core.plotting.style`). `save_figure` uses it as its `dpi` default (before 150), and `save_print_figure` uses it
+  for `resolution=None` (before, the figure DPI, usually 100); `resolution=0` keeps the figure DPI. A full-width figure is
+  therefore 1280 pixels wide instead of 640 to 960. Reason: images below about 600 pixels were too coarse to read.
+  Vector formats do not change. Tradeoff: a PNG file is about 2.3 times larger and takes about 80 ms more to write.
+- Visible change: `figure_style` draws a golden landscape by default: 6.4 by 3.955 inches (before 6.4 by 4.8), and 3.4 by
+  2.101 inches for `column="single"` (before 3.4 by 2.55). New `figure_size(shape, column="full")` returns the
+  `"landscape"` (width / height = `GOLDEN_RATIO`, 1.6180339887), `"square"` (at most `SQUARE_SIDE_LIMIT`, 4.8 inches), and
+  `"portrait"` (height / width = `GOLDEN_RATIO`, at most `PORTRAIT_HEIGHT_LIMIT`, 8.5 inches high) sizes of both print widths.
+  `FigureShape` names the shapes. Tradeoff: a golden landscape is about 18 % lower than the former default, so its data
+  area is shorter.
+- New: `save_figure` and `save_print_figure` also write an editable figure file, `<name>.pickle.gz`: the gzip-compressed
+  pickle of the Matplotlib figure and the Matplotlib version (format name `"pickle"`, file ending `FIGURE_FILE_SUFFIX`).
+  The new keyword `pickle_file` (default `True`) adds it; `False` leaves it out. The file is written with the same staged
+  replacement as the images. A figure that cannot be pickled, usually because a tick formatter or a secondary axis holds a
+  local function, gives a `UserWarning` that names the file and the cause, and the images are still written.
+  `save_figure` now accepts every format that the figure canvas can write. Tradeoff: about 10 ms and, for a typical
+  two-dimensional figure, about 25 KB per saved figure.
+- New: `load_figure(path)` opens an editable figure file as a live figure, registers it with pyplot as the current figure,
+  and returns it, so `plt.show()` shows it and a three-dimensional view can be rotated. It warns when the stored Matplotlib
+  version differs from the installed one. Load only trusted files: loading a pickle can run code. Event callbacks are not
+  stored.
 - New module `designoptpy.core.plotting.style`: `figure_style()` (Computer Modern via mathtext, Tol item-color cycle,
-  constrained layout, 6.4 x 4.8 in), the color roles `GOOD_COLOR`, `BAD_COLOR`, `ITEM_COLORS`, `NEUTRAL_COLOR`,
+  constrained layout, a golden landscape of 6.4 x 3.955 in), the color roles `GOOD_COLOR`, `BAD_COLOR`, `ITEM_COLORS`, `NEUTRAL_COLOR`,
   `PHASE_COLOR`, `TOL_BRIGHT`, and the helpers `item_color`, `darker_color`, `is_light_color`.
   The module also holds the line style of each item color (`ITEM_LINESTYLES`) and the color scales: the diverging
   `SIGNED_COLORMAP` for signed values (blue below zero, the grey `SIGNED_ZERO_COLOR` `#949494` at zero, purple above;
   built in CIELAB, so equal magnitudes of opposite sign have equal lightness) and the sequential `MAGNITUDE_COLORMAP`
   (pale to dark blue) for values of one sign. The truss plots use these scales.
 - `figure_style` gains `column` (`"full"`, default, or `"single"`). `"single"` draws a figure for one column of a
-  two-column paper at its print size: 3.4 by 2.55 inches, 9-point text, lines at 0.85 of their width, and markers at
+  two-column paper at its print size: 3.4 by 2.101 inches, 9-point text, lines at 0.85 of their width, and markers at
   0.7 of their size. Before, the only size was 6.4 by 4.8 inches with 12-point text, which shrinks to about 6.4 points
   when a paper scales the figure to one column. `COLUMN_LAYOUTS`, `ColumnLayout`, and `column_layout` give these sizes
   to functions that create figures; the SSO metric views use them for their `column` option.
