@@ -18,7 +18,7 @@ Each component distribution and the X-Ray application has its own changelog:
   `designoptpy.core.plotting.load_figure` opens it again. Example figures use the shared shapes of `figure_size`: golden
   landscapes for histories and plots over one coordinate, 4.8-inch squares for three-dimensional views and views with equal
   axis scales (also the three-dimensional views of the centimeter-sized studies), and their own sizes for grids, side-by-side
-  panels, and truss drawings. Square three-dimensional views have at most five ticks per axis, so their tick labels do not
+  panels, truss drawings, and three-dimensional views with a legend beside them. Square three-dimensional views have at most five ticks per axis, so their tick labels do not
   overlap. The UAV text rule keeps its form, `12 * min(W / 6.4, H / 3.955)` points, because the default cost figure is now
   6.4 by 3.955 inches. The tutorial 02 measure note takes the free place of the measure view. Tradeoff: the full example run
   writes about twice the PNG bytes and about 0.24 GB of figure files.

@@ -1873,15 +1873,16 @@ def _history_figure(
         else 1.6 + count * (2.0 * sum(below) / 1.6 + (0.45 if strip_used else 0.0))
     )
     single_height = 0.9 + count * (1.4 * sum(below) / 1.6 + (0.35 if strip_used else 0.0))
-    # At the full width, one block of at most two rows is a golden landscape; a peak panel or
-    # more blocks keep a height per row.
+    # At the full width, a history of one panel is a golden landscape. Stacked panels (the
+    # measure above the purity), a peak panel, or more blocks keep a height per row: with the
+    # legend of every run and the caption, a 3.955-inch frame leaves them almost no height.
     figure, axes = _new_figure(
         count * len(ratios),
         1,
         size=_figure_size(6.4, height, single_height),
         height_ratios=ratios * count,
         sharex=True,
-        landscape=count * len(ratios) <= 2,
+        landscape=count * len(ratios) == 1,
     )
     # Matching panels of the blocks share their vertical scale.
     for index in range(len(ratios), len(axes)):

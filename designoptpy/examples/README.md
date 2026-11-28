@@ -95,7 +95,9 @@ A script run and a plain function call print, save, and show the same output.
   (see [Editable figure files](../packages/designoptpy-core/README.md#editable-figure-files)).
 - Figures have one of three shapes (`designoptpy.core.plotting.style.figure_size`): a golden landscape, 6.4 by 3.955 inches, for histories,
   bar charts, and fits; a square, 4.8 by 4.8 inches, for three-dimensional views and views whose axes share one scale;
-  and a golden portrait, 5.253 by 8.5 inches, for tall content. Grids of panels, side-by-side comparisons, and drawings to scale keep their own sizes.
+  and a golden portrait, 5.253 by 8.5 inches, for tall content. Grids of panels, side-by-side comparisons, drawings to scale,
+  and three-dimensional views with a legend beside them keep their own sizes. Saved PNG files are cropped tightly to the drawn content,
+  so their pixel ratio is close to, not exactly, the shape of the figure.
   `coefficient_extraction.py` also saves its recovered coefficients there as `coefficients.json`.
   Tutorials 02 to 10, thirteen `simple_examples` scripts (`programming_solver_demos.py`, `pareto_search_demo.py`,
   `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`,

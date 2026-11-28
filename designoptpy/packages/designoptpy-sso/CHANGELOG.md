@@ -6,8 +6,9 @@
   views with one or two stacked axes are golden landscapes of 6.4 by 3.955 inches (`designoptpy.core.plotting.style.figure_size`).
   Before, they were 6.4 by 4.8 inches and grew with their legend and caption so that the axes kept a height of 3.2 inches. Now
   the figure keeps its size and the legend and caption take their room from the axes, so the saved image has the golden ratio.
-  A single batch history block of one or two rows and `PerformanceComparison-Cost` follow the same rule at the full width;
-  `IntervalBounds` with three or more variables, `TotalTimeElapsed`, and stacked history blocks keep a height per row. The
+  A batch history of one panel and `PerformanceComparison-Cost` follow the same rule at the full width; `IntervalBounds`
+  with three or more variables, `TotalTimeElapsed`, and stacked batch history panels (the measure above the sample purity,
+  with the legend of every run) keep a height per row. The
   one-column views keep their former sizes, because a 2.1-inch golden frame would leave the axes almost no height beside the
   legend and the caption. Tradeoff: the data area of a full-width view is shorter.
 - Visible change: the SSO figure export saves through `designoptpy.core.plotting.save_figure`. Raster images have 200 dots per

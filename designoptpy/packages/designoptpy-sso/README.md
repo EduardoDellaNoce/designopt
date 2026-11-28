@@ -1935,7 +1935,7 @@ With more than four runs of both methods, the history views stack the two method
 `plot_batch_box_metrics`, `plot_batch_component_metrics`, and `plot_sso_comparison_box_component_metrics` take the same `column` option as the per-run plotters, and pass it on to the per-run views.
 `column="single"` draws every batch view 3.4 inches wide with 9-point text and no text below 7 points.
 At that width, legends take more rows, captions wrap at fewer characters, and each figure grows by its legend and caption, so the axes keep their height.
-At the full width, a single history block with one or two rows and the Cost view are golden landscapes of 6.4 by 3.955 inches: they keep their shape, and the legend and the caption take room from the axes. The cluster key of a large batch still adds its own height below the Cost view.
+At the full width, a history of one panel and the Cost view are golden landscapes of 6.4 by 3.955 inches: they keep their shape, and the legend and the caption take room from the axes. Stacked history panels, such as the measure above the sample purity, keep a height per row, because the legend of every run and the caption would leave them almost no height. The cluster key of a large batch still adds its own height below the Cost view.
 The final-value views write wrapped axis labels under narrower panels and give the measure axis two ticks; the Cost key has two tables side by side, and `PurityNormalizedMeasure` has two small panels per row.
 Caller line options keep their sizes. An unknown `column` raises `ValueError` before any figure is drawn.
 

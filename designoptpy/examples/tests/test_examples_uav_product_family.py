@@ -906,7 +906,7 @@ def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
     A summary figure that is not kept follows the same release path as the case figures.
     Every figure is saved in each requested format: PNG and PDF by default, and only SVG
     when the display settings ask for SVG alone (summary figures only, to keep the test
-    short).
+    short). Each image also has its editable figure file ``<name>.pickle.gz``.
 
     Regression: saved runs that skip the summary figures or the compensation convergence
     figures, keep case figures open, close the summary figures that the caller asked to
@@ -939,8 +939,14 @@ def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
         keep_figures=False,
         options=UavFigureOptions(formats=("svg",)),
     )
-    suffixes = {path.suffix for path in svg_folder.rglob("*") if path.is_file()}
-    assert suffixes == {".svg"}
+    # Beside each image, the editable figure file <name>.pickle.gz holds the figure itself.
+    images = [
+        path
+        for path in svg_folder.rglob("*")
+        if path.is_file() and not path.name.endswith(".pickle.gz")
+    ]
+    assert {path.suffix for path in images} == {".svg"}
+    assert all(path.with_suffix(".pickle.gz").is_file() for path in images)
 
 
 def _summary_figure(figures: Sequence[Figure], title: str) -> Figure:
