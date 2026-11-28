@@ -11,10 +11,16 @@ use designopt_plotting::{DesignOptError, PlotOptions, Result, SvgPlot, history_s
 use std::fs;
 use std::path::Path;
 
-/// Return frame `k` of a growing history on a 640 by 480 pixel figure.
+/// Return frame `k` of a growing history on a 640 by 480 pixel figure. The size is explicit, so
+/// the frame sizes that the tests expect do not depend on the default figure size.
 fn history_frame(k: usize) -> Result<SvgPlot> {
     let values: Vec<f64> = (0..=k).map(|i| (i as f64 * 0.7).sin()).collect();
-    history_svg(&values, &PlotOptions::default())
+    let options = PlotOptions {
+        width: 640,
+        height: 480,
+        ..PlotOptions::default()
+    };
+    history_svg(&values, &options)
 }
 
 /// Decoded facts of a GIF file: frame count, frame delays, repeat rule, and size.

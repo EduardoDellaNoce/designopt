@@ -866,9 +866,11 @@ It accepts at most one million triangles and 64 levels.
 These primitives support classifier samples and support markers (`classifier_training_scene`), spatial trajectories,
 hull facets, and candidate-region boundaries.
 `Camera3d` sets finite azimuth/elevation, original axis labels, and optional independent axis normalization.
-The default retains relative physical lengths. SVG screen axes state dimensionless camera coordinates.
-An orientation triad left of the scene identifies the original axes. Uniform screen scaling preserves projected shape.
-Screen coordinates are dimensionless, so scenes have no tick labels. A note states the camera.
+The default retains relative physical lengths. A scene has no screen axes; its numerical scale is the bounding box
+of the data, drawn as thin grey edges under the data. For each original axis with a nonzero extent, one box edge
+carries tick labels in the original units and the axis name from `Camera3d::axis_labels`: the lowest edge for an
+axis that runs mostly horizontally on the screen, the leftmost edge otherwise. Uniform screen scaling preserves
+projected shape. A note states the camera angles and whether each axis is normalized separately.
 Triangles are shaded by their angle to the viewing direction. Dashed segments are drawn first and labels last.
 A label that would overlap an earlier label is left out; a note under the scene counts such labels,
 and they do not count in `plotted`.
