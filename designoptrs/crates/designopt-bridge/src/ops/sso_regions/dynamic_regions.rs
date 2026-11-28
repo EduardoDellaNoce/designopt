@@ -202,30 +202,39 @@ fn snapshot_value(value: &DynamicRegionSnapshot) -> BridgeResult<Value> {
     )?;
     Ok(output)
 }
+/// Canonical names of `provider geometry status`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const PROVIDER_GEOMETRY_STATUS_NAMES: &[&str] = &[
+    "work-limit",
+    "degenerate",
+    "arithmetic-unavailable",
+    "hull-consistency",
+    "capability-unavailable",
+    "membership-tolerance",
+];
+
 /// Parse explicit optional geometry status. None remains unavailable status evidence.
 pub(super) fn status(value: &Value) -> BridgeResult<Option<GeometryStatus>> {
     if matches!(value, Value::None) {
         return Ok(None);
     }
     Ok(Some(
-        match designopt_core::choice!(
-            value.as_text()?,
-            [
-                "work-limit",
-                "degenerate",
-                "arithmetic-unavailable",
-                "hull-consistency",
-                "capability-unavailable",
-                "membership-tolerance"
-            ]
-        ) {
+        match designopt_core::choice!(value.as_text()?, PROVIDER_GEOMETRY_STATUS_NAMES) {
             Some("work-limit") => GeometryStatus::WorkLimit,
             Some("degenerate") => GeometryStatus::Degenerate,
             Some("arithmetic-unavailable") => GeometryStatus::ArithmeticUnavailable,
             Some("hull-consistency") => GeometryStatus::HullConsistency,
             Some("capability-unavailable") => GeometryStatus::CapabilityUnavailable,
             Some("membership-tolerance") => GeometryStatus::MembershipTolerance,
-            _ => return Err(BridgeError::invalid("unknown provider geometry status")),
+            _ => {
+                return Err(BridgeError::invalid(
+                    designopt_core::choice_names::unknown_choice(
+                        "provider geometry status",
+                        value.as_text()?,
+                        PROVIDER_GEOMETRY_STATUS_NAMES,
+                    ),
+                ));
+            }
         },
     ))
 }
@@ -251,6 +260,16 @@ pub(super) fn work(value: &Value) -> BridgeResult<Option<DynamicWorkEvidence>> {
     }
     Ok(Some(output))
 }
+/// Canonical names of `provider sampling termination`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const PROVIDER_SAMPLING_TERMINATION_NAMES: &[&str] = &[
+    "complete",
+    "proposal-limit",
+    "batch-limit",
+    "no-seed",
+    "direction-limit",
+];
+
 /// Copy a complete sampler report without estimating counts or inventing completion.
 fn sampling_result(value: &Value) -> BridgeResult<RegionSamplingResult> {
     fields(
@@ -295,13 +314,7 @@ fn sampling_result(value: &Value) -> BridgeResult<RegionSamplingResult> {
         direction_draws: read(required(value, "direction_draws")?)?,
         termination: match designopt_core::choice!(
             required(value, "termination")?.as_text()?,
-            [
-                "complete",
-                "proposal-limit",
-                "batch-limit",
-                "no-seed",
-                "direction-limit"
-            ]
+            PROVIDER_SAMPLING_TERMINATION_NAMES
         ) {
             Some("complete") => RegionSamplingTermination::Complete,
             Some("proposal-limit") => RegionSamplingTermination::ProposalLimit,
@@ -310,7 +323,11 @@ fn sampling_result(value: &Value) -> BridgeResult<RegionSamplingResult> {
             Some("direction-limit") => RegionSamplingTermination::DirectionLimit,
             _ => {
                 return Err(BridgeError::invalid(
-                    "unknown provider sampling termination",
+                    designopt_core::choice_names::unknown_choice(
+                        "provider sampling termination",
+                        required(value, "termination")?.as_text()?,
+                        PROVIDER_SAMPLING_TERMINATION_NAMES,
+                    ),
                 ));
             }
         },

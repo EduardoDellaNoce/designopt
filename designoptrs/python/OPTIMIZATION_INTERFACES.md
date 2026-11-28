@@ -2114,7 +2114,7 @@ The names are `sqp` (the default), `slp`, `augmented-lagrangian`, `mma`, `patter
 `differential-evolution`, `particle-swarm`, `genetic-algorithm`, `covariance-matrix-adaptation`, `sampling`, `bayesian`,
 `steepest-descent`, `conjugate-gradient`, `quasi-newton`, `modified-newton`, `limited-memory-bfgs`, and `trust-region`.
 DesignOptPy defaults to its SciPy adapter. That adapter has no native analog, so the native default is SQP, the closest analog of SciPy SLSQP.
-An unknown name raises `ValueError("unknown solver: <name>")`.
+An unknown name raises `ValueError("solver must be one of 'sqp', ...; got '<name>'")`, which lists every canonical name.
 
 The `options` record mirrors the payload of the native `PointSolver` variant. One rule serves every name:
 

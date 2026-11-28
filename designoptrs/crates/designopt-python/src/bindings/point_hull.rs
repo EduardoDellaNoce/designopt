@@ -203,10 +203,10 @@ fn py_find_convex_hull_facet_normal_inside(
     )
 }
 
-/// Read one exact facet reference-point name: `"center"` or `"vertex"`.
+/// Read one facet reference-point name: `"center"` or `"vertex"`.
 ///
 /// Output: the native `FacePointPreference`. Errors: `ValueError("face_point_preference must be center or
-/// vertex")` for another text; no case folding applies.
+/// vertex")` for another text. Names match under the choice-name rule of `designopt_core::choice_names`.
 fn face_point_preference_from_name(name: &str) -> PyResult<FacePointPreference> {
     FacePointPreference::from_name(name)
         .ok_or_else(|| PyValueError::new_err("face_point_preference must be center or vertex"))

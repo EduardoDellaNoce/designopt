@@ -221,6 +221,20 @@ impl PyEllipsoid {
     }
 }
 
+/// Canonical names of `metric`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const METRIC_NAMES: &[&str] = &[
+    "euclidean",
+    "sqeuclidean",
+    "cityblock",
+    "chebyshev",
+    "cosine",
+    "correlation",
+    "minkowski",
+    "seuclidean",
+    "mahalanobis",
+];
+
 /// Calculate native pairwise distances between finite sample-major point matrices.
 /// Coordinate widths must match. Supplied variance/inverse covariance remains fixed.
 /// Cosine zero vectors and correlation constant vectors are undefined and raise errors.
@@ -266,20 +280,7 @@ fn py_pairwise_distances<'py>(
             "metric parameters must belong to the selected metric",
         ));
     }
-    let metric = match designopt_core::choice!(
-        metric,
-        [
-            "euclidean",
-            "sqeuclidean",
-            "cityblock",
-            "chebyshev",
-            "cosine",
-            "correlation",
-            "minkowski",
-            "seuclidean",
-            "mahalanobis"
-        ]
-    ) {
+    let metric = match designopt_core::choice!(metric, METRIC_NAMES) {
         Some("euclidean") => DistanceMetric::Euclidean,
         Some("sqeuclidean") => DistanceMetric::SquaredEuclidean,
         Some("cityblock") => DistanceMetric::Manhattan,
@@ -299,7 +300,11 @@ fn py_pairwise_distances<'py>(
                 .ok_or_else(|| PyValueError::new_err("mahalanobis requires inverse_covariance"))?
                 .0,
         },
-        _ => return Err(PyValueError::new_err("unsupported native distance metric")),
+        _ => {
+            return Err(PyValueError::new_err(
+                designopt_core::choice_names::unknown_choice("metric", metric, METRIC_NAMES),
+            ));
+        }
     };
     let prepared = PreparedDistanceMetric::new(metric, first.0.ncols()).map_err(native_error)?;
     Ok(

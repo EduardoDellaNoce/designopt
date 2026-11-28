@@ -66,7 +66,9 @@ Every argument that names one choice of a fixed set, such as a method, a metric,
 choice-name rule of the native crates (`designopt_core::choice_names`) and of DesignOptPy (`designoptpy.core.choices`).
 A name matches a valid name when both are equal after the ASCII letters `A` to `Z` are lowered and `_` is read as `-`.
 Nothing else changes, so `"Quasi_Newton"` names `"quasi-newton"`, while `" quasi-newton"` names nothing.
-Results and error messages show the canonical name. Option keys, record keys, and file paths are not choice names.
+Results and error messages show the canonical name, and an error for an unknown name lists the canonical names. The
+choice values of X-Ray configuration JSON (`XRayDomain.from_json`) follow the rule too. Option keys, record keys, and file
+paths are not choice names.
 
 ## Core records
 

@@ -342,7 +342,7 @@ def describe_solver(name: str) -> SolverSpec:
     TypeError
         name is not text.
     ValueError
-        name does not identify a bundled solver.
+        name does not identify a bundled solver. The message lists the canonical names.
 
     Notes
     -----
@@ -355,7 +355,10 @@ def describe_solver(name: str) -> SolverSpec:
     key = choice_key(name)
     entry = _SOLVER_NAMES.get(key) or _LEAST_SQUARES_SOLVER_NAMES.get(key)
     if entry is None:
-        raise ValueError(f"unknown solver {name!r}.")
+        supported = ", ".join(
+            repr(item) for item in (*(spec.name for spec in _SOLVERS), *_LEAST_SQUARES_SOLVERS)
+        )
+        raise ValueError(f"unknown solver {name!r}; supported names are {supported}.")
     return entry
 
 
@@ -794,7 +797,7 @@ def _named_entry(solver: str | SolverSpec, problem: OptimizationProblem) -> Solv
         raise TypeError(f"{_LEAST_SQUARES_SOLVER_NAMES[key].name} requires LeastSquaresProblem.")
     entry = solver if isinstance(solver, SolverSpec) else _SOLVER_NAMES.get(key)
     if entry is None:
-        supported = ", ".join(item.name for item in _SOLVERS)
+        supported = ", ".join(repr(item.name) for item in _SOLVERS)
         raise ValueError(f"unknown solver {solver!r}; supported names are {supported}.")
     if problem.has_integer_variables and not entry.integers:
         problem.require_continuous(entry.name)

@@ -240,7 +240,7 @@ impl SessionInputLimits {
 }
 
 /// Choose the requirement color for a sample violating several performance quantities.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MarkerCriterion {
     /// Select the largest active deficit; the first tied requirement wins.
@@ -251,6 +251,22 @@ pub enum MarkerCriterion {
     /// on this criterion.
     Random,
 }
+
+impl MarkerCriterion {
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 2] = [Self::Worst, Self::Random];
+
+    /// Return the canonical name, the serde name of the configuration file.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Worst => "worst",
+            Self::Random => "random",
+        }
+    }
+}
+
+// Configuration files read the choice names under the choice-name rule; writing stays canonical.
+designopt_core::choice_deserialize!(MarkerCriterion);
 
 /// Normalization and weights of the raw-measure conversion of one requirement group, as DesignOptPy
 /// `MeasureDeficitOptions`.
@@ -346,7 +362,7 @@ impl MeasureDeficitOptions {
 }
 
 /// Which projections X-Ray computes and how the native window arranges them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProjectionView {
     /// The pairs of `XRayConfig::desired_pairs`, in their order.
@@ -357,6 +373,22 @@ pub enum ProjectionView {
     /// variables this gives `n` rows of `n - 1` plots.
     Matrix,
 }
+
+impl ProjectionView {
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 2] = [Self::Normal, Self::Matrix];
+
+    /// Return the canonical name, the serde name of the configuration file.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Matrix => "matrix",
+        }
+    }
+}
+
+// Configuration files read the choice names under the choice-name rule; writing stays canonical.
+designopt_core::choice_deserialize!(ProjectionView);
 
 /// The identity of the workbook file that a configuration was read from: its provenance.
 ///

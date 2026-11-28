@@ -1,6 +1,20 @@
 //! Exact native sampling options and fixed distance controls.
 use super::*;
 
+/// Canonical names of `distance metric`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const DISTANCE_METRIC_NAMES: &[&str] = &[
+    "euclidean",
+    "sqeuclidean",
+    "cityblock",
+    "chebyshev",
+    "cosine",
+    "correlation",
+    "minkowski",
+    "seuclidean",
+    "mahalanobis",
+];
+
 /// Parse distance_metric with the owning conversion contract and unchanged native defaults.
 fn distance_metric(dictionary: &Value) -> BridgeResult<DistanceMetric> {
     let mut name = "euclidean".to_string();
@@ -46,20 +60,7 @@ fn distance_metric(dictionary: &Value) -> BridgeResult<DistanceMetric> {
         ));
     }
     Ok(
-        match designopt_core::choice!(
-            name.as_str(),
-            [
-                "euclidean",
-                "sqeuclidean",
-                "cityblock",
-                "chebyshev",
-                "cosine",
-                "correlation",
-                "minkowski",
-                "seuclidean",
-                "mahalanobis"
-            ]
-        ) {
+        match designopt_core::choice!(name.as_str(), DISTANCE_METRIC_NAMES) {
             Some("euclidean") => DistanceMetric::Euclidean,
             Some("sqeuclidean") => DistanceMetric::SquaredEuclidean,
             Some("cityblock") => DistanceMetric::Manhattan,
@@ -79,7 +80,13 @@ fn distance_metric(dictionary: &Value) -> BridgeResult<DistanceMetric> {
                 })?,
             },
             _ => {
-                return Err(BridgeError::invalid("unsupported sampling distance metric"));
+                return Err(BridgeError::invalid(
+                    designopt_core::choice_names::unknown_choice(
+                        "distance metric",
+                        name.as_str(),
+                        DISTANCE_METRIC_NAMES,
+                    ),
+                ));
             }
         },
     )

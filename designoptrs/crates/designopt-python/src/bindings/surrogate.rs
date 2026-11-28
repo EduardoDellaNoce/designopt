@@ -146,29 +146,53 @@ impl NativeSurrogate {
     }
 }
 
+/// Canonical names of `neural activation`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const NEURAL_ACTIVATION_NAMES: &[&str] = &["tanh", "logistic", "relu", "identity"];
+
+/// Canonical names of `neural connections`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const NEURAL_CONNECTIONS_NAMES: &[&str] = &["feed-forward", "cascade-forward"];
+
+/// Canonical names of `radial basis`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const RADIAL_BASIS_NAMES: &[&str] = &[
+    "gaussian",
+    "inverse-multiquadric",
+    "multiquadric",
+    "linear",
+    "cubic",
+    "thin-plate-spline",
+];
+
+/// Canonical names of `radial polynomial tail`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const RADIAL_POLYNOMIAL_TAIL_NAMES: &[&str] = &["none", "constant", "linear"];
+
+/// Canonical names of `surrogate kind`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const SURROGATE_KIND_NAMES: &[&str] = &[
+    "linear",
+    "polynomial",
+    "gaussian-process",
+    "radial-basis",
+    "kernel-ridge",
+    "support-vector-regression",
+    "regression-tree",
+    "neural-network",
+    "nonlinear",
+    "stepwise-linear",
+    "random-feature-kernel",
+    "regression-factory",
+    "ensemble-tree",
+];
+
 /// Construct a native family with explicit named controls and unchanged native defaults.
 pub(super) fn construct(
     kind: &str,
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<NativeSurrogate> {
-    match designopt_core::choice!(
-        kind,
-        [
-            "linear",
-            "polynomial",
-            "gaussian-process",
-            "radial-basis",
-            "kernel-ridge",
-            "support-vector-regression",
-            "regression-tree",
-            "neural-network",
-            "nonlinear",
-            "stepwise-linear",
-            "random-feature-kernel",
-            "regression-factory",
-            "ensemble-tree"
-        ]
-    ) {
+    match designopt_core::choice!(kind, SURROGATE_KIND_NAMES) {
         Some("linear") => {
             let mut options = LinearOptions::default();
             if let Some(dictionary) = dictionary {
@@ -231,14 +255,7 @@ pub(super) fn construct(
                         "basis" => {
                             options.basis = match designopt_core::choice!(
                                 value.extract::<String>()?.as_str(),
-                                [
-                                    "gaussian",
-                                    "inverse-multiquadric",
-                                    "multiquadric",
-                                    "linear",
-                                    "cubic",
-                                    "thin-plate-spline"
-                                ]
+                                RADIAL_BASIS_NAMES
                             ) {
                                 Some("gaussian") => RadialBasis::Gaussian,
                                 Some("inverse-multiquadric") => RadialBasis::InverseMultiquadric,
@@ -246,20 +263,32 @@ pub(super) fn construct(
                                 Some("linear") => RadialBasis::Linear,
                                 Some("cubic") => RadialBasis::Cubic,
                                 Some("thin-plate-spline") => RadialBasis::ThinPlateSpline,
-                                _ => return Err(PyValueError::new_err("unknown radial basis")),
+                                _ => {
+                                    return Err(PyValueError::new_err(
+                                        designopt_core::choice_names::unknown_choice(
+                                            "radial basis",
+                                            &value.to_string(),
+                                            RADIAL_BASIS_NAMES,
+                                        ),
+                                    ));
+                                }
                             }
                         }
                         "tail" => {
                             options.tail = match designopt_core::choice!(
                                 value.extract::<String>()?.as_str(),
-                                ["none", "constant", "linear"]
+                                RADIAL_POLYNOMIAL_TAIL_NAMES
                             ) {
                                 Some("none") => RadialTail::None,
                                 Some("constant") => RadialTail::Constant,
                                 Some("linear") => RadialTail::Linear,
                                 _ => {
                                     return Err(PyValueError::new_err(
-                                        "unknown radial polynomial tail",
+                                        designopt_core::choice_names::unknown_choice(
+                                            "radial polynomial tail",
+                                            &value.to_string(),
+                                            RADIAL_POLYNOMIAL_TAIL_NAMES,
+                                        ),
                                     ));
                                 }
                             }
@@ -412,27 +441,37 @@ pub(super) fn construct(
                         "activation" => {
                             settings.activation = match designopt_core::choice!(
                                 value.extract::<String>()?.as_str(),
-                                ["tanh", "logistic", "relu", "identity"]
+                                NEURAL_ACTIVATION_NAMES
                             ) {
                                 Some("tanh") => NeuralActivation::Tanh,
                                 Some("logistic") => NeuralActivation::Logistic,
                                 Some("relu") => NeuralActivation::Relu,
                                 Some("identity") => NeuralActivation::Identity,
                                 _ => {
-                                    return Err(PyValueError::new_err("unknown neural activation"));
+                                    return Err(PyValueError::new_err(
+                                        designopt_core::choice_names::unknown_choice(
+                                            "neural activation",
+                                            &value.to_string(),
+                                            NEURAL_ACTIVATION_NAMES,
+                                        ),
+                                    ));
                                 }
                             }
                         }
                         "connections" => {
                             settings.connections = match designopt_core::choice!(
                                 value.extract::<String>()?.as_str(),
-                                ["feed-forward", "cascade-forward"]
+                                NEURAL_CONNECTIONS_NAMES
                             ) {
                                 Some("feed-forward") => NeuralConnections::FeedForward,
                                 Some("cascade-forward") => NeuralConnections::CascadeForward,
                                 _ => {
                                     return Err(PyValueError::new_err(
-                                        "unknown neural connections",
+                                        designopt_core::choice_names::unknown_choice(
+                                            "neural connections",
+                                            &value.to_string(),
+                                            NEURAL_CONNECTIONS_NAMES,
+                                        ),
                                     ));
                                 }
                             }
@@ -611,7 +650,13 @@ pub(super) fn construct(
                 settings,
             )))
         }
-        _ => Err(PyValueError::new_err("unknown native surrogate kind")),
+        _ => Err(PyValueError::new_err(
+            designopt_core::choice_names::unknown_choice(
+                "surrogate kind",
+                kind,
+                SURROGATE_KIND_NAMES,
+            ),
+        )),
     }
 }
 
@@ -1633,17 +1678,24 @@ pub(super) fn evidence<'py>(
     PyModule::import(py, "json")?.call_method1("loads", (json,))
 }
 
+/// Canonical names of `regression kernel`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const REGRESSION_KERNEL_NAMES: &[&str] = &["linear", "radial-basis", "polynomial", "sigmoid"];
+
 /// Parse a native regression kernel without changing kernel-specific numerical restrictions.
 fn parse_regression_kernel(value: &Bound<'_, PyAny>) -> PyResult<RegressionKernel> {
-    match designopt_core::choice!(
-        value.extract::<String>()?.as_str(),
-        ["linear", "radial-basis", "polynomial", "sigmoid"]
-    ) {
+    match designopt_core::choice!(value.extract::<String>()?.as_str(), REGRESSION_KERNEL_NAMES) {
         Some("linear") => Ok(RegressionKernel::Linear),
         Some("radial-basis") => Ok(RegressionKernel::RadialBasis),
         Some("polynomial") => Ok(RegressionKernel::Polynomial),
         Some("sigmoid") => Ok(RegressionKernel::Sigmoid),
-        _ => Err(PyValueError::new_err("unknown regression kernel")),
+        _ => Err(PyValueError::new_err(
+            designopt_core::choice_names::unknown_choice(
+                "regression kernel",
+                &value.to_string(),
+                REGRESSION_KERNEL_NAMES,
+            ),
+        )),
     }
 }
 

@@ -2029,7 +2029,8 @@ impl HostCallback for FixedStatusInner {
 }
 
 /// A host inner optimizer may report the surrogate work-budget statuses `max_model_fits` and
-/// `max_acquisition_rows`: the retained custom inner result keeps them, and an unknown name is an input error.
+/// `max_acquisition_rows`: the retained custom inner result keeps them, and an unknown name is an input error
+/// that lists the canonical status names.
 ///
 /// Regression: the bridge status parser of host solver records lacks the two statuses of the Bayesian work
 /// budgets, so a C, C++, or Julia solver that reports them fails with `unknown native optimization status`.
@@ -2069,5 +2070,12 @@ fn custom_inner_results_keep_the_surrogate_budget_statuses() {
     }
     let error = run("budget_spent").expect_err("unknown status");
     assert_eq!(error.kind, ErrorKind::InvalidInput);
-    assert_eq!(error.message, "unknown native optimization status");
+    assert!(
+        error
+            .message
+            .starts_with("optimization status must be one of 'converged', 'optimal',")
+            && error.message.ends_with("; got 'budget_spent'"),
+        "{}",
+        error.message
+    );
 }

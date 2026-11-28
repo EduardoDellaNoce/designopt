@@ -1029,6 +1029,17 @@ pub(super) fn result_to_python<'py>(
     Ok(item)
 }
 
+/// Canonical names of the constrained methods, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const CONSTRAINED_METHOD_NAMES: &[&str] = &[
+    "slp",
+    "sqp",
+    "mma",
+    "augmented-lagrangian",
+    "penalty",
+    "barrier",
+];
+
 /// Minimize a scalar with native penalty, barrier, multiplier, sequential, or reciprocal models.
 ///
 /// Constraint callback returns ConstraintResiduals. Tolerance vectors define the
@@ -1066,27 +1077,16 @@ fn optimize_constrained<'py>(
     callbacks: Option<&Bound<'py, PyDict>>,
     vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let method = designopt_core::choice!(
-        method,
-        [
-            "slp",
-            "sqp",
-            "mma",
-            "augmented-lagrangian",
-            "penalty",
-            "barrier"
-        ]
-    )
-    .unwrap_or(method);
+    let method = designopt_core::choice!(method, CONSTRAINED_METHOD_NAMES).ok_or_else(|| {
+        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+            "constrained method",
+            method,
+            CONSTRAINED_METHOD_NAMES,
+        ))
+    })?;
     let bounds = extract_point_bounds(bounds)?;
     let errors = Rc::new(RefCell::new(None));
     super::constrained_callbacks::validate_method_callbacks(method, callbacks)?;
-    if !matches!(
-        method,
-        "penalty" | "barrier" | "augmented-lagrangian" | "slp" | "sqp" | "mma"
-    ) {
-        return Err(PyValueError::new_err("unknown native constrained method"));
-    }
     let common_dictionary = options
         .map(|dictionary| dictionary.get_item("common"))
         .transpose()?

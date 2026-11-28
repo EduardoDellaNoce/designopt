@@ -296,6 +296,15 @@ fn rank(
     driven
 }
 
+/// Canonical names of the lazy component measure requests, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const MEASURE_REQUEST_NAMES: &[&str] = &[
+    "viable-volume",
+    "component-measure",
+    "total-measure",
+    "weighted-measure",
+];
+
 /// Run a cut or component ranker with only its explicitly requested cached native measures.
 pub(super) fn cut_rank(
     callback: &Bound<'_, PyAny>,
@@ -304,22 +313,18 @@ pub(super) fn cut_rank(
 ) -> ComponentStrategyResult<Vec<f64>> {
     let owned = step(cut_to_python(callback.py(), diagnostic), errors)?;
     rank(callback, owned, errors, |query| {
-        match designopt_core::choice!(
-            query,
-            [
-                "viable-volume",
-                "component-measure",
-                "total-measure",
-                "weighted-measure"
-            ]
-        ) {
+        match designopt_core::choice!(query, MEASURE_REQUEST_NAMES) {
             Some("viable-volume") => diagnostic.viable_volume(),
             Some("component-measure") => diagnostic.component_measure(),
             Some("total-measure") => diagnostic.total_measure(),
             Some("weighted-measure") => diagnostic.weighted_measure(),
             _ => step(
                 Err(PyValueError::new_err(
-                    "unknown lazy component measure request",
+                    designopt_core::choice_names::unknown_choice(
+                        "lazy component measure request",
+                        query,
+                        MEASURE_REQUEST_NAMES,
+                    ),
                 )),
                 errors,
             )

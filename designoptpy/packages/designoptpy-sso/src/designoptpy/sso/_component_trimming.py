@@ -620,7 +620,11 @@ def _diagnostic_ranking(
         try:
             value_of = values[normalized]
         except KeyError as error:
-            raise ValueError(f"unknown selection criterion: {criterion}") from error
+            raise ValueError(
+                "selection criterion must be one of 'NumberInsideViable', 'NumberViable', "
+                "'NumberInsideExclude', 'NumberExclude', 'NumberInsideNotExclude', "
+                f"'VolumeInsideViable', or a function; got {criterion!r}"
+            ) from error
         ranking.append(value_of())
     if not ranking:
         raise ValueError("selection_criteria must not be empty")
@@ -838,7 +842,11 @@ def choose_component_trim_result(
                 try:
                     named = values[normalized]
                 except KeyError as error:
-                    raise ValueError(f"unknown selection criterion: {criterion}") from error
+                    raise ValueError(
+                        "selection criterion must be one of 'NumberInsideViable', "
+                        "'NumberInsideExclude', 'NumberInsideNotExclude', "
+                        f"'VolumeInsideViable', or a function; got {criterion!r}"
+                    ) from error
                 if named is None:
                     raise ValueError(
                         "VolumeInsideViable requires ComponentTrimResult.viable_volume"

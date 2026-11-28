@@ -163,6 +163,10 @@ fn count_schedule(value: &Bound<'_, PyAny>) -> PyResult<Option<ComponentCountSch
     }
 }
 
+/// Canonical names of `reference_designs`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const REFERENCE_DESIGNS_NAMES: &[&str] = &["all", "keep", "boundary", "center"];
+
 /// Read PlanarTrimmingOptions overrides with strict scalar types and unchanged omitted native defaults.
 pub(super) fn planar_options(
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -175,16 +179,20 @@ pub(super) fn planar_options(
                 "reference_designs" => {
                     options.reference_designs = match designopt_core::choice!(
                         value.extract::<String>()?.as_str(),
-                        ["all", "keep", "boundary", "center"]
+                        REFERENCE_DESIGNS_NAMES
                     ) {
                         Some("all") => ReferenceDesigns::All,
                         Some("keep") => ReferenceDesigns::Keep,
                         Some("boundary") => ReferenceDesigns::Boundary,
                         Some("center") => ReferenceDesigns::Center,
                         _ => {
-                            return Err(PyValueError::new_err(format!(
-                                "invalid reference_designs: {value}"
-                            )));
+                            return Err(PyValueError::new_err(
+                                designopt_core::choice_names::unknown_choice(
+                                    "reference_designs",
+                                    &value.to_string(),
+                                    REFERENCE_DESIGNS_NAMES,
+                                ),
+                            ));
                         }
                     }
                 }
@@ -213,6 +221,10 @@ pub(super) fn planar_options(
     Ok(options)
 }
 
+/// Canonical names of `corners_to_test`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const CORNERS_TO_TEST_NAMES: &[&str] = &["all", "away"];
+
 /// Read CornerTrimmingOptions overrides with strict scalar types and unchanged omitted native defaults.
 pub(super) fn corner_options(
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -225,14 +237,18 @@ pub(super) fn corner_options(
                 "corners_to_test" => {
                     options.corners_to_test = match designopt_core::choice!(
                         value.extract::<String>()?.as_str(),
-                        ["all", "away"]
+                        CORNERS_TO_TEST_NAMES
                     ) {
                         Some("all") => CornerSearch::All,
                         Some("away") => CornerSearch::Away,
                         _ => {
-                            return Err(PyValueError::new_err(format!(
-                                "invalid corners_to_test: {value}"
-                            )));
+                            return Err(PyValueError::new_err(
+                                designopt_core::choice_names::unknown_choice(
+                                    "corners_to_test",
+                                    &value.to_string(),
+                                    CORNERS_TO_TEST_NAMES,
+                                ),
+                            ));
                         }
                     }
                 }
@@ -253,6 +269,10 @@ pub(super) fn corner_options(
     Ok(options)
 }
 
+/// Canonical names of `ranking`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const RANKING_NAMES: &[&str] = &["sample-counts", "viable-then-measure"];
+
 /// Read ComponentTrimmingOptions overrides with strict scalar types and unchanged omitted native defaults.
 pub(super) fn trimming_options(
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -265,24 +285,40 @@ pub(super) fn trimming_options(
                 "ranking" => {
                     options.ranking = match designopt_core::choice!(
                         value.extract::<String>()?.as_str(),
-                        ["sample-counts", "viable-then-measure"]
+                        RANKING_NAMES
                     ) {
                         Some("sample-counts") => ComponentCutRanking::SampleCounts,
                         Some("viable-then-measure") => ComponentCutRanking::ViableThenMeasure,
                         _ => {
-                            return Err(PyValueError::new_err(format!("invalid ranking: {value}")));
+                            return Err(PyValueError::new_err(
+                                designopt_core::choice_names::unknown_choice(
+                                    "ranking",
+                                    &value.to_string(),
+                                    RANKING_NAMES,
+                                ),
+                            ));
                         }
                     }
                 }
                 "passes" => {
                     let choice = value.extract::<String>()?;
-                    options.passes = TrimmingPasses::from_name(&choice)
-                        .ok_or_else(|| PyValueError::new_err(format!("invalid passes: {value}")))?;
+                    options.passes = TrimmingPasses::from_name(&choice).ok_or_else(|| {
+                        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                            "passes",
+                            &choice,
+                            &TrimmingPasses::ALL.map(TrimmingPasses::as_str),
+                        ))
+                    })?;
                 }
                 "order" => {
                     let choice = value.extract::<String>()?;
-                    options.order = TrimmingOrderMode::from_name(&choice)
-                        .ok_or_else(|| PyValueError::new_err(format!("invalid order: {value}")))?;
+                    options.order = TrimmingOrderMode::from_name(&choice).ok_or_else(|| {
+                        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                            "order",
+                            &choice,
+                            &TrimmingOrderMode::ALL.map(TrimmingOrderMode::as_str),
+                        ))
+                    })?;
                 }
                 "maximum_passes" => options.maximum_passes = checked_extract(&value)?,
                 "planar" => options.planar = planar_options(Some(value.cast::<PyDict>()?))?,
@@ -299,7 +335,11 @@ pub(super) fn trimming_options(
                     let choice = value.extract::<String>()?;
                     options.leanness_order =
                         TrimmingOrderMode::from_name(&choice).ok_or_else(|| {
-                            PyValueError::new_err(format!("invalid leanness_order: {value}"))
+                            PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                                "leanness_order",
+                                &choice,
+                                &TrimmingOrderMode::ALL.map(TrimmingOrderMode::as_str),
+                            ))
                         })?;
                 }
                 "workers" => {
@@ -319,6 +359,10 @@ pub(super) fn trimming_options(
     }
     Ok(options)
 }
+
+/// Canonical names of `shape_exploration` and `shape_consolidation`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const SHAPE_TYPE_NAMES: &[&str] = &["simple", "advanced"];
 
 /// Read ComponentSsoOptions overrides with strict scalar types and unchanged omitted native defaults.
 /// A component run keeps no physical score, so the dictionary has no physical scoring keys. An unknown key raises `ValueError`.
@@ -370,7 +414,11 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                     let choice = value.extract::<String>()?;
                     options.growth_adaptation =
                         GrowthAdaptation::from_name(&choice).ok_or_else(|| {
-                            PyValueError::new_err(format!("invalid growth_adaptation: {value}"))
+                            PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                                "growth_adaptation",
+                                &choice,
+                                &GrowthAdaptation::ALL.map(GrowthAdaptation::as_str),
+                            ))
                         })?;
                 }
                 "minimum_growth_exponent" => {
@@ -380,7 +428,11 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                     let choice = value.extract::<String>()?;
                     options.apply_leanness =
                         LeannessPolicy::from_name(&choice).ok_or_else(|| {
-                            PyValueError::new_err(format!("invalid apply_leanness: {value}"))
+                            PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                                "apply_leanness",
+                                &choice,
+                                &LeannessPolicy::ALL.map(LeannessPolicy::as_str),
+                            ))
                         })?;
                 }
                 "use_padding" => options.use_padding = checked_extract(&value)?,
@@ -393,14 +445,18 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                         Some(
                             match designopt_core::choice!(
                                 value.extract::<String>()?.as_str(),
-                                ["simple", "advanced"]
+                                SHAPE_TYPE_NAMES
                             ) {
                                 Some("simple") => ComponentShapeType::Simple,
                                 Some("advanced") => ComponentShapeType::Advanced,
                                 _ => {
-                                    return Err(PyValueError::new_err(format!(
-                                        "invalid shape_exploration: {value}"
-                                    )));
+                                    return Err(PyValueError::new_err(
+                                        designopt_core::choice_names::unknown_choice(
+                                            "shape_exploration",
+                                            &value.to_string(),
+                                            SHAPE_TYPE_NAMES,
+                                        ),
+                                    ));
                                 }
                             },
                         )
@@ -413,14 +469,18 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                         Some(
                             match designopt_core::choice!(
                                 value.extract::<String>()?.as_str(),
-                                ["simple", "advanced"]
+                                SHAPE_TYPE_NAMES
                             ) {
                                 Some("simple") => ComponentShapeType::Simple,
                                 Some("advanced") => ComponentShapeType::Advanced,
                                 _ => {
-                                    return Err(PyValueError::new_err(format!(
-                                        "invalid shape_consolidation: {value}"
-                                    )));
+                                    return Err(PyValueError::new_err(
+                                        designopt_core::choice_names::unknown_choice(
+                                            "shape_consolidation",
+                                            &value.to_string(),
+                                            SHAPE_TYPE_NAMES,
+                                        ),
+                                    ));
                                 }
                             },
                         )
@@ -449,7 +509,11 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                     let choice = value.extract::<String>()?;
                     options.requirement_space =
                         RequirementSpace::from_name(&choice).ok_or_else(|| {
-                            PyValueError::new_err(format!("invalid requirement_space: {value}"))
+                            PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                                "requirement_space",
+                                &choice,
+                                &RequirementSpace::ALL.map(RequirementSpace::as_str),
+                            ))
                         })?;
                 }
                 "number_samples" => options.number_samples = checked_extract(&value)?,
@@ -688,25 +752,30 @@ fn component_phase_iterations(options: Option<&Bound<'_, PyDict>>) -> PyResult<(
         .map_err(native_error)
 }
 
+/// Canonical names of `region kind`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const REGION_KIND_NAMES: &[&str] = &["bounding-box", "convex-hull", "planar", "corner-removal"];
+
 /// Read one region kind per component. None selects bounding boxes for every component.
 fn region_kinds(kinds: Option<Vec<String>>, count: usize) -> PyResult<Vec<ComponentRegionKind>> {
     kinds
         .unwrap_or_else(|| vec!["bounding-box".into(); count])
         .iter()
-        .map(|kind| {
-            match designopt_core::choice!(
-                kind,
-                ["bounding-box", "convex-hull", "planar", "corner-removal"]
-            ) {
+        .map(
+            |kind| match designopt_core::choice!(kind, REGION_KIND_NAMES) {
                 Some("bounding-box") => Ok(ComponentRegionKind::BoundingBox),
                 Some("convex-hull") => Ok(ComponentRegionKind::ConvexHull),
                 Some("planar") => Ok(ComponentRegionKind::Planar),
                 Some("corner-removal") => Ok(ComponentRegionKind::CornerRemoval),
-                _ => Err(PyValueError::new_err(format!(
-                    "invalid region kind: {kind}"
-                ))),
-            }
-        })
+                _ => Err(PyValueError::new_err(
+                    designopt_core::choice_names::unknown_choice(
+                        "region kind",
+                        kind,
+                        REGION_KIND_NAMES,
+                    ),
+                )),
+            },
+        )
         .collect()
 }
 

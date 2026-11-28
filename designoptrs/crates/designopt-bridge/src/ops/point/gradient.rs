@@ -59,26 +59,26 @@ value_record!(GradientOptimizationResult {
     history
 });
 
+/// Canonical names of the local gradient methods, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const GRADIENT_METHOD_NAMES: &[&str] = &[
+    "modified-newton",
+    "conjugate-gradient",
+    "steepest-descent",
+    "quasi-newton",
+];
+
 /// Run the selected native method with optional derivative, line, conjugacy, and stop callbacks.
 /// Return native stationarity and diagnostic records without inferring convergence from progress.
 fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
-    let method = designopt_core::choice!(
-        method,
-        [
-            "modified-newton",
-            "conjugate-gradient",
-            "steepest-descent",
-            "quasi-newton"
-        ]
-    )
-    .unwrap_or(method);
-    if !matches!(
-        method,
-        "steepest-descent" | "conjugate-gradient" | "quasi-newton" | "modified-newton"
-    ) {
-        return Err(BridgeError::invalid("unknown native local gradient method"));
-    }
+    let method = designopt_core::choice!(method, GRADIENT_METHOD_NAMES).ok_or_else(|| {
+        BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+            "local gradient method",
+            method,
+            GRADIENT_METHOD_NAMES,
+        ))
+    })?;
     let gradient = args
         .optional("gradient")
         .map(Value::as_callback)

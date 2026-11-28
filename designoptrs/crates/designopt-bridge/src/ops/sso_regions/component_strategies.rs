@@ -169,6 +169,15 @@ fn no_arguments(value: &Value) -> BridgeResult<()> {
     }
     Ok(())
 }
+/// Canonical names of the lazy component measure requests, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const MEASURE_REQUEST_NAMES: &[&str] = &[
+    "viable-volume",
+    "component-measure",
+    "total-measure",
+    "weighted-measure",
+];
+
 /// Rank one cut/component with only explicitly requested cached native measures.
 pub(super) fn cut_rank(
     callback: &CallbackRef,
@@ -178,21 +187,17 @@ pub(super) fn cut_rank(
     let owned = cut_diagnostic(diagnostic).map_err(native_callback)?;
     let mut services = Services(|name: &str, args: &Value| {
         no_arguments(args)?;
-        match designopt_core::choice!(
-            name,
-            [
-                "viable-volume",
-                "component-measure",
-                "total-measure",
-                "weighted-measure"
-            ]
-        ) {
+        match designopt_core::choice!(name, MEASURE_REQUEST_NAMES) {
             Some("viable-volume") => measure_reply(diagnostic.viable_volume()),
             Some("component-measure") => measure_reply(diagnostic.component_measure()),
             Some("total-measure") => measure_reply(diagnostic.total_measure()),
             Some("weighted-measure") => measure_reply(diagnostic.weighted_measure()),
             _ => Err(BridgeError::invalid(
-                "unknown lazy component measure request",
+                designopt_core::choice_names::unknown_choice(
+                    "lazy component measure request",
+                    name,
+                    MEASURE_REQUEST_NAMES,
+                ),
             )),
         }
     });

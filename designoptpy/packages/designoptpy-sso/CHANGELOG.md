@@ -13,7 +13,7 @@
   some region options folded letter case. An unknown enumeration text now raises `ValueError` that lists the canonical
   values; before, the option records raised `TypeError`. A value that is not text still raises `TypeError`. Results do
   not change for a spelling that was accepted before. The ranking criteria of component trimming keep their wider rule,
-  which also ignores `-` and `_`.
+  which also ignores `-` and `_`; an unknown criterion name now raises `ValueError` that lists the criterion names.
 - `CommonDesignOptions` accepts `linear_inequalities=(A, b)` and `linear_equalities=(E, e)` (default `None`): hard linear
   requirements `A @ x <= b` and `E @ x = e` of every common-design witness within `feasibility_tolerance`. They qualify the
   known designs and retained samples (`pooled_member_rows` counts only the rows that pass them), constrain the score search as

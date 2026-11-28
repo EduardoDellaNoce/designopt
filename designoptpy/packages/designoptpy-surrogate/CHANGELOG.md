@@ -14,7 +14,11 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
   `screening`, search methods, top-down `model_type`, acquisition nonconvergence policies, and plot choices. SciPy method
   names are stored in their SciPy spelling, such as `"L-BFGS-B"`. Records store the canonical name; a sequence given
   to `optimize_hyperparameters` is stored as a tuple. Results do not change for a spelling that was accepted before.
-  `measure_choice` keeps its wider rule, which also ignores `-` and `_` and accepts `"solution"`.
+  `measure_choice` keeps its wider rule, which also ignores `-` and `_` and accepts `"solution"`. Option, predicate, and
+  result records (`BayesianUncertaintyOptions`, `SvmActiveLearningOptions`, `ClassificationPredicate`, and
+  `TopDownActiveLearningResult`) store its canonical text, `"performance"`, `"solution"`, or `"physical-feasibility"`,
+  so `"PHYSICAL_FEASIBILITY"` is stored as `"physical-feasibility"`; an integer selector stays an integer. An unknown
+  name raises `ValueError` that lists the canonical names.
 - Plots follow the shared DesignOptPy figure style (`designoptpy.core.plotting.style`). Green marks only accepted or good
   designs and red only rejected or bad designs, always with a cross or hatch as a second cue; predictions and boundaries
   use dark grey or the item colors. Default display names are `$x_{i}$` and `$f_{i}$`. Figure-creating functions draw

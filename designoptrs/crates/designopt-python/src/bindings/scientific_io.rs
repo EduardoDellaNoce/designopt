@@ -275,6 +275,11 @@ struct PyWorkbookCell {
     inner: CellValue,
 }
 
+/// Canonical names of `workbook cell kind`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const WORKBOOK_CELL_KIND_NAMES: &[&str] =
+    &["empty", "number", "bool", "text", "error", "date-time"];
+
 #[pymethods]
 impl PyWorkbookCell {
     /// Construct empty, number, text, bool, error, or date_time data; text is never evaluated as a formula.
@@ -282,10 +287,7 @@ impl PyWorkbookCell {
     #[pyo3(signature=(kind, value=None))]
     fn new(kind: &str, value: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
         let required = || value.ok_or_else(|| PyValueError::new_err("cell kind requires a value"));
-        let inner = match designopt_core::choice!(
-            kind,
-            ["empty", "number", "bool", "text", "error", "date-time"]
-        ) {
+        let inner = match designopt_core::choice!(kind, WORKBOOK_CELL_KIND_NAMES) {
             Some("empty") => {
                 if value.is_some_and(|value| !value.is_none()) {
                     return Err(PyValueError::new_err("empty cell requires None"));
@@ -297,7 +299,15 @@ impl PyWorkbookCell {
             Some("text") => CellValue::Text(required()?.extract()?),
             Some("error") => CellValue::Error(required()?.extract()?),
             Some("date-time") => CellValue::DateTime(required()?.extract()?),
-            _ => return Err(PyValueError::new_err("unknown workbook cell kind")),
+            _ => {
+                return Err(PyValueError::new_err(
+                    designopt_core::choice_names::unknown_choice(
+                        "workbook cell kind",
+                        kind,
+                        WORKBOOK_CELL_KIND_NAMES,
+                    ),
+                ));
+            }
         };
         Ok(Self { inner })
     }

@@ -93,7 +93,7 @@ class SolveWorkflowBehavior(unittest.TestCase):
         np.testing.assert_array_equal(first["point"], second["point"])
         self.assertEqual(cast(FeasiblePopulationResult, first["details"]["result"])["seed"], 7)
         self.assertLessEqual(first["counts"]["objective"], 6 * 5)
-        with self.assertRaisesRegex(ValueError, "unknown solver: scipy-minimize"):
+        with self.assertRaisesRegex(ValueError, "solver must be one of .*; got 'scipy-minimize'"):
             solve(shifted_bowl, [0.5, 0.5], box, solver="scipy-minimize")  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "unknown differential-evolution solver option: population_size"):
             solve(shifted_bowl, [0.5, 0.5], box, solver="differential-evolution", options={"population_size": 6})  # type: ignore[arg-type]

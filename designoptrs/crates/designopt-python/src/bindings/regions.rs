@@ -284,6 +284,11 @@ fn planar_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<PlanarRegi
     Ok(options)
 }
 
+/// Canonical names of `growth_direction_type`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const GROWTH_DIRECTION_TYPE_NAMES: &[&str] =
+    &["proportional", "isotropic", "corner-direction", "diagonal"];
+
 /// Parse corner lifecycle choices. Partition proof batching remains a fixed internal detail.
 fn corner_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CornerRegionOptions> {
     let mut options = CornerRegionOptions::default();
@@ -333,13 +338,21 @@ fn corner_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CornerRegi
                 "growth_direction_type" => {
                     options.growth_direction = match designopt_core::choice!(
                         value.extract::<String>()?.as_str(),
-                        ["proportional", "isotropic", "corner-direction", "diagonal"]
+                        GROWTH_DIRECTION_TYPE_NAMES
                     ) {
                         Some("proportional") => CornerGrowthDirection::Proportional,
                         Some("isotropic") => CornerGrowthDirection::Isotropic,
                         Some("corner-direction") => CornerGrowthDirection::CornerDirection,
                         Some("diagonal") => CornerGrowthDirection::Diagonal,
-                        _ => return Err(PyValueError::new_err("unknown corner growth direction")),
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                designopt_core::choice_names::unknown_choice(
+                                    "growth_direction_type",
+                                    &value.to_string(),
+                                    GROWTH_DIRECTION_TYPE_NAMES,
+                                ),
+                            ));
+                        }
                     }
                 }
                 name => {

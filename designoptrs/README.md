@@ -128,7 +128,8 @@ A user-supplied name matches a valid name when both are equal after this normali
 No other character changes: spaces are not trimmed, no character is removed, and letters outside ASCII keep their case.
 So `"Two_Point"` names `"two-point"`, but `" two-point"` and `"twopoint"` name nothing.
 Every `from_name` function and every binding argument parser (Python, and the bridge for C, C++, and Julia) applies the rule and returns the canonical name.
-Records, logs, result files, `Display` text, and error messages show the canonical name.
+Records, logs, result files, `Display` text, and error messages show the canonical name, and an error for an unknown name lists the canonical names.
+User-written configuration JSON, such as an X-Ray configuration, reads its choice values under the rule (`designopt_core::choice_deserialize!`); its field names stay exact, and written files keep the canonical names.
 A compile-time check rejects a choice set with two names of one normalized text (`designopt_core::assert_choice_names!` and `designopt_core::choice!`).
 Column and field names of data files and workbooks, option keys, file paths, free-text labels, and Matplotlib marker and line-style codes, which distinguish letter case, are not choice names.
 

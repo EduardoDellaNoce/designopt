@@ -9,6 +9,9 @@
   nothing else changes. The rule reaches C++ through the bridge; no C++ code changes. Result signal: none. Every
   name that was accepted before selects the same choice and gives the same result; the rule only accepts more
   spellings.
+- The rule also covers the Gaussian-process `optimize_hyperparameters` selectors and the population enumerations of the
+  bridge, and every bridge error for an unknown choice name lists the canonical names (`<option> must be one of '<a>',
+  '<b>'; got '<given>'`). The former texts such as `unknown solver: <name>` change for C++. Result signal: none.
 
 - The native names and options of the third and fourth parity waves (`designoptrs/crates/designopt-bridge/CHANGELOG.md`)
   reach C++ through the runtime operation metadata: the `face_point_preference` keyword of

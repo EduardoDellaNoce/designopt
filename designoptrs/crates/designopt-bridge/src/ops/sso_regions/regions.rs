@@ -222,6 +222,11 @@ fn planar_options(dictionary: Option<&Value>) -> BridgeResult<PlanarRegionOption
     Ok(options)
 }
 
+/// Canonical names of `growth_direction_type`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const GROWTH_DIRECTION_TYPE_NAMES: &[&str] =
+    &["proportional", "isotropic", "corner-direction", "diagonal"];
+
 /// Read corner_options inputs with strict typed values and unchanged native defaults.
 fn corner_options(dictionary: Option<&Value>) -> BridgeResult<CornerRegionOptions> {
     let mut options = CornerRegionOptions::default();
@@ -257,16 +262,23 @@ fn corner_options(dictionary: Option<&Value>) -> BridgeResult<CornerRegionOption
                     options.perform_detailed_redundancy_check = read(value)?
                 }
                 "growth_direction_type" => {
-                    options.growth_direction = match designopt_core::choice!(
-                        value.as_text()?,
-                        ["proportional", "isotropic", "corner-direction", "diagonal"]
-                    ) {
-                        Some("proportional") => CornerGrowthDirection::Proportional,
-                        Some("isotropic") => CornerGrowthDirection::Isotropic,
-                        Some("corner-direction") => CornerGrowthDirection::CornerDirection,
-                        Some("diagonal") => CornerGrowthDirection::Diagonal,
-                        _ => return Err(BridgeError::invalid("unknown corner growth direction")),
-                    }
+                    options.growth_direction =
+                        match designopt_core::choice!(value.as_text()?, GROWTH_DIRECTION_TYPE_NAMES)
+                        {
+                            Some("proportional") => CornerGrowthDirection::Proportional,
+                            Some("isotropic") => CornerGrowthDirection::Isotropic,
+                            Some("corner-direction") => CornerGrowthDirection::CornerDirection,
+                            Some("diagonal") => CornerGrowthDirection::Diagonal,
+                            _ => {
+                                return Err(BridgeError::invalid(
+                                    designopt_core::choice_names::unknown_choice(
+                                        "growth_direction_type",
+                                        value.as_text()?,
+                                        GROWTH_DIRECTION_TYPE_NAMES,
+                                    ),
+                                ));
+                            }
+                        }
                 }
                 name => {
                     return Err(BridgeError::invalid(format!(

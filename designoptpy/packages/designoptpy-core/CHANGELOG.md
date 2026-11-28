@@ -20,8 +20,16 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   read `_` as `-`. A spelling that one of them accepted is still accepted and gives the same result, with one exception:
   a non-ASCII character that Unicode case folding mapped to an ASCII letter (such as the long s, U+017F, for `s`) no longer
   matches. Records store the canonical name, and an error for an unknown name lists the canonical names. A non-string
-  value now raises `TypeError` where some parsers raised `ValueError`. Distance metric names still pass to SciPy, which
-  parses them. Column and field names, option keys, and file paths keep their own rules.
+  value now raises `TypeError` where some parsers raised `ValueError`. Column and field names, option keys, and file paths
+  keep their own rules.
+- The SciPy distance names of `prepare_distance_metric`, `closest_points_with_different_labels`, `boundary_samples`,
+  `select_max_distance`, and `sort_min_distance` match under the same rule against the SciPy metric names, their SciPy
+  aliases (such as `euclid` and `chebychev`), and their `test_` forms, and reach SciPy in its own spelling. So
+  `"test-euclidean"` now selects `"test_euclidean"`. Before, the name was Unicode case folded and passed to SciPy. A name
+  that only Unicode case folding matched (the long s, U+017F) is now rejected. An unknown name now fails in
+  `prepare_distance_metric` with `ValueError` that lists the valid names; before, SciPy raised `ValueError` at the first
+  distance. Result signal: none; a name that was accepted before gives the same distances. Distance functions are
+  unchanged.
 - **Breaking:** `convert_color_name_or_hexcode_to_rgb` resolves every color name through Matplotlib, which uses the
   Cascading Style Sheets (CSS) color table. The private table of 40 names is removed. Three names change color visibly:
   `green` becomes `(0, 0.502, 0)` instead of `(0, 1, 0)`, `brown` becomes `(0.647, 0.165, 0.165)` instead of `(0.6, 0.4, 0.2)`,

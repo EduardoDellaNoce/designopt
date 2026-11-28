@@ -28,6 +28,12 @@
 - `IndexBaseDirection::from_name`, `GoodScorePolicy::from_name`, and `BadScorePolicy::from_name` match under this
   rule. Before, they compared exactly. Result signal: none. Every name that was accepted before selects the same
   choice and gives the same result; the rule only accepts more spellings.
+- `choice!(text, NAMES)` also takes the path of a `const` list, so a parse and its error message use one list;
+  `unknown_choice(option, given, valid)` returns the error text `<option> must be one of '<a>', '<b>'; got '<given>'`.
+  `deserialize_choice` and the macro `choice_deserialize!(Type)` read a choice of an enumeration from a serde input under
+  the rule and fail with the canonical names listed; serialization stays canonical. `GoodScorePolicy` and
+  `BadScorePolicy` gain `ALL` and read serde input under the rule, so a configuration file may write `Worst_Case`. Result
+  signal: none.
 
 ### Step-mode and need-sized batch rule agree with DesignOptPy (breaking; result signal)
 

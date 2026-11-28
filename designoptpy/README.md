@@ -181,6 +181,7 @@ Separate wheels can therefore contribute `designoptpy.*` packages without sharin
   Records, logs, result files, `repr` text, and error messages show the canonical name, and an error for an unknown name lists the canonical names.
   Two valid names of one set never have the same normalized text; a check rejects such a set.
   The rule makes every case and separator spelling of one name select the same choice, in DesignOptPy and in DesignOptRs.
+  SciPy distance names match the SciPy names, aliases, and `test_` forms under the rule and reach SciPy in its spelling.
   Column and field names in data files and workbooks, option keys, file paths, and free-text labels are not choice names.
   Their readers keep their own rules.
 - Plotting functions return Matplotlib figures, axes, or artists and do not change global figure defaults.

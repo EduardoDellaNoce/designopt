@@ -463,6 +463,16 @@ pub(super) fn result_to_python<'py>(
     Ok(item)
 }
 
+/// Canonical names of the domain population methods, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
+    "covariance-matrix-adaptation",
+    "genetic-algorithm",
+    "sampling",
+    "differential-evolution",
+    "particle-swarm",
+];
+
 /// Run a native population method with explicit physical constraints and integer-domain policies.
 ///
 /// Method selects differential-evolution, particle-swarm, genetic-algorithm,
@@ -510,29 +520,14 @@ fn optimize_population_domain<'py>(
     progress: Option<Bound<'py, PyAny>>,
     vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let method = designopt_core::choice!(
-        method,
-        [
-            "covariance-matrix-adaptation",
-            "genetic-algorithm",
-            "sampling",
-            "differential-evolution",
-            "particle-swarm"
-        ]
-    )
-    .unwrap_or(method);
-    if !matches!(
-        method,
-        "differential-evolution"
-            | "particle-swarm"
-            | "genetic-algorithm"
-            | "covariance-matrix-adaptation"
-            | "sampling"
-    ) {
-        return Err(PyValueError::new_err(
-            "unknown native domain population method",
-        ));
-    }
+    let method =
+        designopt_core::choice!(method, DOMAIN_POPULATION_METHOD_NAMES).ok_or_else(|| {
+            PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                "domain population method",
+                method,
+                DOMAIN_POPULATION_METHOD_NAMES,
+            ))
+        })?;
     if (method == "covariance-matrix-adaptation") != initial_mean.is_some() {
         return Err(PyValueError::new_err(
             "initial_mean is required only for covariance-matrix-adaptation",

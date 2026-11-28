@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{DesignOptError, Result, score_deficits};
 
 /// Score policy for rows whose active deficits are all nonpositive.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GoodScorePolicy {
     /// Negative geometric mean, with weights as normalized exponents.
@@ -20,7 +20,7 @@ pub enum GoodScorePolicy {
 }
 
 /// Score policy for rows containing at least one positive deficit.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BadScorePolicy {
     /// Stable Euclidean norm of weighted positive deficits.
@@ -30,7 +30,13 @@ pub enum BadScorePolicy {
     WorstCase,
 }
 
+// Configuration files read the choice names under the choice-name rule; writing stays canonical.
+crate::choice_deserialize!(GoodScorePolicy);
+
 impl GoodScorePolicy {
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 2] = [Self::GeometricMean, Self::WorstCase];
+
     /// Return the hyphenated name that DesignOptPy also uses.
     /// Archive serialization keeps its independent serde representation.
     pub const fn as_str(self) -> &'static str {
@@ -51,7 +57,13 @@ impl GoodScorePolicy {
     }
 }
 
+// Configuration files read the choice names under the choice-name rule; writing stays canonical.
+crate::choice_deserialize!(BadScorePolicy);
+
 impl BadScorePolicy {
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 2] = [Self::EuclideanNorm, Self::WorstCase];
+
     /// Return the hyphenated name that DesignOptPy also uses.
     /// Archive serialization keeps its independent serde representation.
     pub const fn as_str(self) -> &'static str {

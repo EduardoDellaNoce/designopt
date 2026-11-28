@@ -184,6 +184,17 @@ fn response_result<'py>(
     Ok(result)
 }
 
+/// Canonical names of `strategy`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const STRATEGY_NAMES: &[&str] = &[
+    "uncertainty",
+    "distance",
+    "limit",
+    "top-down",
+    "bayesian-uncertainty",
+    "custom",
+];
+
 /// Run native sequential response learning from uniform, supplied, or already evaluated initial designs.
 /// Strategies use uncertainty, distance, response limits, top-down pools, Bayesian uncertainty, or a Python acquisition callback.
 /// Evaluators receive owned matrices. Initial observations consume no new evaluations. Budget and empty-fit outcomes retain native signals.
@@ -297,84 +308,83 @@ fn train_active<'py>(
     }
     model.errors.borrow_mut().take();
     let errors = model.errors.clone();
-    let mut selected: Box<dyn CandidateStrategy> = match designopt_core::choice!(
-        strategy,
-        [
-            "uncertainty",
-            "distance",
-            "limit",
-            "top-down",
-            "bayesian-uncertainty",
-            "custom"
-        ]
-    ) {
-        Some("uncertainty" | "distance") => Box::new(ExplorationCandidateStrategy {
-            mode: if strategy == "distance" {
-                ExplorationMode::Distance
-            } else {
-                ExplorationMode::Uncertainty
-            },
-            region,
-            candidate_count,
-            retain_candidates,
-        }),
-        Some("limit") => Box::new(LimitCandidateStrategy {
-            limits: limits
-                .ok_or_else(|| PyValueError::new_err("limit strategy requires limits"))?
-                .inner
-                .clone(),
-            exploration_factor,
-            candidate_count,
-            retain_candidates,
-        }),
-        Some("top-down") => Box::new(TopDownCandidateStrategy {
-            limit: LimitCandidateStrategy {
+    let mut selected: Box<dyn CandidateStrategy> =
+        match designopt_core::choice!(strategy, STRATEGY_NAMES) {
+            Some("uncertainty" | "distance") => Box::new(ExplorationCandidateStrategy {
+                mode: if strategy == "distance" {
+                    ExplorationMode::Distance
+                } else {
+                    ExplorationMode::Uncertainty
+                },
+                region,
+                candidate_count,
+                retain_candidates,
+            }),
+            Some("limit") => Box::new(LimitCandidateStrategy {
                 limits: limits
-                    .ok_or_else(|| PyValueError::new_err("top-down strategy requires limits"))?
+                    .ok_or_else(|| PyValueError::new_err("limit strategy requires limits"))?
                     .inner
                     .clone(),
                 exploration_factor,
                 candidate_count,
                 retain_candidates,
-            },
-            exploration: ExplorationCandidateStrategy {
-                mode: ExplorationMode::Uncertainty,
-                region,
-                candidate_count,
-                retain_candidates,
-            },
-            limit_count,
-        }),
-        Some("bayesian-uncertainty") => Box::new(bayesian),
-        Some("custom") => {
-            let callback = acquisition
-                .ok_or_else(|| PyValueError::new_err("custom strategy requires acquisition"))?;
-            let failures = errors.clone();
-            Box::new(RandomAcquisitionStrategy {
-                candidate_count,
-                retain_candidates,
-                acquisition: move |model: &dyn SurrogateModel, samples: ArrayView2<'_, f64>| {
-                    let prediction = model.predict_latent(samples)?;
-                    Python::attach(|py| {
-                        match callback
-                            .call1(
-                                py,
-                                (
-                                    PyPrediction { inner: prediction },
-                                    samples.to_owned().into_pyarray(py),
-                                ),
-                            )
-                            .and_then(|value| value.extract::<super::RealArray1>(py))
-                        {
-                            Ok(value) => Ok(value.0),
-                            Err(error) => callback_failure(&failures, error),
-                        }
-                    })
+            }),
+            Some("top-down") => Box::new(TopDownCandidateStrategy {
+                limit: LimitCandidateStrategy {
+                    limits: limits
+                        .ok_or_else(|| PyValueError::new_err("top-down strategy requires limits"))?
+                        .inner
+                        .clone(),
+                    exploration_factor,
+                    candidate_count,
+                    retain_candidates,
                 },
-            })
-        }
-        _ => return Err(PyValueError::new_err("unknown response-learning strategy")),
-    };
+                exploration: ExplorationCandidateStrategy {
+                    mode: ExplorationMode::Uncertainty,
+                    region,
+                    candidate_count,
+                    retain_candidates,
+                },
+                limit_count,
+            }),
+            Some("bayesian-uncertainty") => Box::new(bayesian),
+            Some("custom") => {
+                let callback = acquisition
+                    .ok_or_else(|| PyValueError::new_err("custom strategy requires acquisition"))?;
+                let failures = errors.clone();
+                Box::new(RandomAcquisitionStrategy {
+                    candidate_count,
+                    retain_candidates,
+                    acquisition: move |model: &dyn SurrogateModel, samples: ArrayView2<'_, f64>| {
+                        let prediction = model.predict_latent(samples)?;
+                        Python::attach(|py| {
+                            match callback
+                                .call1(
+                                    py,
+                                    (
+                                        PyPrediction { inner: prediction },
+                                        samples.to_owned().into_pyarray(py),
+                                    ),
+                                )
+                                .and_then(|value| value.extract::<super::RealArray1>(py))
+                            {
+                                Ok(value) => Ok(value.0),
+                                Err(error) => callback_failure(&failures, error),
+                            }
+                        })
+                    },
+                })
+            }
+            _ => {
+                return Err(PyValueError::new_err(
+                    designopt_core::choice_names::unknown_choice(
+                        "strategy",
+                        strategy,
+                        STRATEGY_NAMES,
+                    ),
+                ));
+            }
+        };
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let template = model.inner.clone();
     let evaluator = |samples: ArrayView2<'_, f64>| self::evaluate(&evaluate, &errors, samples);

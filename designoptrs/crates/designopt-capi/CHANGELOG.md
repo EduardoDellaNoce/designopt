@@ -9,6 +9,9 @@
   letters `A` to `Z` are lowered and `_` is read as `-`; nothing else changes. The rule reaches the C interface through
   the bridge; no C interface code changes. Result signal: none. Every name that was accepted before selects the same
   choice and gives the same result; the rule only accepts more spellings.
+- The rule also covers the Gaussian-process `optimize_hyperparameters` selectors and the population enumerations of the
+  bridge, and every bridge error for an unknown choice name lists the canonical names (`<option> must be one of '<a>',
+  '<b>'; got '<given>'`). The former texts such as `unknown solver: <name>` change for the C interface. Result signal: none.
 
 ### Performance work from the audit of 2026-11-11
 

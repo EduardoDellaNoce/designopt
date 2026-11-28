@@ -12,6 +12,12 @@
   name the canonical value. Option keys and record keys keep their exact names. Result
   signal: none. Every name that was accepted before selects the same choice and gives the same result; the rule only
   accepts more spellings.
+- The Gaussian-process `optimize_hyperparameters` selectors (`all`, `auto`, `none`, `off`, `length_scale`, `signal`,
+  `noise`, `shape`) and the population enumerations (`invalid_objective_policy`, crossover, sampling, coefficient,
+  projection, and repair names) also match under the rule; before, they were compared exactly, so `LENGTH-SCALE` failed.
+  Every error for an unknown choice name now lists the canonical names, in the form `<option> must be one of '<a>',
+  '<b>'; got '<given>'`; for example the solver, kernel, basis, metric, method, status, and region option errors. The
+  former texts such as `unknown solver: <name>` and `unknown native optimization status` change. Result signal: none.
 
 ### Exposure of the third and fourth parity waves
 

@@ -16,6 +16,13 @@
   name the canonical value. Option keys and dictionary keys keep their exact names. Result signal: none. Every
   name that was accepted before selects the same choice and gives the same result; the rule only accepts more
   spellings.
+- The Gaussian-process `optimize_hyperparameters` selectors (`all`, `auto`, `none`, `off`, `length_scale`, `signal`,
+  `noise`, `shape`) also match under the rule; before, they were compared exactly, so `LENGTH-SCALE` failed. Every error
+  for an unknown choice name now lists the canonical names, in the form `<option> must be one of '<a>', '<b>'; got
+  '<given>'`; for example the solver, kernel, basis, metric, method, status, workbook cell kind, and region option
+  errors. The former texts such as `unknown solver: <name>` and `unknown native optimization status` change.
+  `XRayDomain.from_json` and `XRayDomain.from_samples` read the choice values of the configuration JSON under the rule
+  (`"MATRIX"` selects `matrix`). Result signal: none.
 
 - `find_convex_hull_facet_normal_inside` passes the keyword `face_point_preference` (`"center"` default, `"vertex"`)
   through `FacePointPreference::from_name` to the native function, which replaced its fixed `FacePointPreference::Center`.

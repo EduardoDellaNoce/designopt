@@ -731,32 +731,36 @@ fn sequence<T>(
         .collect()
 }
 
+/// Canonical names of `optimization status`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const OPTIMIZATION_STATUS_NAMES: &[&str] = &[
+    "converged",
+    "optimal",
+    "objective_threshold",
+    "max_iterations",
+    "max_evaluations",
+    "evaluations_completed",
+    "no_finite_candidate",
+    "final_objective_threshold_failed",
+    "rejected_design",
+    "final_feasibility_failed",
+    "best_feasible_selected",
+    "infeasible",
+    "unbounded",
+    "no_feasible_step",
+    "no_representable_progress",
+    "stalled",
+    "stopped",
+    "numerical_error",
+    "max_model_fits",
+    "max_acquisition_rows",
+];
+
 /// Preserve the exact declared native termination category supplied by a custom solver.
 fn optimization_status_from_python(value: &Bound<'_, PyAny>) -> PyResult<OptimizationStatus> {
     match designopt_core::choice!(
         value.extract::<String>()?.as_str(),
-        [
-            "converged",
-            "optimal",
-            "objective_threshold",
-            "max_iterations",
-            "max_evaluations",
-            "evaluations_completed",
-            "no_finite_candidate",
-            "final_objective_threshold_failed",
-            "rejected_design",
-            "final_feasibility_failed",
-            "best_feasible_selected",
-            "infeasible",
-            "unbounded",
-            "no_feasible_step",
-            "no_representable_progress",
-            "stalled",
-            "stopped",
-            "numerical_error",
-            "max_model_fits",
-            "max_acquisition_rows"
-        ]
+        OPTIMIZATION_STATUS_NAMES
     ) {
         Some("converged") => Ok(OptimizationStatus::Converged),
         Some("optimal") => Ok(OptimizationStatus::Optimal),
@@ -780,7 +784,13 @@ fn optimization_status_from_python(value: &Bound<'_, PyAny>) -> PyResult<Optimiz
         Some("numerical_error") => Ok(OptimizationStatus::NumericalError),
         Some("max_model_fits") => Ok(OptimizationStatus::MaxModelFits),
         Some("max_acquisition_rows") => Ok(OptimizationStatus::MaxAcquisitionRows),
-        _ => Err(PyValueError::new_err("unknown native optimization status")),
+        _ => Err(PyValueError::new_err(
+            designopt_core::choice_names::unknown_choice(
+                "optimization status",
+                &value.to_string(),
+                OPTIMIZATION_STATUS_NAMES,
+            ),
+        )),
     }
 }
 

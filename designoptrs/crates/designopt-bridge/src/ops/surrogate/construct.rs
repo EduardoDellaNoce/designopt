@@ -87,26 +87,46 @@ impl NativeFamily {
     }
 }
 
+/// Canonical names of `neural activation`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const NEURAL_ACTIVATION_NAMES: &[&str] = &["tanh", "logistic", "relu", "identity"];
+
+/// Canonical names of `radial basis`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const RADIAL_BASIS_NAMES: &[&str] = &[
+    "gaussian",
+    "inverse-multiquadric",
+    "multiquadric",
+    "linear",
+    "cubic",
+    "thin-plate-spline",
+];
+
+/// Canonical names of `radial polynomial tail`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const RADIAL_POLYNOMIAL_TAIL_NAMES: &[&str] = &["none", "constant", "linear"];
+
+/// Canonical names of `surrogate kind`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const SURROGATE_KIND_NAMES: &[&str] = &[
+    "linear",
+    "polynomial",
+    "gaussian-process",
+    "radial-basis",
+    "kernel-ridge",
+    "support-vector-regression",
+    "regression-tree",
+    "neural-network",
+    "nonlinear",
+    "stepwise-linear",
+    "random-feature-kernel",
+    "regression-factory",
+    "ensemble-tree",
+];
+
 /// Construct a native family with explicit named controls and unchanged native defaults.
 pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<NativeFamily> {
-    match designopt_core::choice!(
-        kind,
-        [
-            "linear",
-            "polynomial",
-            "gaussian-process",
-            "radial-basis",
-            "kernel-ridge",
-            "support-vector-regression",
-            "regression-tree",
-            "neural-network",
-            "nonlinear",
-            "stepwise-linear",
-            "random-feature-kernel",
-            "regression-factory",
-            "ensemble-tree"
-        ]
-    ) {
+    match designopt_core::choice!(kind, SURROGATE_KIND_NAMES) {
         Some("linear") => {
             let mut options = LinearOptions::default();
             if let Some(dictionary) = dictionary {
@@ -163,14 +183,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                         "basis" => {
                             options.basis = match designopt_core::choice!(
                                 checked_extract::<String>(value)?.as_str(),
-                                [
-                                    "gaussian",
-                                    "inverse-multiquadric",
-                                    "multiquadric",
-                                    "linear",
-                                    "cubic",
-                                    "thin-plate-spline"
-                                ]
+                                RADIAL_BASIS_NAMES
                             ) {
                                 Some("gaussian") => RadialBasis::Gaussian,
                                 Some("inverse-multiquadric") => RadialBasis::InverseMultiquadric,
@@ -178,20 +191,32 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                                 Some("linear") => RadialBasis::Linear,
                                 Some("cubic") => RadialBasis::Cubic,
                                 Some("thin-plate-spline") => RadialBasis::ThinPlateSpline,
-                                _ => return Err(BridgeError::invalid("unknown radial basis")),
+                                _ => {
+                                    return Err(BridgeError::invalid(
+                                        designopt_core::choice_names::unknown_choice(
+                                            "radial basis",
+                                            value.as_text()?,
+                                            RADIAL_BASIS_NAMES,
+                                        ),
+                                    ));
+                                }
                             }
                         }
                         "tail" => {
                             options.tail = match designopt_core::choice!(
                                 checked_extract::<String>(value)?.as_str(),
-                                ["none", "constant", "linear"]
+                                RADIAL_POLYNOMIAL_TAIL_NAMES
                             ) {
                                 Some("none") => RadialTail::None,
                                 Some("constant") => RadialTail::Constant,
                                 Some("linear") => RadialTail::Linear,
                                 _ => {
                                     return Err(BridgeError::invalid(
-                                        "unknown radial polynomial tail",
+                                        designopt_core::choice_names::unknown_choice(
+                                            "radial polynomial tail",
+                                            value.as_text()?,
+                                            RADIAL_POLYNOMIAL_TAIL_NAMES,
+                                        ),
                                     ));
                                 }
                             }
@@ -336,14 +361,20 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                         "activation" => {
                             settings.activation = match designopt_core::choice!(
                                 checked_extract::<String>(value)?.as_str(),
-                                ["tanh", "logistic", "relu", "identity"]
+                                NEURAL_ACTIVATION_NAMES
                             ) {
                                 Some("tanh") => NeuralActivation::Tanh,
                                 Some("logistic") => NeuralActivation::Logistic,
                                 Some("relu") => NeuralActivation::Relu,
                                 Some("identity") => NeuralActivation::Identity,
                                 _ => {
-                                    return Err(BridgeError::invalid("unknown neural activation"));
+                                    return Err(BridgeError::invalid(
+                                        designopt_core::choice_names::unknown_choice(
+                                            "neural activation",
+                                            value.as_text()?,
+                                            NEURAL_ACTIVATION_NAMES,
+                                        ),
+                                    ));
                                 }
                             }
                         }
@@ -533,7 +564,13 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             }
             Ok(NativeFamily::Ensemble(EnsembleTreeSurrogate::new(settings)))
         }
-        _ => Err(BridgeError::invalid("unknown native surrogate kind")),
+        _ => Err(BridgeError::invalid(
+            designopt_core::choice_names::unknown_choice(
+                "surrogate kind",
+                kind,
+                SURROGATE_KIND_NAMES,
+            ),
+        )),
     }
 }
 
@@ -669,17 +706,27 @@ pub(super) fn worker_count(value: &Value) -> BridgeResult<designopt_core::parall
         .ok_or_else(|| BridgeError::invalid("workers must be a positive thread count"))
 }
 
+/// Canonical names of `regression kernel`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const REGRESSION_KERNEL_NAMES: &[&str] = &["linear", "radial-basis", "polynomial", "sigmoid"];
+
 /// Parse a native regression kernel without changing kernel-specific numerical restrictions.
 fn parse_regression_kernel(value: &Value) -> BridgeResult<RegressionKernel> {
     match designopt_core::choice!(
         checked_extract::<String>(value)?.as_str(),
-        ["linear", "radial-basis", "polynomial", "sigmoid"]
+        REGRESSION_KERNEL_NAMES
     ) {
         Some("linear") => Ok(RegressionKernel::Linear),
         Some("radial-basis") => Ok(RegressionKernel::RadialBasis),
         Some("polynomial") => Ok(RegressionKernel::Polynomial),
         Some("sigmoid") => Ok(RegressionKernel::Sigmoid),
-        _ => Err(BridgeError::invalid("unknown regression kernel")),
+        _ => Err(BridgeError::invalid(
+            designopt_core::choice_names::unknown_choice(
+                "regression kernel",
+                value.as_text()?,
+                REGRESSION_KERNEL_NAMES,
+            ),
+        )),
     }
 }
 

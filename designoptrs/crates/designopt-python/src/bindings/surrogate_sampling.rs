@@ -28,6 +28,20 @@ fn default_candidate_count(
     designopt_surrogate::default_candidate_count(n_dimensions).map_err(native_error)
 }
 
+/// Canonical names of `distance metric`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const DISTANCE_METRIC_NAMES: &[&str] = &[
+    "euclidean",
+    "sqeuclidean",
+    "cityblock",
+    "chebyshev",
+    "cosine",
+    "correlation",
+    "minkowski",
+    "seuclidean",
+    "mahalanobis",
+];
+
 /// Parse an explicit fixed distance metric and its checked numerical parameters.
 fn distance_metric(dictionary: &Bound<'_, PyDict>) -> PyResult<DistanceMetric> {
     let mut name = "euclidean".to_string();
@@ -73,20 +87,7 @@ fn distance_metric(dictionary: &Bound<'_, PyDict>) -> PyResult<DistanceMetric> {
         ));
     }
     Ok(
-        match designopt_core::choice!(
-            name.as_str(),
-            [
-                "euclidean",
-                "sqeuclidean",
-                "cityblock",
-                "chebyshev",
-                "cosine",
-                "correlation",
-                "minkowski",
-                "seuclidean",
-                "mahalanobis"
-            ]
-        ) {
+        match designopt_core::choice!(name.as_str(), DISTANCE_METRIC_NAMES) {
             Some("euclidean") => DistanceMetric::Euclidean,
             Some("sqeuclidean") => DistanceMetric::SquaredEuclidean,
             Some("cityblock") => DistanceMetric::Manhattan,
@@ -107,7 +108,11 @@ fn distance_metric(dictionary: &Bound<'_, PyDict>) -> PyResult<DistanceMetric> {
             },
             _ => {
                 return Err(PyValueError::new_err(
-                    "unsupported sampling distance metric",
+                    designopt_core::choice_names::unknown_choice(
+                        "distance metric",
+                        name.as_str(),
+                        DISTANCE_METRIC_NAMES,
+                    ),
                 ));
             }
         },

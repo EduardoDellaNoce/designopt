@@ -1,6 +1,7 @@
 //! Bind the native `solve` workflow and the three mapped quantity workflows of the point family.
 //!
-//! Behavior: `solve` selects one native scalar solver by its exact name, reads its options record, adds the
+//! Behavior: `solve` selects one native scalar solver by its name (choice-name rule of
+//! `designopt_core::choice_names`), reads its options record, adds the
 //! workflow policies (evaluation logs, best-feasible selection, refinement, feasible-start recovery, the
 //! returned-design tolerance, and the constraint back-off), and returns the native `SolveResult` envelope.
 //! The mapped workflows optimize quantities of a Python bottom-up mapping, or the deficit score of a Python
@@ -114,6 +115,29 @@ fn evaluation_field(
         .unwrap_or_default())
 }
 
+/// Canonical names of the point solvers (`PointSolver::as_str`), matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const SOLVER_NAMES: &[&str] = &[
+    "sqp",
+    "slp",
+    "augmented-lagrangian",
+    "mma",
+    "pattern-search",
+    "nelder-mead",
+    "differential-evolution",
+    "particle-swarm",
+    "genetic-algorithm",
+    "covariance-matrix-adaptation",
+    "sampling",
+    "bayesian",
+    "steepest-descent",
+    "conjugate-gradient",
+    "quasi-newton",
+    "modified-newton",
+    "limited-memory-bfgs",
+    "trust-region",
+];
+
 /// Read the native solver of one exact `solve` name with its options record.
 ///
 /// Inputs: the solver name (`sqp`, `slp`, `augmented-lagrangian`, `mma`, `pattern-search`, `nelder-mead`,
@@ -121,7 +145,7 @@ fn evaluation_field(
 /// `sampling`, `bayesian`, `steepest-descent`, `conjugate-gradient`, `quasi-newton`, `modified-newton`,
 /// `limited-memory-bfgs`, or `trust-region`), the optional options record (layout in the module
 /// documentation), and the error slot of the call (merit transforms hold Python callables). Output: the
-/// `PointSolver` variant. Errors: `ValueError("unknown solver: <name>")`, an unknown key, and a wrong kind.
+/// `PointSolver` variant. Errors: `ValueError("solver must be one of ...; got '<name>'")`, an unknown key, and a wrong kind.
 /// The native workflow validates the values before any model call.
 pub(super) fn point_solver(
     py: Python<'_>,
@@ -131,164 +155,140 @@ pub(super) fn point_solver(
 ) -> PyResult<PointSolver> {
     let population = ["options", "feasibility", "seed"];
     let gradient = ["options", "evaluation"];
-    Ok(
-        match designopt_core::choice!(
-            name,
-            [
-                "sqp",
-                "slp",
-                "augmented-lagrangian",
-                "mma",
-                "pattern-search",
-                "nelder-mead",
-                "differential-evolution",
-                "particle-swarm",
-                "genetic-algorithm",
-                "covariance-matrix-adaptation",
-                "sampling",
-                "bayesian",
-                "steepest-descent",
-                "conjugate-gradient",
-                "quasi-newton",
-                "modified-newton",
-                "limited-memory-bfgs",
-                "trust-region"
-            ]
-        ) {
-            Some("sqp") => PointSolver::Sqp(super::constrained::sequential_options(options)?),
-            Some("slp") => PointSolver::Slp(super::constrained::sequential_options(options)?),
-            Some("augmented-lagrangian") => {
-                PointSolver::AugmentedLagrangian(super::constrained::augmented_options(options)?)
+    Ok(match designopt_core::choice!(name, SOLVER_NAMES) {
+        Some("sqp") => PointSolver::Sqp(super::constrained::sequential_options(options)?),
+        Some("slp") => PointSolver::Slp(super::constrained::sequential_options(options)?),
+        Some("augmented-lagrangian") => {
+            PointSolver::AugmentedLagrangian(super::constrained::augmented_options(options)?)
+        }
+        Some("mma") => PointSolver::MovingAsymptotes(super::constrained::moving_options(options)?),
+        Some("pattern-search") => {
+            PointSolver::PatternSearch(super::pattern_constraints::options_from_python(options)?)
+        }
+        Some("nelder-mead") => {
+            PointSolver::NelderMead(super::local_methods::simplex_options(options)?)
+        }
+        Some("differential-evolution" | "particle-swarm" | "genetic-algorithm") => {
+            let record = wrapper(options, name, &population)?;
+            let (differential, swarm, genetic) = super::population::scalar_options(
+                name,
+                dictionary_field(record.as_ref(), "options")?.as_ref(),
+            )?;
+            let feasibility = super::population_domain::feasibility_options(
+                dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                errors,
+            )?;
+            let seed = seed_field(record.as_ref())?;
+            match designopt_core::choice!(name, ["differential-evolution", "particle-swarm"]) {
+                Some("differential-evolution") => {
+                    PointSolver::DifferentialEvolution(PopulationSolver {
+                        options: differential,
+                        feasibility,
+                        seed,
+                    })
+                }
+                Some("particle-swarm") => PointSolver::ParticleSwarm(PopulationSolver {
+                    options: swarm,
+                    feasibility,
+                    seed,
+                }),
+                _ => PointSolver::GeneticAlgorithm(PopulationSolver {
+                    options: genetic,
+                    feasibility,
+                    seed,
+                }),
             }
-            Some("mma") => {
-                PointSolver::MovingAsymptotes(super::constrained::moving_options(options)?)
-            }
-            Some("pattern-search") => PointSolver::PatternSearch(
-                super::pattern_constraints::options_from_python(options)?,
-            ),
-            Some("nelder-mead") => {
-                PointSolver::NelderMead(super::local_methods::simplex_options(options)?)
-            }
-            Some("differential-evolution" | "particle-swarm" | "genetic-algorithm") => {
-                let record = wrapper(options, name, &population)?;
-                let (differential, swarm, genetic) = super::population::scalar_options(
-                    name,
+        }
+        Some("covariance-matrix-adaptation") => {
+            let record = wrapper(options, name, &population)?;
+            PointSolver::CovarianceMatrixAdaptation(PopulationSolver {
+                options: super::population_extra::covariance_options(
+                    py,
                     dictionary_field(record.as_ref(), "options")?.as_ref(),
-                )?;
-                let feasibility = super::population_domain::feasibility_options(
+                )?,
+                feasibility: super::population_domain::feasibility_options(
                     dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
                     errors,
-                )?;
-                let seed = seed_field(record.as_ref())?;
-                match designopt_core::choice!(name, ["differential-evolution", "particle-swarm"]) {
-                    Some("differential-evolution") => {
-                        PointSolver::DifferentialEvolution(PopulationSolver {
-                            options: differential,
-                            feasibility,
-                            seed,
-                        })
-                    }
-                    Some("particle-swarm") => PointSolver::ParticleSwarm(PopulationSolver {
-                        options: swarm,
-                        feasibility,
-                        seed,
-                    }),
-                    _ => PointSolver::GeneticAlgorithm(PopulationSolver {
-                        options: genetic,
-                        feasibility,
-                        seed,
-                    }),
-                }
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
+        }
+        Some("sampling") => {
+            let record = wrapper(
+                options,
+                name,
+                &["options", "direct", "feasibility", "points", "seed"],
+            )?;
+            PointSolver::Sampling(SamplingSolver {
+                options: super::population_extra::brute_options(
+                    py,
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                direct: super::population_domain::direct_options(
+                    dictionary_field(record.as_ref(), "direct")?.as_ref(),
+                )?,
+                feasibility: super::population_domain::feasibility_options(
+                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                    errors,
+                )?,
+                points: field(record.as_ref(), "points")?
+                    .map(|value| Ok::<_, PyErr>(value.extract::<RealArray2>()?.0))
+                    .transpose()?,
+                seed: seed_field(record.as_ref())?,
+            })
+        }
+        Some("bayesian") => {
+            let record = wrapper(options, name, &["options", "seed"])?;
+            PointSolver::Bayesian(BayesianSolver {
+                options: super::bayesian::bayesian_options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
+        }
+        Some("steepest-descent" | "conjugate-gradient" | "quasi-newton" | "modified-newton") => {
+            let record = wrapper(options, name, &gradient)?;
+            let solver = GradientSolver {
+                options: super::gradient::local_options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                evaluation: evaluation_field(record.as_ref(), errors)?,
+            };
+            match designopt_core::choice!(
+                name,
+                ["steepest-descent", "conjugate-gradient", "quasi-newton"]
+            ) {
+                Some("steepest-descent") => PointSolver::SteepestDescent(solver),
+                Some("conjugate-gradient") => PointSolver::ConjugateGradient(solver),
+                Some("quasi-newton") => PointSolver::QuasiNewton(solver),
+                _ => PointSolver::ModifiedNewton(solver),
             }
-            Some("covariance-matrix-adaptation") => {
-                let record = wrapper(options, name, &population)?;
-                PointSolver::CovarianceMatrixAdaptation(PopulationSolver {
-                    options: super::population_extra::covariance_options(
-                        py,
-                        dictionary_field(record.as_ref(), "options")?.as_ref(),
-                    )?,
-                    feasibility: super::population_domain::feasibility_options(
-                        dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
-                        errors,
-                    )?,
-                    seed: seed_field(record.as_ref())?,
-                })
-            }
-            Some("sampling") => {
-                let record = wrapper(
-                    options,
-                    name,
-                    &["options", "direct", "feasibility", "points", "seed"],
-                )?;
-                PointSolver::Sampling(SamplingSolver {
-                    options: super::population_extra::brute_options(
-                        py,
-                        dictionary_field(record.as_ref(), "options")?.as_ref(),
-                    )?,
-                    direct: super::population_domain::direct_options(
-                        dictionary_field(record.as_ref(), "direct")?.as_ref(),
-                    )?,
-                    feasibility: super::population_domain::feasibility_options(
-                        dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
-                        errors,
-                    )?,
-                    points: field(record.as_ref(), "points")?
-                        .map(|value| Ok::<_, PyErr>(value.extract::<RealArray2>()?.0))
-                        .transpose()?,
-                    seed: seed_field(record.as_ref())?,
-                })
-            }
-            Some("bayesian") => {
-                let record = wrapper(options, name, &["options", "seed"])?;
-                PointSolver::Bayesian(BayesianSolver {
-                    options: super::bayesian::bayesian_options(
-                        dictionary_field(record.as_ref(), "options")?.as_ref(),
-                    )?,
-                    seed: seed_field(record.as_ref())?,
-                })
-            }
-            Some(
-                "steepest-descent" | "conjugate-gradient" | "quasi-newton" | "modified-newton",
-            ) => {
-                let record = wrapper(options, name, &gradient)?;
-                let solver = GradientSolver {
-                    options: super::gradient::local_options(
-                        dictionary_field(record.as_ref(), "options")?.as_ref(),
-                    )?,
-                    evaluation: evaluation_field(record.as_ref(), errors)?,
-                };
-                match designopt_core::choice!(
-                    name,
-                    ["steepest-descent", "conjugate-gradient", "quasi-newton"]
-                ) {
-                    Some("steepest-descent") => PointSolver::SteepestDescent(solver),
-                    Some("conjugate-gradient") => PointSolver::ConjugateGradient(solver),
-                    Some("quasi-newton") => PointSolver::QuasiNewton(solver),
-                    _ => PointSolver::ModifiedNewton(solver),
-                }
-            }
-            Some("limited-memory-bfgs") => {
-                let record = wrapper(options, name, &gradient)?;
-                PointSolver::LimitedMemoryBfgs(GradientSolver {
-                    options: super::point::options_from_python(
-                        dictionary_field(record.as_ref(), "options")?.as_ref(),
-                        LimitedMemoryBfgsOptions::default(),
-                    )?,
-                    evaluation: evaluation_field(record.as_ref(), errors)?,
-                })
-            }
-            Some("trust-region") => {
-                let record = wrapper(options, name, &gradient)?;
-                PointSolver::TrustRegion(GradientSolver {
-                    options: super::local_methods::trust_options(
-                        dictionary_field(record.as_ref(), "options")?.as_ref(),
-                    )?,
-                    evaluation: evaluation_field(record.as_ref(), errors)?,
-                })
-            }
-            _ => return Err(PyValueError::new_err(format!("unknown solver: {name}"))),
-        },
-    )
+        }
+        Some("limited-memory-bfgs") => {
+            let record = wrapper(options, name, &gradient)?;
+            PointSolver::LimitedMemoryBfgs(GradientSolver {
+                options: super::point::options_from_python(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                    LimitedMemoryBfgsOptions::default(),
+                )?,
+                evaluation: evaluation_field(record.as_ref(), errors)?,
+            })
+        }
+        Some("trust-region") => {
+            let record = wrapper(options, name, &gradient)?;
+            PointSolver::TrustRegion(GradientSolver {
+                options: super::local_methods::trust_options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                evaluation: evaluation_field(record.as_ref(), errors)?,
+            })
+        }
+        _ => {
+            return Err(PyValueError::new_err(
+                designopt_core::choice_names::unknown_choice("solver", name, SOLVER_NAMES),
+            ));
+        }
+    })
 }
 
 /// Return the seed of a seeded native variant, or 0 for a solver without a random stream.
@@ -544,7 +544,7 @@ fn solve_result_to_python<'py>(
 ///
 /// Result: `success` is true only for a converged or threshold stop at a verified feasible design;
 /// `constraint_violation` is None exactly when `feasible` is None; `details` is `{kind, result}` with the
-/// native record. Errors: ValueError for an unknown solver ("unknown solver: <name>"), an unknown options
+/// native record. Errors: ValueError for an unknown solver ("solver must be one of ...; got '<name>'"), an unknown options
 /// key, `refinement_options` without `refinement`, and every native input error. The first Python exception
 /// propagates unchanged. A completed call does not certify a global optimum.
 #[pyfunction(signature = (objective, initial_design, bounds, *, solver="sqp", options=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, evaluation_budget=None, vectorized=false, log_evaluations=false, log_history_limit=None, return_best_feasible=false, reuse_history_residuals=true, refinement=None, refinement_options=None, feasible_start=None, return_constraint_tolerance=None, constraint_backoff=0.0, backoff_tolerance=None))]

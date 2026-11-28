@@ -207,8 +207,13 @@ pub(super) fn sso_run_history(record: &Bound<'_, PyDict>) -> PyResult<SsoRunHist
     if let Some(value) = record.get_item("stage_times")? {
         for (key, seconds) in value.cast::<PyDict>()? {
             let name: String = key.extract()?;
-            let stage = SsoStage::from_name(&name)
-                .ok_or_else(|| PyValueError::new_err(format!("unknown SSO stage: {name}")))?;
+            let stage = SsoStage::from_name(&name).ok_or_else(|| {
+                PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                    "SSO stage",
+                    &name,
+                    &SsoStage::ALL.map(SsoStage::as_str),
+                ))
+            })?;
             history.stage_times.push(StageTimeSeries {
                 stage,
                 seconds: seconds.extract::<RealArray1>()?.0.to_vec(),

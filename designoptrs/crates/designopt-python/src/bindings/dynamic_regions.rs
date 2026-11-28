@@ -328,7 +328,18 @@ impl PythonRegionProvider {
     }
 }
 
-/// Optional exact native failure status returned by a provider proof.
+/// Canonical names of `provider geometry status`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const PROVIDER_GEOMETRY_STATUS_NAMES: &[&str] = &[
+    "work-limit",
+    "degenerate",
+    "arithmetic-unavailable",
+    "hull-consistency",
+    "capability-unavailable",
+    "membership-tolerance",
+];
+
+/// Optional native failure status name returned by a provider proof, matched under the choice-name rule of `designopt_core::choice_names`.
 fn status(value: &Bound<'_, PyAny>) -> PyResult<Option<GeometryStatus>> {
     if value.is_none() {
         return Ok(None);
@@ -336,14 +347,7 @@ fn status(value: &Bound<'_, PyAny>) -> PyResult<Option<GeometryStatus>> {
     Ok(Some(
         match designopt_core::choice!(
             value.extract::<String>()?.as_str(),
-            [
-                "work-limit",
-                "degenerate",
-                "arithmetic-unavailable",
-                "hull-consistency",
-                "capability-unavailable",
-                "membership-tolerance"
-            ]
+            PROVIDER_GEOMETRY_STATUS_NAMES
         ) {
             Some("work-limit") => GeometryStatus::WorkLimit,
             Some("degenerate") => GeometryStatus::Degenerate,
@@ -351,7 +355,15 @@ fn status(value: &Bound<'_, PyAny>) -> PyResult<Option<GeometryStatus>> {
             Some("hull-consistency") => GeometryStatus::HullConsistency,
             Some("capability-unavailable") => GeometryStatus::CapabilityUnavailable,
             Some("membership-tolerance") => GeometryStatus::MembershipTolerance,
-            _ => return Err(PyValueError::new_err("unknown provider geometry status")),
+            _ => {
+                return Err(PyValueError::new_err(
+                    designopt_core::choice_names::unknown_choice(
+                        "provider geometry status",
+                        &value.to_string(),
+                        PROVIDER_GEOMETRY_STATUS_NAMES,
+                    ),
+                ));
+            }
         },
     ))
 }

@@ -190,6 +190,14 @@ fn py_group_boxes<'py>(
     Ok(output)
 }
 
+/// Canonical names of `continuous search method`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const CONTINUOUS_SEARCH_METHOD_NAMES: &[&str] = &[
+    "sequential-quadratic-programming",
+    "differential-evolution",
+    "coordinate-poll",
+];
+
 /// Parse ContinuousSearchOptions overrides with strict controls and unchanged omitted native defaults.
 fn continuous_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ContinuousSearchOptions> {
     let mut options = ContinuousSearchOptions {
@@ -202,11 +210,7 @@ fn continuous_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Contin
                 "method" => {
                     options.method = match designopt_core::choice!(
                         value.extract::<String>()?.as_str(),
-                        [
-                            "sequential-quadratic-programming",
-                            "differential-evolution",
-                            "coordinate-poll"
-                        ]
+                        CONTINUOUS_SEARCH_METHOD_NAMES
                     ) {
                         Some("sequential-quadratic-programming") => {
                             ContinuousSearchMethod::SequentialQuadraticProgramming
@@ -215,7 +219,15 @@ fn continuous_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Contin
                             ContinuousSearchMethod::DifferentialEvolution
                         }
                         Some("coordinate-poll") => ContinuousSearchMethod::CoordinatePoll,
-                        _ => return Err(PyValueError::new_err("invalid continuous search method")),
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                designopt_core::choice_names::unknown_choice(
+                                    "continuous search method",
+                                    &value.to_string(),
+                                    CONTINUOUS_SEARCH_METHOD_NAMES,
+                                ),
+                            ));
+                        }
                     }
                 }
                 "maximum_iterations" => options.maximum_iterations = checked_extract(&value)?,
@@ -1031,6 +1043,15 @@ fn py_find_common_design<'py>(
     common_to_python(py, &finish_native(result, &owned)?)
 }
 
+/// Canonical names of `grouping method`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const GROUPING_METHOD_NAMES: &[&str] = &[
+    "clique-auto",
+    "clique-repeat-search",
+    "clique-depth-level",
+    "clique-pure-backtracking",
+];
+
 /// Group regions with clique search or physically filtered random coverage. Removed score-grouping policies are not accepted.
 ///
 /// `variant_good` and `variant_bad` replace built-in variant-score rules of the clique searches.
@@ -1210,20 +1231,20 @@ fn group_regions<'py>(
                 "sampler applies only to random grouping",
             ));
         }
-        let method = match designopt_core::choice!(
-            method,
-            [
-                "clique-auto",
-                "clique-repeat-search",
-                "clique-depth-level",
-                "clique-pure-backtracking"
-            ]
-        ) {
+        let method = match designopt_core::choice!(method, GROUPING_METHOD_NAMES) {
             Some("clique-auto") => CliqueSelectionMethod::Auto,
             Some("clique-repeat-search") => CliqueSelectionMethod::RepeatSearch,
             Some("clique-depth-level") => CliqueSelectionMethod::DepthLevel,
             Some("clique-pure-backtracking") => CliqueSelectionMethod::PureBacktracking,
-            _ => return Err(PyValueError::new_err("unsupported grouping method")),
+            _ => {
+                return Err(PyValueError::new_err(
+                    designopt_core::choice_names::unknown_choice(
+                        "grouping method",
+                        method,
+                        GROUPING_METHOD_NAMES,
+                    ),
+                ));
+            }
         };
         let mut execution = GroupingExecution {
             common: CommonDesignExecution {

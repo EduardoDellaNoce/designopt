@@ -23,6 +23,14 @@ fn assignment_order(name: &str) -> BridgeResult<AssignmentOrder> {
     }
 }
 
+/// Canonical names of `continuous search method`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const CONTINUOUS_SEARCH_METHOD_NAMES: &[&str] = &[
+    "sequential-quadratic-programming",
+    "differential-evolution",
+    "coordinate-poll",
+];
+
 /// Read continuous_options inputs with strict typed values and unchanged native defaults.
 fn continuous_options(dictionary: Option<&Value>) -> BridgeResult<ContinuousSearchOptions> {
     let mut options = ContinuousSearchOptions {
@@ -35,11 +43,7 @@ fn continuous_options(dictionary: Option<&Value>) -> BridgeResult<ContinuousSear
                 "method" => {
                     options.method = match designopt_core::choice!(
                         value.as_text()?,
-                        [
-                            "sequential-quadratic-programming",
-                            "differential-evolution",
-                            "coordinate-poll"
-                        ]
+                        CONTINUOUS_SEARCH_METHOD_NAMES
                     ) {
                         Some("sequential-quadratic-programming") => {
                             ContinuousSearchMethod::SequentialQuadraticProgramming
@@ -48,7 +52,15 @@ fn continuous_options(dictionary: Option<&Value>) -> BridgeResult<ContinuousSear
                             ContinuousSearchMethod::DifferentialEvolution
                         }
                         Some("coordinate-poll") => ContinuousSearchMethod::CoordinatePoll,
-                        _ => return Err(BridgeError::invalid("invalid continuous search method")),
+                        _ => {
+                            return Err(BridgeError::invalid(
+                                designopt_core::choice_names::unknown_choice(
+                                    "continuous search method",
+                                    value.as_text()?,
+                                    CONTINUOUS_SEARCH_METHOD_NAMES,
+                                ),
+                            ));
+                        }
                     }
                 }
                 "maximum_iterations" => options.maximum_iterations = read(value)?,
@@ -631,6 +643,10 @@ fn selected_objects(
             .collect::<BridgeResult<_>>()?,
     ))
 }
+/// Canonical names of `finder outcome`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const FINDER_OUTCOME_NAMES: &[&str] = &["feasible", "certified-infeasible", "search-miss"];
+
 /// Copy a configured finder answer. Native code independently verifies every claimed witness and certificate.
 fn finder(
     callback: &Value,
@@ -648,12 +664,20 @@ fn finder(
         )?;
         let outcome = match designopt_core::choice!(
             required(&value, "outcome")?.as_text()?,
-            ["feasible", "certified-infeasible", "search-miss"]
+            FINDER_OUTCOME_NAMES
         ) {
             Some("feasible") => SearchOutcome::Feasible,
             Some("certified-infeasible") => SearchOutcome::CertifiedInfeasible,
             Some("search-miss") => SearchOutcome::SearchMiss,
-            _ => return Err(BridgeError::invalid("invalid finder outcome")),
+            _ => {
+                return Err(BridgeError::invalid(
+                    designopt_core::choice_names::unknown_choice(
+                        "finder outcome",
+                        required(&value, "outcome")?.as_text()?,
+                        FINDER_OUTCOME_NAMES,
+                    ),
+                ));
+            }
         };
         let design = setting(Some(&value), "design")?.map(vector).transpose()?;
         let score = setting(Some(&value), "score")?.map(read).transpose()?;

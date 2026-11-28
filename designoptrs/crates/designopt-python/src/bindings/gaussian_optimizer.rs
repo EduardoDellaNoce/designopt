@@ -3,6 +3,7 @@
 use super::scalars::checked_extract;
 use super::surrogate::{NativeSurrogate, PySurrogate};
 use super::{RealArray1, callback_failure, native_error};
+use designopt_core::choice_names::unknown_choice;
 use designopt_surrogate::{
     GaussianCovarianceOptimizerDiagnostics, GaussianCovarianceProblem, GaussianCovarianceSolution,
     GaussianLogParameter, GaussianOptimizerStatus,
@@ -304,40 +305,62 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+/// Canonical names of the native covariance families.
+const KERNEL_NAMES: &[&str] = &[
+    "squared_exponential",
+    "exponential",
+    "matern32",
+    "matern52",
+    "rational_quadratic",
+];
+/// Canonical names of the native trend families.
+const BASIS_NAMES: &[&str] = &["zero", "constant", "linear", "quadratic"];
+/// Canonical text values of `optimize_hyperparameters`: the whole selections (`all`, `auto`, `none`,
+/// `off`) and the continuous settings. The names match under the choice-name rule of
+/// `designopt_core::choice_names`, so `LENGTH-SCALE` selects `length_scale`.
+const OPTIMIZATION_NAMES: &[&str] = &[
+    "all",
+    "auto",
+    "none",
+    "off",
+    "length_scale",
+    "signal",
+    "noise",
+    "shape",
+];
+
 /// Parse a maintained native covariance family name. Unknown names are errors.
 pub(super) fn kernel(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::GaussianKernel> {
     use designopt_surrogate::GaussianKernel as K;
-    match designopt_core::choice!(
-        value.extract::<String>()?.as_str(),
-        [
-            "squared_exponential",
-            "exponential",
-            "matern32",
-            "matern52",
-            "rational_quadratic"
-        ]
-    ) {
+    let text = value.extract::<String>()?;
+    match designopt_core::choice!(text.as_str(), KERNEL_NAMES) {
         Some("squared_exponential") => Ok(K::SquaredExponential),
         Some("exponential") => Ok(K::Exponential),
         Some("matern32") => Ok(K::Matern32),
         Some("matern52") => Ok(K::Matern52),
         Some("rational_quadratic") => Ok(K::RationalQuadratic),
-        _ => Err(PyValueError::new_err("unknown Gaussian kernel")),
+        _ => Err(PyValueError::new_err(unknown_choice(
+            "Gaussian kernel",
+            &text,
+            KERNEL_NAMES,
+        ))),
     }
 }
 
 /// Parse a maintained native trend family. Quadratic contains pure squares and no cross products.
 pub(super) fn basis(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::GaussianBasis> {
     use designopt_surrogate::GaussianBasis as B;
-    match designopt_core::choice!(
-        value.extract::<String>()?.as_str(),
-        ["zero", "constant", "linear", "quadratic"]
-    ) {
+    let text = value.extract::<String>()?;
+    match designopt_core::choice!(text.as_str(), BASIS_NAMES) {
         Some("zero") => Ok(B::Zero),
         Some("constant") => Ok(B::Constant),
         Some("linear") => Ok(B::Linear),
         Some("quadratic") => Ok(B::Quadratic),
-        _ => Err(PyValueError::new_err("unknown Gaussian mean basis")),
+        _ => Err(PyValueError::new_err(unknown_choice(
+            "Gaussian mean basis",
+            &text,
+            BASIS_NAMES,
+        ))),
     }
 }
 
@@ -374,22 +397,23 @@ fn optimization(
     options.optimize_noise = false;
     options.optimize_shape = false;
     for name in names {
-        match name.as_str() {
-            "all" | "auto" => {
+        match designopt_core::choice!(name.as_str(), OPTIMIZATION_NAMES) {
+            Some("all" | "auto") => {
                 options.optimize_length_scales = true;
                 options.optimize_signal = true;
                 options.optimize_noise = true;
                 options.optimize_shape = true;
             }
-            "none" | "off" => {}
-            "length_scale" => options.optimize_length_scales = true,
-            "signal" => options.optimize_signal = true,
-            "noise" => options.optimize_noise = true,
-            "shape" => options.optimize_shape = true,
+            Some("none" | "off") => {}
+            Some("length_scale") => options.optimize_length_scales = true,
+            Some("signal") => options.optimize_signal = true,
+            Some("noise") => options.optimize_noise = true,
+            Some("shape") => options.optimize_shape = true,
             _ => {
-                return Err(PyValueError::new_err(
-                    "continuous optimization accepts length_scale, signal, noise, and shape, compared exactly; use candidates for family choices",
-                ));
+                return Err(PyValueError::new_err(format!(
+                    "{}; continuous optimization changes only these settings, so use kernel_candidates or basis_candidates for family choices",
+                    unknown_choice("optimize_hyperparameters", &name, OPTIMIZATION_NAMES)
+                )));
             }
         }
     }

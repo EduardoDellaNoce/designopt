@@ -23,7 +23,7 @@ option_record!(PopulationFeasibilityOptions, "population feasibility" { max_cons
 option_record!(DirectSamplingOptions, "direct sampling control" { outside_points });
 
 impl FromValue for ConstraintSelection {
-    /// Read the exact name `feasible-first` (the default) or `scalar-merit`.
+    /// Read the name `feasible-first` (the default) or `scalar-merit` under the choice-name rule of `designopt_core::choice_names`.
     fn read(value: &Value) -> BridgeResult<Self> {
         ConstraintSelection::from_name(value.as_text()?).ok_or_else(|| {
             BridgeError::invalid("constraint_selection must be feasible-first or scalar-merit")
@@ -92,32 +92,27 @@ fn operator(value: Option<&Value>, name: &str) -> BridgeResult<Option<CallbackRe
         .transpose()
 }
 
+/// Canonical names of the domain population methods, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
+    "covariance-matrix-adaptation",
+    "genetic-algorithm",
+    "sampling",
+    "particle-swarm",
+    "differential-evolution",
+];
+
 /// Run one native scalar physical-domain method, with all optional collaborators retained.
 fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
-    let method = designopt_core::choice!(
-        method,
-        [
-            "covariance-matrix-adaptation",
-            "genetic-algorithm",
-            "sampling",
-            "particle-swarm",
-            "differential-evolution"
-        ]
-    )
-    .unwrap_or(method);
-    if !matches!(
-        method,
-        "differential-evolution"
-            | "particle-swarm"
-            | "genetic-algorithm"
-            | "covariance-matrix-adaptation"
-            | "sampling"
-    ) {
-        return Err(BridgeError::invalid(
-            "unknown native domain population method",
-        ));
-    }
+    let method =
+        designopt_core::choice!(method, DOMAIN_POPULATION_METHOD_NAMES).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "domain population method",
+                method,
+                DOMAIN_POPULATION_METHOD_NAMES,
+            ))
+        })?;
     let initial = optional::<Array2<f64>>(args, "initial")?;
     let mean = optional::<Array1<f64>>(args, "initial_mean")?;
     if (method == "covariance-matrix-adaptation") != mean.is_some() {

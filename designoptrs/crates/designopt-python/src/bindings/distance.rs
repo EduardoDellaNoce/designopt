@@ -16,6 +16,20 @@ pub(super) fn worker_count(workers: usize) -> PyResult<WorkerCount> {
     WorkerCount::new(workers).ok_or_else(|| PyValueError::new_err("workers must be at least one"))
 }
 
+/// Canonical names of `metric`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const METRIC_NAMES: &[&str] = &[
+    "euclidean",
+    "sqeuclidean",
+    "cityblock",
+    "chebyshev",
+    "cosine",
+    "correlation",
+    "minkowski",
+    "seuclidean",
+    "mahalanobis",
+];
+
 /// Parse canonical metric settings and ignore unused variance or inverse covariance without conversion.
 /// Relevant parameters retain their real-array domains. Unknown keys, including retired policy keys, return errors.
 pub(super) fn metric_from_python(options: Option<&Bound<'_, PyDict>>) -> PyResult<DistanceMetric> {
@@ -76,20 +90,7 @@ pub(super) fn metric_from_python(options: Option<&Bound<'_, PyDict>>) -> PyResul
         ));
     }
     Ok(
-        match designopt_core::choice!(
-            metric.as_str(),
-            [
-                "euclidean",
-                "sqeuclidean",
-                "cityblock",
-                "chebyshev",
-                "cosine",
-                "correlation",
-                "minkowski",
-                "seuclidean",
-                "mahalanobis"
-            ]
-        ) {
+        match designopt_core::choice!(metric.as_str(), METRIC_NAMES) {
             Some("euclidean") => DistanceMetric::Euclidean,
             Some("sqeuclidean") => DistanceMetric::SquaredEuclidean,
             Some("cityblock") => DistanceMetric::Manhattan,
@@ -108,7 +109,15 @@ pub(super) fn metric_from_python(options: Option<&Bound<'_, PyDict>>) -> PyResul
                     PyValueError::new_err("mahalanobis requires inverse_covariance")
                 })?,
             },
-            _ => return Err(PyValueError::new_err("unsupported native distance metric")),
+            _ => {
+                return Err(PyValueError::new_err(
+                    designopt_core::choice_names::unknown_choice(
+                        "metric",
+                        metric.as_str(),
+                        METRIC_NAMES,
+                    ),
+                ));
+            }
         },
     )
 }

@@ -15,8 +15,8 @@ This distribution provides point optimization: the search for one best design. I
   `ScipyMinimizeOptions.method` now names one of the `scipy.optimize.minimize` methods and stores its SciPy spelling, so
   `"slsqp"` is stored as `"SLSQP"`; before, any text was stored and SciPy rejected an unknown name at run time. Option records
   and results store the canonical name, also `MappedOptimizationResult.response_retention`. Results do not change for a
-  spelling that was accepted before. Error messages for an unknown name list the canonical names, and a non-string value
-  raises `TypeError`.
+  spelling that was accepted before. Error messages for an unknown name list the canonical names, also the
+  `describe_solver` error, and a non-string value raises `TypeError`.
 - **Breaking:** `FunctionEvaluation` now lives in `designoptpy.core.numdiff`. Before, it was `designoptpy.point.coefficients.FunctionEvaluation`.
   No alias keeps the old location. Import it from the core module; coefficient recovery accepts it unchanged, and the core
   finite-difference functions now accept it too and keep its metadata per call.

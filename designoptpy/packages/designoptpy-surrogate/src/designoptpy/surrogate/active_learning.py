@@ -52,6 +52,7 @@ from designoptpy.surrogate.learning_boundaries import (
     LearningRunOptions,
     LearningStopReason,
     _budget_stop_reason,
+    _canonical_measure_choice,
     _chosen_measure,
     _draw_box_sample,
     _eligible_evaluation_rows,
@@ -1145,8 +1146,8 @@ class BayesianUncertaintyOptions:
         ``initial_region_growth``, ``snapshot_policy``, and ``measure_choice``.
         Iterations are nonnegative; initial and batch counts are positive non-Boolean
         integers. Growth is finite and nonnegative. The method normalizes snapshot
-        retention and validates the selected measures. Configuration checks do not fit
-        or evaluate a model.
+        retention, validates the selected measures, and stores the canonical
+        ``measure_choice``. Configuration checks do not fit or evaluate a model.
 
         Returns
         -------
@@ -1164,7 +1165,7 @@ class BayesianUncertaintyOptions:
         if not np.isfinite(self.initial_region_growth) or self.initial_region_growth < 0:
             raise ValueError("initial_region_growth must be nonnegative and finite")
         object.__setattr__(self, "snapshot_policy", _resolve_snapshot_policy(self.snapshot_policy))
-        _use_performance(self.measure_choice)
+        object.__setattr__(self, "measure_choice", _canonical_measure_choice(self.measure_choice))
 
 
 @dataclass(frozen=True, slots=True, eq=False)

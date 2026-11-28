@@ -51,6 +51,7 @@ from designoptpy.surrogate.learning_boundaries import (
     LearningRunOptions,
     LearningStopReason,
     _budget_stop_reason,
+    _canonical_measure_choice,
     _chosen_measure,
     _eligible_evaluation_rows,
     _evaluate_bottom_up,
@@ -1711,7 +1712,8 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
     initial_response_metadata : object
         Initial response metadata, from :func:`train_top_down_mapping`.
     measure_choice, model_type : str, int, or None
-        Mapping-route settings. None in a :func:`train_top_down` result.
+        Mapping-route settings, ``measure_choice`` in its canonical form (for example
+        ``"physical-feasibility"``). None in a :func:`train_top_down` result.
     snapshot_policy : ActiveLearningSnapshotPolicy
         Effective retention policy.
     evaluated_rows : int, default=0
@@ -2608,9 +2610,10 @@ def train_top_down_mapping(
         Nonnegative fractional growth of the initial region within design bounds.
     iterations, number_initial_evaluations : int
         Active-learning iteration count and positive initial sample count.
-    measure_choice : {"performance", "physical_feasibility"} or int
-        Selected measures: 1 selects performance/solution measures; 2 selects
-        physical feasibility measures.
+    measure_choice : {"performance", "solution", "physical-feasibility"} or int
+        Selected measures: ``"performance"``, ``"solution"``, or 1 selects performance
+        measures; ``"physical-feasibility"`` or 2 selects physical feasibility measures.
+        Names ignore case, hyphens, and underscores. The result stores the canonical form.
     individual_limit_cadence : int or float, optional
         Positive iteration interval for cycling individual finite limits;
         infinity retains combined-limit rounds; ``None`` disables all limit sampling.
@@ -3003,7 +3006,7 @@ def train_top_down_mapping(
         initial_response_metadata=(
             None if initial_evaluation is None else initial_evaluation.metadata
         ),
-        measure_choice=measure_choice,
+        measure_choice=_canonical_measure_choice(measure_choice),
         model_type=model_type,
         # Time the whole facade call: initial sampling runs before train_top_down starts.
         elapsed_seconds=time.perf_counter() - started,

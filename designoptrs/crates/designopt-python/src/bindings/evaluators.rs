@@ -886,6 +886,25 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+/// Canonical names of `parameter-free metric`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const PARAMETER_FREE_METRIC_NAMES: &[&str] = &[
+    "euclidean",
+    "sqeuclidean",
+    "cityblock",
+    "chebyshev",
+    "cosine",
+    "correlation",
+];
+
+/// Canonical names of `pooled metric`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const POOLED_METRIC_NAMES: &[&str] = &["seuclidean", "mahalanobis"];
+
+/// Canonical names of `parameterized metric`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const PARAMETERIZED_METRIC_NAMES: &[&str] = &["minkowski", "seuclidean", "mahalanobis"];
+
 /// Parse the supplied or pooled native distance policy without implicit statistical fallbacks.
 fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePolicy> {
     let dictionary = value.cast::<PyDict>()?;
@@ -896,17 +915,7 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
     }
     if let Some(value) = dictionary.get_item("supplied")? {
         let metric = if let Ok(name) = value.extract::<String>() {
-            match designopt_core::choice!(
-                name.as_str(),
-                [
-                    "euclidean",
-                    "sqeuclidean",
-                    "cityblock",
-                    "chebyshev",
-                    "cosine",
-                    "correlation"
-                ]
-            ) {
+            match designopt_core::choice!(name.as_str(), PARAMETER_FREE_METRIC_NAMES) {
                 Some("euclidean") => DistanceMetric::Euclidean,
                 Some("sqeuclidean") => DistanceMetric::SquaredEuclidean,
                 Some("cityblock") => DistanceMetric::Manhattan,
@@ -914,9 +923,13 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
                 Some("cosine") => DistanceMetric::Cosine,
                 Some("correlation") => DistanceMetric::Correlation,
                 _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "invalid parameter-free metric: {name}"
-                    )));
+                    return Err(PyValueError::new_err(
+                        designopt_core::choice_names::unknown_choice(
+                            "parameter-free metric",
+                            name.as_str(),
+                            PARAMETER_FREE_METRIC_NAMES,
+                        ),
+                    ));
                 }
             }
         } else {
@@ -935,7 +948,7 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
             }
             match designopt_core::choice!(
                 tag.extract::<String>()?.as_str(),
-                ["minkowski", "seuclidean", "mahalanobis"]
+                PARAMETERIZED_METRIC_NAMES
             ) {
                 Some("minkowski") => DistanceMetric::Minkowski {
                     power: checked_extract(
@@ -958,7 +971,15 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
                         .extract::<RealArray2>()?
                         .0,
                 },
-                _ => return Err(PyValueError::new_err("unsupported parameterized metric")),
+                _ => {
+                    return Err(PyValueError::new_err(
+                        designopt_core::choice_names::unknown_choice(
+                            "parameterized metric",
+                            &tag.to_string(),
+                            PARAMETERIZED_METRIC_NAMES,
+                        ),
+                    ));
+                }
             }
         };
         return Ok(CompensationDistancePolicy::Supplied(metric));
@@ -973,11 +994,19 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
             "metric" => {
                 metric = match designopt_core::choice!(
                     value.extract::<String>()?.as_str(),
-                    ["seuclidean", "mahalanobis"]
+                    POOLED_METRIC_NAMES
                 ) {
                     Some("seuclidean") => StatisticalDistance::StandardizedEuclidean,
                     Some("mahalanobis") => StatisticalDistance::Mahalanobis,
-                    _ => return Err(PyValueError::new_err("invalid pooled distance metric")),
+                    _ => {
+                        return Err(PyValueError::new_err(
+                            designopt_core::choice_names::unknown_choice(
+                                "pooled metric",
+                                &value.to_string(),
+                                POOLED_METRIC_NAMES,
+                            ),
+                        ));
+                    }
                 }
             }
             name => {
@@ -1096,6 +1125,11 @@ fn compensation_retention(
     Ok(options)
 }
 
+/// Canonical names of `selection_policy`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const SELECTION_POLICY_NAMES: &[&str] =
+    &["performance-score", "physical-violation-then-performance"];
+
 /// Parse CompensationOptions overrides while preserving omitted native choices and strict scalar domains.
 fn compensation_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CompensationOptions> {
     let mut options = CompensationOptions::default();
@@ -1147,7 +1181,7 @@ fn compensation_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Comp
                 "selection_policy" => {
                     options.selection_policy = match designopt_core::choice!(
                         value.extract::<String>()?.as_str(),
-                        ["performance-score", "physical-violation-then-performance"]
+                        SELECTION_POLICY_NAMES
                     ) {
                         Some("performance-score") => CompensationSelectionPolicy::PerformanceScore,
                         Some("physical-violation-then-performance") => {
@@ -1155,7 +1189,11 @@ fn compensation_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Comp
                         }
                         _ => {
                             return Err(PyValueError::new_err(
-                                "invalid compensation selection policy",
+                                designopt_core::choice_names::unknown_choice(
+                                    "selection_policy",
+                                    &value.to_string(),
+                                    SELECTION_POLICY_NAMES,
+                                ),
                             ));
                         }
                     }
@@ -1281,6 +1319,16 @@ fn prediction_range_from_training(
     })
 }
 
+/// Canonical names of `calibration`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const CALIBRATION_NAMES: &[&str] = &[
+    "unspecified",
+    "observed-errors",
+    "no-errors-conservative",
+    "no-errors-empirical",
+    "insufficient-evidence",
+];
+
 /// Read one native inclusive uncertainty band and explicit calibration evidence without scalar coercion.
 fn threshold_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ScoreThreshold> {
     let mut threshold = ScoreThreshold::default();
@@ -1301,20 +1349,22 @@ fn threshold_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ScoreTh
                 "calibration" => {
                     threshold.calibration = match designopt_core::choice!(
                         value.extract::<String>()?.as_str(),
-                        [
-                            "unspecified",
-                            "observed-errors",
-                            "no-errors-conservative",
-                            "no-errors-empirical",
-                            "insufficient-evidence"
-                        ]
+                        CALIBRATION_NAMES
                     ) {
                         Some("unspecified") => CalibrationEvidence::Unspecified,
                         Some("observed-errors") => CalibrationEvidence::ObservedErrors,
                         Some("no-errors-conservative") => CalibrationEvidence::NoErrorsConservative,
                         Some("no-errors-empirical") => CalibrationEvidence::NoErrorsEmpirical,
                         Some("insufficient-evidence") => CalibrationEvidence::InsufficientEvidence,
-                        _ => return Err(PyValueError::new_err("invalid calibration evidence")),
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                designopt_core::choice_names::unknown_choice(
+                                    "calibration",
+                                    &value.to_string(),
+                                    CALIBRATION_NAMES,
+                                ),
+                            ));
+                        }
                     }
                 }
                 name => {

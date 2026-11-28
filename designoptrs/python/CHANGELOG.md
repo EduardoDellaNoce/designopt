@@ -47,6 +47,9 @@
   do not count, and nothing else changes. Every function and option record that names a choice applies it. Result
   signal: none. Every name that was accepted before selects the same choice and gives the same result; the rule only
   accepts more spellings.
+- The rule also covers the Gaussian-process `optimize_hyperparameters` selectors and the choice values of X-Ray
+  configuration JSON (`XRayDomain.from_json`). Errors for an unknown choice name list the canonical names, for example
+  `solver must be one of 'sqp', ...; got '<name>'` in place of `unknown solver: <name>`. Result signal: none.
 
 - `find_convex_hull_facet_normal_inside` accepts `face_point_preference` (`"center"` default, `"vertex"`): the reference
   point of each facet in `facet_points`, the first indexed vertex with `"vertex"`. Another text raises

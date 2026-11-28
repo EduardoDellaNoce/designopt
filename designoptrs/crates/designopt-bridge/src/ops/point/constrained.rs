@@ -691,28 +691,28 @@ fn residual_violation(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<V
     object.with::<ConstraintResiduals, _>(|values| Ok(values.violation().value()))
 }
 
+/// Canonical names of the constrained methods, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const CONSTRAINED_METHOD_NAMES: &[&str] = &[
+    "slp",
+    "sqp",
+    "mma",
+    "augmented-lagrangian",
+    "penalty",
+    "barrier",
+];
+
 /// Run the selected native constrained method with original-model callbacks and diagnostics.
 /// Native code owns transformed merit, row admission, qualification, and retained witnesses.
 fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
-    let method = designopt_core::choice!(
-        method,
-        [
-            "slp",
-            "sqp",
-            "mma",
-            "augmented-lagrangian",
-            "penalty",
-            "barrier"
-        ]
-    )
-    .unwrap_or(method);
-    if !matches!(
-        method,
-        "penalty" | "barrier" | "augmented-lagrangian" | "slp" | "sqp" | "mma"
-    ) {
-        return Err(BridgeError::invalid("unknown native constrained method"));
-    }
+    let method = designopt_core::choice!(method, CONSTRAINED_METHOD_NAMES).ok_or_else(|| {
+        BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+            "constrained method",
+            method,
+            CONSTRAINED_METHOD_NAMES,
+        ))
+    })?;
     super::constrained_callbacks::validate(method, args.optional("callbacks"))?;
     let domain = bounds(args.required("bounds")?)?;
     let initial = Array1::read(args.required("initial_point")?)?;

@@ -13,6 +13,7 @@ import pytest
 
 from designoptpy.core.choices import check_choice_names, parse_choice
 from designoptpy.core.evaluation import RequirementSpace
+from designoptpy.core.regions import prepare_distance_metric
 
 _STENCILS = ("two-point", "three-point")
 
@@ -178,3 +179,30 @@ def test_two_valid_names_with_one_key_fail_with_both_names(names: tuple[str, str
         check_choice_names(names)
     with pytest.raises(ValueError, match=expected):
         parse_choice(names[0], names, name="option")
+
+
+def test_scipy_distance_names_match_under_the_rule() -> None:
+    """SciPy distance names match under the rule and go to SciPy in its own spelling.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    ``"TEST-EUCLIDEAN"`` has the choice key of SciPy's ``"test_euclidean"``, and ``"Chebychev"``
+    names SciPy's alias, which becomes ``"chebyshev"``. The long s (U+017F) folds to ``s`` only
+    under Unicode case folding, so the long s followed by ``qeuclidean`` names nothing, and the
+    error lists the SciPy names.
+
+    Regression: The metric names used Unicode case folding, which accepted the long s, and kept
+    ``_`` distinct from ``-``, which rejected ``"test-euclidean"``.
+    """
+    samples = [[0.0, 0.0], [1.0, 2.0], [2.0, 1.0]]
+    assert prepare_distance_metric(samples, "TEST-EUCLIDEAN")[0] == "test_euclidean"
+    assert prepare_distance_metric(samples, "Chebychev")[0] == "chebyshev"
+    with pytest.raises(ValueError, match="metric must be one of 'braycurtis', 'canberra'"):
+        prepare_distance_metric(samples, "\u017fqeuclidean")

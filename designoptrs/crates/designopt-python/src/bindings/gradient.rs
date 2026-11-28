@@ -349,6 +349,15 @@ pub(super) fn result_to_python<'py>(
     Ok(item)
 }
 
+/// Canonical names of `local gradient method`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const LOCAL_GRADIENT_METHOD_NAMES: &[&str] = &[
+    "steepest-descent",
+    "conjugate-gradient",
+    "quasi-newton",
+    "modified-newton",
+];
+
 /// Run one explicitly selected native local gradient method inside PointBounds or DesignBox.
 ///
 /// Method selects steepest-descent, conjugate-gradient, quasi-newton, or
@@ -400,22 +409,18 @@ fn optimize_gradient<'py>(
     inequality_tolerances: Option<RealArray1>,
     equality_tolerances: Option<RealArray1>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let selected = match designopt_core::choice!(
-        method,
-        [
-            "steepest-descent",
-            "conjugate-gradient",
-            "quasi-newton",
-            "modified-newton"
-        ]
-    ) {
+    let selected = match designopt_core::choice!(method, LOCAL_GRADIENT_METHOD_NAMES) {
         Some("steepest-descent") => GradientMethod::SteepestDescent,
         Some("conjugate-gradient") => GradientMethod::ConjugateGradient,
         Some("quasi-newton") => GradientMethod::QuasiNewton,
         Some("modified-newton") => GradientMethod::ModifiedNewton,
         _ => {
             return Err(PyValueError::new_err(
-                "unknown native local gradient method",
+                designopt_core::choice_names::unknown_choice(
+                    "local gradient method",
+                    method,
+                    LOCAL_GRADIENT_METHOD_NAMES,
+                ),
             ));
         }
     };

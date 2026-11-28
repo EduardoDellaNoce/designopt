@@ -42,3 +42,25 @@ def test_option_records_store_the_canonical_choice_names() -> None:
     assert describe_solver("Nelder_Mead").name == "nelder-mead"
     with pytest.raises(ValueError, match="'three-point', 'two-point'; got 'two point'"):
         LocalOptions(first_derivative_stencil="two point")  # type: ignore[arg-type]
+
+
+def test_unknown_solver_name_lists_the_canonical_names() -> None:
+    """A solver name with a space names no solver, and the error lists the registered names.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The rule trims and removes nothing, so ``"Nelder Mead"`` keeps its space and has no match.
+
+    Regression: The registry lookup reported only the unknown name, so the caller had to read the
+    documentation to find the valid names.
+    """
+    names = r"supported names are .*'nelder-mead'.*'levenberg-marquardt'"
+    with pytest.raises(ValueError, match=names):
+        describe_solver("Nelder Mead")
