@@ -37,9 +37,12 @@ from designoptpy.point import (
 )
 from designoptpy.point.methods import bayesian_optimization as bayesian_module
 from designoptpy.point.methods.bayesian_optimization import (
+    BayesianFitContext,
     BayesianOptions,
+    BayesianResponse,
     GaussianProcess,
     bayesian_optimization,
+    fit_bayesian_model,
 )
 from designoptpy.point.problem import (
     Bounds,
@@ -1669,7 +1672,10 @@ def test_observation_only_run_fits_no_model() -> None:
     """
 
     def failing_trainer(
-        points: FloatArray, values: FloatArray, options: BayesianOptions
+        points: FloatArray,
+        values: FloatArray,
+        options: BayesianOptions,
+        context: BayesianFitContext,
     ) -> NoReturn:
         """Fail the test when the solver fits a model that no step needs.
 
@@ -1681,6 +1687,8 @@ def test_observation_only_run_fits_no_model() -> None:
             Numerical values consumed by the callback or supplied by the parametrized case.
         options : BayesianOptions
             Bayesian fitting options; this forbidden trainer raises without using them.
+        context : BayesianFitContext
+            Response and previous model of the fit; unused.
 
         Returns
         -------
@@ -1762,7 +1770,12 @@ def test_training_window_fits_the_newest_observations_with_a_structural_model() 
                 np.zeros(query.shape[0]), np.ones(query.shape[0]), uncertainty_kind=uncertainty_kind
             )
 
-    def trainer(points: FloatArray, values: FloatArray, options: BayesianOptions) -> ConstantModel:
+    def trainer(
+        points: FloatArray,
+        values: FloatArray,
+        options: BayesianOptions,
+        context: BayesianFitContext,
+    ) -> ConstantModel:
         """Record the training rows and return the structural model.
 
         Parameters
@@ -1773,6 +1786,8 @@ def test_training_window_fits_the_newest_observations_with_a_structural_model() 
             Training objective values aligned with points; ignored by the constant model.
         options : BayesianOptions
             Bayesian fitting options supplied by the solver; ignored by this trainer.
+        context : BayesianFitContext
+            Response and previous model of the fit; ignored by this trainer.
 
         Returns
         -------
@@ -2023,7 +2038,7 @@ def test_analytic_acquisition_gradient_requires_the_built_in_gaussian_process_pa
         bayesian_optimization(
             problem,
             options=options,
-            model_trainer=lambda points, values, _: ShiftedModel(
+            model_trainer=lambda points, values, _options, _context: ShiftedModel(
                 GaussianProcess.fit(points, values)
             ),
         )
@@ -2240,7 +2255,12 @@ def test_model_fit_and_acquisition_row_budgets_stop_with_their_statuses() -> Non
     """
     fits: list[int] = []
 
-    def trainer(points: FloatArray, values: FloatArray, options: BayesianOptions) -> object:
+    def trainer(
+        points: FloatArray,
+        values: FloatArray,
+        options: BayesianOptions,
+        context: BayesianFitContext,
+    ) -> object:
         """Record one fit and return the nearest-neighbor model.
 
         Parameters
@@ -2251,6 +2271,8 @@ def test_model_fit_and_acquisition_row_budgets_stop_with_their_statuses() -> Non
             Training values.
         options : BayesianOptions
             Options of the run; unused.
+        context : BayesianFitContext
+            Response and previous model of the fit; unused.
 
         Returns
         -------
@@ -2336,6 +2358,155 @@ def test_warm_started_fit_starts_at_the_previous_fitted_values() -> None:
         assert final.noise == expected.noise
 
 
+def test_trainer_that_calls_the_public_fit_reproduces_the_builtin_warm_start() -> None:
+    """A trainer that calls ``fit_bayesian_model`` with its previous model is the built-in fit.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Both runs use warm starts, modeled feasibility, and the same fixed trial starts, so each run
+    fits the objective and the inequality column several times. The built-in fit calls
+    ``fit_bayesian_model`` with the previous model of the same response. The trainer receives
+    that model in ``context.previous`` and makes the same call, so every fitted model, every
+    record, and every observation are equal.
+
+    Regression: the trainer path loses the warm start, or the public fit differs from the
+    built-in fit.
+    """
+    runs = [
+        bayesian_optimization(
+            forbidden_interval_problem(),
+            options=fixture_options(modeled_feasibility=True, warm_start_hyperparameters=True),
+            sampling_function=two_trial_batches(),
+            acquisition_optimizer=keep_start,
+            model_trainer=trainer,
+        )
+        for trainer in (
+            None,
+            lambda points, values, options, context: fit_bayesian_model(
+                points, values, options, previous=context.previous
+            ),
+        )
+    ]
+    built_in, trained = runs
+    np.testing.assert_array_equal(built_in.evaluated_points, trained.evaluated_points)
+    assert built_in.model_fits == trained.model_fits == 5
+    assert built_in.history == trained.history
+    for built_in_record, trained_record in zip(built_in.history, trained.history, strict=True):
+        assert built_in_record.previous_feasibility_model is not None
+        assert trained_record.previous_feasibility_model is not None
+        pairs = [
+            (built_in_record.surrogate, trained_record.surrogate),
+            *zip(
+                built_in_record.previous_feasibility_model.inequality_models,
+                trained_record.previous_feasibility_model.inequality_models,
+                strict=True,
+            ),
+        ]
+        for built_in_model, trained_model in pairs:
+            first = cast(GaussianProcess, built_in_model)
+            second = cast(GaussianProcess, trained_model)
+            assert first.length_scale == second.length_scale
+            assert first.signal_variance == second.signal_variance
+            assert first.noise == second.noise
+
+
+@pytest.mark.parametrize("warm", [True, False])
+def test_trainer_receives_the_response_and_its_previous_model(warm: bool) -> None:
+    """Each trainer call names its response and, with warm starts, gets its previous model.
+
+    Parameters
+    ----------
+    warm : bool
+        Value of ``warm_start_hyperparameters``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Surrogate constraints fit one model per inequality and per equality column. The run fits
+    the objective, then in each of the two iterations the inequality and the equality column,
+    and refits the objective after each batch. With warm starts, the first fit of each
+    response gets None, and each later fit gets the object that the trainer returned at the
+    previous fit of the same response. Without warm starts, every fit gets None.
+
+    Regression: a wrong column identity, a previous model of another response, or a previous
+    model without the option.
+    """
+    calls: list[tuple[BayesianResponse, bayesian_module.SurrogateModel | None, object]] = []
+
+    def trainer(
+        points: FloatArray,
+        values: FloatArray,
+        options: BayesianOptions,
+        context: BayesianFitContext,
+    ) -> NearestNeighborModel:
+        """Record the context of the call and return a new nearest-neighbor model.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Training designs.
+        values : FloatArray
+            Training values of the response.
+        options : BayesianOptions
+            Options of the run; unused.
+        context : BayesianFitContext
+            Response and previous model of this fit.
+
+        Returns
+        -------
+        NearestNeighborModel
+            New model, recorded with the context.
+        """
+        model = NearestNeighborModel(points, values)
+        calls.append((context.response, context.previous, model))
+        return model
+
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: (points[:, 0] - 0.5) ** 2,
+        initial_design=[[0.45], [0.55]],
+        lower=[0.0],
+        upper=[1.0],
+        constraints=NonlinearConstraints(
+            inequality=lambda points: 0.04 - (points[:, :1] - 0.5) ** 2,
+            equality=lambda points: points[:, :1] - 0.2,
+        ),
+    )
+    bayesian_optimization(
+        problem,
+        options=fixture_options(use_surrogate_constraints=True, warm_start_hyperparameters=warm),
+        sampling_function=two_trial_batches(),
+        acquisition_optimizer=keep_start,
+        model_trainer=trainer,
+    )
+    objective = BayesianResponse("objective")
+    inequality = BayesianResponse("inequality", 0)
+    equality = BayesianResponse("equality", 0)
+    assert [response for response, _, _ in calls] == [
+        objective,
+        inequality,
+        equality,
+        objective,
+        inequality,
+        equality,
+        objective,
+    ]
+    last_model: dict[BayesianResponse, object] = {}
+    for response, previous, model in calls:
+        assert previous is (last_model.get(response) if warm else None)
+        last_model[response] = model
+
+
 def test_bayesian_feasibility_options_reject_unused_or_conflicting_inputs() -> None:
     """Conflicting or unused modeled-feasibility inputs raise before any model callback.
 
@@ -2349,9 +2520,9 @@ def test_bayesian_feasibility_options_reject_unused_or_conflicting_inputs() -> N
     Notes
     -----
     The option checks need no problem. The problem checks use the constraint sources: a problem
-    without constraints, one with an equality callback, and a model trainer with warm starts
-    raise before any callback runs. A combined callback reveals its equality column only after
-    the initial evaluation, so it raises then, before the first model fit.
+    without constraints and one with an equality callback raise before any callback runs. A
+    combined callback reveals its equality column only after the initial evaluation, so it
+    raises then, before the first model fit.
 
     Regression: a conflicting option is accepted, or an unsupported problem reaches a callback.
     """
@@ -2403,12 +2574,6 @@ def test_bayesian_feasibility_options_reject_unused_or_conflicting_inputs() -> N
     )
     with pytest.raises(ValueError, match="inequality constraints only"):
         bayesian_optimization(with_equality, options=BayesianOptions(modeled_feasibility=True))
-    with pytest.raises(ValueError, match="model_trainer owns"):
-        bayesian_optimization(
-            guarded,
-            options=BayesianOptions(warm_start_hyperparameters=True),
-            model_trainer=forbidden,
-        )
     combined = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0],
         initial_design=[[0.25], [0.75]],

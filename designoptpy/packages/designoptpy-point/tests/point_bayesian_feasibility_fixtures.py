@@ -233,5 +233,5 @@ def modeled_feasibility_run(
         options=fixture_options(modeled_feasibility=True),
         sampling_function=two_trial_batches(),
         acquisition_optimizer=keep_start,
-        model_trainer=lambda points, values, options: NearestNeighborModel(points, values),
+        model_trainer=lambda points, values, options, context: NearestNeighborModel(points, values),
     )

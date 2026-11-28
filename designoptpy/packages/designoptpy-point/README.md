@@ -761,9 +761,25 @@ Modeled feasibility, work budgets, and warm starts (all off by default):
   Tradeoff: SLSQP does not know its request count in advance, so the budget stops a search instead of shortening it, and the last iteration's work is lost.
 - Both budgets are independent of the evaluation budget. Neither status is a success or a useful completion. The result reports `model_fits` and `acquisition_rows`.
 - `warm_start_hyperparameters=True` starts each refit of a response at the fitted values of its previous fit (the configured starts apply to the first fit only).
-  It requires `fit_hyperparameters=True` and the built-in fit. Tradeoff: fewer likelihood evaluations, but the search can stay near the previous optimum,
-  so models, selected designs, and work counts can change.
+  It requires `fit_hyperparameters=True`. With a `model_trainer`, the trainer receives the previous model of the response in `context.previous` (see "Custom model trainers" below).
+  Tradeoff: fewer likelihood evaluations, but the search can stay near the previous optimum, so models, selected designs, and work counts can change.
+  The previous fitted values belong to the standardization of the previous training rows, so the start lies near, not at, the previous optimum.
 - [bayesian_feasibility_search.py](../../examples/simple_examples/bayesian_feasibility_search.py) teaches modeled feasibility on a problem with a forbidden interval.
+
+Custom model trainers:
+
+- `model_trainer(points, values, options, context)` replaces the built-in fit. The solver calls it once per model fit with copies of the training window (the newest `max_training_samples` observations),
+  the `BayesianOptions` record, and a `BayesianFitContext`. It returns any model with a callable `predict` (the structural type `SurrogateModel`).
+- `context.response` is a `BayesianResponse`. Its `kind` is `"objective"`, `"inequality"`, or `"equality"`, and its `column` is the zero-based constraint column (`None` for the objective).
+  The record is hashable, so a trainer can keep its own state, or choose another model family, per response.
+- `context.previous` is the model that the trainer returned at the previous fit of the same response, when `warm_start_hyperparameters=True`.
+  It is `None` at the first fit of each response, and always `None` without the option. The solver keeps the last model of each response until the next fit of that response.
+- `fit_bayesian_model(points, values, options, *, previous=None)` is the public built-in fit. It reads the start values, `fit_hyperparameters`, `noise_standard_deviation_lower_bound`,
+  `hyperparameter_max_iterations`, `likelihood_gradient`, `kernel`, and `basis` from `options`. A `previous` `GaussianProcess` replaces the start values with its fitted values;
+  a `previous` of another type raises `TypeError`.
+- The one-line trainer `lambda points, values, options, context: fit_bayesian_model(points, values, options, previous=context.previous)` reproduces the built-in fit exactly, with and without warm starts.
+  A trainer that wraps or post-processes the returned Gaussian process keeps the warm start of the built-in fit in the same way.
+- In each iteration, the solver fits the objective first (when its model is stale), then the inequality columns in column order, then the equality columns.
 
 The [decision-history example](../../examples/simple_examples/inspect_optimization_decisions.py) runs seven of these methods on known problems.
 It prints selected decisions for comparison.
