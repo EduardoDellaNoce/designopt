@@ -307,6 +307,8 @@ class UavFigureOptions:
     ValueError
         If ``figure_size`` is not ``None`` or two positive finite numbers, or if ``formats``
         is not a nonempty tuple of distinct values from ``"png"``, ``"pdf"``, and ``"svg"``.
+        The format names follow the choice-name rule (ASCII case, ``-`` equals ``_``), and the
+        record keeps the canonical names.
     """
 
     figure_size: tuple[float, float] | None = None
@@ -342,9 +344,16 @@ class UavFigureOptions:
         if (
             not isinstance(formats, tuple)
             or not formats
-            or any(value not in FIGURE_FORMATS for value in formats)
-            or len(set(formats)) != len(formats)
+            or not all(isinstance(value, str) for value in formats)
         ):
+            raise ValueError(
+                "formats must be a nonempty tuple of distinct values from png, pdf, svg"
+            )
+        # Format names follow the choice-name rule of designoptpy.core.choices; the record keeps
+        # the canonical names.
+        canonical = tuple(parse_choice(value, FIGURE_FORMATS, name="formats") for value in formats)
+        object.__setattr__(self, "formats", canonical)
+        if len(set(canonical)) != len(canonical):
             raise ValueError(
                 "formats must be a nonempty tuple of distinct values from png, pdf, svg"
             )

@@ -36,7 +36,8 @@
   `growth_adaptation` policy names), `logging_level` names, `solution_space_type`, region options (`growth_direction_type`,
   `shape_definition`, `redundancy_rule`, `witness_source`, `redundancy_proof`, `reference_designs`, `corners_to_test`,
   `selection`), family options (`existing_sample_ranking`, `sample_ranking`, clique `method`, `jacobian`), plot choices
-  (`plot_families`, `marker_colors_criterion`, `grid_style`, `missing_evidence_policy`, `layout`), and the X-Ray
+  (`plot_families`, `marker_colors_criterion`, `grid_style`, `missing_evidence_policy`, `layout`, and the `formats` entry
+  of `save_options`, whose error now lists the formats of the figure canvas), and the X-Ray
   `marker_colors_criterion` and `initial_view`. Before, the option records compared the enumeration text exactly, and
   some region options folded letter case. An unknown enumeration text now raises `ValueError` that lists the canonical
   values; before, the option records raised `TypeError`. A value that is not text still raises `TypeError`. Results do

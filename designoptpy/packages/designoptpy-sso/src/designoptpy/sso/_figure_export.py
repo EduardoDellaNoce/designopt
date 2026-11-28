@@ -18,6 +18,7 @@ from typing import Any
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.figures import FIGURE_FILE_SUFFIX, save_figure
 
 type PlotOptions = Mapping[str, Any]
@@ -102,9 +103,13 @@ def _retain_figure(
             if part
         ]
     )
-    suffixes = tuple(str(format_name).lower().lstrip(".") for format_name in format_values)
-    if any(suffix not in figure.canvas.get_supported_filetypes() for suffix in suffixes):
-        raise ValueError("unsupported save format")
+    # Format names follow the choice-name rule of designoptpy.core.choices; a leading dot is
+    # removed first, as save_figure does.
+    supported = tuple(sorted(figure.canvas.get_supported_filetypes()))
+    suffixes = tuple(
+        parse_choice(str(format_name).lstrip("."), supported, name="save format")
+        for format_name in format_values
+    )
     endings = tuple(f".{suffix}" for suffix in suffixes) + (
         (FIGURE_FILE_SUFFIX,) if pickle_file else ()
     )
