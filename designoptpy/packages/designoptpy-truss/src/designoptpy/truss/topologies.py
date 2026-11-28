@@ -153,13 +153,13 @@ MOVABLE_NODE_TRUSS_STUDY_NAMES: Final[tuple[MovableNodeTrussStudyName, ...]] = (
 type TrussTuningStudy = Literal["bar-properties", "movable-nodes"]
 """Name of a research study of :func:`truss_topology_tuning`.
 
-Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 """
 
 TRUSS_TUNING_STUDIES: Final[tuple[TrussTuningStudy, ...]] = ("bar-properties", "movable-nodes")
 """Studies accepted by :func:`truss_topology_tuning`.
 
-Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 """
 
 _TRIMMING_PASSES: Final[tuple[str, ...]] = ("single", "reduced", "full")
@@ -825,7 +825,7 @@ def movable_node_truss_study(name: MovableNodeTrussStudyName) -> MovableNodeTrus
 class TrussTopologyTuning:
     """Store the research tuning values of one library topology in one study.
 
-    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     :func:`truss_topology_tuning` returns this record. The three values are SSO settings of
     research runs on the library topology ``name``. A hand-built record is checked against
@@ -929,7 +929,7 @@ def truss_topology_tuning(
 ) -> TrussTopologyTuning:
     """Return a new record of the research tuning values of one library topology.
 
-    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     The research table holds three SSO settings for 17 pairs of a study and a library topology
     of :func:`truss_topology`: the iteration limit of each SSO phase, the initial growth rate

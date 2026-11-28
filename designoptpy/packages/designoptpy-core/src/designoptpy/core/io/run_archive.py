@@ -441,9 +441,9 @@ class ConsoleLogging:
 class RunArchive:
     """Manage a unique results folder, archived inputs, and optional console capture.
 
-    Experimental: the DesignOptRs counterpart is incomplete (file archiving and console capture
-    are lesson code in designopt-examples, no library component). This contract can change in
-    DesignOptPy alone.
+    Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (file archiving and console
+    capture are lesson code in designopt-examples, no library component). This contract can
+    change in DesignOptPy alone.
 
     Entering a ``with`` block creates logging resources; leaving it closes them, including after
     an exception. An object that manages this entry and exit is a context manager.
@@ -686,9 +686,9 @@ def save_diary_files(
 ) -> RunArchive:
     """Create a run-archive context with the supplied configuration.
 
-    Experimental: the DesignOptRs counterpart is incomplete (file archiving and console capture
-    are lesson code in designopt-examples, no library component). This contract can change in
-    DesignOptPy alone.
+    Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (file archiving and console
+    capture are lesson code in designopt-examples, no library component). This contract can
+    change in DesignOptPy alone.
 
     The returned object manages entry and exit from a with block, called a context manager. Its
     lifetime defines when the archive's streams and logging handler must be closed.
@@ -904,8 +904,9 @@ def archive_files(
 ) -> tuple[Path, ...]:
     """Copy requested files into the run's ``Files`` directory while preserving relative paths.
 
-    Experimental: the DesignOptRs counterpart is incomplete (file archiving is lesson code in
-    designopt-examples, no library component). This contract can change in DesignOptPy alone.
+    Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (file archiving is lesson
+    code in designopt-examples, no library component). This contract can change in DesignOptPy
+    alone.
 
     A transaction groups archive updates with recovery after failure: a handled failure
     restores the prior data. A lock permits only one update at a time, so concurrent updates

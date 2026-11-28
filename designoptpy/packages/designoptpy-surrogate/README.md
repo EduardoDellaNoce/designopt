@@ -100,7 +100,7 @@ The record tells which observations of a caller's table entered the model, for e
 
 Built-in model families are `LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `GaussianProcessSurrogate`, and `CascadeForwardSurrogate`.
 
-Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+Python only: this adapter wraps scikit-learn. DesignOptRs fills this role with its native regression learners, for example `RegressionTreeSurrogate` and `NeuralNetworkSurrogate`, and has no counterpart.
 An estimator is a Python object with fitting and prediction methods.
 `SklearnRegressorSurrogate` gives scikit-learn estimators the shared surrogate interface. This interface translation is the adapter pattern.
 It clones one estimator for each response column.
@@ -133,7 +133,7 @@ Other factories:
   Prediction maps the query rows to features in blocks of at most 64 MiB (`8 * n_components` bytes per row),
   so the feature memory of a large candidate pool does not grow with its row count.
 - For exact kernel ridge regression, wrap the scikit-learn estimator directly, for example `SklearnRegressorSurrogate(make_pipeline(StandardScaler(), KernelRidge(kernel="rbf")))`.
-- Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+- Python only: this adapter wraps scikit-learn. DesignOptRs fills this role with its native hyperparameter search `RegressionFactorySurrogate` and has no counterpart.
   `hyperparameter_search_surrogate` wraps any estimator in the same search.
 - `stepwise_linear_surrogate` also returns `SklearnRegressorSurrogate`, without the search arguments.
   It is classical stepwise regression with partial F-tests.

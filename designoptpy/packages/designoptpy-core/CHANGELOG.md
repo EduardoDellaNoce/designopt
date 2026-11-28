@@ -58,10 +58,10 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   console log and the figures, so the numbers of a run were not saved in a machine-readable form.
 - Stability: the module `designoptpy.core.io.run_results` (`write_run_results`, `read_run_results`, `RUN_RESULTS_FILE`,
   `RUN_RESULTS_SCHEMA`, and `RunResultsValue`) and the run-archive workflow `RunArchive`, `save_diary_files`, and
-  `archive_files` are Experimental. Their DesignOptRs counterpart is incomplete: it is lesson code in designopt-examples,
-  not a library component. Their docstrings and the README sections "Run archives" and "Run results files" carry the
-  marker, and their contract can change in DesignOptPy alone. The workspace README section "Stability labels" defines
-  the labels.
+  `archive_files` are Not yet in DesignOptRs. Their DesignOptRs counterpart is incomplete: it is lesson code in
+  designopt-examples, not a library component. Their docstrings and the README sections "Run archives" and
+  "Run results files" carry the marker, and their contract can change in DesignOptPy alone. The workspace README section
+  "Stability labels" defines the labels.
 - New module `designoptpy.core.plotting.style`: `figure_style()` (Computer Modern via mathtext, Tol item-color cycle,
   constrained layout, 6.4 x 4.8 in), the color roles `GOOD_COLOR`, `BAD_COLOR`, `ITEM_COLORS`, `NEUTRAL_COLOR`,
   `PHASE_COLOR`, `TOL_BRIGHT`, and the helpers `item_color`, `darker_color`, `is_light_color`.

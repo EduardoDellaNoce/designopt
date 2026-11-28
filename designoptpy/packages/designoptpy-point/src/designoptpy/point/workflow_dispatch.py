@@ -397,10 +397,11 @@ def solve(
     solver : str | SolverFunction | SolverSpec
         Bundled solver name, solver specification, or custom solver callable. A custom solver
         takes the problem and an optional ``options`` keyword and returns a normalized result.
-        The default is ``"scipy-minimize"``. Experimental: DesignOptRs has no counterpart of the
-        values ``"scipy-minimize"`` and ``"scipy-differential-evolution"``. Their contract can
-        change in DesignOptPy alone. The DesignOptRs default is the native ``"sqp"``, the
-        closest analog of SciPy SLSQP.
+        The default is ``"scipy-minimize"``. Python only: the values ``"scipy-minimize"`` and
+        ``"scipy-differential-evolution"`` select adapters that wrap SciPy. DesignOptRs fills
+        these roles with its native ``"sqp"`` and ``"differential-evolution"`` solvers and has
+        no counterpart. The DesignOptRs default is the native ``"sqp"``, the closest analog of
+        SciPy SLSQP.
     options : SolverOptions | None
         Options record of the selected bundled solver, for example ``ScipyMinimizeOptions`` for
         ``"scipy-minimize"``. A custom solver receives the value unchanged. ``None`` selects the

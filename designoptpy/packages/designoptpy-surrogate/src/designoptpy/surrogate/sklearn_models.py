@@ -1441,7 +1441,9 @@ class _AutoSearchRegressor(_DeferredRegressor):
 class SklearnRegressorSurrogate:
     """Wrap one cloned scikit-learn regressor per output measure.
 
-    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+    Python only: this adapter wraps scikit-learn. DesignOptRs fills this role with its native
+    regression learners of ``designopt-surrogate``, for example ``RegressionTreeSurrogate`` and
+    ``NeuralNetworkSurrogate``, and has no counterpart.
 
     Parameters
     ----------
@@ -1945,7 +1947,9 @@ def hyperparameter_search_surrogate(
 ) -> SklearnRegressorSurrogate:
     """Wrap an estimator in cross-validated grid or randomized model search.
 
-    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+    Python only: this adapter wraps scikit-learn. DesignOptRs fills this role with its native
+    hyperparameter search, ``RegressionFactorySurrogate`` of ``designopt-surrogate``, and has no
+    counterpart.
 
     Bare parameter names are accepted when they identify one unique nested
     pipeline parameter, so ``{"C": [...]}`` works for the standardized

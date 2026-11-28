@@ -327,13 +327,14 @@ This distribution provides point optimization: the search for one best design. I
 - Retained history: `history_stride` and `history_limit` limit saved records. They do not reduce the model work.
   Plots of histories and populations are in `designoptpy.point.plotting`. Benchmark functions are in `designoptpy.point.benchmarks`.
 - Optional extras: `symbolic` (SymPy, for exact symbolic coefficient extraction) and `all`.
-- Stability: `extract_program_coefficients_symbolic` is Experimental, because DesignOptRs has no counterpart. Its docstring
-  and its paragraph in the README section "Recover coefficients from callbacks" carry the marker, and its contract can
-  change in DesignOptPy alone. The workspace README section "Stability labels" defines the labels.
-  The SciPy adapters are Experimental for the same reason: `scipy_minimize`, `scipy_differential_evolution`,
-  `ScipyMinimizeOptions`, `ScipyDifferentialEvolutionOptions`, and the `solve` values `scipy-minimize` (the default) and
+- Stability: `extract_program_coefficients_symbolic` is Not yet in DesignOptRs, because DesignOptRs has no counterpart.
+  Its docstring and its paragraph in the README section "Recover coefficients from callbacks" carry the marker, and its
+  contract can change in DesignOptPy alone. The workspace README section "Stability labels" defines the labels.
+  The SciPy adapters are Python only: `scipy_minimize`, `scipy_differential_evolution`, `ScipyMinimizeOptions`,
+  `ScipyDifferentialEvolutionOptions`, and the `solve` values `scipy-minimize` (the default) and
   `scipy-differential-evolution`. Their docstrings, the `solver` parameter of `solve`, and the README section
-  "Choose a solver" carry the marker. DesignOptRs has no SciPy adapter; its default point solver is the native `sqp`.
+  "Choose a solver" carry the marker. DesignOptRs has no SciPy adapter. It fills these roles with its native `sqp` and
+  `differential-evolution` solvers, and its default point solver is the native `sqp`.
 - Requirements: Python 3.12 to 3.14, `designoptpy-core`, NumPy, SciPy 1.12 or later, and Matplotlib 3.11 or later.
 - Limits: only the LP and QP solvers certify infeasibility.
 - **Breaking:** `SimplexOptions.save_tableau` is replaced by `retain_tableau` (default True) and `history_limit` (default None).

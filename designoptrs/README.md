@@ -13,7 +13,7 @@ Language-specific array, object, metadata, and exception behavior stays in each 
 DesignOptRs is under active development. DesignOptPy, the Python implementation, is the reference implementation.
 DesignOptPy implements the same methods in Python.
 DesignOptRs ports confirmed DesignOptPy behavior through the checklist in [CONTRIBUTING.md](CONTRIBUTING.md#promote-a-designoptpy-behavior).
-DesignOptPy marks public items without a DesignOptRs counterpart as Experimental (`designoptpy/README.md`, section "Stability labels").
+DesignOptPy marks public items without a DesignOptRs counterpart as Not yet in DesignOptRs, and its SciPy and scikit-learn adapters as Python only, because DesignOptRs fills their roles with native algorithms (`designoptpy/README.md`, section "Stability labels").
 Earlier alignments with DesignOptPy covered region policies, component trimming, truss conditioning, stored-observation X-Ray workflows, and public names.
 Option values and native result names have one spelling, usually hyphenated, and bindings report the native names unchanged. These names agree exactly with DesignOptPy: the Runge-Kutta methods such as `ForwardEuler` and `3/8Rule`, the distance names of SciPy such as `sqeuclidean` and `cityblock`, the Gaussian selectors `length_scale`, `signal`, `noise`, and `shape`, the requirement spaces `Omega0` to `Omega3`, and the line search kind `backtracking_search`. Point method names use the hyphenated spelling of DesignOptPy, such as `quasi-newton` and `slp`. Solver status and stop-reason values keep the underscores of DesignOptPy.
 Prepared conversion settings, row-wise box volumes, exact box trials, and separate trimming clocks remain in use.

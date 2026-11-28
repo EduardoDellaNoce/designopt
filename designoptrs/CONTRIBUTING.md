@@ -47,14 +47,17 @@ This guide uses these terms:
   plotting, and X-Ray.
   The interfaces (Python, C++, Julia, and the operation bridge) and `designopt-examples` are not library components.
   Code that exists only in `designopt-examples` is lesson code, not a counterpart.
-- A **marker** is the DesignOptPy documentation text that labels an item **Experimental**.
-  DesignOptPy marks a public item Experimental when DesignOptRs has no counterpart or an incomplete one.
-  A **stable** item carries no marker. `designoptpy/README.md`, section "Stability labels", defines the two labels.
+- A **marker** is the DesignOptPy documentation text that labels an item **Not yet in DesignOptRs** or **Python only**.
+  DesignOptPy marks a public item Not yet in DesignOptRs when DesignOptRs has no counterpart or an incomplete one.
+  It marks a SciPy or scikit-learn adapter Python only when DesignOptRs fills the role of the adapter with a native algorithm.
+  Such an adapter gets no counterpart, and its marker names the native algorithm.
+  A **stable** item carries no marker. `designoptpy/README.md`, section "Stability labels", defines the three labels
+  and what each label promises to a caller.
   DesignOptRs documentation carries no stability label.
 
 Theory: one implementation is the reference, so each contract has one place where it is designed, tested, and settled.
 Research changes contracts often: it adds options and result fields, and it corrects result signals.
-DesignOptPy carries that cost alone while a behavior is Experimental.
+DesignOptPy carries that cost alone while a behavior is not yet in DesignOptRs.
 A promotion then copies a settled contract and its expected outputs into DesignOptRs.
 An item that exists only in DesignOptRs has no reference, so no test can show that the two implementations agree on it.
 
@@ -62,7 +65,7 @@ An item that exists only in DesignOptRs has no reference, so no test can show th
 
 A promotion ports one confirmed DesignOptPy behavior to the library crate that owns its domain.
 It keeps the DesignOptPy contract and records the DesignOptPy outputs as reference vectors.
-It is complete when the DesignOptPy item loses its Experimental marker.
+It is complete when the DesignOptPy item loses its Not yet in DesignOptRs marker.
 
 ### A confirmed behavior
 
@@ -81,7 +84,7 @@ A DesignOptPy behavior is confirmed when all of these conditions hold:
   with the meaning of `designoptpy/CONTRIBUTING.md`, section "Versions and releases".
   Benchmark and research studies stay in DesignOptPy unless a maintainer decides otherwise.
 
-A behavior that fails one condition stays in DesignOptPy with its Experimental marker.
+A behavior that fails one condition stays in DesignOptPy with its Not yet in DesignOptRs marker.
 
 Theory: the reference vectors record DesignOptPy outputs.
 A port of a wrong or unsettled behavior copies the defect into DesignOptRs.
@@ -108,7 +111,7 @@ The conditions move these costs before the port, where only DesignOptPy changes.
    Do not port a known defect. Do not fix it only in DesignOptRs.
 7. Document the behavior and record it in the changelogs (see [Documentation and changelogs](#documentation-and-changelogs)).
 8. Expose the behavior in the interfaces (see [Interface exposure](#interface-exposure)).
-9. In the same change as steps 4 and 5, remove the DesignOptPy marker.
+9. In the same change as steps 4 and 5, remove the Not yet in DesignOptRs marker of the DesignOptPy item.
    `designoptpy/CONTRIBUTING.md`, section "Stability labels and promotion", describes how.
 10. Run the checks:
     - The DesignOptPy static checks for the changed docstrings: `uv run python run_local_quality_checks.py` from `designoptpy`.
@@ -121,7 +124,7 @@ The conditions move these costs before the port, where only DesignOptPy changes.
       from the repository root, when `designoptrs/python` changes.
 
 Theory: step 9 keeps the label truthful.
-The marker states a fact about DesignOptRs: no complete counterpart exists.
+The Not yet in DesignOptRs marker states a fact about DesignOptRs: no complete counterpart exists.
 The change that merges the counterpart changes that fact, so the same change removes the marker.
 Step 6 keeps one reference. A fix only in DesignOptRs would make DesignOptRs the reference for that behavior.
 
@@ -301,7 +304,7 @@ An alias would add a second spelling that one implementation accepts and the oth
   The foreign interfaces are `crates/designopt-bridge`, `crates/designopt-capi`, `cpp`, and `julia`.
 - Interface tests check that values reach the native code. They do not repeat the reference-vector checks.
 - The exposure can land in a later change. Until then, the interface README states the missing route.
-  A missing route does not keep the DesignOptPy item Experimental.
+  A missing route does not keep the Not yet in DesignOptRs marker on the DesignOptPy item.
 
 Theory: the native counterpart fixes the contract, and its tests check the agreement with DesignOptPy.
 An interface only transports values to that counterpart and back, so its tests check the transport.
@@ -321,7 +324,8 @@ Rules:
   Start the entry with "Result signal:" when a status, flag, or default changes.
 - Add a behavior test in each language that fails without the change.
 - Do not change a stable item in one implementation only.
-- A change that removes a counterpart makes the DesignOptPy item Experimental again. This needs a maintainer decision.
+- A change that removes a counterpart puts the Not yet in DesignOptRs marker back on the DesignOptPy item.
+  This needs a maintainer decision.
   `designoptpy/CONTRIBUTING.md`, section "Stability labels and promotion", describes how to record it.
 
 Precedent: the expected-improvement clamp of the Bayesian optimization changed DesignOptPy first and DesignOptRs in the same change.
