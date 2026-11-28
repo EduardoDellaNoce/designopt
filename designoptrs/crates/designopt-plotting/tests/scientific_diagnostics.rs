@@ -19,6 +19,32 @@ fn check_xml(plot: &SvgPlot) {
     }
 }
 
+/// Marching tetrahedra keep the crossing coordinates and the triangle count of a near-level field.
+///
+/// Fixture: one voxel with the axes `[0, 1]`, level 0, and the values in `[z, y, x]` order (x
+/// fastest) -1e-20, 1, 1, -1e-20, -1e-20, -1e-20, -1e-20, -1e-20: six corners just below the level
+/// and two above. Expected: three triangles, and the extraction succeeds with
+/// `max_primitives = 3`.
+///
+/// Regression: crossings computed from the other end of their edges, which round differently at
+/// extreme fractions; that gave four triangles here, so the limit of three turned a success into
+/// an input error (a changed result signal).
+#[test]
+fn near_level_isosurface_keeps_its_triangle_count() {
+    let values = Array3::from_shape_vec(
+        (2, 2, 2),
+        vec![-1e-20, 1.0, 1.0, -1e-20, -1e-20, -1e-20, -1e-20, -1e-20],
+    )
+    .unwrap();
+    let axis = [0.0, 1.0];
+    let limits = FieldLimits {
+        max_primitives: 3,
+        ..FieldLimits::default()
+    };
+    let surface = isosurfaces_3d(&axis, &axis, &axis, values.view(), &[0.0], &limits).unwrap();
+    assert_eq!(surface.triangles.len(), 3);
+}
+
 /// Layered figures retain real coordinates, missing gaps, labels, and shared item limits.
 #[test]
 fn layered_diagnostics_keep_coordinates_gaps_bands_and_legends() {

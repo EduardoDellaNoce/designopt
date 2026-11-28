@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### One matching rule for choice names
+
+- The `from_name` functions of SSO (`RequirementSpace`, `TrimmingPasses`, `TrimmingOrderMode`, `LeannessPolicy`,
+  `GrowthAdaptation`, `AssignmentOrder`, `CliqueSelectionMethod`, `FamilyFinalStatus`, `BatchPlotFamily`,
+  `BatchSeriesStatus`, `BoxMeasureStage`, and `OptionValueSource`) match under the choice-name rule of
+  `designopt_core::choice_names`: a user-supplied name matches a valid name when both are equal after the ASCII
+  letters `A` to `Z` are lowered and `_` is read as `-`; nothing else changes, so a batch table that writes `omega1`
+  or `End_Only` selects `Omega1` or `end-only`. Before, they compared exactly. The `growth_adaptation` error of a
+  batch table lists the canonical names. Result signal: none. Every name that was accepted before selects the same
+  choice and gives the same result; the rule only accepts more spellings.
+- `RequirementSpace`, `TrimmingPasses`, `TrimmingOrderMode`, `LeannessPolicy`, and `GrowthAdaptation` gain `ALL` and read
+  serde input (`BoxSsoOptions`, `TrimOptions`, and the records that hold them) under the same rule, so a configuration
+  file may write `"omega1"` or `"End_Only"`. Serialization stays canonical, and an unknown name fails with the canonical
+  names listed. Result signal: none. The other enumerations of saved native records keep exact serde names.
+
 ### Hard linear rows of the common-design search and the family cost searches (P60)
 
 - Add `CommonDesignOptions::linear_inequalities: Option<LinearInequalities>` and

@@ -164,16 +164,17 @@ fn arguments() -> Result<Option<Arguments>> {
             "--validation-samples" => options.validation_samples = parse(&flag, &value)?,
             "--random-trusses" => options.random_truss_count = parse(&flag, &value)?,
             "--iteration-log" => {
-                options.iteration_log = match value.as_str() {
-                    "off" => IterationLogLevel::Off,
-                    "info" => IterationLogLevel::Info,
-                    "all" => IterationLogLevel::All,
-                    _ => {
-                        return Err(DesignOptError::InvalidInput(
-                            "--iteration-log accepts off, info, or all".into(),
-                        ));
-                    }
-                };
+                options.iteration_log =
+                    match designopt_core::choice!(value.as_str(), ["off", "info", "all"]) {
+                        Some("off") => IterationLogLevel::Off,
+                        Some("info") => IterationLogLevel::Info,
+                        Some("all") => IterationLogLevel::All,
+                        _ => {
+                            return Err(DesignOptError::InvalidInput(
+                                "--iteration-log accepts off, info, or all".into(),
+                            ));
+                        }
+                    };
             }
             "--threads" => {
                 options.workers = WorkerCount::new(parse(&flag, &value)?).ok_or_else(|| {

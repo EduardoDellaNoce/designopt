@@ -13,6 +13,9 @@ Each component distribution and the X-Ray application has its own changelog:
   `designoptpy-core`, `designoptpy-point`, `designoptpy-surrogate`, `designoptpy-sso`, and `designoptpy-truss`, the application is
   `designoptpy-xray`, and the import namespace is `designoptpy`. Before, they were `designopt`, `designopt-*`, and `designopt`.
   No alias keeps the old names. The component folders are `packages/designoptpy-*` and `apps/designoptpy-xray`.
+- The examples parse their choice options (methods, studies, model types, figure formats, and similar run keywords) under
+  the choice-name rule of `designoptpy.core.choices`: ASCII letter case and `_` against `-` do not count, and nothing else
+  changes. A spelling that an example accepted before gives the same run.
 - Examples: every saved figure goes through `designoptpy.core.plotting.save_figure` or `save_print_figure`, so a run folder
   holds PNG files at 200 dots per inch (before 100 or 150) and an editable figure file `<name>.pickle.gz` beside each figure;
   `designoptpy.core.plotting.load_figure` opens it again. Example figures use the shared shapes of `figure_size`: golden
@@ -34,16 +37,25 @@ Each component distribution and the X-Ray application has its own changelog:
   `formats=("png",)` writes two files per figure unless `pickle_file=False`.
 - Umbrella: `designoptpy` contains no code of its own. It installs `designoptpy-core[all]`, `designoptpy-point[all]`,
   `designoptpy-surrogate`, `designoptpy-sso`, `designoptpy-truss`, and `designoptpy-xray`. It declares no extras.
-- Stability labels: a public item of the five library distributions without a complete DesignOptRs counterpart is marked
-  Experimental, and an unmarked public item is stable. The marker is a paragraph that starts with `Experimental:` directly
-  after the docstring summary line and in the README section that documents the item. The README section
-  "Stability labels" defines the labels and their scope, and the `CONTRIBUTING.md` section "Stability labels and promotion"
-  states who adds and removes a marker. The component changelogs name the marked items. Examples, the X-Ray application, and
-  the tooling carry no label. Host-language infrastructure names, such as the NumPy aliases, validation predicates,
-  exception classes, typing Protocols, and Matplotlib helpers, are outside both labels, because they carry no behavior
-  that DesignOptRs mirrors. The SciPy and scikit-learn adapters that a caller selects or passes are Experimental:
-  `scipy_minimize`, `scipy_differential_evolution`, their options records, the `solve` values `scipy-minimize` (the
-  default) and `scipy-differential-evolution`, `SklearnRegressorSurrogate`, and `hyperparameter_search_surrogate`.
+- Stability labels: each public item of the five library distributions is Stable, Not yet in DesignOptRs, or Python only.
+  An unmarked public item is stable: DesignOptRs has a counterpart, and both implementations change it together.
+  An item without a complete DesignOptRs counterpart is marked Not yet in DesignOptRs; its contract can change in
+  DesignOptPy alone until a promotion. A SciPy, scikit-learn, or SymPy adapter whose role DesignOptRs fills with a native
+  algorithm is marked Python only; it gets no counterpart, and its marker names the native algorithm. The label says
+  nothing about maturity: the same quality rules apply to every item. The marker is a paragraph that starts with
+  `Not yet in DesignOptRs:` or `Python only:` directly after the docstring summary line and in the README section that
+  documents the item. The README section "Stability labels" defines the labels, their promises to a caller, and their
+  scope, and the `CONTRIBUTING.md` section "Stability labels and promotion" states who adds and removes a marker.
+  The component changelogs name the marked items. Examples, the X-Ray application, and the tooling carry no label.
+  Host-language infrastructure names, such as the NumPy aliases, validation predicates, exception classes, typing
+  Protocols, and Matplotlib helpers, are outside the labels, because they carry no behavior that DesignOptRs mirrors.
+  The SciPy and scikit-learn adapters that a caller selects or passes are Python only: `scipy_minimize` and
+  `scipy_differential_evolution` (DesignOptRs uses its native `sqp` and `differential-evolution` solvers), their
+  options records, the `solve` values `scipy-minimize` (the DesignOptPy default; the DesignOptRs default is `sqp`) and
+  `scipy-differential-evolution`, `SklearnRegressorSurrogate` (the native regression learners of `designopt-surrogate`),
+  `hyperparameter_search_surrogate` (the native search of `RegressionFactorySurrogate`), and the SymPy adapter
+  `extract_program_coefficients_symbolic` (the numeric `extract_affine_coefficients` and `extract_quadratic_coefficients`
+  of `designopt-point`).
   The scikit-learn learner factories and the default inner optimizers `scipy_bounded_optimizer`,
   `scipy_compensation_optimizer`, `scipy_uncertainty_optimizer`, and `scipy_internal_acquisition_optimizer` carry no
   label; DesignOptRs fills each role with a native algorithm, and each docstring names it. Limit: the first labeling
@@ -474,7 +486,8 @@ Each component distribution and the X-Ray application has its own changelog:
   the metric figures of each method, and shows the truss figures: the regions drawn at the nodes that they move and trusses sampled inside them.
   The default call (36-coordinate spatial truss, 300 iterations per phase) is very long; `FAST_FIRST_RUN` and `--fast-first-run` use the 4-coordinate
   planar truss with 10 iterations per phase. A saved run also writes `Results.json` with the settings and the values of every
-  reference search, study, and method.
+  reference search, study, and method. A reference search that evaluated no design has an unavailable objective: the console line
+  prints `unavailable`, and `Results.json` writes the unavailable tag, not the nonfinite NaN tag.
 - Continuous-area study: a saved run also writes `Results.json` with the settings and the values of every run and method.
 - Add the helper module `application_examples/truss_movable_node_figures.py` of the two movable-node examples: the truss model as a mapping, one
   component per movable node, the requirement limits from the initial responses, the static 3-D view from the catalogue camera position, and

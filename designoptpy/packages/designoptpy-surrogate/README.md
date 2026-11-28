@@ -100,7 +100,7 @@ The record tells which observations of a caller's table entered the model, for e
 
 Built-in model families are `LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `GaussianProcessSurrogate`, and `CascadeForwardSurrogate`.
 
-Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+Python only: this adapter wraps scikit-learn. DesignOptRs fills this role with its native regression learners, for example `RegressionTreeSurrogate` and `NeuralNetworkSurrogate`, and has no counterpart.
 An estimator is a Python object with fitting and prediction methods.
 `SklearnRegressorSurrogate` gives scikit-learn estimators the shared surrogate interface. This interface translation is the adapter pattern.
 It clones one estimator for each response column.
@@ -133,7 +133,7 @@ Other factories:
   Prediction maps the query rows to features in blocks of at most 64 MiB (`8 * n_components` bytes per row),
   so the feature memory of a large candidate pool does not grow with its row count.
 - For exact kernel ridge regression, wrap the scikit-learn estimator directly, for example `SklearnRegressorSurrogate(make_pipeline(StandardScaler(), KernelRidge(kernel="rbf")))`.
-- Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+- Python only: this adapter wraps scikit-learn. DesignOptRs fills this role with its native hyperparameter search `RegressionFactorySurrogate` and has no counterpart.
   `hyperparameter_search_surrogate` wraps any estimator in the same search.
 - `stepwise_linear_surrogate` also returns `SklearnRegressorSurrogate`, without the search arguments.
   It is classical stepwise regression with partial F-tests.
@@ -157,8 +157,8 @@ A covariance kernel `k` calculates this relationship from design coordinates. It
 A mean basis `h` supplies functions whose fitted combination describes the response trend.
 The built-in kernels are squared exponential, exponential, Matérn 3/2, Matérn 5/2, and rational quadratic; a callable kernel is also accepted.
 The bases are zero, constant, linear, and quadratic.
-Select them by their exact names: `"squared_exponential"`, `"exponential"`, `"matern32"`, `"matern52"`, `"rational_quadratic"`, and `"zero"`, `"constant"`, `"linear"`, `"quadratic"`.
-Other spellings, such as `"squaredexponential"` or `"pureQuadratic"`, raise `ValueError`.
+Select them by their names, which follow the choice-name rule of `designoptpy.core.choices`: `"squared_exponential"`, `"exponential"`, `"matern32"`, `"matern52"`, `"rational_quadratic"`, and `"zero"`, `"constant"`, `"linear"`, `"quadratic"`.
+Other spellings, such as `"squaredexponential"` or `"pureQuadratic"`, raise `ValueError`; `"Squared-Exponential"` names `"squared_exponential"`.
 Every built-in kernel fits one length scale per coordinate, so no name selects one shared length scale.
 
 Independent outputs:

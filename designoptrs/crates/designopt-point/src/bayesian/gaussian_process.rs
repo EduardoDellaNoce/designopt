@@ -62,19 +62,23 @@ impl GaussianKernel {
         }
     }
 
-    /// Parse an exact interface name, or return `None` for another name. No aliases exist.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 5] = [
+        Self::SquaredExponential,
+        Self::Exponential,
+        Self::Matern32,
+        Self::Matern52,
+        Self::RationalQuadratic,
+    ];
+
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name. No aliases exist.
     pub fn from_name(name: &str) -> Option<Self> {
-        [
-            Self::SquaredExponential,
-            Self::Exponential,
-            Self::Matern32,
-            Self::Matern52,
-            Self::RationalQuadratic,
-        ]
-        .into_iter()
-        .find(|kernel| kernel.as_str() == name)
+        Self::ALL
+            .into_iter()
+            .find(|kernel| designopt_core::choice_names::choice_name_matches(name, kernel.as_str()))
     }
 }
+designopt_core::assert_choice_names!(GaussianKernel);
 
 /// Choose the trend columns `h(u)` of the prior mean on the standardized designs `u`.
 ///
@@ -103,13 +107,17 @@ impl GaussianBasis {
         }
     }
 
-    /// Parse an exact interface name, or return `None` for another name. No aliases exist.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 4] = [Self::Zero, Self::Constant, Self::Linear, Self::Quadratic];
+
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name. No aliases exist.
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Zero, Self::Constant, Self::Linear, Self::Quadratic]
+        Self::ALL
             .into_iter()
-            .find(|basis| basis.as_str() == name)
+            .find(|basis| designopt_core::choice_names::choice_name_matches(name, basis.as_str()))
     }
 }
+designopt_core::assert_choice_names!(GaussianBasis);
 
 /// Name the uncertainty that a prediction reports.
 ///
@@ -133,13 +141,17 @@ impl UncertaintyKind {
         }
     }
 
-    /// Parse an exact interface name, or return `None` for another name.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 2] = [Self::Response, Self::Latent];
+
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Response, Self::Latent]
+        Self::ALL
             .into_iter()
-            .find(|kind| kind.as_str() == name)
+            .find(|kind| designopt_core::choice_names::choice_name_matches(name, kind.as_str()))
     }
 }
+designopt_core::assert_choice_names!(UncertaintyKind);
 
 /// Hold aligned predictive means, standard deviations, and the uncertainty kind.
 ///

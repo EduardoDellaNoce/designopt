@@ -35,6 +35,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from designoptpy.core.arrays import FloatArray
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.evaluation import deficit_to_label_score
 from designoptpy.sso.family.assignments import (
     AssignmentScheme,
@@ -162,7 +163,9 @@ class CliqueSearchOptions:
             raise TypeError("cancellation must be callable or None")
         if not isinstance(self.reuse_search_misses, bool):
             raise TypeError("reuse_search_misses must be a boolean")
-        object.__setattr__(self, "method", CliqueSelectionMethod(self.method))
+        object.__setattr__(
+            self, "method", parse_choice(self.method, CliqueSelectionMethod, name="method")
+        )
         for name, value in (
             ("auto_repeat_search_maximum_variants", self.auto_repeat_search_maximum_variants),
             ("auto_depth_level_maximum_variants", self.auto_depth_level_maximum_variants),
@@ -758,8 +761,9 @@ def random_compatible_groups(
     truthful when physical constraints exist: the rest of the family workflow enforces the same
     residuals.
     """
-    if sample_ranking not in ("worst-case", "cumulative"):
-        raise ValueError("sample_ranking must be 'worst-case' or 'cumulative'")
+    sample_ranking = parse_choice(
+        sample_ranking, ("worst-case", "cumulative"), name="sample_ranking"
+    )
     tolerance = _validate_feasibility_tolerance(feasibility_tolerance)
     diagnostics = SearchDiagnostics()
     if not regions:

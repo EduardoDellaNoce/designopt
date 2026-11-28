@@ -92,6 +92,7 @@ from designoptpy.core.arrays import (
     as_float_array,
     as_samples,
 )
+from designoptpy.core.choices import choice_key
 from designoptpy.core.io import RunArchive
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
@@ -1539,7 +1540,8 @@ def run(
         Draw the views. False draws no figure; the table and the summaries stay.
     figure_formats : sequence of str, default=("png",)
         Nonempty formats of each saved figure, any of ``png``, ``pdf``, ``svg``, ``eps``,
-        ``jpg``, ``jpeg``, ``tif``, and ``tiff`` (case-insensitive).
+        ``jpg``, ``jpeg``, ``tif``, and ``tiff`` (choice-name rule of
+        :mod:`designoptpy.core.choices`).
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/visualize_benchmark_functions/<timestamp>`` run
         folder. A relative path starts at the current folder. The run folder receives
@@ -1614,7 +1616,7 @@ def run(
         _check_output_index(BENCHMARK_REGISTRY[key], key, output_index)
     formats = (figure_formats,) if isinstance(figure_formats, str) else tuple(figure_formats)
     if not formats or any(
-        not isinstance(name, str) or name.lower() not in _FIGURE_FORMATS for name in formats
+        not isinstance(name, str) or choice_key(name) not in _FIGURE_FORMATS for name in formats
     ):
         raise ValueError(
             f"figure_formats must be nonempty formats of {sorted(_FIGURE_FORMATS)}; "

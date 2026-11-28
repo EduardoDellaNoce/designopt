@@ -50,7 +50,7 @@ use designopt_core::{
     sample_hit_and_run,
 };
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{NEUTRAL_COLOR, item_color};
+use designopt_plotting::style::{FigureColumn, FigureShape, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
     CoordinateOrder, PlotOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
 };
@@ -445,8 +445,7 @@ fn region_svg(region: &RegionSamples) -> Result<SvgPlot> {
             x_limits: Some((lower[0], upper[0])),
             y_limits: Some((lower[1], upper[1])),
             equal_aspect: Some(true),
-            height: 600,
-            ..Default::default()
+            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },
     )
 }

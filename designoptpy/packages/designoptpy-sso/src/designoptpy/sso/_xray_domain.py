@@ -38,6 +38,7 @@ from designoptpy.core.arrays import (
     read_only_array,
     snapshot_value,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.configuration import clone_configuration
 from designoptpy.core.geometry import Box
 from designoptpy.core.validation import validate_integer
@@ -1192,11 +1193,13 @@ class XRayDomain:
         if name == "marker_colors_criterion":
             if value is None:
                 return None
-            # Surrounding white space and ASCII letter case do not count, as in DesignOptRs.
-            criterion = _ascii_lower(value)
-            if criterion not in {"random", "worst"}:
-                raise ValueError("marker_colors_criterion must be 'random', 'worst', or None")
-            return criterion
+            # A workbook cell can hold surrounding white space, as in DesignOptRs. The trimmed
+            # name follows the choice-name rule of designoptpy.core.choices.
+            return parse_choice(
+                value.strip() if isinstance(value, str) else value,
+                ("random", "worst"),
+                name="marker_colors_criterion",
+            )
         if name == "optimization_options":
             if value is None or isinstance(value, BoxSsoOptions):
                 return value
@@ -1216,10 +1219,11 @@ class XRayDomain:
         if name == "initial_view":
             if value is None or (isinstance(value, str) and not value.strip()):
                 return "normal"
-            view = _ascii_lower(value)
-            if view not in _INITIAL_VIEWS:
-                raise ValueError("initial_view must be 'normal' or 'matrix'")
-            return view
+            return parse_choice(
+                value.strip() if isinstance(value, str) else value,
+                _INITIAL_VIEWS,
+                name="initial_view",
+            )
         if name in (
             "reuse_transposed_pair_samples",
             "reuse_unchanged_projections",

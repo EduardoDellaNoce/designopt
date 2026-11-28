@@ -7050,6 +7050,7 @@ class ProgressPlotOptions(TypedDict, total=False):
     prediction_batch_size: int | None
     width: int
     height: int
+    slice_width: int
     max_points: int
 
 class ProgressFigure(TypedDict):

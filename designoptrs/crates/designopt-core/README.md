@@ -3,7 +3,7 @@
 This crate supplies Rust-native numerical contracts. It has no Python or sibling-crate dependency.
 All numerical matrices use `ndarray` 0.17 and `f64`. Each sample occupies one row.
 
-`GoodScorePolicy` and `BadScorePolicy` own their exact names through `as_str` and `from_name`. The names are hyphenated: `geometric-mean`, `euclidean-norm`, and `worst-case`.
+`GoodScorePolicy` and `BadScorePolicy` own their canonical names through `as_str` and `from_name`, which matches under the choice-name rule of `designopt_core::choice_names`. The names are hyphenated: `geometric-mean`, `euclidean-norm`, and `worst-case`.
 Unknown names return `None`. These methods do not change scoring arithmetic, defaults, or archive serialization.
 
 ## Rust Basics Teaching path
@@ -609,7 +609,7 @@ and repetitions stay. `IndexQuery::Mask` holds a Boolean mask over the source li
 `k` rows, the largest true count of one column, and shorter columns end with `None` padding.
 `IndexBaseConversion::positions` marks an unavailable position with `None`: a full position outside the subset, or padding.
 `IndexBaseConversion::mask` is the `(n_destination, p)` destination mask of every available position; it cannot show order.
-The direction has no default, and its names are exact. A one-dimensional query is one column.
+The direction has no default, and its names follow the choice-name rule of `designopt_core::choice_names`. A one-dimensional query is one column.
 An empty mask, a position at or above the source length, and a Boolean query without one row per source entry are input errors.
 
 ## Structured grids and classification
@@ -669,6 +669,19 @@ SHA-256 (FIPS 180-4) gives equal digests for equal messages, and no collision of
 so a digest identifies a message in practice. A digest is not a signature: anyone who changes a message can compute its new digest.
 X-Ray identifies stored observations with it, and `designopt_plotting::batch::export_component` shortens long folder names with it.
 `tests/sha256_digest.rs` checks the published FIPS 180-2 test vectors.
+
+## Staged renames
+
+`rename_staged(staged, destination)` renames a complete staged file or folder onto its destination with `std::fs::rename`.
+`retry_staged_rename(attempt)` applies the same rule to any one rename attempt, such as `tempfile::NamedTempFile::persist`.
+On Windows, an attempt that fails with the access-denied error (Windows error 5) or the sharing violation (Windows error 32)
+is tried again after waits of 10, 20, 40, 80, 160, 320, 640, and 640 ms (1.91 s in all).
+Then the error of the last attempt is returned unchanged. On other systems, and for other errors, the functions make one attempt.
+Windows refuses to rename a file, or a folder that holds a file, while another process holds that file open without permission to delete it.
+Virus scanners and the search indexer open new files for a short time, so a short retry usually succeeds.
+The bound keeps a lasting refusal from stalling the caller. `designopt-io`, `designopt-plotting`, `designopt-examples`, and `designopt-xray`
+publish their staged output through these functions; on other systems than Windows, the X-Ray bundle export keeps its earlier retry of `PermissionDenied`.
+DesignOptPy `designoptpy.core.io.rename_staged` has the same rule.
 
 ## Qualification
 

@@ -7,6 +7,16 @@ This distribution provides point optimization: the search for one best design. I
 
 - **Breaking:** the distribution is `designoptpy-point` and the import namespace is `designoptpy.point`. Before, they were
   `designopt-point` and `designopt.point`. No alias keeps the old names.
+- Point choice names follow the choice-name rule of `designoptpy.core.choices` (ASCII letter case and `_` against `-` do
+  not count; nothing else changes): solver names of `solve`, `describe_solver`, and `list_solvers`, derivative stencils,
+  inverse-update forms, constraint selection, pivot rules, Bayesian kernel, basis, gradient, and uncertainty names, MMA,
+  SQP, Pareto, sampling, linear-program, coefficient-extraction, benchmark-regime, and plot choices
+  (`line_type`, `show_grid="minor"`, `stage`, `subplot_structure`, `gradient_policy`, `objective_curve`, `column`).
+  `ScipyMinimizeOptions.method` now names one of the `scipy.optimize.minimize` methods and stores its SciPy spelling, so
+  `"slsqp"` is stored as `"SLSQP"`; before, any text was stored and SciPy rejected an unknown name at run time. Option records
+  and results store the canonical name, also `MappedOptimizationResult.response_retention`. Results do not change for a
+  spelling that was accepted before. Error messages for an unknown name list the canonical names, also the
+  `describe_solver` error, and a non-string value raises `TypeError`.
 - **Breaking:** `FunctionEvaluation` now lives in `designoptpy.core.numdiff`. Before, it was `designoptpy.point.coefficients.FunctionEvaluation`.
   No alias keeps the old location. Import it from the core module; coefficient recovery accepts it unchanged, and the core
   finite-difference functions now accept it too and keep its metadata per call.
@@ -336,13 +346,15 @@ This distribution provides point optimization: the search for one best design. I
 - Retained history: `history_stride` and `history_limit` limit saved records. They do not reduce the model work.
   Plots of histories and populations are in `designoptpy.point.plotting`. Benchmark functions are in `designoptpy.point.benchmarks`.
 - Optional extras: `symbolic` (SymPy, for exact symbolic coefficient extraction) and `all`.
-- Stability: `extract_program_coefficients_symbolic` is Experimental, because DesignOptRs has no counterpart. Its docstring
-  and its paragraph in the README section "Recover coefficients from callbacks" carry the marker, and its contract can
-  change in DesignOptPy alone. The workspace README section "Stability labels" defines the labels.
-  The SciPy adapters are Experimental for the same reason: `scipy_minimize`, `scipy_differential_evolution`,
-  `ScipyMinimizeOptions`, `ScipyDifferentialEvolutionOptions`, and the `solve` values `scipy-minimize` (the default) and
+- Stability: `extract_program_coefficients_symbolic` is Python only: it wraps SymPy, and DesignOptRs fills its role with
+  the numeric `extract_affine_coefficients` and `extract_quadratic_coefficients` (exact symbolic differentiation needs a
+  computer-algebra library, which DesignOptRs does not use). Its docstring and its paragraph in the README section
+  "Recover coefficients from callbacks" carry the marker, and its contract can change in DesignOptPy alone. The workspace README section "Stability labels" defines the labels.
+  The SciPy adapters are Python only: `scipy_minimize`, `scipy_differential_evolution`, `ScipyMinimizeOptions`,
+  `ScipyDifferentialEvolutionOptions`, and the `solve` values `scipy-minimize` (the default) and
   `scipy-differential-evolution`. Their docstrings, the `solver` parameter of `solve`, and the README section
-  "Choose a solver" carry the marker. DesignOptRs has no SciPy adapter; its default point solver is the native `sqp`.
+  "Choose a solver" carry the marker. DesignOptRs has no SciPy adapter. It fills these roles with its native `sqp` and
+  `differential-evolution` solvers, and its default point solver is the native `sqp`.
 - Requirements: Python 3.12 to 3.14, `designoptpy-core`, NumPy, SciPy 1.12 or later, and Matplotlib 3.11 or later.
 - Limits: only the LP and QP solvers certify infeasibility.
 - **Breaking:** `SimplexOptions.save_tableau` is replaced by `retain_tableau` (default True) and `history_limit` (default None).
@@ -663,6 +675,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Playback and exports also no longer request an extra canvas redraw per frame, and the slider synchronization no longer requests its own redraw.
   On the Agg canvas, an eight-frame six-panel animation rendered 11 instead of 27 times for the still images and 19 instead of 36 times for the GIF.
   The exported files were byte-identical. With the pause on, the GIF export took 2.9 s instead of 8.1 s.
+- Animations: `AnimationController.save` publishes the staged animation file through `designoptpy.core.io.rename_staged`.
+  On Windows, a rename that a virus scanner or the search indexer refuses for a short time is retried for up to 1.91 s.
+  Before, one such refusal made the export fail. Other systems and other errors keep the single rename.
 - Plots: `plot_results`, `plot_point_optimization_results` (without `constraint_function`), and `plot_constraint_optimization_progress`
   draw the constraint boundaries from the constraint values of the merit batch of the contour grid. Before, the merit evaluated the
   constraint callbacks on the grid, and the boundaries evaluated them again on the same rows. Each constraint callback now runs once

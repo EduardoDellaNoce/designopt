@@ -117,7 +117,7 @@ class TopDownProgressBehavior(unittest.TestCase):
             top_down_iteration_progress_svg(history(failing))
         self.assertIs(caught.exception, failure)
         with self.assertRaisesRegex(ValueError, "plot_domain must be training or design_space"):
-            top_down_iteration_progress_svg(history(mean), options={"plot_domain": "design-space"})  # type: ignore[typeddict-item]
+            top_down_iteration_progress_svg(history(mean), options={"plot_domain": "design space"})  # type: ignore[typeddict-item]
 
 
 class SuppliedSurrogateResultBehavior(unittest.TestCase):
@@ -143,7 +143,7 @@ class SuppliedSurrogateResultBehavior(unittest.TestCase):
             {"r_squared": [0.5], "rmse": [0.1]}, [None, None, None])
         self.assertEqual((pooled.plotted, pooled.skipped), (8, 1))
         with self.assertRaisesRegex(ValueError, "panels must be pooled or per-fold"):
-            cross_validation_svg(*args, options={"panels": "per_fold"})  # type: ignore[typeddict-item]
+            cross_validation_svg(*args, options={"panels": "perfold"})  # type: ignore[typeddict-item]
 
     def test_classifier_training_figures_split_labels_by_positive_class(self) -> None:
         """Protect `classifier_training_svg` and `classifier_training_scene` with the three label kinds.

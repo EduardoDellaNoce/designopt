@@ -88,7 +88,7 @@ Use real numerical inputs and callback outputs. This requirement includes residu
 ## Choose a solver
 
 Call `solve(problem, solver, options=...)`. It selects the implementation named by `solver` and calls it.
-This selection is dispatch. Each bundled solver has one name. Case and underscore/hyphen forms of that name are equal.
+This selection is dispatch. Each bundled solver has one name. The name follows the choice-name rule of `designoptpy.core.choices`, so case and underscore/hyphen forms of that name are equal.
 
 | Solver names | Bounds | General constraints | Integers | Objective | Retained trace |
 | --- | --- | --- | --- | --- | --- |
@@ -105,8 +105,8 @@ This selection is dispatch. Each bundled solver has one name. Case and underscor
 | `sampling` with explicit `points` | In-box by default; explicit outside sweep (outside rows infeasible) | Best feasible sample | Yes, projected | Scalar or scalarized | Every evaluated row, at most `max_evaluations` |
 | `pareto-search` | Finite box | Feasible archive | Yes | Vector | Population and archive |
 | `bayesian` | Finite box | Feasibility-aware acquisition and selection | No | Scalar | Fitted surrogate and evaluated points |
-| `scipy-minimize` | Method-dependent | Method-dependent | No | Scalar | Callback iterations. Experimental. |
-| `scipy-differential-evolution` | Finite box | Supported SciPy constraints | Yes | Scalar | Callback iterations. Experimental. |
+| `scipy-minimize` | Method-dependent | Method-dependent | No | Scalar | Callback iterations. Python only. |
+| `scipy-differential-evolution` | Finite box | Supported SciPy constraints | Yes | Scalar | Callback iterations. Python only. |
 
 Integer-capable solvers project integer variables before every evaluation. Continuous-only solvers reject integer metadata.
 Dispatch rejects unsupported bound or constraint capabilities before objective evaluation.
@@ -138,9 +138,9 @@ Its reciprocal approximations use the coefficients of Svanberg (2007) with `MmaO
 
 Every bundled solver takes one options record.
 
-Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+Python only: these adapters wrap SciPy. DesignOptRs fills these roles with its native `sqp` and `differential-evolution` solvers and has no counterpart.
 This marker covers the two SciPy adapters: the solver names `scipy-minimize` and `scipy-differential-evolution`, the functions `scipy_minimize` and `scipy_differential_evolution`, and their options records.
-DesignOptRs has no SciPy adapter. Its default point solver is the native `sqp`, the closest analog of SciPy SLSQP.
+`scipy-minimize` is the default solver of DesignOptPy `solve`. The DesignOptRs default is the native `sqp`, the closest analog of SciPy SLSQP.
 The two SciPy adapters use these records from [`adapters.py`](src/designoptpy/point/adapters.py).
 The package root exports the adapter functions `scipy_minimize` and `scipy_differential_evolution`, but not these two records; import them with `from designoptpy.point.adapters import ScipyMinimizeOptions, ScipyDifferentialEvolutionOptions`:
 
@@ -1316,7 +1316,7 @@ Final check of the callback wrappers:
 - A residual passes within `tolerance * (1 + |b| + |A| @ |x|)` with the solver tolerance, so a design that the coefficient solver accepts is not rejected for rounding alone.
 - A violation sets `feasible=False` and `success=False` and replaces `OPTIMAL` by `INFEASIBLE`. A pass keeps the solver `feasible` value.
 
-Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+Python only: this adapter wraps SymPy. DesignOptRs fills this role with its native numeric `extract_affine_coefficients` and `extract_quadratic_coefficients` and has no counterpart.
 `extract_program_coefficients_symbolic(objective, inequality_constraints, equality_constraints, n_dimension, *, programming="linear")` is the exact route.
 
 - It calls each callback once with a `(1, n_dimension)` array of real SymPy symbols and differentiates the expanded expressions.

@@ -37,9 +37,12 @@ fn lloyd_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LloydOption
                 "history_limit" => options.history_limit = checked_extract(&value)?,
                 "retain_geometry" => options.retain_geometry = checked_extract(&value)?,
                 "voronoi_mode" => {
-                    options.voronoi_mode = match value.extract::<String>()?.as_str() {
-                        "scipy-mean-site" => LloydVoronoiMode::ScipyMeanSite,
-                        "input-sites" => LloydVoronoiMode::InputSites,
+                    options.voronoi_mode = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["scipy-mean-site", "input-sites"]
+                    ) {
+                        Some("scipy-mean-site") => LloydVoronoiMode::ScipyMeanSite,
+                        Some("input-sites") => LloydVoronoiMode::InputSites,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "voronoi_mode must be scipy_mean_site or input_sites",
@@ -222,10 +225,13 @@ fn latin_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LatinHyperc
                     }
                 }
                 "criterion" => {
-                    options.criterion = match value.extract::<String>()?.as_str() {
-                        "none" => LatinHypercubeCriterion::None,
-                        "maximin" => LatinHypercubeCriterion::Maximin,
-                        "correlation" => LatinHypercubeCriterion::Correlation,
+                    options.criterion = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["none", "maximin", "correlation"]
+                    ) {
+                        Some("none") => LatinHypercubeCriterion::None,
+                        Some("maximin") => LatinHypercubeCriterion::Maximin,
+                        Some("correlation") => LatinHypercubeCriterion::Correlation,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "Latin criterion must be none, maximin, or correlation",
@@ -237,6 +243,9 @@ fn latin_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LatinHyperc
                     options.optimization = if value.is_none() {
                         None
                     } else if let Ok(choice) = value.extract::<String>() {
+                        let choice = designopt_core::choice!(&choice, ["none"])
+                            .map(str::to_owned)
+                            .unwrap_or(choice);
                         if choice != "none" {
                             return Err(PyValueError::new_err(
                                 "Latin optimization string must be none; use a budget dictionary for coordinate descent",
@@ -458,9 +467,12 @@ fn hit_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HitAndRunOpti
                     }
                 }
                 "thinning_criterion" => {
-                    options.thinning_criterion = match value.extract::<String>()?.as_str() {
-                        "last" => HitAndRunThinning::Last,
-                        "max-distance" => HitAndRunThinning::MaxDistance,
+                    options.thinning_criterion = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["last", "max-distance"]
+                    ) {
+                        Some("last") => HitAndRunThinning::Last,
+                        Some("max-distance") => HitAndRunThinning::MaxDistance,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "thinning_criterion must be last or max_distance",
@@ -469,10 +481,13 @@ fn hit_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HitAndRunOpti
                     }
                 }
                 "line_search_first_search" => {
-                    options.line_search_first_search = match value.extract::<String>()?.as_str() {
-                        "bracketing" => RaySearchStrategy::Bracketing,
-                        "linear" => RaySearchStrategy::Linear,
-                        "none" => RaySearchStrategy::None,
+                    options.line_search_first_search = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["bracketing", "linear", "none"]
+                    ) {
+                        Some("bracketing") => RaySearchStrategy::Bracketing,
+                        Some("linear") => RaySearchStrategy::Linear,
+                        Some("none") => RaySearchStrategy::None,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "line_search_first_search must be bracketing, linear, or none",
@@ -623,19 +638,21 @@ fn sample_box_region<'py>(
     {
         return Err(PyTypeError::new_err("criterion must be callable or None"));
     }
-    let method = match method {
-        "uniform" => {
+    let method = match designopt_core::choice!(method, ["uniform", "latin-hypercube"]) {
+        Some("uniform") => {
             if latin_options.is_some() {
                 return Err(PyValueError::new_err(
-                    "latin_options requires method=latin_hypercube",
+                    "latin_options requires method=latin-hypercube",
                 ));
             }
             BoxSamplingMethod::Uniform
         }
-        "latin-hypercube" => BoxSamplingMethod::LatinHypercube(self::latin_options(latin_options)?),
+        Some("latin-hypercube") => {
+            BoxSamplingMethod::LatinHypercube(self::latin_options(latin_options)?)
+        }
         _ => {
             return Err(PyValueError::new_err(
-                "method must be uniform or latin_hypercube",
+                "method must be uniform or latin-hypercube",
             ));
         }
     };

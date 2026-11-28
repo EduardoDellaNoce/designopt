@@ -27,6 +27,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from designoptpy.core.arrays import as_samples
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.io import RunArchive
 from designoptpy.point.adapters import ScipyMinimizeOptions
 from designoptpy.point.benchmarks import rosenbrock
@@ -145,15 +146,18 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
     the constrained Himmelblau problem requires ``x[0] <= 0`` and ``x[1] <= 2``.
     """
 
-    if family not in {
-        "rosenbrock",
-        "rosenbrock_constrained",
-        "himmelblau",
-        "himmelblau_constrained",
-        "paraboloid_2d",
-        "paraboloid_4d",
-    }:
-        raise ValueError("family must name a supported objective family.")
+    family = parse_choice(
+        family,
+        (
+            "rosenbrock",
+            "rosenbrock_constrained",
+            "himmelblau",
+            "himmelblau_constrained",
+            "paraboloid_2d",
+            "paraboloid_4d",
+        ),
+        name="family",
+    )
     if family.startswith("rosenbrock"):
 
         def rosenbrock_inequality(points: FloatArray) -> FloatArray:

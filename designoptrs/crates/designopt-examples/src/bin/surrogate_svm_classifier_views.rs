@@ -46,6 +46,7 @@
 
 use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
 use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_plotting::style::{FigureColumn, FigureShape};
 use designopt_plotting::{
     Camera3d, CandidatePlotOptions, CandidateSliceData, ClassLabels, PlotOptions, candidate_slice,
     candidate_slice_scene, candidate_slice_svg, classifier_training_scene, classifier_training_svg,
@@ -279,7 +280,7 @@ fn main() -> Result<()> {
             x_limits: Some((envelope_2d.lower()[0], envelope_2d.upper()[0])),
             y_limits: Some((envelope_2d.lower()[1], envelope_2d.upper()[1])),
             equal_aspect: Some(true),
-            ..Default::default()
+            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         };
         let slice_2d = decision_slice(&model_2d, &square, designs_2d.view(), 0.005)?;
         let names: Vec<String> = vec!["x1".into(), "x2".into()];
@@ -335,7 +336,7 @@ fn main() -> Result<()> {
                 &camera,
                 &PlotOptions {
                     title: "SVM classifier in 3-D".into(),
-                    ..Default::default()
+                    ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
                 },
             )?,
         )?;

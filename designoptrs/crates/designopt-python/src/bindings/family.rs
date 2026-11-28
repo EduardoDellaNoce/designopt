@@ -77,9 +77,9 @@ impl PyAssignmentIterator {
 
 /// Parse the explicit native lazy assignment order.
 fn assignment_order(name: &str) -> PyResult<AssignmentOrder> {
-    match name {
-        "by-groups" => Ok(AssignmentOrder::ByGroups),
-        "restricted-growth" => Ok(AssignmentOrder::RestrictedGrowth),
+    match designopt_core::choice!(name, ["by-groups", "restricted-growth"]) {
+        Some("by-groups") => Ok(AssignmentOrder::ByGroups),
+        Some("restricted-growth") => Ok(AssignmentOrder::RestrictedGrowth),
         _ => Err(PyValueError::new_err(
             "order must be by-groups or restricted-growth",
         )),
@@ -190,6 +190,14 @@ fn py_group_boxes<'py>(
     Ok(output)
 }
 
+/// Canonical names of `continuous search method`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const CONTINUOUS_SEARCH_METHOD_NAMES: &[&str] = &[
+    "sequential-quadratic-programming",
+    "differential-evolution",
+    "coordinate-poll",
+];
+
 /// Parse ContinuousSearchOptions overrides with strict controls and unchanged omitted native defaults.
 fn continuous_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ContinuousSearchOptions> {
     let mut options = ContinuousSearchOptions {
@@ -200,13 +208,26 @@ fn continuous_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Contin
         for (key, value) in dictionary {
             match key.extract::<String>()?.as_str() {
                 "method" => {
-                    options.method = match value.extract::<String>()?.as_str() {
-                        "sequential-quadratic-programming" => {
+                    options.method = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        CONTINUOUS_SEARCH_METHOD_NAMES
+                    ) {
+                        Some("sequential-quadratic-programming") => {
                             ContinuousSearchMethod::SequentialQuadraticProgramming
                         }
-                        "differential-evolution" => ContinuousSearchMethod::DifferentialEvolution,
-                        "coordinate-poll" => ContinuousSearchMethod::CoordinatePoll,
-                        _ => return Err(PyValueError::new_err("invalid continuous search method")),
+                        Some("differential-evolution") => {
+                            ContinuousSearchMethod::DifferentialEvolution
+                        }
+                        Some("coordinate-poll") => ContinuousSearchMethod::CoordinatePoll,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                designopt_core::choice_names::unknown_choice(
+                                    "continuous search method",
+                                    &value.to_string(),
+                                    CONTINUOUS_SEARCH_METHOD_NAMES,
+                                ),
+                            ));
+                        }
                     }
                 }
                 "maximum_iterations" => options.maximum_iterations = checked_extract(&value)?,
@@ -414,9 +435,9 @@ fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOpti
             match key.extract::<String>()?.as_str() {
                 "assignment_search" => {
                     options.assignment_search = if let Ok(name) = value.extract::<String>() {
-                        match name.as_str() {
-                            "exhaustive" => FamilyAssignmentSearch::Exhaustive,
-                            "custom" => FamilyAssignmentSearch::Custom,
+                        match designopt_core::choice!(name.as_str(), ["exhaustive", "custom"]) {
+                            Some("exhaustive") => FamilyAssignmentSearch::Exhaustive,
+                            Some("custom") => FamilyAssignmentSearch::Custom,
                             _ => {
                                 return Err(PyValueError::new_err(
                                     "assignment_search needs exhaustive, custom, or genetic",
@@ -543,9 +564,12 @@ fn variant_score_value(
 
 /// Parse the two documented ranking names without historical aliases.
 fn ranking(value: &Bound<'_, PyAny>) -> PyResult<SampleRanking> {
-    match value.extract::<String>()?.as_str() {
-        "worst-case" => Ok(SampleRanking::WorstCase),
-        "cumulative" => Ok(SampleRanking::Cumulative),
+    match designopt_core::choice!(
+        value.extract::<String>()?.as_str(),
+        ["worst-case", "cumulative"]
+    ) {
+        Some("worst-case") => Ok(SampleRanking::WorstCase),
+        Some("cumulative") => Ok(SampleRanking::Cumulative),
         _ => Err(PyValueError::new_err(
             "ranking must be worst-case or cumulative",
         )),
@@ -1019,6 +1043,16 @@ fn py_find_common_design<'py>(
     common_to_python(py, &finish_native(result, &owned)?)
 }
 
+/// Canonical names of `grouping method` (random coverage and the clique searches), matched under the
+/// choice-name rule of `designopt_core::choice_names`.
+const GROUPING_METHOD_NAMES: &[&str] = &[
+    "random",
+    "clique-auto",
+    "clique-repeat-search",
+    "clique-depth-level",
+    "clique-pure-backtracking",
+];
+
 /// Group regions with clique search or physically filtered random coverage. Removed score-grouping policies are not accepted.
 ///
 /// `variant_good` and `variant_bad` replace built-in variant-score rules of the clique searches.
@@ -1042,6 +1076,13 @@ fn group_regions<'py>(
     variant_good: Option<Bound<'py, PyAny>>,
     variant_bad: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let method = designopt_core::choice!(method, GROUPING_METHOD_NAMES).ok_or_else(|| {
+        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+            "grouping method",
+            method,
+            GROUPING_METHOD_NAMES,
+        ))
+    })?;
     let owned = region_values(regions)?;
     let refs = owned
         .iter()
@@ -1192,7 +1233,7 @@ fn group_regions<'py>(
             "clique-repeat-search" => CliqueSelectionMethod::RepeatSearch,
             "clique-depth-level" => CliqueSelectionMethod::DepthLevel,
             "clique-pure-backtracking" => CliqueSelectionMethod::PureBacktracking,
-            _ => return Err(PyValueError::new_err("unsupported grouping method")),
+            _ => unreachable!("the grouping method is a validated canonical clique name"),
         };
         let mut execution = GroupingExecution {
             common: CommonDesignExecution {

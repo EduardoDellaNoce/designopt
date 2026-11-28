@@ -65,6 +65,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.differentiation import (
@@ -236,8 +237,11 @@ class StationarityOptions(ImmutableArrayRecord):
         object.__setattr__(self, "simplex_tolerance", simplex_tolerance)
         if not isinstance(self.simplex_pivot_rule, str):
             raise TypeError("simplex_pivot_rule must be 'dantzig' or 'bland'")
-        if self.simplex_pivot_rule not in ("dantzig", "bland"):
-            raise ValueError("simplex_pivot_rule must be 'dantzig' or 'bland'")
+        object.__setattr__(
+            self,
+            "simplex_pivot_rule",
+            parse_choice(self.simplex_pivot_rule, ("dantzig", "bland"), name="simplex_pivot_rule"),
+        )
         ImmutableArrayRecord.__post_init__(self)
 
 

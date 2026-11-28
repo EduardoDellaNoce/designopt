@@ -203,7 +203,7 @@ def _parsed_rules(
     Parameters
     ----------
     requirement_spaces : Sequence[RequirementSpace or str]
-        Rules as members or names in any letter case, such as ``"omega2"``.
+        Rules as members or names (choice-name rule), such as ``"omega2"``.
 
     Returns
     -------
@@ -261,7 +261,7 @@ def run(
         Omitted uses :func:`lesson_options`: 300 samples, 20 iterations per phase, and
         end-only leanness.
     requirement_spaces : Sequence[RequirementSpace or str], default=all four rules
-        Rules of the box searches, in order. Names match in any letter case. Compare
+        Rules of the box searches, in order. Names follow the choice-name rule. Compare
         ``("Omega1", "Omega0")`` to see the effect of physical feasibility on acceptance.
     rng : numpy.random.Generator, int, or None, default=6
         Start of the search generators: a Generator, an integer seed, or None for fresh

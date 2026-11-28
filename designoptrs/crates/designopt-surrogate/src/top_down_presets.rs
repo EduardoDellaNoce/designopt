@@ -63,12 +63,12 @@ impl TopDownModelType {
         }
     }
 
-    /// Parse an exact interface name, or return `None` for every other string.
-    /// Accept `"gaussian"` and `"point-prediction"`. Do not fold case, replace underscores, or accept short forms.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for every other string.
+    /// Accept `"gaussian"` and `"point-prediction"`. Short forms are not accepted.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "gaussian" => Some(Self::Gaussian),
-            "point-prediction" => Some(Self::PointPrediction),
+        match designopt_core::choice!(name, ["gaussian", "point-prediction"]) {
+            Some("gaussian") => Some(Self::Gaussian),
+            Some("point-prediction") => Some(Self::PointPrediction),
             _ => None,
         }
     }

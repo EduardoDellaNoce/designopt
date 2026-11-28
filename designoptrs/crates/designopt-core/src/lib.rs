@@ -128,11 +128,17 @@ pub use interpolation::{
 };
 mod mapping;
 mod number_format;
+// The choice-name rule of every parser of a named choice. Callers name it as
+// `designopt_core::choice_names`.
+pub mod choice_names;
 pub use number_format::format_general;
 // Opt-in parallel loops with results in input order. Callers name it as `designopt_core::parallel`.
 pub mod parallel;
 mod sampling;
 mod scoring_policy;
+// Rename staged output onto its destination, with a short retry of a rename that Windows refuses.
+mod staged_rename;
+pub use staged_rename::{rename_staged, retry_staged_rename};
 mod signal;
 mod stencil_differentiation;
 pub use mapping::{

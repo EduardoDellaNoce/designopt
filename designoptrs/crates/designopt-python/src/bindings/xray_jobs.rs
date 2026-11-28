@@ -419,9 +419,9 @@ impl PyXRayWorker {
         registry: &PyXRayEvaluatorRegistry,
         #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
     ) -> PyResult<()> {
-        let kind = match kind {
-            "projections" => JobKind::Projections,
-            "optimization" => JobKind::Optimization,
+        let kind = match designopt_core::choice!(kind, ["projections", "optimization"]) {
+            Some("projections") => JobKind::Projections,
+            Some("optimization") => JobKind::Optimization,
             _ => {
                 return Err(PyValueError::new_err(
                     "job kind must be projections or optimization",

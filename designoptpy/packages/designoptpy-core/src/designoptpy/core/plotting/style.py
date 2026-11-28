@@ -55,6 +55,8 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from matplotlib.colors import LinearSegmentedColormap, to_rgba
 
+from designoptpy.core.choices import parse_choice
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -150,7 +152,8 @@ def column_layout(column: str) -> ColumnLayout:
     ----------
     column : {"full", "single"}
         Print width: ``"full"`` (6.4 inches, 12-point text) or ``"single"`` (one column of a
-        two-column paper, 3.4 inches, 9-point text).
+        two-column paper, 3.4 inches, 9-point text). The name follows the choice-name rule of
+        :mod:`designoptpy.core.choices`.
 
     Returns
     -------
@@ -159,14 +162,12 @@ def column_layout(column: str) -> ColumnLayout:
 
     Raises
     ------
+    TypeError
+        If ``column`` is not a string.
     ValueError
         If ``column`` is neither ``"full"`` nor ``"single"``.
     """
-    if column == "full":
-        return COLUMN_LAYOUTS["full"]
-    if column == "single":
-        return COLUMN_LAYOUTS["single"]
-    raise ValueError("column must be 'full' or 'single'")
+    return COLUMN_LAYOUTS[parse_choice(column, COLUMN_LAYOUTS, name="column")]
 
 
 def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
@@ -178,7 +179,8 @@ def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
         Figure shape. ``"landscape"``: width / height = :data:`GOLDEN_RATIO` at the column
         width. ``"square"``: equal sides, the column width but at most
         :data:`SQUARE_SIDE_LIMIT`. ``"portrait"``: height / width = :data:`GOLDEN_RATIO`, at
-        most the column width wide and at most :data:`PORTRAIT_HEIGHT_LIMIT` high.
+        most the column width wide and at most :data:`PORTRAIT_HEIGHT_LIMIT` high. The name
+        follows the choice-name rule of :mod:`designoptpy.core.choices`.
     column : {"full", "single"}, default="full"
         Print width (see :data:`COLUMN_LAYOUTS`).
 
@@ -192,8 +194,10 @@ def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
 
     Raises
     ------
+    TypeError
+        If ``shape`` or ``column`` is not a string.
     ValueError
-        If ``shape`` or ``column`` is not one of the listed values.
+        If ``shape`` or ``column`` is not one of the listed values. The message lists them.
 
     Notes
     -----
@@ -209,15 +213,14 @@ def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
     791 pixels and a square 960 by 960 pixels.
     """
     layout = column_layout(column)
-    if shape == "landscape":
+    canonical = parse_choice(shape, ("landscape", "square", "portrait"), name="shape")
+    if canonical == "landscape":
         return (layout.width, layout.height)
-    if shape == "square":
+    if canonical == "square":
         side = min(layout.width, SQUARE_SIDE_LIMIT)
         return (side, side)
-    if shape == "portrait":
-        width = min(layout.width, PORTRAIT_HEIGHT_LIMIT / GOLDEN_RATIO)
-        return (width, width * GOLDEN_RATIO)
-    raise ValueError("shape must be 'landscape', 'square', or 'portrait'")
+    width = min(layout.width, PORTRAIT_HEIGHT_LIMIT / GOLDEN_RATIO)
+    return (width, width * GOLDEN_RATIO)
 
 
 TOL_BRIGHT: Final[dict[str, str]] = {

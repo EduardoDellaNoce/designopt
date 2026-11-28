@@ -52,11 +52,14 @@ impl RegionState {
         }
     }
 
-    /// Return the state of an exact interface name, or `None` for another name.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 4] = [Self::Initial, Self::Grown, Self::BeforeTrim, Self::Trimmed];
+
+    /// Return the state that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Initial, Self::Grown, Self::BeforeTrim, Self::Trimmed]
+        Self::ALL
             .into_iter()
-            .find(|state| state.as_str() == name)
+            .find(|state| designopt_core::choice_names::choice_name_matches(name, state.as_str()))
     }
 
     /// Return the legend label of the state: "region at the start", "region after
@@ -73,6 +76,7 @@ impl RegionState {
         }
     }
 }
+designopt_core::assert_choice_names!(RegionState);
 
 /// Class of an evaluated sample in the evolution figures of one component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,9 +114,11 @@ impl EvolutionSampleClass {
         }
     }
 
-    /// Return the class of an exact interface name, or `None` for another name.
+    /// Return the class that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|class| class.as_str() == name)
+        Self::ALL
+            .into_iter()
+            .find(|class| designopt_core::choice_names::choice_name_matches(name, class.as_str()))
     }
 
     /// Return the legend label of the class. The label of `ExcludedByOtherComponent` has a line
@@ -168,6 +174,7 @@ impl EvolutionSampleClass {
         }
     }
 }
+designopt_core::assert_choice_names!(EvolutionSampleClass);
 
 /// Graphics properties of one region state.
 #[derive(Clone, Debug, PartialEq)]
@@ -953,6 +960,7 @@ pub fn component_evolution_scene(
                 points: face.map(|v| region.slice.vertices[v]),
                 color: region.style.fill,
                 opacity: region.style.fill_alpha,
+                closed_surface: region.slice.closed_surface,
             });
         }
     }

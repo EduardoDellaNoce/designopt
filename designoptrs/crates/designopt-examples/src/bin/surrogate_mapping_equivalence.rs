@@ -37,7 +37,7 @@ use designopt_core::{
     sample_latin_hypercube,
 };
 use designopt_examples::product_family_demos::{checked_count, scientific};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_plotting::{PlotOptions, surrogate_svg, svg_grid};
 use designopt_surrogate::{LinearOptions, LinearSurrogate, PredictionModel, TrainableModel};
 use ndarray::{Array1, Array2, Axis, array};
@@ -294,7 +294,8 @@ fn main() -> Result<()> {
         ));
     }
 
-    // The figure: observed outputs against mapping responses, one panel per output, with the identity line.
+    // The figure: observed outputs against mapping responses, one panel per output, with the identity line. The two
+    // panels stand side by side, so each keeps the 640 x 480 panel size (a 1280 x 480 comparison).
     if out.folder().is_some() {
         let mut panels = Vec::new();
         for (output, residual) in rms.iter().enumerate() {
@@ -312,6 +313,8 @@ fn main() -> Result<()> {
                     ),
                     x_label: format!("observed output {}", output + 1),
                     y_label: format!("mapping response {}", output + 1),
+                    width: PANEL_SIZE[0],
+                    height: PANEL_SIZE[1],
                     ..Default::default()
                 },
             )?);

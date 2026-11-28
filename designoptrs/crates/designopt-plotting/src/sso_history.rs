@@ -49,11 +49,11 @@ impl SsoRunKind {
         }
     }
 
-    /// Return the kind of an exact interface name, or `None` for another name.
+    /// Return the kind that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "box" => Some(Self::Box),
-            "component" => Some(Self::Component),
+        match designopt_core::choice!(name, ["box", "component"]) {
+            Some("box") => Some(Self::Box),
+            Some("component") => Some(Self::Component),
             _ => None,
         }
     }
@@ -78,11 +78,11 @@ impl SsoPhase {
         }
     }
 
-    /// Return the phase of an exact interface name, or `None` for another name.
+    /// Return the phase that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "exploration" => Some(Self::Exploration),
-            "consolidation" => Some(Self::Consolidation),
+        match designopt_core::choice!(name, ["exploration", "consolidation"]) {
+            Some("exploration") => Some(Self::Exploration),
+            Some("consolidation") => Some(Self::Consolidation),
             _ => None,
         }
     }
@@ -179,9 +179,12 @@ impl SsoStage {
         }
     }
 
-    /// Return the stage of an exact key, or `None` for another name.
+    /// Return the stage that a key selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another
+    /// name.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|stage| stage.as_str() == name)
+        Self::ALL
+            .into_iter()
+            .find(|stage| designopt_core::choice_names::choice_name_matches(name, stage.as_str()))
     }
 
     /// Return the display label of the stage in the timing views, such as `"generate samples"`.
@@ -203,6 +206,7 @@ impl SsoStage {
         }
     }
 }
+designopt_core::assert_choice_names!(SsoStage);
 
 /// Stages that the timing views draw for box runs, in drawing order.
 ///

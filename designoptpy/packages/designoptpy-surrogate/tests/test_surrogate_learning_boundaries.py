@@ -23,6 +23,7 @@ from designoptpy.core import MappingResult
 from designoptpy.core.arrays import BoolArray, FloatArray
 from designoptpy.core.geometry import Box
 from designoptpy.surrogate import (
+    BayesianUncertaintyOptions,
     BayesianUncertaintyResult,
     CandidateRequest,
     CandidateSelection,
@@ -1026,6 +1027,35 @@ def test_top_down_continues_after_a_round_without_novel_designs() -> None:
     assert result.completed_rounds == 1
     assert result.evaluated_rows == 1
     assert_allclose(result.design_samples, [[0.5], [0.25]], atol=1e-12)
+
+
+def test_records_store_the_canonical_measure_choice() -> None:
+    """Option and predicate records store the canonical text of ``measure_choice``.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    ``"PHYSICAL_FEASIBILITY"`` and ``"physicalfeasibility"`` match ``"physical-feasibility"``
+    under the wider rule of this selector (case, ``-``, and ``_`` do not count). An integer
+    selector stays an integer, and an unknown name lists the canonical names.
+
+    Regression: The records kept the spelling of the caller, so two equal settings printed
+    differently.
+    """
+    options = BayesianUncertaintyOptions(measure_choice="PHYSICAL_FEASIBILITY")
+    assert options.measure_choice == "physical-feasibility"
+    predicate = ClassificationPredicate("physicalfeasibility", np.array([0.0]), np.array([1.0]))
+    assert predicate.measure_choice == "physical-feasibility"
+    assert BayesianUncertaintyOptions(measure_choice=2).measure_choice == 2
+    names = "'performance', 'solution', 'physical-feasibility', 1, or 2"
+    with pytest.raises(ValueError, match=names):
+        BayesianUncertaintyOptions(measure_choice="feasibility")
 
 
 def test_retain_trace_control_requires_a_bool() -> None:

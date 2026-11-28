@@ -224,13 +224,13 @@ pub(super) fn register(registry: &mut Registry) {
                 good: {
                     let choice = text_or(a, "good_policy", "geometric-mean")?;
                     designopt_core::GoodScorePolicy::from_name(choice).ok_or_else(|| {
-                        BridgeError::invalid("good_policy must be geometric_mean or worst_case")
+                        BridgeError::invalid("good_policy must be geometric-mean or worst-case")
                     })?
                 },
                 bad: {
                     let choice = text_or(a, "bad_policy", "euclidean-norm")?;
                     designopt_core::BadScorePolicy::from_name(choice).ok_or_else(|| {
-                        BridgeError::invalid("bad_policy must be euclidean_norm or worst_case")
+                        BridgeError::invalid("bad_policy must be euclidean-norm or worst-case")
                     })?
                 },
             };
@@ -255,9 +255,12 @@ pub(super) fn register(registry: &mut Registry) {
             ]
         },
         |a, c| {
-            let mode = match text_or(a, "mode", "vectorized")? {
-                "vectorized" => SampleEvaluationMode::Vectorized,
-                "per-row" => SampleEvaluationMode::PerRow,
+            let mode = match designopt_core::choice!(
+                text_or(a, "mode", "vectorized")?,
+                ["vectorized", "per-row"]
+            ) {
+                Some("vectorized") => SampleEvaluationMode::Vectorized,
+                Some("per-row") => SampleEvaluationMode::PerRow,
                 _ => return Err(BridgeError::invalid("mode must be vectorized or per_row")),
             };
             let shape = a.optional("output_shape").map(indices).transpose()?;

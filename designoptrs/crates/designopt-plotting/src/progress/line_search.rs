@@ -64,12 +64,12 @@ impl LineSearchSelection {
         }
     }
 
-    /// Return the selection kind of an exact interface name, or `None`.
+    /// Return the selection kind that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "accepted" => Some(Self::Accepted),
-            "criterion-unmet" => Some(Self::CriterionUnmet),
-            "no-motion-fallback" => Some(Self::NoMotionFallback),
+        match designopt_core::choice!(name, ["accepted", "criterion-unmet", "no-motion-fallback"]) {
+            Some("accepted") => Some(Self::Accepted),
+            Some("criterion-unmet") => Some(Self::CriterionUnmet),
+            Some("no-motion-fallback") => Some(Self::NoMotionFallback),
             _ => None,
         }
     }

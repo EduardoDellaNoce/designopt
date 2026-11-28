@@ -2,6 +2,100 @@
 
 ## Unreleased
 
+### Staged figure files retry a short Windows refusal
+
+- `SvgPlot::write`, the PNG export, the GIF export, and `write_frame_sequence` (its backup move, its publication, and
+  its restore) rename their staged file or folder through `designopt_core::retry_staged_rename` and
+  `designopt_core::rename_staged`. On Windows, a rename that fails with the access-denied error or the sharing
+  violation, for example while a virus scanner or the search indexer holds a new frame file open, is tried again for
+  up to 1.91 s. Before, one such refusal made the export fail: a release run of `population_progress_views` once stopped
+  with "publish ... genetic_algorithm_progress: Access is denied. (os error 5)". Other systems and other errors keep the
+  single rename. The error text of a failed publication is unchanged. Limit: a refusal that lasts longer still fails,
+  about 2 s later than before. Result signal: none.
+
+### Golden-ratio figure shapes (breaking for struct literals of `ProgressPlotOptions`)
+
+- Add `style::GOLDEN_RATIO` (1.6180339887), `style::FigureShape` (`Landscape`, the default, `Square`, `Portrait`;
+  `as_str` and `from_name` with the DesignOptPy names `"landscape"`, `"square"`, `"portrait"`), and
+  `style::figure_size(shape, column)`, the counterpart of DesignOptPy `figure_size(shape, column)`: landscape 640 x 396
+  (`Full`) and 453 x 280 (`Single`) pixels, square 480 x 480 and 453 x 453, portrait 525 x 850 and 453 x 733. Add
+  `PlotOptions::with_shape(shape, column)`, the default options at the size of a shape.
+- `PlotOptions::default()` is now the full-width landscape size, 640 x 396 pixels (was 640 x 480). Every figure that
+  takes the default size draws in a frame about 18 % lower, so its data area is shorter; the text sizes keep their
+  pixel values. A 3D view or an equal-scale view should take the square size (`PlotOptions::with_shape`). Result
+  signal: none (counts, notes, and colors do not change).
+- The SSO metric, comparison, and batch comparison views with one or two rows of one panel each are golden landscape
+  figures: 640 x 396 pixels at `Full` and 453 x 280 at `Single`, with the title, legend, and notes inside the frame
+  (the legend no longer grows the figure). The data rows share the rest in proportion to their natural heights, and
+  the view is built again at those heights, so the line-end names and annotations that a view spreads by pixel
+  distances stay apart. A row keeps at least 60 pixels; when the text needs more room, the figure grows instead.
+  `IntervalBounds` with three or more variables, `TotalTimeElapsed` (a height per stage bar), the views with more
+  rows, and the views with side-by-side panels keep their row heights. The line-end names of the comparison history
+  and ratio views now use the drawn row height also in a single column. Result signal: none.
+- The line-end names of the SSO comparison views, of `IntervalSizeNormalized` and `ComponentMeasures`, and of the
+  batch evaluation view stay inside their panel: they keep 14 pixels apart, a stack that would pass the panel top
+  moves down, and one that would pass the panel bottom moves up. A golden frame reserves the height of each name
+  stack in its row, under the rule of the 60-pixel floor: when the stack needs more than the frame gives, the figure
+  grows and the rows keep their proportions (for example, 30 interval names give a 640 x 643 `IntervalSizeNormalized`
+  view, and eight comparison runs that end at purity 1 a 640 x 466 `MeasureRatioPurity` view). A view that keeps its
+  row heights (three or more rows, such as a ratio view with an axis-break strip) grows only a row that is shorter
+  than its stack, to the stack height, and the figure grows by the difference. A stack that fits draws as before. On a
+  logarithmic measure axis the distances are now measured in the drawn coordinate. Before, the names were spread
+  only upward, so in the fitted frame eight runs that end close together put names above the image, and a tall
+  stack put names below it. Result signal: none.
+- A figure with a fixed height (the region-evolution and projection figures and the golden views) now scales every
+  panel row in proportion to reach that height; before, only the first row changed. The one-row figures draw as
+  before.
+- `ProgressPlotOptions` draws its map and volume figures square: `width` and `height` default to 480 x 480 pixels
+  (were 640 x 690). Add `ProgressPlotOptions::slice_width` (default 640, at least 240; error `slice_width must be at
+  least 240`), the width of a slice figure, which `width` set before, so the slice grids keep their width.
+  **Breaking:** struct literals need the field.
+- Document the PNG copy at scale 2 (200 pixels per 100 SVG pixels, the 200 DPI raster resolution of DesignOptPy), and
+  the difference to the reloadable `<name>.pickle.gz` figure files of DesignOptPy: DesignOptRs offers SVG files, frame
+  sequences with a slider, GIF rotations, and the UAV `--redraw` instead.
+
+### Smaller 3D surface figures: compact face syntax and back-face culling (breaking for struct literals)
+
+- The scene renderer writes the shared style of a translucent surface once on its group (`fill` and `stroke` set to
+  `currentColor`, the seam stroke, and the line join); each face writes only its shaded `color` and its vertices, rounded
+  to 0.1 pixel and written as one move and two relative steps (`M1255.7,860.9l-1.8,-1.3 0.1,0.7z`). Opaque faces use the
+  same path form with their full style. A vertex moves by at most 0.05 pixel, and shared vertices stay shared.
+- Add `Triangle3d::closed_surface` and `CandidateSliceData::closed_surface`. `candidate_slice` sets the slice mark only
+  when its returned 3D faces form a closed surface: every edge belongs to exactly two faces, which traverse it in opposite
+  directions. The check is exact and runs after the map to physical coordinates: the crossing triangles in grid-edge
+  identity (the sorted pair of grid nodes of each crossing) must form a closed surface, and no face dropped as a repeat
+  of a returned face may have area and wind against it (a face is flat only when its vertices share two coordinates
+  exactly, a comparison that holds at any coordinate scale). So a planar sheet, 1D or 2D slices, and a region one grid layer
+  thin whose two sides round to one plane stay unmarked.
+  `candidate_slice_scene`, `truss_structure_scene`, `component_evolution_scene`, and the 3D truss figure copy the mark to
+  their triangles. Every other scene builder sets false. `isosurfaces_3d` now orders every triangle so that its normal
+  `(p1 - p0) × (p2 - p0)` points toward the values above the level, which is outward for the region below the level. It
+  decides the order exactly from the case orientation of each tetrahedron (the sign of the determinant of its integer
+  corner offsets, corners below the level first), so the order holds for any finite axes and crossing fractions. Only
+  the vertex order changes: the crossing coordinates, the triangle count, and the primitive-limit errors stay as before.
+- Back-face culling: a translucent marked face whose outward normal points away from the viewer is not written, because
+  a nearer front face of the same closed surface always covers it. The written faces of a closed surface take a
+  0.8-pixel seam stroke instead of 0.4, so no triangle seam shows; the silhouette grows by 0.2 pixel. Open surfaces,
+  unmarked faces, and opaque faces keep both sides. About half of the faces of a closed surface are culled (53759 of
+  119880 in a measured movable-node study figure). With both changes, that static figure takes 3.9 MB instead of 16.8 MB,
+  and it renders faster. The picture does not change visibly: rendered with resvg at 2560 by 1795 pixels, 538 of the
+  4.6 million pixels of the drawing changed by more than 8 of 255 levels (at most 33), at surface silhouettes.
+- Result signal: counts keep their meaning and only gain a count. `plotted` still counts every surface triangle. Add
+  `SvgPlot::hidden_back_faces` (the culled faces; zero for figures without closed surfaces, summed by `svg_grid`). The
+  scene count note adds them in parentheses, "119880 surface triangles (53759 hidden back faces not drawn)"; a figure
+  with its own count note, such as the truss figures, appends "; hidden back faces not drawn: N". **Breaking:** struct
+  literals of `SvgPlot`, `Triangle3d`, and `CandidateSliceData` need the new field.
+
+### One matching rule for choice names
+
+- The `from_name` functions of the figure choices (formats, interpreters, length units, figure columns, marker shapes,
+  line patterns, history lines and renderers, palettes, layouts, stages, phases, and the other view choices) and
+  `ColorChoice::Name` match under the choice-name rule of `designopt_core::choice_names`: a user-supplied name
+  matches a valid name when both are equal after the ASCII letters `A` to `Z` are lowered and `_` is read as `-`;
+  nothing else changes. Before, `from_name` compared exactly, and color names folded ASCII letter case only. Result
+  signal: none. Every name that was accepted before selects the same choice and gives the same result; the rule only
+  accepts more spellings.
+
 ### Truthful labels of the Bayesian progress views under modeled feasibility (P60; breaking for struct literals)
 
 - Add `BayesianScoreKind` (`Acquisition`, the default, `FeasibilityWeighted`, `Feasibility`; `as_str` and `from_name` with

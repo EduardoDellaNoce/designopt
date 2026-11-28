@@ -75,6 +75,7 @@ from numpy.typing import NDArray
 
 from designoptpy.core import coerce_mapping_result
 from designoptpy.core.arrays import ImmutableArrayRecord
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, TOL_BRIGHT
@@ -811,17 +812,14 @@ def _checked_settings(
             f"topology must be one of {', '.join(MOVABLE_NODE_TRUSS_STUDY_NAMES)}, not {topology!r}"
         )
     study = movable_node_truss_study(topology)
-    selected_studies = tuple(studies)
-    if (
-        not selected_studies
-        or any(kind not in STUDY_KINDS for kind in selected_studies)
-        or len(set(selected_studies)) != len(selected_studies)
-    ):
+    selected_studies = tuple(parse_choice(kind, STUDY_KINDS, name="studies") for kind in studies)
+    if not selected_studies or len(set(selected_studies)) != len(selected_studies):
         raise ValueError(f"studies must be a nonempty selection of unique {', '.join(STUDY_KINDS)}")
-    selected_methods = tuple(component_methods)
-    if any(method not in COMPONENT_METHODS for method in selected_methods) or len(
-        set(selected_methods)
-    ) != len(selected_methods):
+    selected_methods = tuple(
+        parse_choice(method, COMPONENT_METHODS, name="component_methods")
+        for method in component_methods
+    )
+    if len(set(selected_methods)) != len(selected_methods):
         raise ValueError("component_methods must be a selection of unique 'planar' and 'corner'")
     if growth_rate is not None and (
         isinstance(growth_rate, bool)
@@ -831,8 +829,7 @@ def _checked_settings(
     ):
         raise ValueError("growth_rate must be None or finite and nonnegative")
     passes = study.trimming_passes if trimming_passes is None else trimming_passes
-    if passes not in ("single", "reduced", "full"):
-        raise ValueError("trimming_passes must be None, 'single', 'reduced', or 'full'")
+    passes = parse_choice(passes, ("single", "reduced", "full"), name="trimming_passes")
     padding = (
         count("minimum_padding", minimum_padding, 0),
         count("maximum_padding", maximum_padding, 0),
@@ -924,6 +921,8 @@ def _reference_searches(
     -----
     Each search starts a new generator from ``seed`` through the ``rng`` field of the options.
     The references serve only for comparison; they do not change the limits of the studies.
+    The printed line shows ``unavailable`` for a NaN objective, which means that the search
+    evaluated no design.
     """
     population = settings["reference_population_size"]
     generations = settings["reference_max_iterations"]
@@ -969,8 +968,9 @@ def _reference_searches(
                 solver="genetic-algorithm",
                 options=options,
             )
+        objective = "unavailable" if math.isnan(result.objective) else f"{result.objective:.6g}"
         print(
-            f"Reference search, {kind}: objective {result.objective:.6g}, status "
+            f"Reference search, {kind}: objective {objective}, status "
             f"{result.optimization.status.value}, {result.number_of_evaluations} model "
             "evaluations.",
             flush=True,
@@ -1656,12 +1656,18 @@ def _results_record(
     The file holds numbers, text, and Booleans only. Regions, search results, and sampled
     designs have no JSON form; the returned :class:`MovableNodeSolutionSpaceStudy` keeps them.
     A value that ``Summary.csv`` writes as an empty field is ``None``, which the writer writes
-    as the unavailable tag. A rejected design keeps its ``+inf`` objective as the nonfinite tag.
+    as the unavailable tag. A NaN reference objective means that the search evaluated no design;
+    it is ``None``, the unavailable tag. A rejected design keeps its ``+inf`` objective as the
+    nonfinite tag.
     """
     reference_records: list[RunResultsValue] = [
         {
             "kind": reference.kind,
-            "objective": float(reference.result.objective),
+            "objective": (
+                None
+                if math.isnan(reference.result.objective)
+                else float(reference.result.objective)
+            ),
             "status": reference.result.optimization.status.value,
             "evaluations": reference.result.number_of_evaluations,
             "design": [float(value) for value in reference.result.design],

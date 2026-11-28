@@ -166,6 +166,8 @@ option_record!(NelderMeadOptions, "NelderMeadOptions" { max_iterations, max_eval
 /// Optional Jacobians are residual-by-variable matrices. Return stationarity, counts, and history.
 fn least(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
+    let method =
+        designopt_core::choice!(method, ["gauss-newton", "levenberg-marquardt"]).unwrap_or(method);
     if !matches!(method, "gauss-newton" | "levenberg-marquardt") {
         return Err(BridgeError::invalid(
             "method must be gauss-newton or levenberg-marquardt",

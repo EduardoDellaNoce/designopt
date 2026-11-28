@@ -88,7 +88,7 @@ class RunHistoryViewBehavior(unittest.TestCase):
         self.assertEqual(sso_metric_views({}), [])
         with self.assertRaisesRegex(ValueError, "unknown plotting field: measure"):
             sso_metric_views({"measure": [1.0]})  # type: ignore[typeddict-unknown-key]
-        with self.assertRaisesRegex(ValueError, "unknown SSO stage: sampling"):
+        with self.assertRaisesRegex(ValueError, "SSO stage must be one of .*; got 'sampling'"):
             sso_metric_views({**history, "stage_times": {"sampling": [0.1, 0.1, 0.1]}})  # type: ignore[dict-item]
         with self.assertRaisesRegex(ValueError, "padding_ratio applies only to component histories"):
             sso_metric_views({**history, "padding_ratio": [0.1, 0.1, 0.1]})
@@ -134,7 +134,8 @@ class RegionAndBoxFigureBehavior(unittest.TestCase):
 
         A two-coordinate panel counts its finite sample rows and skips a NaN row, the legend names the supplied
         classes, a three-coordinate panel becomes a scene with the panel limits and title, and a wrong coordinate
-        count and an unknown sample class raise ValueError.
+        count and an unknown sample class raise ValueError. The 3D ball slice reports `closed_surface`, and its
+        figure reports the culled back faces in `hidden_back_faces` (regression: diagnostics missing from Python).
         """
         plane = DesignBox([0.0, 0.0], [1.0, 1.0])
         disk = candidate_slice(plane, plane, [0, 1], [np.nan, np.nan], self.inside_ball, step_size=0.25)
@@ -157,6 +158,7 @@ class RegionAndBoxFigureBehavior(unittest.TestCase):
             component_evolution_svg({**panel, "sample_classes": ["good", "bad", "good"]})  # type: ignore[list-item]
         cube = DesignBox([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
         ball = candidate_slice(cube, cube, [0, 1, 2], [np.nan] * 3, self.inside_ball, step_size=0.25)
+        self.assertTrue(ball.closed_surface and 0 < ball.svg().hidden_back_faces < len(ball.faces))
         solid: EvolutionPanel = {"title": "component 0", "axis_labels": ["x1", "x2", "x3"],
                                  "limits": [[0.0, 1.0], [0.0, 2.0], [0.0, 1.0]],
                                  "regions": [{"state": "trimmed", "slice": ball}],

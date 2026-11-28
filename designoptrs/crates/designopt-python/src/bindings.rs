@@ -517,13 +517,13 @@ fn py_score_deficits<'py>(
         good: {
             let choice = good_policy;
             GoodScorePolicy::from_name(choice).ok_or_else(|| {
-                PyValueError::new_err("good_policy must be geometric_mean or worst_case")
+                PyValueError::new_err("good_policy must be geometric-mean or worst-case")
             })?
         },
         bad: {
             let choice = bad_policy;
             BadScorePolicy::from_name(choice).ok_or_else(|| {
-                PyValueError::new_err("bad_policy must be euclidean_norm or worst_case")
+                PyValueError::new_err("bad_policy must be euclidean-norm or worst-case")
             })?
         },
     };

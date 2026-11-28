@@ -22,6 +22,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_vector
+from designoptpy.core.choices import parse_choice
 from designoptpy.sso.family.assignments import AssignmentScheme
 from designoptpy.sso.family.polyhedral import PolyhedralIntersection
 
@@ -209,8 +210,11 @@ class SubproblemEvidence:
         None
             No return value.
         """
-        if self.source not in {"candidate", "incumbent", "none"}:
-            raise ValueError("source must be 'candidate', 'incumbent', or 'none'")
+        object.__setattr__(
+            self,
+            "source",
+            parse_choice(self.source, ("candidate", "incumbent", "none"), name="source"),
+        )
         if self.source == "candidate" and (self.candidate is None or not self.candidate.accepted):
             raise ValueError("source 'candidate' requires an accepted candidate check")
         if self.source == "incumbent" and (self.incumbent is None or not self.incumbent.accepted):

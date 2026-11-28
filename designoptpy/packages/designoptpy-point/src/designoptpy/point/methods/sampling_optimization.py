@@ -95,6 +95,7 @@ import numpy as np
 from numpy.random import Generator
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.evaluation import ObjectiveEvaluator
@@ -222,8 +223,11 @@ class SamplingOptions(ImmutableArrayRecord):
             is True with explicit ``points``.
         """
         _normalize_real_fields(self)
-        if self.outside_points not in ("reject", "sweep"):
-            raise ValueError("outside_points must be reject or sweep.")
+        object.__setattr__(
+            self,
+            "outside_points",
+            parse_choice(self.outside_points, ("reject", "sweep"), name="outside_points"),
+        )
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
             validate_integer(self.history_limit, "history_limit", minimum=1)

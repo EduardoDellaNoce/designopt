@@ -17,6 +17,7 @@ fn svg_publication_preserves_failed_destinations_and_removes_temporary_files() {
         svg: "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".into(),
         plotted: 0,
         skipped: 0,
+        hidden_back_faces: 0,
     };
     plot.write(&destination).unwrap();
     assert_eq!(fs::read(&destination).unwrap(), plot.svg.as_bytes());

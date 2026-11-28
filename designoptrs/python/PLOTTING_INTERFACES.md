@@ -164,6 +164,10 @@ class SvgPlot:
     def skipped(self) -> int:
         ...
 
+    @property
+    def hidden_back_faces(self) -> int:
+        ...
+
     def write(self, path: str | PathLike[str]) -> None:
         ...
 
@@ -277,6 +281,12 @@ Contour extraction uses a fixed cell diagonal. Isosurfaces use six conforming te
 Ellipsoid centers have three finite real entries. Semi-axis vectors form a finite real 3-by-3 matrix.
 Scene rendering uses parallel viewing rays and approximate depth sorting.
 It does not certify occlusion or surface visibility. Independent axis normalization changes visual aspect ratios.
+`SvgPlot.plotted` counts every finite surface triangle, written or culled.
+A translucent face of a closed region surface that turns away from the viewer is not written (back-face culling).
+A nearer front face of the same closed surface always covers it, so the picture keeps no hole and the file is smaller.
+`SvgPlot.hidden_back_faces` counts these faces, and the count note names them; it is zero for other figures.
+Only closed candidate-region surfaces (`CandidateSliceData.closed_surface`) are culled. `Scene3d` caller triangles
+have no known winding, so both of their sides are drawn.
 Structural plots retain supplied undeformed geometry and optional deformed overlays.
 Response color keys state the plotted range. Missing responses omit their corresponding colored members.
 Counts describe members for structural plots, rather than auxiliary reference strokes or labels.
@@ -302,7 +312,7 @@ They are finite and positive. Layout bands grow with their text, so a larger siz
 A text that no longer fits raises `ValueError` before any SVG is written.
 `interpreter="tex"` (default) draws a power such as `m^3` or `s^-2` as a superscript in titles and labels.
 `interpreter="none"` shows every character literally. `"latex"` raises `ValueError("interpreter must be tex or none")`,
-because an SVG writer has no TeX engine. Names are exact; letter case is not folded.
+because an SVG writer has no TeX engine. Names follow the choice-name rule of the package [README](README.md).
 
 `figure_size` (`[width, height]`, two finite positive values) and `figure_size_units` (`"px"` default, `"pt"`, `"in"`,
 `"cm"`, or `"mm"`) set the pixel size at 96 pixels per inch, rounded to whole pixels. The text sizes keep their pixel
@@ -385,6 +395,10 @@ class CandidateSliceData:
     def faces(self) -> list[list[int]]:
         ...
 
+    @property
+    def closed_surface(self) -> bool:
+        ...
+
     def svg(self, *, options: PlotOptions | None=None, camera: Camera3d | None=None, variable_names: Sequence[str] | None=None) -> SvgPlot:
         ...
 
@@ -414,6 +428,11 @@ For very small adjacent positive scores, this can move a crossing by nearly one 
 Affine exactness requires unchanged, sign-consistent scores.
 Boundary-vertex bounds do not certify triangle interiors or features thinner than the grid.
 A planar three-dimensional envelope produces one sheet; a line or point produces no triangles.
+`closed_surface` is True when the returned faces form a closed surface with outward winding: every edge belongs to
+exactly two faces, which traverse it in opposite directions. The check is exact: the crossings in grid-edge identity
+form a closed surface, and no dropped repeat of a face winds against it.
+It is False for one and two dimensions, an empty surface, a planar sheet, and a region one grid layer thin whose two
+sides round to one plane in physical coordinates (that leaves one open sheet).
 Fixed geometry is not widened. The retained data renders without another membership call.
 Existing data-only contour/isosurface functions keep their separate interpolation and field limits.
 
@@ -766,8 +785,8 @@ case; a sequence mixes both, and an empty sequence gives shape `(0, 3)`. IBM ind
 in `0..8`. Tol indices of any sign wrap cyclically: on `"bright"` (seven colors) `7` is the first color and `-1` the last.
 Only the eight qualitative Tol palettes have color names; a name on another palette raises `ValueError`.
 A Boolean request raises `ValueError`: Python reads `True` as the integer 1, so a flag passed by mistake would otherwise
-select a color. `palette_type` takes the exact lowercase names of `TolPaletteName`. DesignOptPy folds the letter case of
-`palette_type`; this binding does not, and `"Bright"` raises `ValueError`.
+select a color. `palette_type` takes the names of `TolPaletteName` under the choice-name rule of the package
+[README](README.md), as DesignOptPy does, so `"Bright"` names `bright`.
 
 ## Azimuth turns of a scene
 
@@ -1608,6 +1627,7 @@ class ProgressPlotOptions(TypedDict, total=False):
     prediction_batch_size: int | None
     width: int
     height: int
+    slice_width: int
     max_points: int
 
 class ProgressFigure(TypedDict):
@@ -1659,8 +1679,10 @@ the measured designs only, and its `ProgressFigure` has `model_available=False`.
 queries the training extrema of each snapshot; `"design_space"` queries the whole box and outlines the training range.
 Every check (options, limits, round numbers, selections, and the figure budget `maximum_figures`) runs before the
 first prediction. Cost: a two-dimensional map costs `interpolation_points**2` predicted rows and a three-dimensional
-view `isosurface_points**3`. Theory: a predicted boundary is a level set of the model prediction, so it needs the model
-state before the update; without a snapshot the figure cannot reconstruct it.
+view `isosurface_points**3`. A map or volume figure is `width` x `height` pixels (default 480 x 480, square, because a
+map of two design variables and a 3D view fill a square region); a slice figure is `slice_width` pixels wide (default
+640) and takes the height that its panels need. Theory: a predicted boundary is a level set of the model prediction, so
+it needs the model state before the update; without a snapshot the figure cannot reconstruct it.
 
 The rounds of a `train_learning_workflow` result with `strategy="scheduled_top_down"` and
 `options={"snapshot": {"mode": "full-models"}}` follow from its retained records. A record whose snapshot is not a

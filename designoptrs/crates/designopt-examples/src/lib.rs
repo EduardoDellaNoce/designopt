@@ -87,9 +87,44 @@ pub const CONSOLE_OUTPUT_FILE: &str = "Console Output.txt";
 /// Name of the folder in a saved run folder that holds the copies of [`RunOptions::archive_files`].
 pub const ARCHIVE_FOLDER: &str = "Files";
 
-/// Raster pixels per SVG pixel of the PNG copies: 150 pixels per inch at the 100 SVG pixels per inch of the
-/// figure sizes, the PNG resolution of DesignOptPy. The UAV figure-size check (`uav_figures`) uses it in every build.
-pub(crate) const PNG_SCALE: f64 = 1.5;
+/// Raster pixels per SVG pixel of the PNG copies: 200 pixels per inch at the 100 SVG pixels per inch of the
+/// figure sizes, the 200 DPI raster resolution of DesignOptPy. A 640-pixel figure gives a 1280-pixel PNG. The SVG
+/// keeps its nominal size, because a vector figure has no resolution. The UAV figure-size check (`uav_figures`) uses
+/// it in every build.
+pub(crate) const PNG_SCALE: f64 = 2.0;
+
+/// Panel size in pixels, `[width, height]`, of the figures that keep their size: 640 x 480.
+///
+/// The progress views, the result dashboards, the Pareto archive view, the rows of projection panels, the tile grid
+/// of tutorial 09, the side-by-side region panels of the area-stiffness study, the side-by-side panels of the
+/// mapping-parity comparison, and the truss drawings keep this size instead of a figure shape of
+/// `designopt_plotting::style::figure_size`: the panel count of a multi-panel figure sets its frame, and a truss
+/// drawing is drawn to scale. The lessons pass it where they would otherwise take the default (landscape) plot size.
+pub const PANEL_SIZE: [u32; 2] = [640, 480];
+
+/// Return the height of a view that goes below a grid title inside a frame, so the titled figure keeps the frame size.
+///
+/// Inputs: `frame`, the `[width, height]` in pixels of the saved figure, such as the 480 x 480 square shape (width 240
+/// to 8192, height 100 to 8192); `title_font_size`, the size in pixels of the title of
+/// `designopt_plotting::svg_grid_with_title`, finite and positive. Output: `frame[1]` less the title band of that
+/// grid, `ceil(title_font_size + 16)` pixels (34 pixels at 18, so 446 pixels in a 480-pixel frame). A square figure
+/// whose title is too long for one line puts a part of it into the grid title; with this view height the band takes
+/// its room inside the square instead of above it. The band comes from `designopt_plotting::svg_grid_size`, so both
+/// functions use one rule.
+/// Errors (`InvalidInput`): the errors of `svg_grid_size` for the frame size or the title size, and "the grid title
+/// leaves less than 100 pixels for the view" when the view would be shorter than the panel minimum of the grid.
+pub fn height_below_title(frame: [u32; 2], title_font_size: f64) -> Result<u32> {
+    let [_, titled] = designopt_plotting::svg_grid_size(frame, 1, 1, Some(title_font_size))?;
+    let band = titled - frame[1];
+    frame[1]
+        .checked_sub(band)
+        .filter(|height| *height >= 100)
+        .ok_or_else(|| {
+            DesignOptError::InvalidInput(
+                "the grid title leaves less than 100 pixels for the view".into(),
+            )
+        })
+}
 
 /// The optional command-line options that a lesson uses.
 ///
@@ -155,14 +190,14 @@ pub struct RunOptions {
     /// File formats of each saved figure, `--figure-formats LIST` for a lesson with figures. Default `[Svg]`.
     ///
     /// The list holds distinct formats and always SVG, because the figure index shows the SVG files. With the
-    /// Cargo feature `figure-export`, `Png` adds a PNG copy of each SVG at 1.5 raster pixels per SVG pixel (150
-    /// pixels per inch at the 100 SVG pixels per inch of the figure sizes, the resolution of DesignOptPy), written
-    /// next to the SVG with the same stem. No build writes `Pdf`: no PDF converter matches the SVG renderer of
+    /// Cargo feature `figure-export`, `Png` adds a PNG copy of each SVG at 2 raster pixels per SVG pixel (200
+    /// pixels per inch at the 100 SVG pixels per inch of the figure sizes, the 200 DPI resolution of DesignOptPy),
+    /// written next to the SVG with the same stem. No build writes `Pdf`: no PDF converter matches the SVG renderer of
     /// `designopt-plotting` (see `FigureFormat::is_available`). DesignOptPy saves PNG and PDF by default
     /// (`UavFigureOptions.formats`); SVG stays the default here, because PNG needs an optional renderer and the
     /// system fonts.
     ///
-    /// `--figure-formats LIST` takes the exact names `svg`, `png`, and `pdf`, separated by commas without spaces.
+    /// `--figure-formats LIST` takes the names `svg`, `png`, and `pdf` (choice-name rule), separated by commas without spaces.
     /// [`RunOptions::accept`] and, for a list set in code, [`RunOptions::start`] return an input error, before
     /// anything is created, for an empty or unknown name (`unknown figure format "gif"; --figure-formats takes svg,
     /// png, and pdf`), a repeated name, a list without `svg` (`--figure-formats must include svg; the figure index
@@ -473,7 +508,7 @@ impl RunOptions {
 
 /// Read the comma-separated figure formats of `--figure-formats`, such as `svg,png`.
 ///
-/// Input: the list text, with the exact shared names `svg`, `png`, and `pdf` and no spaces.
+/// Input: the list text, with the shared names `svg`, `png`, and `pdf` (choice-name rule) and no spaces.
 /// Output: the formats in list order, after the checks of [`check_figure_formats`].
 /// Errors (`InvalidInput`): an empty or unknown name, and the errors of [`check_figure_formats`]; the messages are
 /// listed at [`RunOptions::figure_formats`].
@@ -743,8 +778,11 @@ impl RunOutput {
     ///
     /// `file_name` is a relative path that ends in `.svg`, such as `truss.svg` or `cases/case-1.svg`.
     /// Missing subfolders are created. Without a run folder (`--no-save`), the function writes nothing.
+    /// The console line is `SVG: PATH (N items; M skipped)` with `SvgPlot::plotted` and `SvgPlot::skipped`.
+    /// When the figure culls back faces of closed surfaces, which `N` counts, the line adds
+    /// `; K hidden back faces not drawn` (`SvgPlot::hidden_back_faces`) before the parenthesis closes.
     /// With PNG in [`RunOptions::figure_formats`] (feature `figure-export`), the function then writes the PNG copy
-    /// with the same stem, at 1.5 raster pixels per SVG pixel, and prints `PNG: PATH`. The figure index keeps
+    /// with the same stem, at 2 raster pixels per SVG pixel, and prints `PNG: PATH`. The figure index keeps
     /// listing the SVG files.
     /// Errors: an input error when the lesson does not declare figures, or when `file_name` is not a
     /// relative `.svg` path inside the run folder. An I/O error when writing fails; the errors of
@@ -778,8 +816,14 @@ impl RunOutput {
             })?;
         }
         plot.write(&path)?;
+        // Culled back faces count as items; the line adds how many of them the file leaves out.
+        let hidden = if plot.hidden_back_faces > 0 {
+            format!("; {} hidden back faces not drawn", plot.hidden_back_faces)
+        } else {
+            String::new()
+        };
         self.say(format_args!(
-            "SVG: {} ({} items; {} skipped)",
+            "SVG: {} ({} items; {} skipped{hidden})",
             path.display(),
             plot.plotted,
             plot.skipped
@@ -869,7 +913,7 @@ impl RunOutput {
         let published = std::fs::write(&staged, text)
             .map_err(|error| DesignOptError::Io(format!("write {}: {error}", staged.display())))
             .and_then(|()| {
-                std::fs::rename(&staged, &path).map_err(|error| {
+                designopt_core::rename_staged(&staged, &path).map_err(|error| {
                     DesignOptError::Io(format!(
                         "replace {} with {}: {error}",
                         path.display(),

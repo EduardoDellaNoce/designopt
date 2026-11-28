@@ -278,23 +278,28 @@ pub struct PlotOptions {
     pub interpreter: TextInterpreter,
 }
 
-/// The default size gives text of 14 pixels on a 640-pixel width, the same ratio as the
-/// Matplotlib defaults (10 pt on 6.4 in). Scaled to a 3.4 in journal column, the text is about
-/// 5.4 pt and a 1.8-pixel line about 0.7 pt; set larger text sizes, or a smaller `width` and
-/// `height`, for larger text at that size. The SSO run-history views take a
+/// The default size is the full-width landscape figure of [`style::figure_size`], 640 by 396
+/// pixels (width / height is the golden ratio). It gives text of 14 pixels on a 640-pixel width,
+/// the same ratio as the Matplotlib defaults (10 pt on 6.4 in). Scaled to a 3.4 in journal
+/// column, the text is about 5.4 pt and a 1.8-pixel line about 0.7 pt; set larger text sizes, or
+/// a smaller `width` and `height`, for larger text at that size. A 3D view or an equal-scale view
+/// takes the square size of [`style::figure_size`] instead. The SSO run-history views take a
 /// [`style::FigureColumn`] instead.
 impl Default for PlotOptions {
-    /// Return a 640 by 480 pixel plot on white, automatic linear axes (`AxisScale::Linear`), a
-    /// 100000-item limit, the generic color-key label, the equal-scale rule of each plot function,
-    /// the text sizes 12 (general text), 14 (tick labels), 16 (axis labels), 18 (titles), and 14
-    /// (legend entries) pixels, and the [`TextInterpreter::Tex`] markup.
+    /// Return a 640 by 396 pixel plot on white (the [`style::FigureShape::Landscape`] size at full
+    /// width), automatic linear axes (`AxisScale::Linear`), a 100000-item limit, the generic
+    /// color-key label, the equal-scale rule of each plot function, the text sizes 12 (general
+    /// text), 14 (tick labels), 16 (axis labels), 18 (titles), and 14 (legend entries) pixels, and
+    /// the [`TextInterpreter::Tex`] markup.
     fn default() -> Self {
+        let [width, height] =
+            style::figure_size(style::FigureShape::Landscape, style::FigureColumn::Full);
         Self {
             title: String::new(),
             x_label: "x".into(),
             y_label: "y".into(),
-            width: 640,
-            height: 480,
+            width,
+            height,
             x_limits: None,
             y_limits: None,
             max_points: 100_000,
@@ -313,6 +318,22 @@ impl Default for PlotOptions {
 }
 
 impl PlotOptions {
+    /// Return the default options at the size of a figure shape.
+    ///
+    /// Inputs: a [`style::FigureShape`] and a [`style::FigureColumn`]. Output: [`PlotOptions::default`]
+    /// with `width` and `height` from [`style::figure_size`], for example 480 by 480 pixels for
+    /// `(FigureShape::Square, FigureColumn::Full)`. Use it in a struct update, such as
+    /// `PlotOptions { title, ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full) }`
+    /// for a 3D view.
+    pub fn with_shape(shape: style::FigureShape, column: style::FigureColumn) -> Self {
+        let [width, height] = style::figure_size(shape, column);
+        Self {
+            width,
+            height,
+            ..Self::default()
+        }
+    }
+
     /// Validate finite increasing axes, image dimensions, nonzero item limit, bounded label
     /// lengths, text sizes, and the axis scales.
     ///
@@ -476,12 +497,12 @@ impl TextInterpreter {
         }
     }
 
-    /// Return the interpreter with this exact shared name, without case folding or aliases.
+    /// Return the interpreter that a name selects under the choice-name rule of `designopt_core::choice_names`.
     /// `"latex"` and every other name give `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "tex" => Some(Self::Tex),
-            "none" => Some(Self::None),
+        match designopt_core::choice!(name, ["tex", "none"]) {
+            Some("tex") => Some(Self::Tex),
+            Some("none") => Some(Self::None),
             _ => Option::None,
         }
     }
@@ -520,15 +541,15 @@ impl LengthUnit {
         }
     }
 
-    /// Return the unit with this exact shared name, without case folding or aliases. DesignOptPy
+    /// Return the unit that a name selects under the choice-name rule of `designopt_core::choice_names`. DesignOptPy
     /// also accepts long spellings such as `"inches"`; they give `None` here.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "px" => Some(Self::Pixels),
-            "pt" => Some(Self::Points),
-            "in" => Some(Self::Inches),
-            "cm" => Some(Self::Centimeters),
-            "mm" => Some(Self::Millimeters),
+        match designopt_core::choice!(name, ["px", "pt", "in", "cm", "mm"]) {
+            Some("px") => Some(Self::Pixels),
+            Some("pt") => Some(Self::Points),
+            Some("in") => Some(Self::Inches),
+            Some("cm") => Some(Self::Centimeters),
+            Some("mm") => Some(Self::Millimeters),
             _ => None,
         }
     }
@@ -750,11 +771,16 @@ impl AxisScale {
 pub struct SvgPlot {
     /// A self-contained XML document with inline presentation attributes.
     pub svg: String,
-    /// Number of finite items emitted. Explicit axis clipping can hide some emitted items.
+    /// Number of finite items drawn. Explicit axis clipping can hide some drawn items. It includes
+    /// the culled back faces of [`SvgPlot::hidden_back_faces`], which belong to drawn surfaces.
     pub plotted: usize,
     /// Number of items omitted because a required numerical value was not finite, or was zero or
     /// negative on a logarithmic axis.
     pub skipped: usize,
+    /// Number of surface triangles that `plotted` counts but the document does not write: back
+    /// faces of closed translucent surfaces, which nearer front faces of the same surfaces always
+    /// cover (back-face culling, see [`scene3d_svg`]). Zero for every figure without such surfaces.
+    pub hidden_back_faces: usize,
 }
 
 impl SvgPlot {
@@ -777,12 +803,41 @@ impl SvgPlot {
         temporary
             .write_all(self.svg.as_bytes())
             .map_err(|error| DesignOptError::Io(format!("write SVG plot: {error}")))?;
-        // Publish only completed bytes. A persistence error still owns and removes the temporary file.
-        temporary
-            .persist(path)
-            .map(|_| ())
+        // Publish only completed bytes. A failed publication removes the temporary file.
+        persist_staged(temporary, path)
             .map_err(|error| DesignOptError::Io(format!("publish SVG plot: {error}")))
     }
+}
+
+/// Persist a complete temporary file at `path`, and retry a rename that Windows refuses for a short time.
+///
+/// Inputs: a temporary sibling of `path` that holds the complete bytes, and the destination path. An existing
+/// file at `path` is replaced. Output: `Ok(())` after the rename. Errors: the `tempfile::PersistError` of the
+/// last `NamedTempFile::persist` attempt, so the error text is the text of one `persist` call; dropping the
+/// error removes the temporary file. The retry rule is the one of [`designopt_core::retry_staged_rename`]: on
+/// Windows, up to 1.91 s of waits after an access-denied error or a sharing violation; elsewhere one attempt.
+pub(crate) fn persist_staged(
+    temporary: tempfile::NamedTempFile,
+    path: &std::path::Path,
+) -> std::result::Result<(), tempfile::PersistError> {
+    // A failed persist returns the temporary file, so the next attempt can repeat the rename.
+    let mut staged = Some(temporary);
+    designopt_core::retry_staged_rename(|| {
+        let file = staged
+            .take()
+            .expect("each failed attempt returns the temporary file");
+        file.persist(path).map(|_| ()).map_err(|failure| {
+            staged = Some(failure.file);
+            failure.error
+        })
+    })
+    // Rebuild the error of the last attempt with its file, as one `persist` call returns it.
+    .map_err(|error| tempfile::PersistError {
+        error,
+        file: staged
+            .take()
+            .expect("the failed last attempt returned the temporary file"),
+    })
 }
 
 /// Return a typed invalid-input error for plotting contracts.

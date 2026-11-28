@@ -14,6 +14,20 @@ pub(super) fn workers(a: &Args) -> BridgeResult<WorkerCount> {
     }
 }
 
+/// Canonical names of `metric`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+pub(super) const METRIC_NAMES: &[&str] = &[
+    "euclidean",
+    "sqeuclidean",
+    "cityblock",
+    "chebyshev",
+    "cosine",
+    "correlation",
+    "minkowski",
+    "seuclidean",
+    "mahalanobis",
+];
+
 /// Parse the canonical metric record. Unused statistical arrays remain uninterpreted, matching Python.
 pub(super) fn metric(value: Option<&Value>) -> BridgeResult<DistanceMetric> {
     let fields = options(
@@ -28,6 +42,21 @@ pub(super) fn metric(value: Option<&Value>) -> BridgeResult<DistanceMetric> {
             .map(|(_, value)| value)
     };
     let name = get("metric").map_or(Ok("euclidean"), Value::as_text)?;
+    let name = designopt_core::choice!(
+        name,
+        [
+            "minkowski",
+            "euclidean",
+            "sqeuclidean",
+            "cityblock",
+            "chebyshev",
+            "cosine",
+            "correlation",
+            "seuclidean",
+            "mahalanobis"
+        ]
+    )
+    .unwrap_or(name);
     let power = get("power")
         .filter(|v| !matches!(v, Value::None))
         .map(Value::as_real)
@@ -37,27 +66,31 @@ pub(super) fn metric(value: Option<&Value>) -> BridgeResult<DistanceMetric> {
             "metric parameters must belong to the selected metric",
         ));
     }
-    Ok(match name {
-        "euclidean" => DistanceMetric::Euclidean,
-        "sqeuclidean" => DistanceMetric::SquaredEuclidean,
-        "cityblock" => DistanceMetric::Manhattan,
-        "chebyshev" => DistanceMetric::Chebyshev,
-        "cosine" => DistanceMetric::Cosine,
-        "correlation" => DistanceMetric::Correlation,
-        "minkowski" => DistanceMetric::Minkowski {
+    Ok(match designopt_core::choice!(name, METRIC_NAMES) {
+        Some("euclidean") => DistanceMetric::Euclidean,
+        Some("sqeuclidean") => DistanceMetric::SquaredEuclidean,
+        Some("cityblock") => DistanceMetric::Manhattan,
+        Some("chebyshev") => DistanceMetric::Chebyshev,
+        Some("cosine") => DistanceMetric::Cosine,
+        Some("correlation") => DistanceMetric::Correlation,
+        Some("minkowski") => DistanceMetric::Minkowski {
             power: power.ok_or_else(|| BridgeError::invalid("minkowski requires power"))?,
         },
-        "seuclidean" => DistanceMetric::StandardizedEuclidean {
+        Some("seuclidean") => DistanceMetric::StandardizedEuclidean {
             variance: a1(get("variance")
                 .filter(|v| !matches!(v, Value::None))
                 .ok_or_else(|| BridgeError::invalid("seuclidean requires variance"))?)?,
         },
-        "mahalanobis" => DistanceMetric::Mahalanobis {
+        Some("mahalanobis") => DistanceMetric::Mahalanobis {
             inverse_covariance: a2(get("inverse_covariance")
                 .filter(|v| !matches!(v, Value::None))
                 .ok_or_else(|| BridgeError::invalid("mahalanobis requires inverse_covariance"))?)?,
         },
-        _ => return Err(BridgeError::invalid("unsupported native distance metric")),
+        _ => {
+            return Err(BridgeError::invalid(
+                designopt_core::choice_names::unknown_choice("metric", name, METRIC_NAMES),
+            ));
+        }
     })
 }
 
@@ -87,9 +120,9 @@ pub(super) fn metric_value(metric: &DistanceMetric) -> Value {
 
 /// Resolve pooled statistical geometry names without silently estimating another metric.
 pub(super) fn statistical(name: &str) -> BridgeResult<StatisticalDistance> {
-    match name {
-        "mahalanobis" => Ok(StatisticalDistance::Mahalanobis),
-        "seuclidean" => Ok(StatisticalDistance::StandardizedEuclidean),
+    match designopt_core::choice!(name, ["mahalanobis", "seuclidean"]) {
+        Some("mahalanobis") => Ok(StatisticalDistance::Mahalanobis),
+        Some("seuclidean") => Ok(StatisticalDistance::StandardizedEuclidean),
         _ => Err(BridgeError::invalid(
             "pooled metric must be mahalanobis or seuclidean",
         )),

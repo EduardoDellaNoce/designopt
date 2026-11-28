@@ -6,7 +6,7 @@
 //! Options: `--grid-size N` (default 21), an integer of at least 2 (a contour needs a 2-by-2 grid), is the number of
 //! values of each measure. `--score-good NAME` (`geometric-mean` or `worst-case`, default `geometric-mean`) and
 //! `--score-bad NAME` (`euclidean-norm` or `worst-case`, default `euclidean-norm`) select the built-in scoring
-//! policies by their exact names. `--help` lists the options. DesignOptPy also accepts custom scorers.
+//! policies by their names (choice-name rule). `--help` lists the options. DesignOptPy also accepts custom scorers.
 //!
 //! Problem: a design has two performance measures, and each measure must lie between 2 and 3. The lesson
 //! evaluates a grid of measure pairs, converts each measure to a deficit, labels each pair good or bad, ranks the
@@ -42,6 +42,7 @@ use designopt_core::{
     Result, measure_to_deficit, score_deficits_with_policy,
 };
 use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_plotting::style::{FigureColumn, FigureShape};
 use designopt_plotting::{FieldLimits, PlotOptions, SvgPlot, contour_svg, contours_2d};
 use ndarray::{Array1, Array2, array};
 
@@ -262,8 +263,7 @@ fn contour_figure(coordinates: &[f64], scores: &Array1<f64>) -> Result<SvgPlot> 
             x_label: "first measure".into(),
             y_label: "second measure".into(),
             equal_aspect: Some(true),
-            height: 560,
-            ..Default::default()
+            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },
     )
 }

@@ -88,11 +88,11 @@ impl FigureColumn {
         }
     }
 
-    /// Return the width class of an exact interface name, or `None` for another name.
+    /// Return the width class that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "full" => Some(Self::Full),
-            "single" => Some(Self::Single),
+        match designopt_core::choice!(name, ["full", "single"]) {
+            Some("full") => Some(Self::Full),
+            Some("single") => Some(Self::Single),
             _ => None,
         }
     }
@@ -108,6 +108,114 @@ impl FigureColumn {
     /// Return the factor that scales the full-width heights: 1 for `Full`, 453/640 for `Single`.
     pub fn height_scale(self) -> f64 {
         f64::from(self.width()) / 640.0
+    }
+}
+
+/// The golden ratio, (1 + √5) / 2 = 1.6180339887...
+///
+/// A landscape figure has width / height equal to this ratio, and a portrait figure has
+/// height / width equal to it (see [`figure_size`]). DesignOptPy uses the same constant.
+pub const GOLDEN_RATIO: f64 = std::f64::consts::GOLDEN_RATIO;
+
+/// Side of the full-width square figure in pixels: the DesignOptPy 4.8 inches at 100 pixels per
+/// inch, the former default height, so a 3D view keeps its drawn size.
+const SQUARE_SIDE: u32 = 480;
+
+/// Largest height of a portrait figure in pixels: the DesignOptPy 8.5 inches at 100 pixels per
+/// inch, so a figure and its caption fit on a page.
+const PORTRAIT_HEIGHT_CAP: u32 = 850;
+
+/// Shape class of a figure: landscape, square, or portrait.
+///
+/// [`figure_size`] turns a shape and a [`FigureColumn`] into a size in pixels. The figure kinds of
+/// each class:
+///
+/// - `Landscape` (default): width / height is the [`GOLDEN_RATIO`]. For figures with a long
+///   horizontal coordinate: SSO metric views with one or two rows of panels, single batch
+///   histories, convergence and history plots, bar charts, fits, and cost figures.
+/// - `Square`: width equals height. For every 3D view, two-coordinate views with one screen scale
+///   on both axes, surrogate prediction-against-truth plots, and learning-progress maps. A 3D view
+///   or an equal-scale view fills a square region, so a wider frame leaves empty sides.
+/// - `Portrait`: height / width is the golden ratio, with the height capped at 850 pixels. For
+///   tall single-column content.
+///
+/// Other figures keep a size that follows their content: projection matrices, multi-panel
+/// progress views, tile grids, SSO metric views with three or more rows (a height per row),
+/// side-by-side comparisons, truss drawings (drawn to scale), and rotation frames.
+///
+/// The size is the size of the saved image: the title, the legend, and the notes take their room
+/// inside it, and the data area gets the rest. DesignOptPy names the same classes in
+/// `figure_size(shape, column)` (`"landscape"`, `"square"`, `"portrait"`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FigureShape {
+    /// Width / height is the golden ratio: 640 x 396 pixels at full width.
+    #[default]
+    Landscape,
+    /// Width equals height: 480 x 480 pixels at full width.
+    Square,
+    /// Height / width is the golden ratio, the height at most 850 pixels: 525 x 850 at full width.
+    Portrait,
+}
+
+impl FigureShape {
+    /// Return the interface name: `"landscape"`, `"square"`, or `"portrait"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Landscape => "landscape",
+            Self::Square => "square",
+            Self::Portrait => "portrait",
+        }
+    }
+
+    /// Return the shape of an exact interface name, or `None` for another name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "landscape" => Some(Self::Landscape),
+            "square" => Some(Self::Square),
+            "portrait" => Some(Self::Portrait),
+            _ => None,
+        }
+    }
+}
+
+/// Return the size `[width, height]` in pixels of a figure of `shape` in the width class `column`.
+///
+/// Inputs: a shape and a width class. Output: two whole pixel counts, rounded to the nearest
+/// pixel, each at least the 240 by 200 pixel minimum of [`crate::PlotOptions::validate`]:
+///
+/// | Shape | `Full` | `Single` | Rule |
+/// | --- | --- | --- | --- |
+/// | `Landscape` | 640 x 396 | 453 x 280 | column width `w`, height `w / φ` |
+/// | `Square` | 480 x 480 | 453 x 453 | side `min(480, w)` |
+/// | `Portrait` | 525 x 850 | 453 x 733 | width `w`, height `w φ`; above 850, height 850 and width `850 / φ` |
+///
+/// `φ` is the [`GOLDEN_RATIO`]. At 100 pixels per inch these are the DesignOptPy sizes: landscape
+/// 6.4 x 3.955 in, square 4.8 x 4.8 in, and portrait 5.253 x 8.5 in at full width; 3.4 in wide in a
+/// single column, whose 453 pixels have the text-to-width ratio of 3.4 in (see [`FigureColumn`]).
+/// [`crate::PlotOptions::default`] takes the full-width landscape size.
+///
+/// Theory: the golden ratio is the proportion whose long side relates to the short side as the
+/// sum of both sides to the long side. A landscape frame of this proportion gives a time series a
+/// long horizontal coordinate without a flat data area. A 3D view keeps a fixed box aspect and an
+/// equal-scale view a fixed data aspect; in a landscape frame both leave empty sides, so a square
+/// frame shows them larger. The portrait cap keeps a tall figure on one page.
+pub fn figure_size(shape: FigureShape, column: FigureColumn) -> [u32; 2] {
+    let width = column.width();
+    match shape {
+        FigureShape::Landscape => [width, (f64::from(width) / GOLDEN_RATIO).round() as u32],
+        FigureShape::Square => {
+            let side = width.min(SQUARE_SIDE);
+            [side, side]
+        }
+        FigureShape::Portrait => {
+            let height = (f64::from(width) * GOLDEN_RATIO).round() as u32;
+            if height <= PORTRAIT_HEIGHT_CAP {
+                [width, height]
+            } else {
+                let capped = (f64::from(PORTRAIT_HEIGHT_CAP) / GOLDEN_RATIO).round() as u32;
+                [capped, PORTRAIT_HEIGHT_CAP]
+            }
+        }
     }
 }
 
@@ -209,9 +317,11 @@ impl MarkerShape {
         }
     }
 
-    /// Return the shape of an exact interface name, or `None` for another name.
+    /// Return the shape that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|shape| shape.as_str() == name)
+        Self::ALL
+            .into_iter()
+            .find(|shape| designopt_core::choice_names::choice_name_matches(name, shape.as_str()))
     }
 
     /// Return whether the glyph is drawn as strokes only (plus and cross), so it has no fill.
@@ -219,6 +329,7 @@ impl MarkerShape {
         matches!(self, Self::Plus | Self::Cross)
     }
 }
+designopt_core::assert_choice_names!(MarkerShape);
 
 /// Low end of the light objective field behind design paths: white. DesignOptPy `FIELD_COLORMAP`
 /// runs from this color to [`FIELD_HIGH`].

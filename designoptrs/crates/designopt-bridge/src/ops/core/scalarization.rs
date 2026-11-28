@@ -102,10 +102,13 @@ pub(super) fn register(registry: &mut Registry) {
             ]
         },
         |a, _| {
-            let aggregation = match text_or(a, "aggregation", "linear")? {
-                "linear" => Aggregation::Linear,
-                "quadratic" => Aggregation::Quadratic,
-                "worst-case" => Aggregation::WorstCase,
+            let aggregation = match designopt_core::choice!(
+                text_or(a, "aggregation", "linear")?,
+                ["linear", "quadratic", "worst-case"]
+            ) {
+                Some("linear") => Aggregation::Linear,
+                Some("quadratic") => Aggregation::Quadratic,
+                Some("worst-case") => Aggregation::WorstCase,
                 _ => {
                     return Err(BridgeError::invalid(
                         "aggregation must be linear, quadratic, or worst_case",

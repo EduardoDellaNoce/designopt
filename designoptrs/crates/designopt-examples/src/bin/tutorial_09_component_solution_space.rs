@@ -22,7 +22,7 @@ use designopt_examples::sso_figures::{
     ComponentEvolutionOptions, EvolutionLayout, component_evolution, component_run_history,
     region_slice,
 };
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_plotting::style::{MarkerShape, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
     CandidatePlotOptions, LinePattern, OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions,
@@ -415,6 +415,9 @@ fn components_figure(
                 x_label: x_label.into(),
                 y_label: y_label.into(),
                 equal_aspect: (component == 0).then_some(true),
+                // The tile grid keeps its panel size: the panel count sets the frame.
+                width: PANEL_SIZE[0],
+                height: PANEL_SIZE[1],
                 ..Default::default()
             },
         )?);
@@ -491,6 +494,8 @@ fn components_figure(
                 equal_aspect: Some(true),
                 x_limits: Some((-5.0, 5.0)),
                 y_limits: Some((-5.0, 5.0)),
+                width: PANEL_SIZE[0],
+                height: PANEL_SIZE[1],
                 ..Default::default()
             }
         } else {
@@ -500,6 +505,8 @@ fn components_figure(
                 y_label: "no meaning (one-variable component)".into(),
                 x_limits: Some((-5.0, 5.0)),
                 y_limits: Some((-1.0, 1.0)),
+                width: PANEL_SIZE[0],
+                height: PANEL_SIZE[1],
                 ..Default::default()
             }
         };

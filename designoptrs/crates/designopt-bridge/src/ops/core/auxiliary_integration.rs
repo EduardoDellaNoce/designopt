@@ -53,10 +53,13 @@ pub(super) fn register(registry: &mut Registry) {
             ]
         },
         |a, c| {
-            let policy = match text_or(a, "output_policy", "auto")? {
-                "auto" => AuxiliaryOutputPolicy::Auto,
-                "required" => AuxiliaryOutputPolicy::Required,
-                "disabled" => AuxiliaryOutputPolicy::Disabled,
+            let policy = match designopt_core::choice!(
+                text_or(a, "output_policy", "auto")?,
+                ["auto", "required", "disabled"]
+            ) {
+                Some("auto") => AuxiliaryOutputPolicy::Auto,
+                Some("required") => AuxiliaryOutputPolicy::Required,
+                Some("disabled") => AuxiliaryOutputPolicy::Disabled,
                 _ => {
                     return Err(BridgeError::invalid(
                         "output_policy must be auto, required, or disabled",

@@ -162,12 +162,15 @@ pub(super) fn required<'py>(record: &Bound<'py, PyDict>, key: &str) -> PyResult<
 }
 /// Parse an explicit curve ordering policy; no route sorts supplied coordinates.
 fn coordinate_order(value: &str) -> PyResult<CoordinateOrder> {
-    match value {
-        "as-provided" => Ok(CoordinateOrder::AsProvided),
-        "strictly-increasing" => Ok(CoordinateOrder::StrictlyIncreasing),
-        "nondecreasing" => Ok(CoordinateOrder::Nondecreasing),
+    match designopt_core::choice!(
+        value,
+        ["as-provided", "strictly-increasing", "nondecreasing"]
+    ) {
+        Some("as-provided") => Ok(CoordinateOrder::AsProvided),
+        Some("strictly-increasing") => Ok(CoordinateOrder::StrictlyIncreasing),
+        Some("nondecreasing") => Ok(CoordinateOrder::Nondecreasing),
         _ => Err(PyValueError::new_err(
-            "order must be as_provided, strictly_increasing, or nondecreasing",
+            "order must be as-provided, strictly-increasing, or nondecreasing",
         )),
     }
 }
@@ -198,7 +201,9 @@ impl PySvgPlot {
     fn svg(&self) -> &str {
         &self.inner.svg
     }
-    /// Return the number of finite emitted items; explicit axis clipping can hide an emitted item.
+    /// Return the number of finite items drawn; explicit axis clipping can hide a drawn item.
+    /// It counts every finite surface triangle, written or culled: the culled back faces of
+    /// `hidden_back_faces` belong to drawn surfaces.
     #[getter]
     fn plotted(&self) -> usize {
         self.inner.plotted
@@ -208,6 +213,13 @@ impl PySvgPlot {
     #[getter]
     fn skipped(&self) -> usize {
         self.inner.skipped
+    }
+    /// Return the number of surface triangles that `plotted` counts but the document does not
+    /// write: back faces of closed translucent surfaces, which nearer front faces of the same
+    /// surface always cover (back-face culling). Zero for a figure without such surfaces.
+    #[getter]
+    fn hidden_back_faces(&self) -> usize {
+        self.inner.hidden_back_faces
     }
     /// Write the SVG text to a caller-owned path whose parent directory exists.
     fn write(&self, path: PathBuf) -> PyResult<()> {
@@ -278,12 +290,12 @@ fn py_history_xy(
     line: &str,
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
-    let order = match order {
-        "strictly-increasing" => HistoryOrder::StrictlyIncreasing,
-        "nondecreasing" => HistoryOrder::Nondecreasing,
+    let order = match designopt_core::choice!(order, ["strictly-increasing", "nondecreasing"]) {
+        Some("strictly-increasing") => HistoryOrder::StrictlyIncreasing,
+        Some("nondecreasing") => HistoryOrder::Nondecreasing,
         _ => {
             return Err(PyValueError::new_err(
-                "history order must be strictly_increasing or nondecreasing",
+                "history order must be strictly-increasing or nondecreasing",
             ));
         }
     };
@@ -397,7 +409,7 @@ fn py_diagnostic(
             "line-and-markers" => SeriesStyle::LineAndMarkers(order),
             _ => {
                 return Err(PyValueError::new_err(
-                    "style must be line, scatter, or line_and_markers",
+                    "style must be line, scatter, or line-and-markers",
                 ));
             }
         };
@@ -446,13 +458,16 @@ fn py_diagnostic(
             .transpose()?
             .unwrap_or(style::NEUTRAL_COLOR);
         native_references.push(
-            match required(&record, "axis")?.extract::<String>()?.as_str() {
-                "x" => ReferenceLine::Vertical {
+            match designopt_core::choice!(
+                required(&record, "axis")?.extract::<String>()?.as_str(),
+                ["x", "y"]
+            ) {
+                Some("x") => ReferenceLine::Vertical {
                     value,
                     label,
                     color,
                 },
-                "y" => ReferenceLine::Horizontal {
+                Some("y") => ReferenceLine::Horizontal {
                     value,
                     label,
                     color,
@@ -932,6 +947,14 @@ impl PyCandidateSliceData {
     #[getter]
     fn faces(&self) -> Vec<[usize; 3]> {
         self.inner.faces.clone()
+    }
+    /// Return True when the 3D faces form a closed surface with outward winding: every edge
+    /// belongs to exactly two faces, which traverse it in opposite directions. The slice checks
+    /// the returned faces exactly. False for 1D and 2D slices, an empty surface, an open sheet,
+    /// and a surface that rounding leaves open. `svg` skips the back faces of a closed surface.
+    #[getter]
+    fn closed_surface(&self) -> bool {
+        self.inner.closed_surface
     }
     /// Render retained geometry without another membership query. Camera applies only to a 3D slice.
     /// Optional `variable_names` (one per design coordinate, such as "x3 (mm)") name fixed values in 1D/2D notes.

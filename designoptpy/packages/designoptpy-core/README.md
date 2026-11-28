@@ -47,7 +47,7 @@ A Boolean mask over a full list selects a subset: its true entries, in their ord
 - `index_query` holds positions (shape, order, and repetitions stay) or a Boolean mask over the source list.
   Each column of a two-dimensional query is one query. Boolean columns of different true counts end with `NaN` padding.
 - The function also returns a Boolean destination mask per query column. A mask cannot show order or repetition.
-- `IndexBaseDirection` names the two directions. Their text is exact, without letter-case folding.
+- `IndexBaseDirection` names the two directions. Their text follows the choice-name rule of `designoptpy.core.choices`.
 
 For the mask `[True, False, True, False, True]`, the subset positions `[0, 2]` map to the full positions `[0, 4]`,
 and the full positions `[0, 1, 4]` map to the subset positions `[0, NaN, 2]`.
@@ -78,7 +78,7 @@ It does not label every design as rejected by the model.
 A row is good when every deficit is at or below zero.
 By default, a good row scores the negative weighted geometric mean of its margins.
 A bad row scores the weighted Euclidean norm of its positive violations.
-The rule names are compared exactly: `score_good` accepts `"geometric-mean"` and `"worst-case"`, and `score_bad` accepts `"euclidean-norm"` and `"worst-case"`.
+The rule names follow the choice-name rule of `designoptpy.core.choices`: `score_good` accepts `"geometric-mean"` and `"worst-case"`, and `score_bad` accepts `"euclidean-norm"` and `"worst-case"`.
 None selects the default rule of the group.
 The `"worst-case"` scorer uses the largest weighted active deficit.
 It weights like `measure_to_deficit`: a positive deficit is multiplied by its weight, and a non-positive margin is divided by it.
@@ -840,6 +840,11 @@ A context manager controls setup and cleanup for a Python `with` block.
 - It rejects overlapping paths, directories, and symbolic-link destinations.
 - If recovery also fails, an exception group lists the retained backups for manual recovery.
 - The contract does not provide process-crash recovery, reader isolation, or locks.
+- Each replacement goes through `designoptpy.core.io.rename_staged`, which the run archive, the X-Ray exports, and the animation export also use.
+  Windows refuses a rename while another process, such as a virus scanner or the search indexer, briefly holds a staged file open.
+  On Windows, the function therefore retries a rename that fails with the access-denied error (5) or the sharing violation (32).
+  It waits 10, 20, 40, 80, 160, 320, 640, and 640 ms (1.91 s in all), and then it raises the error of the last attempt unchanged.
+  On other systems, and for other errors, it makes one attempt.
 
 ### Figure export
 
@@ -934,7 +939,7 @@ Its SVG files are vector drawings that a vector editor can change, and its azimu
 
 ### Run archives
 
-Experimental: the DesignOptRs counterpart is incomplete (file archiving and console capture are lesson code in designopt-examples, no library component). This contract can change in DesignOptPy alone.
+Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (file archiving and console capture are lesson code in designopt-examples, no library component). This contract can change in DesignOptPy alone.
 `RunArchive` creates a unique results folder below `root/RESULTS`, copies selected input files, and can capture console output.
 
 - Pass `results_folder=path` for a direct destination: `path/folder_name/timestamp`.
@@ -951,7 +956,7 @@ Experimental: the DesignOptRs counterpart is incomplete (file archiving and cons
 
 ### Run results files
 
-Experimental: the DesignOptRs counterpart is incomplete (lesson code in designopt-examples, no library component). This contract can change in DesignOptPy alone.
+Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (lesson code in designopt-examples, no library component). This contract can change in DesignOptPy alone.
 `write_run_results(folder, *, run_name, elapsed_seconds, settings, results)` writes the settings and the numerical outcomes of a run into `Results.json` (`RUN_RESULTS_FILE`) in an existing run folder.
 `read_run_results(path, *, input_limits=None)` reads such a file back.
 

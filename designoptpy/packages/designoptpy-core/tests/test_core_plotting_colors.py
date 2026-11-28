@@ -647,7 +647,7 @@ def test_cmocean_rejects_invalid_configuration() -> None:
     """
     with pytest.raises(TypeError, match="invert"):
         colormap_cmocean(invert=1)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="colormap"):
+    with pytest.raises(ValueError, match="map_name must be one of"):
         colormap_cmocean("unknown-palette")
 
 
@@ -696,7 +696,7 @@ def test_packaged_palette_returns_independent_data_and_rejects_paths() -> None:
     changed = colormap_viridis()
     changed[:] = 0
     assert_allclose(colormap_viridis(), original, atol=1e-12)
-    with pytest.raises(ValueError, match="colormap"):
+    with pytest.raises(ValueError, match="map_name must be one of"):
         colormap_viridis("../viridis")
 
 

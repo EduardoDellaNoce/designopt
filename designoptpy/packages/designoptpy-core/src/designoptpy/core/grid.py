@@ -23,6 +23,7 @@ from designoptpy.core.arrays import (
     as_integer_array,
     as_samples,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry.box import Box
 
 
@@ -113,7 +114,8 @@ def compute_design_space_grid_value(
         If fixed variables, grid counts, supplied function rows, or scalar-output
         requirements are invalid, or the role is unknown.
     TypeError
-        If the supplied function, bounds, or supplied option containers have invalid types.
+        If the supplied function, bounds, or supplied option containers have invalid types,
+        or the role is not a string.
 
     Notes
     -----
@@ -124,8 +126,7 @@ def compute_design_space_grid_value(
         raise TypeError("function must be callable")
     if not isinstance(design_space, Box):
         raise TypeError("design_space must be a Box")
-    if not isinstance(role, str) or role not in {"scalar", "objective", "constraint"}:
-        raise ValueError("role must be scalar, objective, or constraint")
+    role = parse_choice(role, ("scalar", "objective", "constraint"), name="role")
     if callback_options is not None and not isinstance(callback_options, Mapping):
         raise TypeError("callback_options must be a mapping or None")
     options = dict(callback_options) if callback_options is not None else {}

@@ -43,6 +43,8 @@ fn optimize_least_squares<'py>(
     jacobian: Option<Bound<'py, PyAny>>,
     progress: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let method =
+        designopt_core::choice!(method, ["gauss-newton", "levenberg-marquardt"]).unwrap_or(method);
     let bounds = bounds.map(super::extract_point_bounds).transpose()?;
     if !matches!(method, "gauss-newton" | "levenberg-marquardt") {
         return Err(PyValueError::new_err(

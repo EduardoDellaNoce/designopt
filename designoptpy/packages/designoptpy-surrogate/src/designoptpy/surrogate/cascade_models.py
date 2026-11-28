@@ -24,6 +24,7 @@ import numpy as np
 from scipy.optimize import OptimizeResult, minimize
 
 from designoptpy.core.arrays import FloatArray, IntArray
+from designoptpy.core.choices import parse_choice
 from designoptpy.surrogate.model_protocols import (
     FitFailureKind,
     Prediction,
@@ -420,15 +421,23 @@ class CascadeForwardSurrogate:
             raise TypeError("optimizer_options must be a mapping")
         if not isinstance(self.warm_start, bool):
             raise TypeError("warm_start must be bool")
-        if self.nonconvergence not in ("use_result", "error"):
-            raise ValueError("nonconvergence must be 'use_result' or 'error'")
+        object.__setattr__(
+            self,
+            "nonconvergence",
+            parse_choice(self.nonconvergence, ("use_result", "error"), name="nonconvergence"),
+        )
         if not self.hidden_layer_sizes or any(
             isinstance(size, bool) or not isinstance(size, int) or size <= 0
             for size in self.hidden_layer_sizes
         ):
             raise ValueError("hidden_layer_sizes must contain positive integers")
-        if self.activation not in ("tanh", "logistic", "relu", "identity"):
-            raise ValueError("activation must be tanh, logistic, relu, or identity")
+        object.__setattr__(
+            self,
+            "activation",
+            parse_choice(
+                self.activation, ("tanh", "logistic", "relu", "identity"), name="activation"
+            ),
+        )
         if (
             isinstance(self.maximum_iterations, bool)
             or not isinstance(self.maximum_iterations, int)

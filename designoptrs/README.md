@@ -13,7 +13,7 @@ Language-specific array, object, metadata, and exception behavior stays in each 
 DesignOptRs is under active development. DesignOptPy, the Python implementation, is the reference implementation.
 DesignOptPy implements the same methods in Python.
 DesignOptRs ports confirmed DesignOptPy behavior through the checklist in [CONTRIBUTING.md](CONTRIBUTING.md#promote-a-designoptpy-behavior).
-DesignOptPy marks public items without a DesignOptRs counterpart as Experimental (`designoptpy/README.md`, section "Stability labels").
+DesignOptPy marks public items without a DesignOptRs counterpart as Not yet in DesignOptRs, and its SciPy, scikit-learn, and SymPy adapters as Python only, because DesignOptRs fills their roles with native algorithms (`designoptpy/README.md`, section "Stability labels").
 Earlier alignments with DesignOptPy covered region policies, component trimming, truss conditioning, stored-observation X-Ray workflows, and public names.
 Option values and native result names have one spelling, usually hyphenated, and bindings report the native names unchanged. These names agree exactly with DesignOptPy: the Runge-Kutta methods such as `ForwardEuler` and `3/8Rule`, the distance names of SciPy such as `sqeuclidean` and `cityblock`, the Gaussian selectors `length_scale`, `signal`, `noise`, and `shape`, the requirement spaces `Omega0` to `Omega3`, and the line search kind `backtracking_search`. Point method names use the hyphenated spelling of DesignOptPy, such as `quasi-newton` and `slp`. Solver status and stop-reason values keep the underscores of DesignOptPy.
 Prepared conversion settings, row-wise box volumes, exact box trials, and separate trimming clocks remain in use.
@@ -121,6 +121,17 @@ Inspect the method's termination, physical feasibility, and certificate fields b
 Unavailable data uses `Option`, whose missing value is `None`.
 Documented infinity and NaN signals retain their numerical meanings.
 Finite samples provide evidence. They do not prove requirements throughout a continuous design region.
+
+Choice names follow one rule, the choice-name rule of `designopt_core::choice_names`, which DesignOptPy applies too.
+A choice option takes one name from a fixed set: a solver, a sampler, a metric, a plot style, a file format, and so on.
+A user-supplied name matches a valid name when both are equal after this normalization: the ASCII letters `A` to `Z` become `a` to `z`, and `_` reads as `-`.
+No other character changes: spaces are not trimmed, no character is removed, and letters outside ASCII keep their case.
+So `"Two_Point"` names `"two-point"`, but `" two-point"` and `"twopoint"` name nothing.
+Every `from_name` function and every binding argument parser (Python, and the bridge for C, C++, and Julia) applies the rule and returns the canonical name.
+Records, logs, result files, `Display` text, and error messages show the canonical name, and an error for an unknown name lists the canonical names.
+User-written configuration JSON, such as an X-Ray configuration, reads its choice values under the rule (`designopt_core::choice_deserialize!`); its field names stay exact, and written files keep the canonical names.
+A compile-time check rejects a choice set with two names of one normalized text (`designopt_core::assert_choice_names!` and `designopt_core::choice!`).
+Column and field names of data files and workbooks, option keys, file paths, free-text labels, and Matplotlib marker and line-style codes, which distinguish letter case, are not choice names.
 
 Stochastic methods receive explicit generators or seeds.
 Native ChaCha8 seeds do not produce NumPy's samples.

@@ -166,12 +166,12 @@ impl AssignmentOrder {
         }
     }
 
-    /// Parse an exact name, or return None for an unsupported name.
-    /// Accept `by-groups` and `restricted-growth` without aliases or case folding.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `by-groups` and `restricted-growth`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "by-groups" => Some(Self::ByGroups),
-            "restricted-growth" => Some(Self::RestrictedGrowth),
+        match designopt_core::choice!(name, ["by-groups", "restricted-growth"]) {
+            Some("by-groups") => Some(Self::ByGroups),
+            Some("restricted-growth") => Some(Self::RestrictedGrowth),
             _ => None,
         }
     }

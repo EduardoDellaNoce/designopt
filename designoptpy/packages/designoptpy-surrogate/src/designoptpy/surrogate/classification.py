@@ -46,6 +46,7 @@ from designoptpy.surrogate.learning_boundaries import (
     LearningRunOptions,
     LearningStopReason,
     _budget_stop_reason,
+    _canonical_measure_choice,
     _chosen_measure,
     _draw_box_sample,
     _eligible_evaluation_rows,
@@ -1878,8 +1879,9 @@ class SvmActiveLearningOptions:
         The method reads the iteration, initial-evaluation, candidate, and new-sample
         counts, the region growth, and the selection of performance or physical
         feasibility measures. Iterations may be zero; the other counts are positive
-        non-Boolean integers. Growth is nonnegative finite. The checks establish a valid
-        sampling configuration without training a classifier.
+        non-Boolean integers. Growth is nonnegative finite. The method stores the canonical
+        ``measure_choice``. The checks establish a valid sampling configuration without
+        training a classifier.
 
         Returns
         -------
@@ -1901,7 +1903,7 @@ class SvmActiveLearningOptions:
                 raise ValueError(f"{name} must be a {qualifier} integer")
         if not np.isfinite(self.initial_region_growth) or self.initial_region_growth < 0:
             raise ValueError("initial_region_growth must be nonnegative and finite")
-        _use_performance(self.measure_choice)
+        object.__setattr__(self, "measure_choice", _canonical_measure_choice(self.measure_choice))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -2008,14 +2010,14 @@ class ClassificationPredicate(ImmutableArrayRecord):
         widths. It replaces NaN lower limits by negative infinity and NaN upper limits by
         positive infinity. Ordered inclusive limits define the admissible response
         interval; missing limits leave the corresponding side unbounded. The method
-        stores independent read-only arrays.
+        stores the canonical ``measure_choice`` and independent read-only arrays.
 
         Returns
         -------
         None
             No return value.
         """
-        _use_performance(self.measure_choice)
+        object.__setattr__(self, "measure_choice", _canonical_measure_choice(self.measure_choice))
         lower = _real_numeric_array(self.lower_limits, "lower_limits").reshape(-1).copy()
         upper = _real_numeric_array(self.upper_limits, "upper_limits").reshape(-1).copy()
         lower[np.isnan(lower)] = -np.inf

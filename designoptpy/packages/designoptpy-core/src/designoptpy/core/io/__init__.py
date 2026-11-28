@@ -10,7 +10,7 @@ closing of each file to control allocation, output replacement, and cleanup.
 
 from designoptpy.core.io.fields import extract_fields
 from designoptpy.core.io.literals import SpreadsheetValue, parse_spreadsheet_value
-from designoptpy.core.io.outputs import staged_output_files
+from designoptpy.core.io.outputs import rename_staged, staged_output_files
 from designoptpy.core.io.run_archive import (
     ConsoleLogging,
     ConsoleLoggingError,
@@ -68,6 +68,7 @@ __all__: list[str] = [
     "preflight_workbook_worksheets",
     "read_run_results",
     "read_workbook_model_data",
+    "rename_staged",
     "save_diary_files",
     "staged_output_files",
     "validate_archive_members",

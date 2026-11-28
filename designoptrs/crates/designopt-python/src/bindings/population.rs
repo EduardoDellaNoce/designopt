@@ -39,10 +39,13 @@ pub(super) fn population_options(
                 options.retain_populations = super::scalars::checked_extract(&value)?
             }
             "invalid_objective" => {
-                options.invalid_objective = match value.extract::<String>()?.as_str() {
-                    "error" => InvalidObjectivePolicy::Error,
-                    "positive-infinity" => InvalidObjectivePolicy::PositiveInfinity,
-                    "reject" => InvalidObjectivePolicy::Reject,
+                options.invalid_objective = match designopt_core::choice!(
+                    value.extract::<String>()?.as_str(),
+                    ["error", "positive-infinity", "reject"]
+                ) {
+                    Some("error") => InvalidObjectivePolicy::Error,
+                    Some("positive-infinity") => InvalidObjectivePolicy::PositiveInfinity,
+                    Some("reject") => InvalidObjectivePolicy::Reject,
                     _ => {
                         return Err(PyValueError::new_err(
                             "invalid_objective must be error, positive_infinity, or reject",
@@ -51,12 +54,15 @@ pub(super) fn population_options(
                 }
             }
             "sampling" => {
-                options.sampling = match value.extract::<String>()?.as_str() {
-                    "uniform" => PopulationSampling::Uniform,
-                    "latin-hypercube" => PopulationSampling::LatinHypercube,
+                options.sampling = match designopt_core::choice!(
+                    value.extract::<String>()?.as_str(),
+                    ["uniform", "latin-hypercube"]
+                ) {
+                    Some("uniform") => PopulationSampling::Uniform,
+                    Some("latin-hypercube") => PopulationSampling::LatinHypercube,
                     _ => {
                         return Err(PyValueError::new_err(
-                            "sampling must be uniform or latin_hypercube",
+                            "sampling must be uniform or latin-hypercube",
                         ));
                     }
                 }
@@ -147,6 +153,7 @@ pub(super) fn validate_velocity_sampling(
     callback: Option<&Bound<'_, PyAny>>,
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<()> {
+    let method = designopt_core::choice!(method, ["particle-swarm"]).unwrap_or(method);
     if callback.is_some() && method != "particle-swarm" {
         return Err(PyValueError::new_err(
             "velocity_sampling requires particle-swarm",
@@ -452,9 +459,12 @@ pub(super) fn scalar_options(
             match (method, name.as_str()) {
                 (_, "population") => population_options(
                     value.cast::<PyDict>()?,
-                    match method {
-                        "differential-evolution" => &mut differential.population,
-                        "particle-swarm" => &mut swarm.population,
+                    match designopt_core::choice!(
+                        method,
+                        ["differential-evolution", "particle-swarm"]
+                    ) {
+                        Some("differential-evolution") => &mut differential.population,
+                        Some("particle-swarm") => &mut swarm.population,
                         _ => &mut genetic.population,
                     },
                 )?,
@@ -465,9 +475,12 @@ pub(super) fn scalar_options(
                     differential.crossover_probability = super::scalars::checked_extract(&value)?
                 }
                 ("differential-evolution", "crossover") => {
-                    differential.crossover = match value.extract::<String>()?.as_str() {
-                        "whole-vector" => DifferentialCrossover::WholeVector,
-                        "binomial" => DifferentialCrossover::Binomial,
+                    differential.crossover = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["whole-vector", "binomial"]
+                    ) {
+                        Some("whole-vector") => DifferentialCrossover::WholeVector,
+                        Some("binomial") => DifferentialCrossover::Binomial,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "differential crossover must be whole_vector or binomial",
@@ -485,10 +498,13 @@ pub(super) fn scalar_options(
                     swarm.social = super::scalars::checked_extract(&value)?
                 }
                 ("particle-swarm", "coefficients") => {
-                    swarm.coefficients = match value.extract::<String>()?.as_str() {
-                        "fixed" => SwarmCoefficients::Fixed,
-                        "signed-uniform" => SwarmCoefficients::SignedUniform,
-                        "positive-uniform" => SwarmCoefficients::PositiveUniform,
+                    swarm.coefficients = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["fixed", "signed-uniform", "positive-uniform"]
+                    ) {
+                        Some("fixed") => SwarmCoefficients::Fixed,
+                        Some("signed-uniform") => SwarmCoefficients::SignedUniform,
+                        Some("positive-uniform") => SwarmCoefficients::PositiveUniform,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "coefficients must be fixed, signed_uniform, or positive_uniform",
@@ -566,10 +582,13 @@ pub(super) fn scalar_options(
                     }
                 }
                 ("genetic-algorithm", "crossover") => {
-                    genetic.crossover = match value.extract::<String>()?.as_str() {
-                        "heuristic" => GeneticCrossover::Heuristic,
-                        "arithmetic" => GeneticCrossover::Arithmetic,
-                        "variable-exchange" => GeneticCrossover::VariableExchange,
+                    genetic.crossover = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["heuristic", "arithmetic", "variable-exchange"]
+                    ) {
+                        Some("heuristic") => GeneticCrossover::Heuristic,
+                        Some("arithmetic") => GeneticCrossover::Arithmetic,
+                        Some("variable-exchange") => GeneticCrossover::VariableExchange,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "genetic crossover must be heuristic, arithmetic, or variable_exchange",
@@ -695,8 +714,9 @@ fn optimize_population<'py>(
             }
         };
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let result = match method {
-        "differential-evolution" => differential_evolution(
+    let result = match designopt_core::choice!(method, ["differential-evolution", "particle-swarm"])
+    {
+        Some("differential-evolution") => differential_evolution(
             &mut scalar,
             &bounds.inner,
             initial,
@@ -704,7 +724,7 @@ fn optimize_population<'py>(
             &differential,
             callback,
         ),
-        "particle-swarm" => particle_swarm_with_velocity_sampling(
+        Some("particle-swarm") => particle_swarm_with_velocity_sampling(
             &mut scalar,
             &bounds.inner,
             initial,

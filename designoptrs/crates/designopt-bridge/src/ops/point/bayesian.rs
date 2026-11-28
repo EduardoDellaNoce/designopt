@@ -33,25 +33,45 @@ use rand_chacha::ChaCha8Rng;
 use std::rc::Rc;
 
 impl FromValue for GaussianKernel {
-    /// Read an exact kernel name: `squared_exponential`, `exponential`, `matern32`, `matern52`, or `rational_quadratic`.
+    /// Read a kernel name under the choice-name rule of `designopt_core::choice_names`: `squared_exponential`,
+    /// `exponential`, `matern32`, `matern52`, or `rational_quadratic`. An error lists these names.
     fn read(value: &Value) -> BridgeResult<Self> {
         let name = value.as_text()?;
-        Self::from_name(name).ok_or_else(|| BridgeError::invalid(format!("unknown kernel: {name}")))
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "kernel",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
     }
 }
 impl FromValue for GaussianBasis {
-    /// Read an exact mean basis name: `zero`, `constant`, `linear`, or `quadratic`.
+    /// Read a mean basis name under the choice-name rule of `designopt_core::choice_names`: `zero`, `constant`,
+    /// `linear`, or `quadratic`. An error lists these names.
     fn read(value: &Value) -> BridgeResult<Self> {
         let name = value.as_text()?;
-        Self::from_name(name).ok_or_else(|| BridgeError::invalid(format!("unknown basis: {name}")))
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "basis",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
     }
 }
 impl FromValue for UncertaintyKind {
-    /// Read an exact uncertainty name: `response` or `latent`.
+    /// Read an uncertainty name under the choice-name rule of `designopt_core::choice_names`: `response` or
+    /// `latent`. An error lists these names.
     fn read(value: &Value) -> BridgeResult<Self> {
         let name = value.as_text()?;
-        Self::from_name(name)
-            .ok_or_else(|| BridgeError::invalid(format!("unknown uncertainty_kind: {name}")))
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "uncertainty_kind",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
     }
 }
 value_name!(UncertaintyKind, BayesianAcquisitionKind);
@@ -316,11 +336,14 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         };
     // Acquisition: [designs, current_best, exploration] -> one nonnegative score per row; the model
     // answers point.surrogate_prediction during the call.
+    // The bridge answers predictions only during the call, so it borrows the shared model.
     let mut scores = |points: ArrayView2<'_, f64>,
-                      model: &dyn SurrogateModel,
+                      model: &Rc<dyn SurrogateModel>,
                       current_best: f64,
                       offset: f64| {
-        let mut services = PredictionServices { model };
+        let mut services = PredictionServices {
+            model: model.as_ref(),
+        };
         callbacks.call::<Array1<f64>>(
             custom_acquisition.expect("supplied acquisition"),
             vec![points.value(), current_best.value(), offset.value()],

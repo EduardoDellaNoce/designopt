@@ -1310,10 +1310,10 @@ impl HostCallback for QuarterDeficit {
 }
 
 /// The performance-score workflow minimizes the deficit score of a host evaluator and rejects an
-/// unknown rule name.
+/// unknown rule name. `geometric mean` keeps its space under the choice-name rule, so it names no rule.
 ///
-/// Regression: C, C++, and Julia callers cannot run `optimize_performance_score`, or a rule name is
-/// accepted with another spelling than the native one.
+/// Regression: C, C++, and Julia callers cannot run `optimize_performance_score`, or a near miss of a
+/// rule name is accepted.
 #[test]
 fn performance_score_workflow_runs_a_host_evaluator() {
     let registry = Registry::standard();
@@ -1337,7 +1337,7 @@ fn performance_score_workflow_runs_a_host_evaluator() {
     let (_, design) = required(&result, "design").as_real_array().unwrap();
     assert!(design[0] < 1.0, "{design:?}");
     assert!(matches!(required(&result, "objective"), Value::Real(_)));
-    let error = run(vec![("score_good", Value::Text("geometric_mean".into()))]).unwrap_err();
+    let error = run(vec![("score_good", Value::Text("geometric mean".into()))]).unwrap_err();
     assert_eq!(error.kind, ErrorKind::InvalidInput);
 }
 
@@ -2029,7 +2029,8 @@ impl HostCallback for FixedStatusInner {
 }
 
 /// A host inner optimizer may report the surrogate work-budget statuses `max_model_fits` and
-/// `max_acquisition_rows`: the retained custom inner result keeps them, and an unknown name is an input error.
+/// `max_acquisition_rows`: the retained custom inner result keeps them, and an unknown name is an input error
+/// that lists the canonical status names.
 ///
 /// Regression: the bridge status parser of host solver records lacks the two statuses of the Bayesian work
 /// budgets, so a C, C++, or Julia solver that reports them fails with `unknown native optimization status`.
@@ -2069,5 +2070,12 @@ fn custom_inner_results_keep_the_surrogate_budget_statuses() {
     }
     let error = run("budget_spent").expect_err("unknown status");
     assert_eq!(error.kind, ErrorKind::InvalidInput);
-    assert_eq!(error.message, "unknown native optimization status");
+    assert!(
+        error
+            .message
+            .starts_with("optimization status must be one of 'converged', 'optimal',")
+            && error.message.ends_with("; got 'budget_spent'"),
+        "{}",
+        error.message
+    );
 }

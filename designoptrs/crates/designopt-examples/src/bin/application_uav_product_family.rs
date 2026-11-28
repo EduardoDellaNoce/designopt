@@ -59,7 +59,7 @@
 //! `--figure-formats svg,png` also saves a PNG copy of each figure: `cargo run --release -p designopt-examples
 //! --features figure-export --bin application_uav_product_family -- --figure-formats svg,png`. With PNG copies, a
 //! figure size whose largest figure exceeds the PNG raster limits is an input error before the run starts; the
-//! message names the largest size of the same proportions for PNG (1609x1106 at the default proportions).
+//! message names the largest size of the same proportions for PNG (1206x746 at the default proportions).
 //! SVG-only runs keep the full size range. No build writes PDF files: `pdf` is an input error that names the
 //! missing PDF backend.
 //!
@@ -164,7 +164,7 @@ fn print_usage() {
   --report-every N               SSO progress line interval in iterations, 0 for none (50)
   --no-figures                   draw no figure; a saved run still writes its checkpoints and Results.json
   --no-case-figures              draw only the summary figures (no assignment, convergence, or work-count figures)
-  --figure-size WIDTHxHEIGHT     size of the cost figure in pixels; the other figures and the text scale with it (640x440)
+  --figure-size WIDTHxHEIGHT     size of the cost figure in pixels; the other figures and the text scale with it (640x396)
   --no-metaheuristic-median      draw no median line in the GA run distributions
   --no-metaheuristic-runtime     draw no runtime panel in the GA run distributions
   --no-cost-parameters-in-title  title the cost figures without the exponent and the complexity cost
@@ -187,7 +187,7 @@ fn parse<T: std::str::FromStr>(flag: &str, value: Option<OsString>) -> Result<T,
         .map_err(|_| format!("{flag} has an invalid value").into())
 }
 
-/// Parse a figure size `WIDTHxHEIGHT` of two positive integers in pixels, such as `640x440`.
+/// Parse a figure size `WIDTHxHEIGHT` of two positive integers in pixels, such as `640x396`.
 /// Return an error with an example for a missing value or another form.
 fn parse_figure_size(value: Option<OsString>) -> Result<[u32; 2], Error> {
     let size = value.and_then(|value| {
@@ -197,7 +197,7 @@ fn parse_figure_size(value: Option<OsString>) -> Result<[u32; 2], Error> {
         let height: u32 = height.parse().ok()?;
         (width > 0 && height > 0).then_some([width, height])
     });
-    size.ok_or_else(|| "--figure-size needs WIDTHxHEIGHT in pixels, for example 640x440".into())
+    size.ok_or_else(|| "--figure-size needs WIDTHxHEIGHT in pixels, for example 640x396".into())
 }
 
 /// Parse a positive allowance, or `inf` for no allowance.

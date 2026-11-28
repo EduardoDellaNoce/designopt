@@ -2548,7 +2548,8 @@ def test_per_fold_panels_reject_missing_fold_metrics() -> None:
     Notes
     -----
     Without fold records, a per-fold title has no metrics to show, so the call raises.
-    Without metric titles, the same result draws one panel per fold.
+    Without metric titles, the same result draws one panel per fold. A layout name follows
+    the choice-name rule, so the near miss ``"perfold"`` names no layout.
 
     Regression: Prevent per-fold titles from showing wrong or missing metrics without an
     error, and prevent a mistyped layout name from drawing the default layout.
@@ -2558,8 +2559,8 @@ def test_per_fold_panels_reject_missing_fold_metrics() -> None:
         plot_cross_validation_predictions(result, panels="per-fold")
     figure = plot_cross_validation_predictions(result, panels="per-fold", show_metrics=False)
     assert [axis.get_title() for axis in figure.axes] == ["fold 1", "fold 2", "fold 3"]
-    with pytest.raises(ValueError, match="pooled or per-fold"):
-        plot_cross_validation_predictions(result, panels="per_fold")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="panels must be one of 'pooled', 'per-fold'"):
+        plot_cross_validation_predictions(result, panels="perfold")  # type: ignore[arg-type]
 
 
 def test_section_selection_draws_only_the_selected_pairs() -> None:

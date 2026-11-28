@@ -225,37 +225,42 @@ DesignOptRs, the Rust implementation in the `designoptrs` folder of the reposito
 DesignOptRs takes over confirmed DesignOptPy behavior. This step is a promotion.
 A counterpart is a public item of a DesignOptRs library component with the same behavior under the shared names,
 such as the option names and values, the result field names, and the status values.
-The [workspace README](README.md#stability-labels) states what the labels Stable and Experimental mean,
-and which public items carry a label.
+The [workspace README](README.md#stability-labels) defines the three labels Stable, Not yet in DesignOptRs, and Python only.
+It states what each label promises to a caller, and which public items carry a label.
 
 A new public item stays in DesignOptPy until it is confirmed and promoted.
-Until then it is Experimental, unless the README scope places it outside both labels,
-for example a host-language infrastructure name.
+Until then it is Not yet in DesignOptRs, unless the README scope places it outside the labels,
+for example a host-language infrastructure name, or labels it Python only, for example a SciPy adapter.
 
 Marker format and placement:
 
-- A marker is the documentation text that labels an item Experimental. A stable item has no marker.
-- In a docstring, the marker is a paragraph directly after the summary line. It has one of two texts:
-  - `Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.`
-  - `Experimental: the DesignOptRs counterpart is incomplete (<what is missing>). This contract can change in DesignOptPy alone.`
+- A marker is the documentation text that labels an item Not yet in DesignOptRs or Python only. A stable item has no marker.
+- In a docstring, the marker is a paragraph directly after the summary line. It starts with one of three texts:
+  - `Not yet in DesignOptRs: this contract can change in DesignOptPy alone.`
+  - `Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (<what is missing>). This contract can change in DesignOptPy alone.`
+  - `Python only: this adapter wraps <SciPy, scikit-learn, or SymPy>. DesignOptRs fills this role with its native <algorithm> and has no counterpart.`
+  Name the native algorithm with its DesignOptRs name, for example the solver name `sqp` or the type `RegressionFactorySurrogate`.
 - Mark the smallest element that lacks a counterpart.
   A module docstring marker covers every public name of the module. A class marker covers its members.
 - For a parameter, attribute, or result field, the marker starts its description in `Parameters`, `Attributes`, or `Returns`.
   For one option value, a sentence in the parameter description names the value.
-- In a README, the first paragraph of the section that documents an experimental item starts with the same marker text.
-  When the section also documents stable items, the paragraph that introduces the experimental item starts with it instead,
+- In a README, the first paragraph of the section that documents a marked item starts with the same marker text.
+  When the section also documents stable items, the paragraph that introduces the marked item starts with it instead,
   so the marker does not cover the stable items.
-  A table row appends "Experimental." to its description cell.
+  A table row appends "Not yet in DesignOptRs." or "Python only." to its description cell.
 - Never put the label in a heading.
   The fragment of a link derives from the heading text (see [Documentation](#documentation)), so a later promotion would break links.
-- Do not add a list of experimental items to a README. The markers are the record, and a search for `Experimental:` finds them.
+- Do not add a list of marked items to a README.
+  The markers are the record, and a search for `Not yet in DesignOptRs:` or `Python only:` finds them.
 
 Who may change a label:
 
 - A contributor who adds a public item, option, field, or value without a counterpart adds the marker in the same change.
   Review checks it.
-- Only the change that merges the counterpart removes the marker.
+- Only the change that merges the counterpart removes a Not yet in DesignOptRs marker.
   The same change adds one line to the owning changelog: the item is stable, and its counterpart is `<crate>::<path>`.
+- A Python only marker stays, because the adapter gets no counterpart.
+  A change that replaces the native DesignOptRs algorithm of the role also updates its name in the marker.
 - A marker on a stable item needs a maintainer decision.
   Record the decision and its reason in the owning changelog, for example when the counterpart is removed.
 

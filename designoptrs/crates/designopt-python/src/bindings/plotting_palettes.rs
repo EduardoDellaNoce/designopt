@@ -115,8 +115,9 @@ fn py_color_palette_okabe_ito<'py>(
 /// Return Paul Tol palette colors as rows of red, green, and blue in [0, 1].
 ///
 /// Inputs: `index` as for `color_palette_ibm`, except that an index of any sign wraps cyclically
-/// (`-1` is the last color), and `palette_type`, one of the 18 exact lowercase names such as
-/// `"bright"` (default), `"high-contrast"`, or `"discrete-rainbow-23"`. Names select colors only
+/// (`-1` is the last color), and `palette_type`, one of the 18 palette names such as
+/// `"bright"` (default), `"high-contrast"`, or `"discrete-rainbow-23"`, matched under
+/// the choice-name rule of `designopt_core::choice_names`. Names select colors only
 /// on the eight qualitative palettes. Errors (`ValueError`): an unknown palette name, an unknown
 /// color name, a name on a palette without color names, and a Boolean or another invalid request.
 #[pyfunction(name = "color_palette_tol", signature = (index=None, palette_type="bright"))]

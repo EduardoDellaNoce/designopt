@@ -33,7 +33,7 @@
 
 use designopt_core::format_general;
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR, item_color};
+use designopt_plotting::style::{BAD_COLOR, FigureColumn, FigureShape, GOOD_COLOR, item_color};
 use designopt_plotting::{CoordinateOrder, PlotOptions, Series2d, SeriesStyle, diagnostic_svg};
 use designopt_regions::{
     FacePointPreference, FacetMembershipOptions, GeometryStatus, GeometryWorkPolicy,
@@ -268,7 +268,7 @@ fn membership_svg(
             x_label: "x1".into(),
             y_label: "x2".into(),
             equal_aspect: Some(true),
-            ..Default::default()
+            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },
     )
 }

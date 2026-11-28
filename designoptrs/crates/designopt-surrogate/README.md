@@ -511,7 +511,7 @@ Available zero-column channels remain distinct from missing channels.
 
 `TopDownModelType` selects a matched default model and regional selector for `ScheduledTopDownStrategy`.
 Its names are `"gaussian"` (the default) and `"point-prediction"`, the DesignOptPy `train_top_down_mapping(model_type=...)` values.
-`from_name` accepts only these exact names: no other letter case, no underscores, and no short forms.
+`from_name` matches these names under the choice-name rule of `designopt_core::choice_names`, so `"Point_Prediction"` names `"point-prediction"`; short forms are not accepted.
 
 | Model type | `default_model()` | Limit requests of `default_selector()` | Exploration requests of `default_selector()` |
 | --- | --- | --- | --- |

@@ -110,6 +110,7 @@ from typing import Literal
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
@@ -372,8 +373,13 @@ class SqpOptions(ImmutableArrayRecord):
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         if not isinstance(self.curvature_policy, str):
             raise TypeError("curvature_policy must be 'diagonal-shift' or 'strict'.")
-        if self.curvature_policy not in ("diagonal-shift", "strict"):
-            raise ValueError("curvature_policy must be 'diagonal-shift' or 'strict'.")
+        object.__setattr__(
+            self,
+            "curvature_policy",
+            parse_choice(
+                self.curvature_policy, ("diagonal-shift", "strict"), name="curvature_policy"
+            ),
+        )
         if (
             not np.isfinite(self.minimum_subproblem_curvature)
             or self.minimum_subproblem_curvature <= 0.0

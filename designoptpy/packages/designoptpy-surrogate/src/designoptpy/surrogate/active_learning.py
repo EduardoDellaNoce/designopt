@@ -36,8 +36,10 @@ from scipy.optimize import minimize
 
 from designoptpy.core import BottomUpMapping
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.surrogate.acquisition import (
+    _SCIPY_MINIMIZE_METHOD_NAMES,
     AcquisitionOptimizationResult,
     _batched_gradient_step,
     _forward_difference_rows,
@@ -50,6 +52,7 @@ from designoptpy.surrogate.learning_boundaries import (
     LearningRunOptions,
     LearningStopReason,
     _budget_stop_reason,
+    _canonical_measure_choice,
     _chosen_measure,
     _draw_box_sample,
     _eligible_evaluation_rows,
@@ -351,7 +354,9 @@ def scipy_uncertainty_optimizer(
 
     del rng
     starts = _validate_box_sample(starts, design_space)
-    method = str(options.get("method", "L-BFGS-B"))
+    method = parse_choice(
+        options.get("method", "L-BFGS-B"), _SCIPY_MINIMIZE_METHOD_NAMES, name="optimizer method"
+    )
     minimize_options = options.get("options")
     if minimize_options is not None and not isinstance(minimize_options, Mapping):
         raise TypeError("optimizer option 'options' must be a mapping")
@@ -657,10 +662,10 @@ def gaussian_straddle_acquisition(
     if options:
         names = ", ".join(sorted(options))
         raise TypeError(f"gaussian_straddle_acquisition got unsupported options: {names}")
-    if uncertainty_kind is not None and (
-        not isinstance(uncertainty_kind, str) or uncertainty_kind not in {"response", "latent"}
-    ):
-        raise ValueError("uncertainty_kind must be response, latent, or None")
+    if uncertainty_kind is not None:
+        uncertainty_kind = parse_choice(
+            uncertainty_kind, ("response", "latent"), name="uncertainty_kind"
+        )
     if exploration_factor < 0 or np.isnan(exploration_factor):
         raise ValueError("exploration_factor must be nonnegative or positive infinity")
     lower, upper, deviation = _gaussian_limits_and_deviation(
@@ -1141,8 +1146,8 @@ class BayesianUncertaintyOptions:
         ``initial_region_growth``, ``snapshot_policy``, and ``measure_choice``.
         Iterations are nonnegative; initial and batch counts are positive non-Boolean
         integers. Growth is finite and nonnegative. The method normalizes snapshot
-        retention and validates the selected measures. Configuration checks do not fit
-        or evaluate a model.
+        retention, validates the selected measures, and stores the canonical
+        ``measure_choice``. Configuration checks do not fit or evaluate a model.
 
         Returns
         -------
@@ -1160,7 +1165,7 @@ class BayesianUncertaintyOptions:
         if not np.isfinite(self.initial_region_growth) or self.initial_region_growth < 0:
             raise ValueError("initial_region_growth must be nonnegative and finite")
         object.__setattr__(self, "snapshot_policy", _resolve_snapshot_policy(self.snapshot_policy))
-        _use_performance(self.measure_choice)
+        object.__setattr__(self, "measure_choice", _canonical_measure_choice(self.measure_choice))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1523,8 +1528,7 @@ def train_bayesian_uncertainty(
     """
 
     started = time.perf_counter()
-    if nonconvergence not in {"use_candidate", "error"}:
-        raise ValueError("nonconvergence must be use_candidate or error")
+    nonconvergence = parse_choice(nonconvergence, ("use_candidate", "error"), name="nonconvergence")
     resolved_snapshot_policy = _resolve_snapshot_policy(snapshot_policy)
     options = BayesianUncertaintyOptions(
         iterations,

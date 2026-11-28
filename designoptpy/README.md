@@ -171,6 +171,19 @@ Separate wheels can therefore contribute `designoptpy.*` packages without sharin
   This interface-based compatibility is structural typing.
 - Missing or unprocessed data remains `None`; it is not converted to zero.
 - Names follow Python conventions, including the solver names of `designoptpy.point.solve`.
+- Choice names follow one rule, the choice-name rule of `designoptpy.core.choices`.
+  A choice option takes one name from a fixed set: a solver, a sampler, a metric, a plot style, a file format, and so on.
+  A user-supplied name matches a valid name when both are equal after this normalization:
+  the ASCII letters `A` to `Z` become `a` to `z`, and `_` reads as `-`.
+  No other character changes: spaces are not trimmed, no character is removed, and letters outside ASCII keep their case.
+  So `"Two_Point"` names `"two-point"`, but `" two-point"` and `"twopoint"` name nothing.
+  The parsed value is the canonical name, the spelling of the library.
+  Records, logs, result files, `repr` text, and error messages show the canonical name, and an error for an unknown name lists the canonical names.
+  Two valid names of one set never have the same normalized text; a check rejects such a set.
+  The rule makes every case and separator spelling of one name select the same choice, in DesignOptPy and in DesignOptRs.
+  SciPy distance names match the SciPy names, aliases, and `test_` forms under the rule and reach SciPy in its spelling.
+  Column and field names in data files and workbooks, option keys, file paths, and free-text labels are not choice names.
+  Their readers keep their own rules.
 - Plotting functions return Matplotlib figures, axes, or artists and do not change global figure defaults.
 
 Terms of the result contract:
@@ -202,8 +215,9 @@ from designoptpy.sso import BoxSsoOptions, optimize_box
 
 ## Stability labels
 
-Each public item of the five library distributions is Stable or Experimental.
+Each public item of the five library distributions has one of three labels: Stable, Not yet in DesignOptRs, or Python only.
 The label tells whether DesignOptRs, the Rust implementation in the `designoptrs` folder of the repository, shares the behavior.
+It also tells a caller what to expect when the item changes, and what replaces the item in DesignOptRs.
 
 - **Stable**: DesignOptRs has a counterpart, and DesignOptRs tests check the agreement.
   A counterpart is a public item of a DesignOptRs library component with the same behavior under the shared names:
@@ -212,31 +226,46 @@ The label tells whether DesignOptRs, the Rust implementation in the `designoptrs
   The tests compare with reference vectors, which are recorded DesignOptPy inputs and outputs, or check invariants for random behavior.
   Stable does not promise that the interface never changes.
   It promises that DesignOptPy and DesignOptRs change it together, with changelog entries in both.
-- **Experimental**: DesignOptRs has no counterpart, or the counterpart is incomplete: an option, a field, or a value is missing.
-  The contract can change in DesignOptPy alone.
+  A caller can use the counterpart in DesignOptRs with the same names and the same behavior.
+- **Not yet in DesignOptRs**: DesignOptRs has no counterpart, or the counterpart is incomplete: an option, a field, or a value is missing.
+  The contract can change in DesignOptPy alone until a promotion gives the item a complete counterpart.
+  A caller finds no complete counterpart in DesignOptRs yet.
   All quality rules still apply: correct mathematics, truthful result signals, documentation, and behavior tests.
-  The label does not say whether DesignOptRs will take over the item.
+  The label does not mean that the item is unfinished. It does not say whether DesignOptRs will take over the item.
+- **Python only**: the item is an adapter that wraps SciPy, scikit-learn, or SymPy, and a caller selects or passes it.
+  An adapter converts the inputs and results between a third-party library and the DesignOptPy interface.
+  DesignOptRs fills the role of the adapter with a native algorithm, so the adapter gets no counterpart.
+  The marker names that native algorithm. A caller uses it in DesignOptRs instead of the adapter.
+  The results of the two implementations can differ, because the algorithms differ.
+  The contract can change in DesignOptPy alone, for example when the wrapped library changes.
+  All quality rules still apply.
 
 Theory: DesignOptPy is the reference implementation for learning, research, and experimentation.
 DesignOptRs is the stable, fast implementation, and it takes over confirmed DesignOptPy behavior.
 A shared behavior must change in both implementations at the same time, so a stable item changes only in a coordinated change.
-An experimental item has no such tie, so its contract can follow new research results in DesignOptPy first.
+An item that is not yet in DesignOptRs has no such tie, so its contract can follow new research results in DesignOptPy first.
+The selected adapters get no counterpart by policy: they give DesignOptPy callers the methods of SciPy, scikit-learn, and SymPy,
+and DesignOptRs does not call Python libraries.
+DesignOptRs fills the same roles with native algorithms, with their own names and options.
 
 Where the label appears:
 
-- An unmarked public item is stable, except for the names that the scope below places outside both labels.
-  Only experimental items carry a marker.
-- The docstring of an experimental item has a paragraph directly after its summary line, so `help()` shows it.
-  The paragraph is one of two texts:
-  - `Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.`
-  - `Experimental: the DesignOptRs counterpart is incomplete (<what is missing>). This contract can change in DesignOptPy alone.`
+- An unmarked public item is stable, except for the names that the scope below places outside the labels.
+  Only the items labeled Not yet in DesignOptRs or Python only carry a marker.
+- The docstring of a marked item has a paragraph directly after its summary line, so `help()` shows it.
+  The paragraph starts with one of three texts:
+  - `Not yet in DesignOptRs: this contract can change in DesignOptPy alone.`
+  - `Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (<what is missing>). This contract can change in DesignOptPy alone.`
+  - `Python only: this adapter wraps <SciPy, scikit-learn, or SymPy>. DesignOptRs fills this role with its native <algorithm> and has no counterpart.`
+  A marker that covers several adapters uses the plural: "these adapters wrap" and "these roles".
 - A module docstring marker covers every public name of the module. A class marker covers its members.
   A marker at the start of a parameter, attribute, or result field description covers that entry.
-  A sentence in a parameter description can name one experimental option value.
-- In a component README, the first paragraph of the section that documents an experimental item starts with the same text.
-  When the section also documents stable items, the paragraph that introduces the experimental item starts with it.
-  A table row ends its description with "Experimental.". A heading never carries the label, so links stay valid after a promotion.
-- Search the docstrings and READMEs for `Experimental:` to find every experimental item.
+  A sentence in a parameter description can label individual option values.
+- In a component README, the first paragraph of the section that documents a marked item starts with the same text.
+  When the section also documents stable items, the paragraph that introduces the marked item starts with it.
+  A table row ends its description with "Not yet in DesignOptRs." or "Python only.".
+  A heading never carries the label, so links stay valid after a promotion.
+- Search the docstrings and READMEs for `Not yet in DesignOptRs:` and `Python only:` to find every marked item.
   No README keeps a list of them.
 
 Scope:
@@ -245,15 +274,16 @@ Scope:
 - The example, tutorial, and research programs in `examples/`, the X-Ray application, the workspace tooling,
   and private names (names that start with an underscore) carry no label.
   They hold no importable contract that DesignOptRs mirrors.
-- Host-language infrastructure names are outside both labels, so they carry no marker.
+- Host-language infrastructure names are outside the labels, so they carry no marker.
   This group holds the NumPy array aliases and coercion helpers, the validation predicates, the record base classes,
   the typing Protocols, the exception classes, `ConsoleLogging`, the clock and format helpers,
   and the Matplotlib figure, style, and color helpers.
   These names adapt the algorithms to Python, and they carry no behavior that DesignOptRs mirrors.
   Each implementation provides these services in the idiom of its own language.
-- A third-party adapter that a caller selects or passes is Experimental when DesignOptRs has no counterpart.
+- A third-party adapter that a caller selects or passes is Python only when DesignOptRs fills its role with a native algorithm.
   Examples are the SciPy point solvers and `SklearnRegressorSurrogate`.
-  A default inner optimizer or a scikit-learn learner factory is outside both labels
+  An adapter whose role DesignOptRs does not fill is Not yet in DesignOptRs.
+  A default inner optimizer or a scikit-learn learner factory is outside the labels
   when DesignOptRs fills the same role with a native algorithm.
   Its docstring names that native algorithm. The results of the two implementations can differ, because the algorithms differ.
 - The DesignOptRs documentation carries no label.

@@ -552,6 +552,38 @@ fn batch_json_value(value: &BatchOptionValue) -> Result<serde_json::Value> {
     })
 }
 
+/// Return a batch value whose enumerated text is replaced by the canonical choice name.
+///
+/// Input: the option name (a field or a dotted nested field) and the cell value. Output: for a text cell of an
+/// enumerated option (`requirement_space`, `apply_leanness`, `trimming_order`, `leanness_order`, `trimming.passes`,
+/// `trimming.order`, `trimming.leanness_order`, the `performance_scoring` policies, and the component shape
+/// types), the canonical name that the
+/// text names under the choice-name rule of `designopt_core::choice_names`; otherwise the value unchanged. Serde
+/// then reads the canonical name, so a table matches choice names as DesignOptPy does. A text that names no choice
+/// stays unchanged and fails in serde with the list of valid names.
+fn canonical_batch_text(name: &str, value: &BatchOptionValue) -> BatchOptionValue {
+    let BatchOptionValue::Text(text) = value else {
+        return value.clone();
+    };
+    let canonical = match name.rsplit('.').next().unwrap_or(name) {
+        "requirement_space" => {
+            crate::RequirementSpace::from_name(text).map(|choice| choice.as_str())
+        }
+        "apply_leanness" => crate::LeannessPolicy::from_name(text).map(|choice| choice.as_str()),
+        "trimming_order" | "leanness_order" | "order" => {
+            crate::TrimmingOrderMode::from_name(text).map(|choice| choice.as_str())
+        }
+        "passes" => crate::TrimmingPasses::from_name(text).map(|choice| choice.as_str()),
+        "good" => designopt_core::GoodScorePolicy::from_name(text).map(|choice| choice.as_str()),
+        "bad" => designopt_core::BadScorePolicy::from_name(text).map(|choice| choice.as_str()),
+        "shape_type" | "shape_type_exploration" | "shape_type_consolidation" => {
+            designopt_core::choice!(text, ["simple", "advanced"])
+        }
+        _ => None,
+    };
+    BatchOptionValue::Text(canonical.map_or_else(|| text.clone(), str::to_owned))
+}
+
 /// Decode one literal into an existing typed field. Invalid types remain configuration errors.
 fn decode_batch_option<T: serde::de::DeserializeOwned>(value: &BatchOptionValue) -> Result<T> {
     serde_json::from_value(batch_json_value(value)?).map_err(|error| {
@@ -1000,7 +1032,7 @@ fn batch_growth_adaptation(value: &BatchOptionValue) -> Result<GrowthAdaptation>
     };
     policy.ok_or_else(|| {
         DesignOptError::InvalidInput(
-            "growth_adaptation must be the exact text linear, volume, or volume-conservative, or [] for volume".into(),
+            "growth_adaptation must be one of 'linear', 'volume', 'volume-conservative', or [] for volume".into(),
         )
     })
 }
@@ -1207,12 +1239,14 @@ fn apply_table_case<'a, O>(
 }
 
 /// Set one box option field or dotted nested field through the Serde names of the option record.
-/// Unknown fields reject. Policy strings use their Serde names, such as `full`, `Omega2`, and `never`.
+/// Unknown fields reject. Policy strings name a choice under the choice-name rule (see `canonical_batch_text`), such
+/// as `full`, `Omega2`, or `never`.
 fn apply_box_batch_option(
     options: &mut BoxSsoOptions,
     name: &str,
     value: &BatchOptionValue,
 ) -> Result<()> {
+    let value = &canonical_batch_text(name, value);
     let mut record = serde_json::to_value(&*options).map_err(|error| {
         DesignOptError::InvalidInput(format!("serialize box batch options: {error}"))
     })?;
@@ -1330,6 +1364,7 @@ fn apply_component_batch_option(
     name: &str,
     value: &BatchOptionValue,
 ) -> Result<()> {
+    let value = &canonical_batch_text(name, value);
     assign_component_batch_fields!(
         options,
         name,
@@ -1436,7 +1471,7 @@ fn apply_component_shape_columns(
             {
                 Ok(None)
             }
-            Some(value) => decode_batch_option(value)
+            Some(value) => decode_batch_option(&canonical_batch_text(column, value))
                 .map(Some)
                 .map_err(|error| annotate(column, error)),
         }

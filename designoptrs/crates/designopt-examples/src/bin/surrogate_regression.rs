@@ -12,6 +12,7 @@
 
 use designopt_core::Result;
 use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_plotting::style::{FigureColumn, FigureShape};
 use designopt_plotting::{PlotOptions, surrogate_svg};
 use designopt_surrogate::{
     GaussianProcessOptions, GaussianProcessSurrogate, PolynomialOptions, PolynomialSurrogate,
@@ -117,7 +118,7 @@ fn main() -> Result<()> {
                     title: "Gaussian-process validation on a cubic spring".into(),
                     x_label: "Observed force [N]".into(),
                     y_label: "Predicted force [N]".into(),
-                    ..Default::default()
+                    ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
                 },
             )?,
         )?;

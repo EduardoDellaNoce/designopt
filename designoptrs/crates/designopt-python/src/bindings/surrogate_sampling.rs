@@ -28,6 +28,20 @@ fn default_candidate_count(
     designopt_surrogate::default_candidate_count(n_dimensions).map_err(native_error)
 }
 
+/// Canonical names of `distance metric`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const DISTANCE_METRIC_NAMES: &[&str] = &[
+    "euclidean",
+    "sqeuclidean",
+    "cityblock",
+    "chebyshev",
+    "cosine",
+    "correlation",
+    "minkowski",
+    "seuclidean",
+    "mahalanobis",
+];
+
 /// Parse an explicit fixed distance metric and its checked numerical parameters.
 fn distance_metric(dictionary: &Bound<'_, PyDict>) -> PyResult<DistanceMetric> {
     let mut name = "euclidean".to_string();
@@ -48,6 +62,22 @@ fn distance_metric(dictionary: &Bound<'_, PyDict>) -> PyResult<DistanceMetric> {
             }
         }
     }
+    let name = designopt_core::choice!(
+        &name,
+        [
+            "minkowski",
+            "seuclidean",
+            "mahalanobis",
+            "euclidean",
+            "sqeuclidean",
+            "cityblock",
+            "chebyshev",
+            "cosine",
+            "correlation"
+        ]
+    )
+    .map(str::to_owned)
+    .unwrap_or(name);
     if (power.is_some() && name != "minkowski")
         || (variance.is_some() && name != "seuclidean")
         || (inverse_covariance.is_some() && name != "mahalanobis")
@@ -56,30 +86,37 @@ fn distance_metric(dictionary: &Bound<'_, PyDict>) -> PyResult<DistanceMetric> {
             "distance parameters must belong to the selected metric",
         ));
     }
-    Ok(match name.as_str() {
-        "euclidean" => DistanceMetric::Euclidean,
-        "sqeuclidean" => DistanceMetric::SquaredEuclidean,
-        "cityblock" => DistanceMetric::Manhattan,
-        "chebyshev" => DistanceMetric::Chebyshev,
-        "cosine" => DistanceMetric::Cosine,
-        "correlation" => DistanceMetric::Correlation,
-        "minkowski" => DistanceMetric::Minkowski {
-            power: power.ok_or_else(|| PyValueError::new_err("minkowski requires power"))?,
+    Ok(
+        match designopt_core::choice!(name.as_str(), DISTANCE_METRIC_NAMES) {
+            Some("euclidean") => DistanceMetric::Euclidean,
+            Some("sqeuclidean") => DistanceMetric::SquaredEuclidean,
+            Some("cityblock") => DistanceMetric::Manhattan,
+            Some("chebyshev") => DistanceMetric::Chebyshev,
+            Some("cosine") => DistanceMetric::Cosine,
+            Some("correlation") => DistanceMetric::Correlation,
+            Some("minkowski") => DistanceMetric::Minkowski {
+                power: power.ok_or_else(|| PyValueError::new_err("minkowski requires power"))?,
+            },
+            Some("seuclidean") => DistanceMetric::StandardizedEuclidean {
+                variance: variance
+                    .ok_or_else(|| PyValueError::new_err("seuclidean requires variance"))?,
+            },
+            Some("mahalanobis") => DistanceMetric::Mahalanobis {
+                inverse_covariance: inverse_covariance.ok_or_else(|| {
+                    PyValueError::new_err("mahalanobis requires inverse_covariance")
+                })?,
+            },
+            _ => {
+                return Err(PyValueError::new_err(
+                    designopt_core::choice_names::unknown_choice(
+                        "distance metric",
+                        name.as_str(),
+                        DISTANCE_METRIC_NAMES,
+                    ),
+                ));
+            }
         },
-        "seuclidean" => DistanceMetric::StandardizedEuclidean {
-            variance: variance
-                .ok_or_else(|| PyValueError::new_err("seuclidean requires variance"))?,
-        },
-        "mahalanobis" => DistanceMetric::Mahalanobis {
-            inverse_covariance: inverse_covariance
-                .ok_or_else(|| PyValueError::new_err("mahalanobis requires inverse_covariance"))?,
-        },
-        _ => {
-            return Err(PyValueError::new_err(
-                "unsupported sampling distance metric",
-            ));
-        }
-    })
+    )
 }
 
 /// Copy a fixed distance metric to the same named-parameter dictionary accepted at the boundary.
@@ -140,10 +177,13 @@ pub(super) fn line_options(
                 "retain_history" => options.retain_history = checked_extract(&value)?,
                 "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
                 "first_search" => {
-                    options.first_search = match value.extract::<String>()?.as_str() {
-                        "bracketing" => RaySearchStrategy::Bracketing,
-                        "linear" => RaySearchStrategy::Linear,
-                        "none" => RaySearchStrategy::None,
+                    options.first_search = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["bracketing", "linear", "none"]
+                    ) {
+                        Some("bracketing") => RaySearchStrategy::Bracketing,
+                        Some("linear") => RaySearchStrategy::Linear,
+                        Some("none") => RaySearchStrategy::None,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "first_search must be bracketing, linear, or none",

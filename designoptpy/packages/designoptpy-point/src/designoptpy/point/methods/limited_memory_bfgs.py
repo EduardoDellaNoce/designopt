@@ -69,6 +69,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
@@ -301,8 +302,15 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
-        if self.first_derivative_stencil not in ("three-point", "two-point"):
-            raise ValueError('first_derivative_stencil must be "three-point" or "two-point".')
+        object.__setattr__(
+            self,
+            "first_derivative_stencil",
+            parse_choice(
+                self.first_derivative_stencil,
+                ("three-point", "two-point"),
+                name="first_derivative_stencil",
+            ),
+        )
         object.__setattr__(
             self,
             "gradient_relative_points",

@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, IntArray
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 
 if TYPE_CHECKING:
@@ -263,7 +264,7 @@ class _DeferredRegressor:
 
 def _validate_stepwise_options(
     p_enter: float, p_remove: float, upper: str, screening: str = "refit"
-) -> None:
+) -> tuple[Literal["linear", "interactions"], Literal["refit", "projection"]]:
     """Check the stepwise thresholds, the largest candidate model, and the screening.
 
     Parameters
@@ -277,11 +278,14 @@ def _validate_stepwise_options(
 
     Returns
     -------
-    None
-        No return value.
+    tuple of str
+        The canonical ``(upper, screening)`` names. The names follow the choice-name rule of
+        :mod:`designoptpy.core.choices`.
 
     Raises
     ------
+    TypeError
+        If ``upper`` or ``screening`` is not a string.
     ValueError
         If ``0 < p_enter < p_remove < 1`` fails, ``upper`` is not ``"linear"`` or
         ``"interactions"``, or ``screening`` is not ``"refit"`` or ``"projection"``.
@@ -289,10 +293,10 @@ def _validate_stepwise_options(
 
     if not (0.0 < p_enter < p_remove < 1.0):
         raise ValueError("p_enter and p_remove must satisfy 0 < p_enter < p_remove < 1")
-    if upper not in ("linear", "interactions"):
-        raise ValueError("upper must be 'linear' or 'interactions'")
-    if screening not in ("refit", "projection"):
-        raise ValueError("screening must be 'refit' or 'projection'")
+    return (
+        parse_choice(upper, ("linear", "interactions"), name="upper"),
+        parse_choice(screening, ("refit", "projection"), name="screening"),
+    )
 
 
 # One scored stepwise move: p-value, term, and its refitted model (None when screened).
@@ -1441,7 +1445,9 @@ class _AutoSearchRegressor(_DeferredRegressor):
 class SklearnRegressorSurrogate:
     """Wrap one cloned scikit-learn regressor per output measure.
 
-    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+    Python only: this adapter wraps scikit-learn. DesignOptRs fills this role with its native
+    regression learners of ``designopt-surrogate``, for example ``RegressionTreeSurrogate`` and
+    ``NeuralNetworkSurrogate``, and has no counterpart.
 
     Parameters
     ----------
@@ -1926,13 +1932,11 @@ def _search_estimator(
     # A failing candidate fit must not become a warning and a "successful" model.
     options.setdefault("error_score", "raise")
     options.setdefault("cv", 5)
-    if method == "grid":
+    if parse_choice(method, ("grid", "random"), name="method") == "grid":
         return GridSearchCV(estimator, normalized, **options)
-    if method == "random":
-        options.setdefault("n_iter", 50)
-        options.setdefault("random_state", 0)
-        return RandomizedSearchCV(estimator, normalized, **options)
-    raise ValueError("method must be 'grid' or 'random'")
+    options.setdefault("n_iter", 50)
+    options.setdefault("random_state", 0)
+    return RandomizedSearchCV(estimator, normalized, **options)
 
 
 def hyperparameter_search_surrogate(
@@ -1945,7 +1949,9 @@ def hyperparameter_search_surrogate(
 ) -> SklearnRegressorSurrogate:
     """Wrap an estimator in cross-validated grid or randomized model search.
 
-    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+    Python only: this adapter wraps scikit-learn. DesignOptRs fills this role with its native
+    hyperparameter search, ``RegressionFactorySurrogate`` of ``designopt-surrogate``, and has no
+    counterpart.
 
     Bare parameter names are accepted when they identify one unique nested
     pipeline parameter, so ``{"C": [...]}`` works for the standardized
@@ -2062,9 +2068,9 @@ def _surrogate_with_optional_search(
 
     if parameter_space is None:
         return SklearnRegressorSurrogate(estimator, search_interval)
+    search_method = parse_choice(search_method, ("grid", "random"), name="search_method")
     if isinstance(parameter_space, str):
-        if parameter_space != "auto":
-            raise ValueError("parameter_space must be a mapping, 'auto', or None")
+        parse_choice(parameter_space, ("auto",), name="parameter_space")
         if search_method != "random":
             raise ValueError("parameter_space='auto' requires search_method='random'")
         return SklearnRegressorSurrogate(
@@ -2579,7 +2585,7 @@ def stepwise_linear_surrogate(
     many candidates, ``"projection"`` replaces these fits by projections.
     """
 
-    _validate_stepwise_options(p_enter, p_remove, upper, screening)
+    upper, screening = _validate_stepwise_options(p_enter, p_remove, upper, screening)
     return SklearnRegressorSurrogate(
         _StepwiseLinearRegressor(
             p_enter=p_enter, p_remove=p_remove, upper=upper, screening=screening

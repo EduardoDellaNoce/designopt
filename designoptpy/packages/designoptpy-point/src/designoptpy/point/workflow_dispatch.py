@@ -25,6 +25,7 @@ from typing import Literal, cast
 
 import numpy as np
 
+from designoptpy.core.choices import check_choice_names, choice_key, parse_choice
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.least_squares import LeastSquaresProblem
@@ -38,6 +39,12 @@ type SolverOptions = object
 type SolverResult = OptimizationResult | MultiobjectiveOptimizationResult
 # Every solver is called as solver(problem) or solver(problem, options=options).
 type SolverFunction = Callable[..., SolverResult]
+# The input families of the bundled solvers, in their canonical spelling.
+_PROBLEM_FAMILIES: tuple[Literal["scalar", "multiobjective", "residual"], ...] = (
+    "scalar",
+    "multiobjective",
+    "residual",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,8 +105,11 @@ class SolverSpec:
             path = getattr(self, name)
             if path is not None and (not isinstance(path, str) or "." not in path):
                 raise ValueError(f"{name} must be a dotted import path.")
-        if self.problem_family not in {"scalar", "multiobjective", "residual"}:
-            raise ValueError("problem_family must be scalar, multiobjective, or residual.")
+        object.__setattr__(
+            self,
+            "problem_family",
+            parse_choice(self.problem_family, _PROBLEM_FAMILIES, name="problem_family"),
+        )
         if not isinstance(self.integers, bool):
             raise TypeError("integers must be a boolean.")
 
@@ -252,7 +262,6 @@ _SOLVERS = (
         True,
     ),
 )
-_SOLVER_NAMES = {entry.name: entry for entry in _SOLVERS}
 _LEAST_SQUARES_SOLVERS = {
     "gauss-newton": SolverSpec(
         "gauss-newton",
@@ -266,6 +275,14 @@ _LEAST_SQUARES_SOLVERS = {
         "designoptpy.point.methods.levenberg_marquardt.LevenbergMarquardtOptions",
         problem_family="residual",
     ),
+}
+# Solver names follow the choice-name rule of designoptpy.core.choices. The lookup tables are
+# keyed by the choice key of each canonical name, so a lookup with choice_key(name) finds a
+# solver in any accepted spelling. The check rejects two solver names with one key.
+check_choice_names([*(entry.name for entry in _SOLVERS), *_LEAST_SQUARES_SOLVERS])
+_SOLVER_NAMES = {choice_key(entry.name): entry for entry in _SOLVERS}
+_LEAST_SQUARES_SOLVER_NAMES = {
+    choice_key(name): entry for name, entry in _LEAST_SQUARES_SOLVERS.items()
 }
 
 
@@ -296,8 +313,8 @@ def list_solvers(
     strings, so discovery does not import solver implementations or create a mutable plugin
     registry.
     """
-    if problem_family not in {None, "scalar", "multiobjective", "residual"}:
-        raise ValueError("problem_family must be scalar, multiobjective, residual, or None.")
+    if problem_family is not None:
+        problem_family = parse_choice(problem_family, _PROBLEM_FAMILIES, name="problem_family")
     entries = (*_SOLVERS, *_LEAST_SQUARES_SOLVERS.values())
     return tuple(
         entry
@@ -312,7 +329,8 @@ def describe_solver(name: str) -> SolverSpec:
     Parameters
     ----------
     name : str
-        Bundled solver name. Case and underscore/hyphen forms follow solve.
+        Bundled solver name, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`.
 
     Returns
     -------
@@ -324,7 +342,7 @@ def describe_solver(name: str) -> SolverSpec:
     TypeError
         name is not text.
     ValueError
-        name does not identify a bundled solver.
+        name does not identify a bundled solver. The message lists the canonical names.
 
     Notes
     -----
@@ -334,10 +352,13 @@ def describe_solver(name: str) -> SolverSpec:
     """
     if not isinstance(name, str):
         raise TypeError("solver name must be text.")
-    key = name.casefold().replace("_", "-")
-    entry = _SOLVER_NAMES.get(key) or _LEAST_SQUARES_SOLVERS.get(key)
+    key = choice_key(name)
+    entry = _SOLVER_NAMES.get(key) or _LEAST_SQUARES_SOLVER_NAMES.get(key)
     if entry is None:
-        raise ValueError(f"unknown solver {name!r}.")
+        supported = ", ".join(
+            repr(item) for item in (*(spec.name for spec in _SOLVERS), *_LEAST_SQUARES_SOLVERS)
+        )
+        raise ValueError(f"unknown solver {name!r}; supported names are {supported}.")
     return entry
 
 
@@ -397,10 +418,11 @@ def solve(
     solver : str | SolverFunction | SolverSpec
         Bundled solver name, solver specification, or custom solver callable. A custom solver
         takes the problem and an optional ``options`` keyword and returns a normalized result.
-        The default is ``"scipy-minimize"``. Experimental: DesignOptRs has no counterpart of the
-        values ``"scipy-minimize"`` and ``"scipy-differential-evolution"``. Their contract can
-        change in DesignOptPy alone. The DesignOptRs default is the native ``"sqp"``, the
-        closest analog of SciPy SLSQP.
+        The default is ``"scipy-minimize"``. Python only: the values ``"scipy-minimize"`` and
+        ``"scipy-differential-evolution"`` select adapters that wrap SciPy. DesignOptRs fills
+        these roles with its native ``"sqp"`` and ``"differential-evolution"`` solvers and has
+        no counterpart. The DesignOptRs default is the native ``"sqp"``, the closest analog of
+        SciPy SLSQP.
     options : SolverOptions | None
         Options record of the selected bundled solver, for example ``ScipyMinimizeOptions`` for
         ``"scipy-minimize"``. A custom solver receives the value unchanged. ``None`` selects the
@@ -602,11 +624,10 @@ def solve(
                 "LeastSquaresProblem dispatch requires a named residual solver without workflow "
                 "options; call custom residual solvers directly."
             )
-        residual_name = (
-            solver.name if isinstance(solver, SolverSpec) else solver.casefold().replace("_", "-")
-        )
         residual_entry = (
-            solver if isinstance(solver, SolverSpec) else _LEAST_SQUARES_SOLVERS.get(residual_name)
+            solver
+            if isinstance(solver, SolverSpec)
+            else _LEAST_SQUARES_SOLVER_NAMES.get(choice_key(solver))
         )
         if residual_entry is None or residual_entry.problem_family != "residual":
             raise ValueError("LeastSquaresProblem requires gauss-newton or levenberg-marquardt.")
@@ -747,7 +768,8 @@ def _shared_generator(options: object) -> tuple[object, np.random.Generator | No
 def _named_entry(solver: str | SolverSpec, problem: OptimizationProblem) -> SolverSpec:
     """Resolve a bundled scalar or Pareto solver and check its integer support.
 
-    The function normalizes a name by case and by underscore/hyphen form. It uses a passed
+    The function matches a name under the choice-name rule of :mod:`designoptpy.core.choices`.
+    It uses a passed
     specification directly. Residual solvers and unknown names raise before a solver is loaded.
     A continuous-only solver rejects a problem with integer variables.
 
@@ -771,12 +793,12 @@ def _named_entry(solver: str | SolverSpec, problem: OptimizationProblem) -> Solv
         The name is unknown, or the problem has integer variables and the solver handles only
         continuous variables.
     """
-    name = solver.name if isinstance(solver, SolverSpec) else solver.casefold().replace("_", "-")
-    if name in _LEAST_SQUARES_SOLVERS:
-        raise TypeError(f"{name} requires LeastSquaresProblem.")
-    entry = solver if isinstance(solver, SolverSpec) else _SOLVER_NAMES.get(name)
+    key = choice_key(solver.name if isinstance(solver, SolverSpec) else solver)
+    if key in _LEAST_SQUARES_SOLVER_NAMES:
+        raise TypeError(f"{_LEAST_SQUARES_SOLVER_NAMES[key].name} requires LeastSquaresProblem.")
+    entry = solver if isinstance(solver, SolverSpec) else _SOLVER_NAMES.get(key)
     if entry is None:
-        supported = ", ".join(item.name for item in _SOLVERS)
+        supported = ", ".join(repr(item.name) for item in _SOLVERS)
         raise ValueError(f"unknown solver {solver!r}; supported names are {supported}.")
     if problem.has_integer_variables and not entry.integers:
         problem.require_continuous(entry.name)

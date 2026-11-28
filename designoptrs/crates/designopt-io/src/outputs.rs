@@ -41,19 +41,23 @@ impl Default for OutputLimits {
 /// Backups and completed output bytes obey `limits`. Empty destination batches are valid.
 /// This is not a crash transaction or a lock. Readers can observe intermediate replacements.
 /// Cleanup failures are reported. Failed rollback retains named backup paths for manual recovery.
+/// Each replacement and each rollback rename goes through [`designopt_core::rename_staged`], which retries a rename
+/// that Windows refuses for up to 1.91 s, for example while a virus scanner holds a staged file open.
 pub fn staged_output_files<T>(
     destinations: &[PathBuf],
     limits: &OutputLimits,
     write: impl FnOnce(&[PathBuf]) -> Result<T>,
 ) -> Result<T> {
     staged_output_files_with_replacer(destinations, limits, write, |source, destination| {
-        fs::rename(source, destination).map_err(|e| io_error("replace output", e))
+        designopt_core::rename_staged(source, destination)
+            .map_err(|e| io_error("replace output", e))
     })
 }
 
 /// Stage outputs with an injected single-file replacement operation for controlled failure handling.
 /// Inputs, limits, and results match `staged_output_files`. The replacer must atomically replace one file.
-/// Rollback always uses native filesystem replacement, independently of the injected operation.
+/// Rollback always uses native filesystem replacement through [`designopt_core::rename_staged`], independently of
+/// the injected operation.
 pub fn staged_output_files_with_replacer<T>(
     destinations: &[PathBuf],
     limits: &OutputLimits,
@@ -142,7 +146,7 @@ pub fn staged_output_files_with_replacer<T>(
                 let mut recovery = Vec::new();
                 for j in (0..=i).rev() {
                     let restore = if let Some(backup) = &backups[j] {
-                        fs::rename(backup, &outputs[j])
+                        designopt_core::rename_staged(backup, &outputs[j])
                     } else {
                         match fs::remove_file(&outputs[j]) {
                             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

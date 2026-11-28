@@ -41,9 +41,9 @@ pub(super) fn evaluate(
 }
 /// Parse the exact physical response channel used by regression or classifier labeling.
 pub(super) fn response_choice(value: &str) -> BridgeResult<LearningResponseChoice> {
-    match value {
-        "performance" => Ok(LearningResponseChoice::Performance),
-        "physical-feasibility" => Ok(LearningResponseChoice::PhysicalFeasibility),
+    match designopt_core::choice!(value, ["performance", "physical-feasibility"]) {
+        Some("performance") => Ok(LearningResponseChoice::Performance),
+        Some("physical-feasibility") => Ok(LearningResponseChoice::PhysicalFeasibility),
         _ => Err(BridgeError::invalid(
             "response must be performance or physical_feasibility",
         )),
@@ -228,6 +228,7 @@ fn train_mapping_workflow(args: &Args, context: &mut CallContext) -> BridgeResul
         .map(Value::as_text)
         .transpose()?
         .unwrap_or("uncertainty");
+    let strategy = designopt_core::choice!(strategy, ["scheduled_top_down"]).unwrap_or(strategy);
     let options = super::workflow_options::workflow_options_from(
         if strategy == "scheduled_top_down" {
             LearningWorkflowOptions::top_down()

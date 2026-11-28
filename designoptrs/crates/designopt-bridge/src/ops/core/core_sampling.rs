@@ -43,15 +43,17 @@ fn lloyd(value: Option<&Value>) -> BridgeResult<LloydOptions> {
             }
             "retain_geometry" => o.retain_geometry = v.as_bool()?,
             "voronoi_mode" => {
-                o.voronoi_mode = match v.as_text()? {
-                    "scipy-mean-site" => LloydVoronoiMode::ScipyMeanSite,
-                    "input-sites" => LloydVoronoiMode::InputSites,
-                    _ => {
-                        return Err(BridgeError::invalid(
-                            "voronoi_mode must be scipy_mean_site or input_sites",
-                        ));
+                o.voronoi_mode =
+                    match designopt_core::choice!(v.as_text()?, ["scipy-mean-site", "input-sites"])
+                    {
+                        Some("scipy-mean-site") => LloydVoronoiMode::ScipyMeanSite,
+                        Some("input-sites") => LloydVoronoiMode::InputSites,
+                        _ => {
+                            return Err(BridgeError::invalid(
+                                "voronoi_mode must be scipy_mean_site or input_sites",
+                            ));
+                        }
                     }
-                }
             }
             _ => unreachable!("checked keys"),
         }
@@ -86,21 +88,24 @@ fn latin(value: Option<&Value>) -> BridgeResult<LatinHypercubeOptions> {
                 }
             }
             "criterion" => {
-                o.criterion = match v.as_text()? {
-                    "none" => LatinHypercubeCriterion::None,
-                    "maximin" => LatinHypercubeCriterion::Maximin,
-                    "correlation" => LatinHypercubeCriterion::Correlation,
-                    _ => {
-                        return Err(BridgeError::invalid(
-                            "Latin criterion must be none, maximin, or correlation",
-                        ));
+                o.criterion =
+                    match designopt_core::choice!(v.as_text()?, ["none", "maximin", "correlation"])
+                    {
+                        Some("none") => LatinHypercubeCriterion::None,
+                        Some("maximin") => LatinHypercubeCriterion::Maximin,
+                        Some("correlation") => LatinHypercubeCriterion::Correlation,
+                        _ => {
+                            return Err(BridgeError::invalid(
+                                "Latin criterion must be none, maximin, or correlation",
+                            ));
+                        }
                     }
-                }
             }
             "optimization" => {
                 o.optimization = match v {
                     Value::None => None,
                     Value::Text(name) => {
+                        let name = designopt_core::choice!(name, ["none"]).unwrap_or(name);
                         if name != "none" {
                             return Err(BridgeError::invalid(
                                 "Latin optimization string must be none; use a budget dictionary for coordinate descent",
@@ -153,10 +158,10 @@ fn latin(value: Option<&Value>) -> BridgeResult<LatinHypercubeOptions> {
 
 /// Parse native bounded-ray probing policies without changing search effort.
 pub(super) fn ray(name: &str, key: &str) -> BridgeResult<RaySearchStrategy> {
-    match name {
-        "bracketing" => Ok(RaySearchStrategy::Bracketing),
-        "linear" => Ok(RaySearchStrategy::Linear),
-        "none" => Ok(RaySearchStrategy::None),
+    match designopt_core::choice!(name, ["bracketing", "linear", "none"]) {
+        Some("bracketing") => Ok(RaySearchStrategy::Bracketing),
+        Some("linear") => Ok(RaySearchStrategy::Linear),
+        Some("none") => Ok(RaySearchStrategy::None),
         _ => Err(BridgeError::invalid(format!(
             "{key} must be bracketing, linear, or none"
         ))),
@@ -252,15 +257,16 @@ fn hit(value: Option<&Value>) -> BridgeResult<HitAndRunOptions> {
                 }
             }
             "thinning_criterion" => {
-                o.thinning_criterion = match v.as_text()? {
-                    "last" => HitAndRunThinning::Last,
-                    "max-distance" => HitAndRunThinning::MaxDistance,
-                    _ => {
-                        return Err(BridgeError::invalid(
-                            "thinning_criterion must be last or max_distance",
-                        ));
+                o.thinning_criterion =
+                    match designopt_core::choice!(v.as_text()?, ["last", "max-distance"]) {
+                        Some("last") => HitAndRunThinning::Last,
+                        Some("max-distance") => HitAndRunThinning::MaxDistance,
+                        _ => {
+                            return Err(BridgeError::invalid(
+                                "thinning_criterion must be last or max_distance",
+                            ));
+                        }
                     }
-                }
             }
             "line_search_first_search" => o.line_search_first_search = ray(v.as_text()?, key)?,
             "thinning_distance_metric" => {
@@ -363,21 +369,24 @@ pub(super) fn register(registry: &mut Registry) {
             ]
         },
         |a, c| {
-            let method = match text_or(a, "method", "uniform")? {
-                "uniform" => {
+            let method = match designopt_core::choice!(
+                text_or(a, "method", "uniform")?,
+                ["uniform", "latin-hypercube"]
+            ) {
+                Some("uniform") => {
                     if a.optional("latin_options").is_some() {
                         return Err(BridgeError::invalid(
-                            "latin_options requires method=latin_hypercube",
+                            "latin_options requires method=latin-hypercube",
                         ));
                     }
                     BoxSamplingMethod::Uniform
                 }
-                "latin-hypercube" => {
+                Some("latin-hypercube") => {
                     BoxSamplingMethod::LatinHypercube(latin(a.optional("latin_options"))?)
                 }
                 _ => {
                     return Err(BridgeError::invalid(
-                        "method must be uniform or latin_hypercube",
+                        "method must be uniform or latin-hypercube",
                     ));
                 }
             };

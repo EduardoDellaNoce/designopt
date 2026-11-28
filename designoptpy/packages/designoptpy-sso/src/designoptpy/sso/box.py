@@ -23,6 +23,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core import DesignEvaluation, DesignEvaluator
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box, bounding_boxes, box_measure, box_volumes, grow_box
 
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields
@@ -938,7 +939,7 @@ def trim_box(
         removal = removal[:, None]
     initial = candidate_box or Box(np.min(points, axis=0), np.max(points, axis=0))
     if isinstance(passes, str):
-        passes = TrimmingPasses(passes.casefold().replace("-", "_"))
+        passes = parse_choice(passes, TrimmingPasses, name="passes")
     if not isinstance(controls, BoxTrimmingControls):
         raise TypeError("controls must be BoxTrimmingControls")
     maximum_passes = controls.maximum_passes

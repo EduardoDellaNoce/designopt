@@ -71,7 +71,7 @@ class SceneAndPaletteBehavior(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside the 5 colors"):
             color_palette_ibm(5)
         with self.assertRaisesRegex(ValueError, "unknown Tol palette"):
-            color_palette_tol(palette_type="Bright")  # type: ignore[arg-type]
+            color_palette_tol(palette_type="brite")  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "does not define color names"):
             color_palette_tol("blue", palette_type="sunset")
 

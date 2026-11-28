@@ -176,6 +176,7 @@ fn progress_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<ProgressPlo
             "prediction_batch_size" => result.prediction_batch_size = checked_extract(&value)?,
             "width" => result.width = checked_extract(&value)?,
             "height" => result.height = checked_extract(&value)?,
+            "slice_width" => result.slice_width = checked_extract(&value)?,
             "max_points" => result.max_points = checked_extract(&value)?,
             name => {
                 return Err(PyValueError::new_err(format!(

@@ -94,9 +94,11 @@ impl BayesianScoreKind {
         }
     }
 
-    /// Parse an exact interface name, or return `None` for another name. No case folding applies.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+        Self::ALL
+            .into_iter()
+            .find(|kind| designopt_core::choice_names::choice_name_matches(name, kind.as_str()))
     }
 
     /// Return the history marker of this kind: circle, diamond, or square.
@@ -135,6 +137,7 @@ impl BayesianScoreKind {
         }
     }
 }
+designopt_core::assert_choice_names!(BayesianScoreKind);
 
 /// Legend switch of the Bayesian progress frames. Size, title, and item budget come from
 /// `PlotOptions`.
@@ -804,6 +807,7 @@ pub fn bayesian_frame_svg(
         svg,
         plotted,
         skipped,
+        hidden_back_faces: 0,
     })
 }
 
@@ -1362,6 +1366,7 @@ pub fn bayesian_history_svg(
         svg,
         plotted,
         skipped,
+        hidden_back_faces: 0,
     })
 }
 

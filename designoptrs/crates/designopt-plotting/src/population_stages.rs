@@ -90,13 +90,20 @@ impl PopulationStage {
         }
     }
 
-    /// Return the stage of an exact name of [`PopulationStage::as_str`], or `None`. Names are not
-    /// case folded, and DesignOptPy's `auto` and `none` have no Rust stage.
+    /// Return the stage that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
+    /// DesignOptPy's `auto` and `none` have no Rust stage.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "differential_evolution" => Some(Self::DifferentialEvolution),
-            "genetic_algorithm" => Some(Self::GeneticAlgorithm),
-            "particle_swarm" => Some(Self::ParticleSwarm),
+        match designopt_core::choice!(
+            name,
+            [
+                "differential_evolution",
+                "genetic_algorithm",
+                "particle_swarm"
+            ]
+        ) {
+            Some("differential_evolution") => Some(Self::DifferentialEvolution),
+            Some("genetic_algorithm") => Some(Self::GeneticAlgorithm),
+            Some("particle_swarm") => Some(Self::ParticleSwarm),
             _ => None,
         }
     }

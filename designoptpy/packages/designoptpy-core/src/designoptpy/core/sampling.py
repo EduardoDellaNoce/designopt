@@ -29,6 +29,7 @@ from numpy.random.bit_generator import ISeedSequence
 from numpy.typing import DTypeLike
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_vector
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.regions import region_limit_line_search, select_max_distance
 from designoptpy.core.validation import validate_integer
@@ -150,17 +151,27 @@ class LatinHypercubeBackendOptions:
         Notes
         -----
         Strength is one or two. Optimization is absent, ``random-cd``, or ``lloyd``.
-        Criterion is absent, ``none``, ``maximin``, or ``correlation``. Sample-count restrictions
-        and the quality tradeoffs apply when sampling, not during this validation.
+        Criterion is absent, ``none``, ``maximin``, or ``correlation``. The method stores the
+        canonical name of each choice (choice-name rule, :mod:`designoptpy.core.choices`).
+        Sample-count restrictions and the quality tradeoffs apply when sampling, not during
+        this validation.
         """
         if not isinstance(self.scramble, bool):
             raise TypeError("scramble must be bool")
         if self.strength not in {1, 2} or isinstance(self.strength, bool):
             raise ValueError("strength must be 1 or 2")
-        if self.optimization not in {None, "random-cd", "lloyd"}:
-            raise ValueError("optimization must be None, 'random-cd', or 'lloyd'")
-        if self.criterion not in {None, "none", "maximin", "correlation"}:
-            raise ValueError("criterion must be None, 'none', 'maximin', or 'correlation'")
+        if self.optimization is not None:
+            object.__setattr__(
+                self,
+                "optimization",
+                parse_choice(self.optimization, ("random-cd", "lloyd"), name="optimization"),
+            )
+        if self.criterion is not None:
+            object.__setattr__(
+                self,
+                "criterion",
+                parse_choice(self.criterion, ("none", "maximin", "correlation"), name="criterion"),
+            )
         object.__setattr__(
             self, "iterations", validate_integer(self.iterations, "iterations", minimum=1)
         )
@@ -773,6 +784,8 @@ class HitAndRunOptions(ImmutableArrayRecord):
         positive with ``minimum <= initial <= maximum``, or the radius update factor does not
         exceed one. Also if a switch is not Boolean, or a search or thinning control is
         invalid.
+    TypeError
+        If ``thinning_criterion`` or ``line_search_first_search`` is not a string.
     """
 
     initial_point: FloatArray | None = None
@@ -851,14 +864,22 @@ class HitAndRunOptions(ImmutableArrayRecord):
             or self.max_steps < 0
         ):
             raise ValueError("max_steps must be a nonnegative integer or None")
-        if not isinstance(self.thinning_criterion, str) or (
-            self.thinning_criterion.casefold() not in {"last", "max-distance"}
-        ):
-            raise ValueError("thinning_criterion must be 'last' or 'max-distance'")
-        if not isinstance(self.line_search_first_search, str) or (
-            self.line_search_first_search.casefold() not in {"bracketing", "linear", "none"}
-        ):
-            raise ValueError("line_search_first_search must be bracketing, linear, or none")
+        object.__setattr__(
+            self,
+            "thinning_criterion",
+            parse_choice(
+                self.thinning_criterion, ("last", "max-distance"), name="thinning_criterion"
+            ),
+        )
+        object.__setattr__(
+            self,
+            "line_search_first_search",
+            parse_choice(
+                self.line_search_first_search,
+                ("bracketing", "linear", "none"),
+                name="line_search_first_search",
+            ),
+        )
         if self.line_search_tolerance is not None and (
             not np.isfinite(self.line_search_tolerance) or self.line_search_tolerance <= 0.0
         ):
@@ -1093,7 +1114,7 @@ def point_hit_and_run_sample(
             if not burn_in:
                 thinning[step_index] = current
         if not burn_in:
-            if config.thinning_criterion.casefold() == "max-distance" and sample_index > 1:
+            if config.thinning_criterion == "max-distance" and sample_index > 1:
                 selected = select_max_distance(
                     physical_result[: sample_index - 1],
                     original_box.interpolate(thinning),
@@ -1427,8 +1448,8 @@ def _latin_hypercube_backend_options(
     value : LatinHypercubeBackendOptions, mapping, or None
         Option record, mapping, or None for the defaults. Mapping keys ignore letter case,
         underscores, and hyphens. The keys are the field names of
-        :class:`LatinHypercubeBackendOptions`. A text ``criterion`` value ignores letter
-        case.
+        :class:`LatinHypercubeBackendOptions`. The record matches a text ``criterion`` under
+        the choice-name rule of :mod:`designoptpy.core.choices`.
 
     Returns
     -------
@@ -1456,10 +1477,7 @@ def _latin_hypercube_backend_options(
     unknown = sorted(set(normalized) - names)
     if unknown:
         raise ValueError(f"unsupported Latin-hypercube backend options: {unknown}")
-    values = dict(normalized)
-    if "criterion" in values and isinstance(values["criterion"], str):
-        values["criterion"] = values["criterion"].casefold()
-    return LatinHypercubeBackendOptions(**values)  # type: ignore[arg-type]
+    return LatinHypercubeBackendOptions(**normalized)  # type: ignore[arg-type]
 
 
 __all__: list[str] = [

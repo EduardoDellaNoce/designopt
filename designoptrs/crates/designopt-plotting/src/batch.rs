@@ -33,7 +33,8 @@ use crate::sso_comparison::{
 };
 use crate::sso_frame::{
     Anchor, AxisSpec, FigureSpec, Fill, FrameText, Hatch, Key, Mark, Panel, PanelRow, Pos, Stroke,
-    TickSpec, left_margin, render, right_margin,
+    TickSpec, label_stack_height, landscape_frame, left_margin, render, right_margin,
+    spread_labels,
 };
 use crate::sso_history::validate_history;
 use crate::sso_metrics::{figure, finite_max, finite_min, finite_or_nan, open};
@@ -898,9 +899,19 @@ pub fn batch_comparison_svgs(
     if prepared.is_empty() && box_prepared.is_none() {
         return Ok(Vec::new());
     }
-    let single = options.column == FigureColumn::Single;
+    let column = options.column;
+    let single = column == FigureColumn::Single;
     let mut views = Vec::new();
-    let mut push = |name: &str, figure: FigureSpec| -> Result<()> {
+    // `build` draws one view with the given factor of its row heights.
+    let mut push = |name: &str, build: &dyn Fn(f64) -> FigureSpec| -> Result<()> {
+        let mut figure = build(column.height_scale());
+        // A view with one or two rows of one panel each is a golden landscape figure: it is
+        // built again with its row heights scaled to fill the frame. The final view, with its
+        // side-by-side panels, keeps its row height.
+        if let Some((height, factor)) = landscape_frame(&figure, column) {
+            figure = build(column.height_scale() * factor);
+            figure.fixed_height = Some(height);
+        }
         if figure.plotted + figure.skipped > options.max_points {
             return Err(invalid("view records exceed max_points"));
         }
@@ -910,10 +921,15 @@ pub fn batch_comparison_svgs(
         });
         Ok(())
     };
-    push(
-        "PerformanceComparison-Evaluations",
-        evaluations_view(&prepared, box_prepared.as_ref(), scale, options.column),
-    )?;
+    push("PerformanceComparison-Evaluations", &|height_scale| {
+        evaluations_view(
+            &prepared,
+            box_prepared.as_ref(),
+            scale,
+            column,
+            height_scale,
+        )
+    })?;
     let mut costs: Vec<f64> = prepared
         .iter()
         .map(|run| run.last()[2])
@@ -922,27 +938,34 @@ pub fn batch_comparison_svgs(
     costs.sort_by(f64::total_cmp);
     costs.dedup();
     if costs.len() > 1 {
-        push(
-            "PerformanceComparison-Cost",
-            cost_view(&prepared, box_prepared.as_ref(), scale, options.column),
-        )?;
+        push("PerformanceComparison-Cost", &|height_scale| {
+            cost_view(
+                &prepared,
+                box_prepared.as_ref(),
+                scale,
+                column,
+                height_scale,
+            )
+        })?;
     }
-    push(
-        "PerformanceComparisonFinal",
-        final_view(&prepared, box_prepared.as_ref(), scale, single),
-    )?;
+    push("PerformanceComparisonFinal", &|_| {
+        final_view(&prepared, box_prepared.as_ref(), scale, single)
+    })?;
     Ok(views)
 }
 
 /// View 1, `PerformanceComparison-Evaluations`: measure and sample purity over the evaluations.
+///
+/// `height_scale` is the factor of every row height: the height scale of `column`, times the
+/// factor of the golden landscape frame when the view is built for it.
 fn evaluations_view(
     runs: &[Run],
     box_run: Option<&Run>,
     scale: &BatchMeasureScale,
     column: FigureColumn,
+    height_scale: f64,
 ) -> FigureSpec {
     let single = column == FigureColumn::Single;
-    let height_scale = column.height_scale();
     let mut figure = figure(f64::from(column.width()));
     let lasts: Vec<[f64; 3]> = runs.iter().map(Run::last).collect();
     let many = runs.len() > MANY_RUNS;
@@ -1137,7 +1160,8 @@ fn evaluations_view(
             clip: false,
         });
     }
-    // Names at the right edge of the measure panel, at most eight, stacked without overlap.
+    // Names at the right edge of the measure panel, at most eight, stacked without overlap and
+    // kept inside the panel.
     let named: Vec<&(&Run, CurveStyle)> =
         curves.iter().filter(|(_, s)| s.label.is_some()).collect();
     let main_height = 240.0 * height_scale;
@@ -1156,22 +1180,28 @@ fn evaluations_view(
             })
             .collect();
         ends.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let step = 14.0 / main_height;
-        let mut previous = f64::NEG_INFINITY;
+        // The axis fractions of the line ends are values on a linear unit axis. The baseline lies
+        // `dy` below the anchor: one font size of text above the baseline and a quarter font size
+        // below it.
+        let (size, dy) = (FigureText::STANDARD.text, 4.0);
+        let fractions: Vec<f64> = ends.iter().map(|(fraction, _, _)| *fraction).collect();
+        let unit = AxisSpec::linear(0.0, 1.0, "");
+        let extent = [size - dy, dy + 0.25 * size];
+        let placed = spread_labels(&fractions, &unit, main_height, 14.0, extent);
+        // A fitted frame grows the row until the stack fits (see `landscape_frame`).
+        main.min_height = label_stack_height(placed.len(), 14.0, extent);
         let mut room: f64 = 0.0;
-        for (fraction, run, color) in ends {
-            let placed = fraction.max(previous + step);
-            previous = placed;
+        for ((_, run, color), placed) in ends.into_iter().zip(placed) {
             let mut name = run.name.clone();
             if run.open() {
                 name.push('°');
             }
-            room = room.max(text_width(&crate::escape(&name), FigureText::STANDARD.text) + 10.0);
+            room = room.max(text_width(&crate::escape(&name), size) + 10.0);
             main.marks.push(Mark::Text {
                 x: Pos::Frac(1.0),
                 y: Pos::Frac(placed),
                 dx: 5.0,
-                dy: 4.0,
+                dy,
                 text: name,
                 anchor: Anchor::Start,
                 color: if is_light_color(color) {
@@ -1179,7 +1209,7 @@ fn evaluations_view(
                 } else {
                     color
                 },
-                size: FigureText::STANDARD.text,
+                size,
                 clip: false,
             });
         }
@@ -1289,14 +1319,17 @@ fn group_keys(groups: &[(Vec<usize>, MarkerShape, [u8; 3], bool)]) -> Vec<Key> {
 
 /// View 2, `PerformanceComparison-Cost`: last measure against total evaluations, with the
 /// non-dominated front.
+///
+/// `height_scale` is the factor of the row height, as in [`evaluations_view`].
 fn cost_view(
     runs: &[Run],
     box_run: Option<&Run>,
     scale: &BatchMeasureScale,
     column: FigureColumn,
+    height_scale: f64,
 ) -> FigureSpec {
     let single = column == FigureColumn::Single;
-    let height = 300.0 * column.height_scale();
+    let height = 300.0 * height_scale;
     let mut figure = figure(f64::from(column.width()));
     let lasts: Vec<[f64; 3]> = runs.iter().map(Run::last).collect();
     let measure: Vec<f64> = lasts.iter().map(|l| l[0]).collect();

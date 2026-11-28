@@ -3,7 +3,8 @@
 
 """Call SciPy solvers and return common DesignOptPy result records.
 
-Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+Python only: these adapters wrap SciPy. DesignOptRs fills these roles with its native
+``"sqp"`` and ``"differential-evolution"`` solvers and has no counterpart.
 
 The module translates bounds, constraints, termination codes, and derivative counts at the
 solver interface. Converting inputs and results between these interfaces makes each wrapper an
@@ -32,6 +33,7 @@ from scipy.optimize import NonlinearConstraint, OptimizeResult, minimize
 from scipy.optimize import differential_evolution as scipy_de
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.differentiation import DerivativePolicy
@@ -67,6 +69,25 @@ _ADAPTER_DE_KEYWORDS = frozenset(
     {"args", "bounds", "callback", "constraints", "func", "integrality", "rng", "seed", "x0"}
 )
 
+# The scipy.optimize.minimize methods in the spelling of the SciPy documentation. SciPy itself
+# ignores letter case; ScipyMinimizeOptions stores these canonical spellings.
+_SCIPY_MINIMIZE_METHODS = (
+    "Nelder-Mead",
+    "Powell",
+    "CG",
+    "BFGS",
+    "Newton-CG",
+    "L-BFGS-B",
+    "TNC",
+    "COBYLA",
+    "COBYQA",
+    "SLSQP",
+    "trust-constr",
+    "dogleg",
+    "trust-ncg",
+    "trust-exact",
+    "trust-krylov",
+)
 # SciPy reports success for these methods also after a small objective or step change. Such a
 # stop is not an optimality test, so the adapter verifies first-order stationarity after it.
 _STATIONARITY_CHECKED_METHODS = frozenset(
@@ -91,7 +112,8 @@ _STATIONARITY_CHECKED_METHODS = frozenset(
 class ScipyMinimizeOptions(ImmutableArrayRecord):
     """Controls of :func:`scipy_minimize`.
 
-    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+    Python only: this adapter wraps SciPy. DesignOptRs fills this role with its native
+    sequential quadratic programming solver ``"sqp"`` and has no counterpart.
 
     The options select the SciPy local method, its method-specific controls, optional analytic
     derivatives, and the retained history. ``solve(problem, "scipy-minimize", options=...)``
@@ -100,8 +122,12 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
     Attributes
     ----------
     method : str
-        Name of the ``scipy.optimize.minimize`` method. The default ``"SLSQP"`` selects
-        Sequential Least Squares Programming. A problem with finite bounds needs
+        Name of the ``scipy.optimize.minimize`` method: ``"Nelder-Mead"``, ``"Powell"``,
+        ``"CG"``, ``"BFGS"``, ``"Newton-CG"``, ``"L-BFGS-B"``, ``"TNC"``, ``"COBYLA"``,
+        ``"COBYQA"``, ``"SLSQP"``, ``"trust-constr"``, ``"dogleg"``, ``"trust-ncg"``,
+        ``"trust-exact"``, or ``"trust-krylov"``. The record stores this canonical spelling of a
+        name matched under the choice-name rule of :mod:`designoptpy.core.choices`. The default
+        ``"SLSQP"`` selects Sequential Least Squares Programming. A problem with finite bounds needs
         ``Nelder-Mead``, ``Powell``, ``L-BFGS-B``, ``TNC``, ``SLSQP``, ``trust-constr``,
         ``COBYLA``, or ``COBYQA``. A constrained problem needs ``SLSQP``, ``trust-constr``,
         ``COBYLA`` (inequalities only), or ``COBYQA``.
@@ -170,6 +196,9 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
         """
         if not isinstance(self.method, str):
             raise TypeError("method must be a SciPy minimize method name.")
+        object.__setattr__(
+            self, "method", parse_choice(self.method, _SCIPY_MINIMIZE_METHODS, name="method")
+        )
         _validate_scipy_options(self.scipy_options, frozenset({"method"}))
         for name in ("gradient", "hessian"):
             if getattr(self, name) is not None and not callable(getattr(self, name)):
@@ -195,7 +224,8 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
 class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
     """Controls of :func:`scipy_differential_evolution`.
 
-    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+    Python only: this adapter wraps SciPy. DesignOptRs fills this role with its native
+    differential evolution solver ``"differential-evolution"`` and has no counterpart.
 
     The options set the random generator, the SciPy keyword controls, and the retained generation
     history. ``solve(problem, "scipy-differential-evolution", options=...)`` takes this record.
@@ -278,7 +308,9 @@ def scipy_minimize(
 ) -> OptimizationResult:
     """Run ``scipy.optimize.minimize`` through the common result rules.
 
-    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+    Python only: this adapter wraps SciPy. DesignOptRs fills this role with its native
+    sequential quadratic programming solver ``"sqp"`` and has no counterpart.
+    ``"sqp"`` is the closest native analog of SciPy SLSQP, the default method of this adapter.
 
     The function requires one continuous starting design and a method that supports the supplied
     bounds and constraints. It converts the DesignOptPy residual groups to SciPy constraints, runs
@@ -575,7 +607,8 @@ def scipy_differential_evolution(
 ) -> OptimizationResult:
     """Run SciPy differential evolution through the common result rules.
 
-    Experimental: DesignOptRs has no counterpart. This contract can change in DesignOptPy alone.
+    Python only: this adapter wraps SciPy. DesignOptRs fills this role with its native
+    differential evolution solver ``"differential-evolution"`` and has no counterpart.
 
     Differential evolution (DE) is a population method. Each generation mixes the differences
     of population members into trial designs and keeps a trial when it improves its member.
@@ -1355,7 +1388,7 @@ def _scipy_status(
     Parameters
     ----------
     method : str
-        SciPy method name, in any letter case.
+        Canonical SciPy method name, as :class:`ScipyMinimizeOptions` stores it.
     result : OptimizeResult
         SciPy result with ``success``, ``status``, and the available ``nit`` and ``nfev``.
     scipy_options : Mapping[str, object]

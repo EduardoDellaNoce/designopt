@@ -40,7 +40,7 @@ use std::ffi::OsString;
 use std::str::FromStr;
 
 use designopt_core::{DesignOptError, Result, format_general};
-use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
+use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, RunOutput, say};
 use designopt_plotting::{
     Camera3d, PlotOptions, SvgPlot, TrussData, TrussDeformationOptions, TrussPlotOptions,
     TrussStructureData, TrussStructureOptions, svg_grid_with_title, truss_diagnostic_svg,
@@ -491,10 +491,13 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         axis_labels: ["x (mm)".into(), "y (mm)".into(), "z (mm)".into()],
         ..Camera3d::default()
     });
+    // The truss panels keep their size: a truss drawing is drawn to scale.
     let panel_options = |title: &str| PlotOptions {
         title: title.into(),
         x_label: "x (mm)".into(),
         y_label: "y (mm)".into(),
+        width: PANEL_SIZE[0],
+        height: PANEL_SIZE[1],
         ..Default::default()
     };
     let prescribed = prescribed_displacements_from_mask(data.fixed.view());

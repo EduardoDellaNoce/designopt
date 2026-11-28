@@ -2,6 +2,90 @@
 
 ## Unreleased
 
+### Results files retry a short Windows refusal
+
+- `RunOutput::write_results` and `RunOutput::write_results_as` rename the staged results file through
+  `designopt_core::rename_staged`. On Windows, a rename that fails with the access-denied error or the sharing
+  violation, for example while a virus scanner holds the staged file open, is tried again for up to 1.91 s. Before, one
+  such refusal made the run fail. Other systems and other errors keep the single rename. Result signal: none.
+
+### Shared model handle of a custom acquisition
+
+- `bayesian_progress::bayesian_progress_1d` gives a custom acquisition the retained `previous_surrogate` handle of each
+  record, as the `designopt-point` acquisition callback now requires (`&Rc<dyn SurrogateModel>`). Result signal: none.
+
+### Figure shapes and PNG resolution
+
+- PNG copies (`--figure-formats svg,png`, Cargo feature `figure-export`) now render at 2 raster pixels per SVG pixel
+  (was 1.5): 200 pixels per inch of the figure sizes, the 200 DPI raster resolution of DesignOptPy, so a 640 x 396
+  figure gives a 1280 x 792 PNG. SVG files keep their nominal size. Tradeoff: a PNG copy has about 1.8 times the
+  pixels, and its file is larger. Result signal: none.
+- The lesson figures follow the shapes of `designopt_plotting::style::figure_size`: the default plot size is the
+  landscape 640 x 396 pixels; every 3D view, the two-coordinate views with one screen scale (ellipses, sampling
+  regions, bounding boxes, search paths, crash and A-space boxes, product-family designs, the Pareto front check),
+  and the surrogate prediction-against-truth plots take the square 480 x 480 pixels, also the bead-slide component
+  views of two and three heights; a title too wide for a square figure (tutorial 03 training data, the bead-slide
+  component views, component sharing with empty common bounds, the tutorial 04 box scene) moves its first part into
+  a title band inside the square, and the view takes the rest of the height (the new `height_below_title`). The
+  progress views, the result dashboards, the Pareto archive view, the projection rows of tutorial 02 and of
+  `data_to_model_to_solution_space`, the tile grid of tutorial 09, the side-by-side region panels of the
+  area-stiffness study, the two mapping-parity panels of `surrogate_mapping_equivalence` (1280 x 480 together), and
+  the truss drawings keep 640 x 480 pixels per panel through the new constant `PANEL_SIZE`; the other tile grids and
+  the region-evolution figures keep their sizes. The SSO metric and comparison views with one or two rows are golden
+  landscape figures (see the `designopt-plotting` changelog). Result signal: none.
+- `product_family_demos::legend_height` takes the base height of the figure shape as its first input. **Breaking:**
+  callers pass it.
+- UAV product family: the cost and work-count figures are 640 x 396 pixels (were 640 x 440 and 640 x 400), an
+  assignment figure 480 x 480 (was 640 x 500), and a run-distribution panel 400 x 247 (was 400 x 400); the tiles keep
+  420 x 360 and 420 x 460. `UavFigureOptions::figure_size` scales every height by `H / 396` and every text size by
+  `min(W / 640, H / 396)`, so the default text sizes stay. The smallest accepted figure size is 384 x 320 pixels (was
+  406 x 280): below it, a run-distribution panel is smaller than the 240 x 200 panel minimum; a small study draws every
+  figure at 384 x 320. With PNG copies, the largest size of the default proportions is 1206 x 746 pixels (was
+  1609 x 1106). `--figure-size` documents the default 640x396. **Breaking:** a figure size of the former proportions
+  draws taller figures, and the sizes with a height of 280 to 319 pixels, valid before, are now input errors (the
+  message names 384 x 320), while widths of 384 to 405 pixels become valid. Result signal: none (no study result
+  changes).
+
+### Movable-node truss figures: one half-size GIF turn for every spatial figure (breaking)
+
+- `write_movable_node_figure` writes the camera turn of every spatial figure as one looping GIF file `<figure>.gif` of
+  all 150 frames at half the figure size (new constant `ROTATION_GIF_SCALE = 0.5`; 1280 by 960 pixels for the 2560 by
+  1920 figures of `36-coordinate-spatial`). It prints `Rotation: rendering the 150 GIF frames of <figure>` before the
+  first frame and `GIF: <path> (150 frames, 1280x960 pixels)` at the end; the run-folder `index.html` shows the GIF. A
+  figure with region layers writes only the GIF, instead of every fifth SVG frame in `<figure>-rotation/`. A figure
+  without region layers keeps its 150 SVG frames, the slider, and the line `Frames: <folder> (150 frames)`, and it also
+  writes the half-size GIF (before, it wrote a full-size GIF, and only in a build with the optional `gif-export`). This
+  covers `InitialTruss` of the solution-space study and every spatial figure of the optimization lesson. Cost: one more
+  half-size GIF per spatial figure without region layers. Measured in a release run of
+  `application_truss_movable_node_optimization --fast-first-run --topology 36-coordinate-spatial --no-show` (eight such
+  figures, one run on a computer shared with other work): 10 s to 39 s and 2.1 MB to 8.4 MB per GIF; the run took
+  174 s and its folder 76 MB. **Breaking:** remove `ROTATION_REGION_FRAME_STEP`, and the line
+  `Frames: <folder> (30 of 150 frames)` no longer occurs.
+- Tradeoff: a GIF frame holds at most 256 colors (0.15 % to 0.19 % of the pixels of measured half-size frames changed
+  by more than 8 of 255 levels against the lossless raster of the same size; 0.06 % at the full size), has half the
+  resolution of the figure, and plays by itself without a slider. The frames render one after the other, so the run
+  takes much longer: the release run `--fast-first-run --topology 36-coordinate-spatial --no-show` took 1112 s instead
+  of 49 s (221 to 346 s per GIF turn, on a computer shared with other work). In exchange, its run folder takes 61 MB
+  instead of 2090 MB, a region turn takes 9.4 to 11.4 MB instead of about 505 MB of SVG frames, and the turn shows all
+  150 views instead of 30. `--no-rotating-views` skips the turns.
+- Make `gif-export` a default feature of this crate. It adds pure Rust dependencies (`resvg`, `gif`, and their
+  dependencies, already in `Cargo.lock`) and 2.7 MB to the release binary of the study (9.9 MB to 12.6 MB). A build with `--no-default-features`
+  writes no GIF: no turn of a figure with region layers, and only the SVG frames of the other spatial figures.
+  `application_truss_movable_node_solution_spaces` and `application_truss_movable_node_optimization` print one note per
+  spatial run that names the feature.
+- `RunOutput::write_svg` adds the culled back faces of closed region surfaces to its console line:
+  `SVG: <path> (N items; M skipped; K hidden back faces not drawn)`. `N` keeps its meaning (every surface triangle
+  counts); figures without culled faces print the line as before. Result signal: console lines only; `Results.json`
+  does not change (it names no frame file).
+
+### One matching rule for choice names
+
+- The lessons and studies read their choice options (methods, models, training methods, solution-space types,
+  iteration-log levels, Runge-Kutta methods, and the study enumerations) under the choice-name rule of
+  `designopt_core::choice_names`: a user-supplied name matches a valid name when both are equal after the ASCII
+  letters `A` to `Z` are lowered and `_` is read as `-`; nothing else changes. Result signal: none. Every name that
+  was accepted before selects the same choice and gives the same result; the rule only accepts more spellings.
+
 ### Run-time tables (documentation)
 
 - Documentation: the run-time tables use new measurements of 2026-11-27 and 2026-11-28. A new release-build table

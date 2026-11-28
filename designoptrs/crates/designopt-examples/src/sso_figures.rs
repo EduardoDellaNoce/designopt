@@ -385,11 +385,11 @@ impl EvolutionLayout {
         }
     }
 
-    /// Return the layout of an exact interface name, or `None` for another name.
+    /// Return the layout that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "separate" => Some(Self::Separate),
-            "series" => Some(Self::Series),
+        match designopt_core::choice!(name, ["separate", "series"]) {
+            Some("separate") => Some(Self::Separate),
+            Some("series") => Some(Self::Series),
             _ => None,
         }
     }
@@ -414,11 +414,11 @@ impl MissingEvidencePolicy {
         }
     }
 
-    /// Return the policy of an exact interface name, or `None` for another name.
+    /// Return the policy that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "error" => Some(Self::Error),
-            "partial" => Some(Self::Partial),
+        match designopt_core::choice!(name, ["error", "partial"]) {
+            Some("error") => Some(Self::Error),
+            Some("partial") => Some(Self::Partial),
             _ => None,
         }
     }

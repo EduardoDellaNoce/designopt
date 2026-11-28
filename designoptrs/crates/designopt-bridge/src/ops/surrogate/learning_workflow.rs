@@ -316,6 +316,8 @@ pub(super) fn with_strategy<R>(
         .map(Value::as_text)
         .transpose()?
         .unwrap_or("uncertainty");
+    let strategy =
+        designopt_core::choice!(strategy, ["scheduled_top_down", "distance"]).unwrap_or(strategy);
     let settings = strategy_options(strategy, args.optional("strategy_options"))?;
     let limits = args
         .optional("limits")
@@ -401,6 +403,7 @@ fn train_learning_workflow(args: &Args, context: &mut CallContext) -> BridgeResu
         .map(Value::as_text)
         .transpose()?
         .unwrap_or("uncertainty");
+    let strategy = designopt_core::choice!(strategy, ["scheduled_top_down"]).unwrap_or(strategy);
     let options = workflow_options_from(
         if strategy == "scheduled_top_down" {
             LearningWorkflowOptions::top_down()
@@ -438,7 +441,7 @@ fn learning_workflow_defaults(args: &Args, _: &mut CallContext) -> BridgeResult<
     {
         "default" => LearningWorkflowOptions::default(),
         "top-down" => LearningWorkflowOptions::top_down(),
-        _ => return Err(BridgeError::invalid("profile must be default or top_down")),
+        _ => return Err(BridgeError::invalid("profile must be default or top-down")),
     };
     Ok(super::workflow_results::options_result(&options)?.into_value())
 }
@@ -488,7 +491,7 @@ pub(super) fn register(registry: &mut Registry) {
     operation(
         registry,
         "learning_workflow_defaults",
-        "Complete native default or top_down lifecycle profile.",
+        "Complete native default or top-down lifecycle profile.",
         const { &[optional("profile", ParamKind::Text, "default")] },
         learning_workflow_defaults,
     );

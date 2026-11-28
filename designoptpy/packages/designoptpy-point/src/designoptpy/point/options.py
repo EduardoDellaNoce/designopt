@@ -18,6 +18,7 @@ import numpy as np
 from numpy.random import Generator
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.differentiation import (
     DEFAULT_GRADIENT_STEP,
@@ -75,7 +76,9 @@ def _validate_rng(value: object, name: str = "rng") -> None:
         raise ValueError(f"{name} integer seed must be nonnegative.")
 
 
-def _validate_constraint_selection(selection: object, evaluation: EvaluationOptions) -> None:
+def _validate_constraint_selection(
+    selection: object, evaluation: EvaluationOptions
+) -> ConstraintSelection:
     """Validate a population constraint-selection mode against the merit terms of its policy.
 
     Feasible-first selection ranks designs by their constraint excess, so it never reads a merit
@@ -85,24 +88,28 @@ def _validate_constraint_selection(selection: object, evaluation: EvaluationOpti
     Parameters
     ----------
     selection : object
-        Candidate mode, compared exactly: ``"feasible-first"`` or ``"scalar-merit"``.
+        Candidate mode: ``"feasible-first"`` or ``"scalar-merit"``, matched under the
+        choice-name rule of :mod:`designoptpy.core.choices`.
     evaluation : EvaluationOptions
         Scalarization and merit policy of the same options record.
 
     Returns
     -------
-    None
-        The function returns normally for an accepted combination.
+    ConstraintSelection
+        The canonical mode of an accepted combination.
 
     Raises
     ------
+    TypeError
+        The mode is not a string.
     ValueError
         The mode is another value, or ``"feasible-first"`` is combined with a merit term.
     """
-    if selection not in ("feasible-first", "scalar-merit"):
-        raise ValueError("constraint_selection must be 'feasible-first' or 'scalar-merit'.")
-    if selection == "scalar-merit":
-        return
+    mode: ConstraintSelection = parse_choice(
+        selection, ("feasible-first", "scalar-merit"), name="constraint_selection"
+    )
+    if mode == "scalar-merit":
+        return mode
     merit_terms = [
         name
         for name in ("inequality_penalty", "equality_penalty", "inequality_barrier")
@@ -123,6 +130,7 @@ def _validate_constraint_selection(selection: object, evaluation: EvaluationOpti
             f"constraint_selection='feasible-first' does not read {merit_terms}; "
             "use constraint_selection='scalar-merit' or remove these terms."
         )
+    return mode
 
 
 def _validate_skip_infeasible_objectives(skip: object, selection: str) -> None:
@@ -546,8 +554,15 @@ class LocalOptions(ImmutableArrayRecord):
             object.__setattr__(self, name, _positive_coordinate_control(getattr(self, name), name))
         if self.curvature_tolerance < 0.0 or not np.isfinite(self.curvature_tolerance):
             raise ValueError("curvature_tolerance must be finite and nonnegative.")
-        if self.first_derivative_stencil not in ("three-point", "two-point"):
-            raise ValueError('first_derivative_stencil must be "three-point" or "two-point".')
+        object.__setattr__(
+            self,
+            "first_derivative_stencil",
+            parse_choice(
+                self.first_derivative_stencil,
+                ("three-point", "two-point"),
+                name="first_derivative_stencil",
+            ),
+        )
         for name, minimum in (("gradient_relative_points", 2), ("hessian_relative_points", 3)):
             object.__setattr__(self, name, _relative_points(getattr(self, name), name, minimum))
         object.__setattr__(
@@ -563,8 +578,13 @@ class LocalOptions(ImmutableArrayRecord):
         for name in ("two_probe_mixed_derivatives", "hessian_from_gradient"):
             if self.hessian_relative_points is not None and getattr(self, name) is True:
                 raise ValueError(f"hessian_relative_points conflicts with {name}=True.")
-        if self.inverse_update_form not in ("product", "rank-two"):
-            raise ValueError('inverse_update_form must be "product" or "rank-two".')
+        object.__setattr__(
+            self,
+            "inverse_update_form",
+            parse_choice(
+                self.inverse_update_form, ("product", "rank-two"), name="inverse_update_form"
+            ),
+        )
         if not isinstance(self.line_search, GoldenSectionOptions):
             raise TypeError("line_search must be GoldenSectionOptions.")
         if not isinstance(self.evaluation, EvaluationOptions):
@@ -638,7 +658,8 @@ class PopulationOptions(ImmutableArrayRecord):
         penalties, barriers, multipliers, and merit weights. Setting a merit term under
         ``"feasible-first"`` raises ValueError, because that mode would not read it.
     constraint_selection : {"feasible-first", "scalar-merit"}
-        Comparison of two designs, compared exactly; default ``"feasible-first"``. See above.
+        Comparison of two designs, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`; default ``"feasible-first"``. See above.
     rng : Generator | int | None
         Random generator of the initial sampling and the variation steps: a NumPy Generator,
         a nonnegative integer seed, or None for fresh operating-system entropy.
@@ -752,7 +773,11 @@ class PopulationOptions(ImmutableArrayRecord):
             raise ValueError("objective_threshold must not be NaN.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
-        _validate_constraint_selection(self.constraint_selection, self.evaluation)
+        object.__setattr__(
+            self,
+            "constraint_selection",
+            _validate_constraint_selection(self.constraint_selection, self.evaluation),
+        )
         _validate_rng(self.rng)
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")

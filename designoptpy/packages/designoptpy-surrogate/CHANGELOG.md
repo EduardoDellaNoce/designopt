@@ -12,6 +12,17 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
   4.8 inches (before 6.4 by 6.9 and 6.4 by 6.6), and the history of the learning progress is a golden landscape of 6.4 by
   3.955 inches (before 6.4 by 5.6); see `designoptpy.core.plotting.style.figure_size`. The share axis of the learning
   history uses a module-level tick formatter, so the figure can be pickled; its labels do not change.
+- Surrogate choice names follow the choice-name rule of `designoptpy.core.choices` (ASCII letter case and `_` against `-`
+  do not count; nothing else changes): Gaussian-process kernel, basis, candidate, `optimize_hyperparameters`, uncertainty,
+  fit-failure, and SciPy optimizer method names, cascade activation and nonconvergence policies, stepwise `upper` and
+  `screening`, search methods, top-down `model_type`, acquisition nonconvergence policies, and plot choices. SciPy method
+  names are stored in their SciPy spelling, such as `"L-BFGS-B"`. Records store the canonical name; a sequence given
+  to `optimize_hyperparameters` is stored as a tuple. Results do not change for a spelling that was accepted before.
+  `measure_choice` keeps its wider rule, which also ignores `-` and `_` and accepts `"solution"`. Option, predicate, and
+  result records (`BayesianUncertaintyOptions`, `SvmActiveLearningOptions`, `ClassificationPredicate`, and
+  `TopDownActiveLearningResult`) store its canonical text, `"performance"`, `"solution"`, or `"physical-feasibility"`,
+  so `"PHYSICAL_FEASIBILITY"` is stored as `"physical-feasibility"`; an integer selector stays an integer. An unknown
+  name raises `ValueError` that lists the canonical names.
 - Plots follow the shared DesignOptPy figure style (`designoptpy.core.plotting.style`). Green marks only accepted or good
   designs and red only rejected or bad designs, always with a cross or hatch as a second cue; predictions and boundaries
   use dark grey or the item colors. Default display names are `$x_{i}$` and `$f_{i}$`. Figure-creating functions draw
@@ -226,8 +237,9 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
   `FitMetadataPolicy` and `ModelSelectionPolicy` keep observation weights and row metadata with their rows.
 - Plots: `designoptpy.surrogate.plotting`, `designoptpy.surrogate.classifier_plotting`, and `designoptpy.surrogate.boundary_plotting`.
   The package root does not import Matplotlib.
-- Stability: `SklearnRegressorSurrogate` and `hyperparameter_search_surrogate` are Experimental, because DesignOptRs has
-  no scikit-learn adapter. Their docstrings and their paragraphs in the README section
+- Stability: `SklearnRegressorSurrogate` and `hyperparameter_search_surrogate` are Python only, because DesignOptRs has
+  no scikit-learn adapter. DesignOptRs fills these roles with its native regression learners of `designopt-surrogate`
+  and their search `RegressionFactorySurrogate`. Their docstrings and their paragraphs in the README section
   "Model families and estimator adapters" carry the marker, and their contract can change in DesignOptPy alone.
   The learner factories, `scipy_uncertainty_optimizer`, and `scipy_internal_acquisition_optimizer` carry no label:
   DesignOptRs fills each role with a native algorithm, and each docstring names it. The workspace README section

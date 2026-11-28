@@ -646,7 +646,7 @@ fn camera(position: Option<[f64; 3]>) -> Value {
     })
 }
 
-/// Return one built-in truss topology record by its exact name.
+/// Return one built-in truss topology record by its name, matched under the choice-name rule of `designopt_core::choice_names`.
 fn topology(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     let name = TrussTopologyName::from_name(args.text("name")?).map_err(truss_error)?;
     let topology = truss_topology(name);
@@ -669,7 +669,7 @@ fn topology(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     ]))
 }
 
-/// Return one built-in bar-property study record by its exact name.
+/// Return one built-in bar-property study record by its name, matched under the choice-name rule of `designopt_core::choice_names`.
 fn bar_study(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     let name = BarPropertyTrussStudyName::from_name(args.text("name")?).map_err(truss_error)?;
     let study = bar_property_truss_study(name);
@@ -688,7 +688,8 @@ fn bar_study(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     ]))
 }
 
-/// Return one built-in movable-node study record by its exact name; the units form one record.
+/// Return one built-in movable-node study record by its name, matched under the choice-name rule of `designopt_core::choice_names`; the units form one
+/// record.
 fn movable_study(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     let name = MovableNodeTrussStudyName::from_name(args.text("name")?).map_err(truss_error)?;
     let study = movable_node_truss_study(name);
@@ -746,7 +747,7 @@ fn movable_study(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     ]))
 }
 
-/// Return a list of exact names.
+/// Return a list of canonical names.
 fn names(values: impl Iterator<Item = &'static str>) -> Value {
     Value::List(values.map(|name| Value::Text(name.into())).collect())
 }
@@ -931,35 +932,35 @@ pub(crate) fn register(registry: &mut Registry) {
             Operation {
                 name: "truss_topology",
                 family: "truss",
-                doc: "Return the built-in topology record {name, definition, initial_design, design_space ([lower, upper] or None), figure_size_multiplier, camera_position (or None)} of an exact name of truss_topology_names.",
+                doc: "Return the built-in topology record {name, definition, initial_design, design_space ([lower, upper] or None), figure_size_multiplier, camera_position (or None)} of a name of truss_topology_names (choice-name rule).",
                 params: &[required("name", Text)],
                 run: topology,
             },
             Operation {
                 name: "bar_property_truss_study",
                 family: "truss",
-                doc: "Return the built-in bar-property study record {name, definition, maximum_iterations_per_phase, growth_rate, trimming_passes} of an exact name of bar_property_truss_study_names.",
+                doc: "Return the built-in bar-property study record {name, definition, maximum_iterations_per_phase, growth_rate, trimming_passes} of a name of bar_property_truss_study_names (choice-name rule).",
                 params: &[required("name", Text)],
                 run: bar_study,
             },
             Operation {
                 name: "movable_node_truss_study",
                 family: "truss",
-                doc: "Return the built-in movable-node study record of an exact name of movable_node_truss_study_names: definition, cross_section_area, young_modulus, density, units (a record of unit names), initial_design, the displacement and mass design spaces ([lower, upper]), number_samples, the iteration limits and growth rates per study phase, trimming_passes, random_truss_count, camera_position, and figure_size_multiplier.",
+                doc: "Return the built-in movable-node study record of a name of movable_node_truss_study_names (choice-name rule): definition, cross_section_area, young_modulus, density, units (a record of unit names), initial_design, the displacement and mass design spaces ([lower, upper]), number_samples, the iteration limits and growth rates per study phase, trimming_passes, random_truss_count, camera_position, and figure_size_multiplier.",
                 params: &[required("name", Text)],
                 run: movable_study,
             },
             Operation {
                 name: "truss_topology_names",
                 family: "truss",
-                doc: "Return the exact names of the built-in truss topologies.",
+                doc: "Return the canonical names of the built-in truss topologies.",
                 params: &[],
                 run: |_, _| Ok(names(TrussTopologyName::ALL.iter().map(|name| name.name()))),
             },
             Operation {
                 name: "bar_property_truss_study_names",
                 family: "truss",
-                doc: "Return the exact names of the built-in bar-property truss studies.",
+                doc: "Return the canonical names of the built-in bar-property truss studies.",
                 params: &[],
                 run: |_, _| {
                     Ok(names(
@@ -972,7 +973,7 @@ pub(crate) fn register(registry: &mut Registry) {
             Operation {
                 name: "movable_node_truss_study_names",
                 family: "truss",
-                doc: "Return the exact names of the built-in movable-node truss studies.",
+                doc: "Return the canonical names of the built-in movable-node truss studies.",
                 params: &[],
                 run: |_, _| {
                     Ok(names(

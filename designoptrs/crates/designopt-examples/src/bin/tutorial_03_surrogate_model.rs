@@ -56,8 +56,10 @@ use designopt_core::{
     confusion_matrix, format_general, measure_to_deficit, sample_box,
 };
 use designopt_examples::run_results::{number, numbers, optional_number, unavailable};
-use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR, NEUTRAL_COLOR, item_color};
+use designopt_examples::{Capabilities, RunOptions, RunOutput, height_below_title, say};
+use designopt_plotting::style::{
+    BAD_COLOR, FigureColumn, FigureShape, GOOD_COLOR, NEUTRAL_COLOR, item_color,
+};
 use designopt_plotting::{
     Camera3d, CoordinateOrder, FieldLimits, PlotOptions, Point3d, Scene3d, SceneLegendEntry,
     SceneSymbol, Series2d, SeriesStyle, SvgPlot, diagnostic_svg, ellipsoid_scene, scene3d_svg,
@@ -215,9 +217,12 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
         match flag.as_str() {
             "--seed" => settings.seed = parse(&flag, &value)?,
             "--surrogate-model" => {
-                settings.surrogate_model = match value.as_str() {
-                    "quadratic" => SurrogateModelName::Quadratic,
-                    "feedforward-network" => SurrogateModelName::FeedforwardNetwork,
+                settings.surrogate_model = match designopt_core::choice!(
+                    value.as_str(),
+                    ["quadratic", "feedforward-network"]
+                ) {
+                    Some("quadratic") => SurrogateModelName::Quadratic,
+                    Some("feedforward-network") => SurrogateModelName::FeedforwardNetwork,
                     _ => {
                         return Err(DesignOptError::InvalidInput(
                             "--surrogate-model must be quadratic or feedforward-network".into(),
@@ -737,7 +742,9 @@ fn camera() -> Camera3d {
 /// first-stage designs, or `None` without a refit; the evaluated design count of all stages, for the title.
 /// Output: one 3-D scene with the limit spheres, the good designs (measured `2 <= d <= 5`) in `GOOD_COLOR`, the
 /// bad designs in `BAD_COLOR` (drawn as crosses, so they differ also without color), and the left-out designs as
-/// small neutral markers (only when any exist). Errors: the input errors of the scene renderer.
+/// small neutral markers (only when any exist), in a 480 x 480 square figure; a title too wide for the figure moves
+/// its first part into a grid title band inside the square, above the view. Errors: the input errors of the scene
+/// renderer and of the grid.
 fn training_figure(
     designs: ArrayView2<'_, f64>,
     measures: ArrayView2<'_, f64>,
@@ -776,18 +783,34 @@ fn training_figure(
         })
         .chain(spheres)
         .collect();
-    scene3d_svg(
+    // A square 3D view; a title wider than the figure is split into a grid title and the panel title, and the view
+    // takes the square height less the grid title band.
+    let square = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
+    let first_line =
+        format!("Surrogate modeling: active learning, {evaluation_count} evaluated designs");
+    let joined = format!("{first_line}; training data");
+    if fits_one_line(&joined, square.width) {
+        return scene3d_svg(
+            &scene,
+            &camera(),
+            &PlotOptions {
+                title: joined,
+                ..square
+            },
+        );
+    }
+    let title_size = square.title_font_size;
+    let height = height_below_title([square.width, square.height], title_size)?;
+    let view = scene3d_svg(
         &scene,
         &camera(),
         &PlotOptions {
-            title: format!(
-                "Surrogate modeling: active learning, {evaluation_count} evaluated designs; training data"
-            ),
-            width: 800,
-            height: 680,
-            ..Default::default()
+            title: "training data".into(),
+            height,
+            ..square
         },
-    )
+    )?;
+    svg_grid_with_title(&[view], 1, &first_line, title_size)
 }
 
 /// Return true when `title` fits on one title line of a panel of `width` pixels.

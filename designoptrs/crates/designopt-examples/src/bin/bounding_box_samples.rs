@@ -45,7 +45,8 @@ use designopt_core::{
 };
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{
-    BAD_COLOR, BLUE, CYAN, GOOD_COLOR, NEUTRAL_COLOR, PURPLE, darker_color, is_light_color,
+    BAD_COLOR, BLUE, CYAN, FigureColumn, FigureShape, GOOD_COLOR, NEUTRAL_COLOR, PURPLE,
+    darker_color, is_light_color,
 };
 use designopt_plotting::{BoxOverlay, ColorCategory, PlotOptions, scatter_svg_colored_with_boxes};
 use designopt_regions::{BoundingBoxRegion, CandidateRegion};
@@ -330,8 +331,7 @@ fn boxes_svg(
             x_label: "x1".into(),
             y_label: "x2".into(),
             equal_aspect: Some(true),
-            height: 600,
-            ..Default::default()
+            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },
     )
 }

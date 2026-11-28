@@ -607,11 +607,16 @@ impl BundleEvidence {
 ///
 /// Input: a staging directory that this call owns, and a destination path that did not exist.
 /// Output: `Ok` after the rename, or the last rename error.
-/// On Windows, a file scanner or indexer can briefly hold a handle on a newly written file.
-/// The directory rename then fails with "access denied" (`PermissionDenied`), although a later attempt succeeds.
-/// The rename is tried at most 20 times, 50 milliseconds apart (about one second in total).
+/// On Windows, the shared rule of [`designopt_core::rename_staged`] applies: a rename that fails with the
+/// access-denied error or the sharing violation is tried again for up to 1.91 s. A file scanner or indexer
+/// can briefly hold a newly written file open, and Windows then refuses the folder rename.
+/// On other systems, this export keeps its earlier rule: a `PermissionDenied` error is tried again at most
+/// 20 times, 50 milliseconds apart (about one second in total). The shared rule changes Windows only.
 /// Any other error, or a refusal that lasts longer, is returned at once or after the last attempt.
 fn publish_directory(staging: &Path, path: &Path) -> std::io::Result<()> {
+    if cfg!(windows) {
+        return designopt_core::rename_staged(staging, path);
+    }
     const ATTEMPTS: u32 = 20;
     let mut attempt = 1;
     loop {

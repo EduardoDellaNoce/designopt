@@ -135,6 +135,7 @@ pub fn box_scene(
                     points: triangle.map(|corner| corners[corner]),
                     color: style.color,
                     opacity: style.alpha,
+                    closed_surface: false,
                 });
             }
         }
@@ -336,6 +337,7 @@ pub fn convex_hull_scene(
             points: [vertex(0), vertex(1), vertex(2)],
             color: BLUE,
             opacity: 0.15,
+            closed_surface: false,
         });
     }
     Ok(scene)
@@ -737,6 +739,7 @@ pub fn ellipsoid_scene(
                     points: [points[a], points[b], points[d]],
                     color: BLUE,
                     opacity: 0.45,
+                    closed_surface: false,
                 });
             }
             if i + 1 < latitude {
@@ -744,6 +747,7 @@ pub fn ellipsoid_scene(
                     points: [points[b], points[c], points[d]],
                     color: BLUE,
                     opacity: 0.45,
+                    closed_surface: false,
                 });
             }
         }

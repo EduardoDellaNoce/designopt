@@ -1608,25 +1608,23 @@ def test_top_down_initializer_requires_requested_rows(count: int) -> None:
 @pytest.mark.parametrize(
     ("model_type", "error"),
     [
-        ("Gaussian", ValueError),
-        ("GAUSSIAN", ValueError),
         ("point", ValueError),
         ("pointprediction", ValueError),
-        ("point_prediction", ValueError),
-        ("Point-Prediction", ValueError),
+        ("point prediction", ValueError),
         (1, TypeError),
     ],
 )
-def test_top_down_mapping_accepts_only_the_exact_model_type_names(
+def test_top_down_mapping_rejects_model_type_near_misses(
     model_type: str | int,
     error: type[Exception],
 ) -> None:
-    """Every spelling other than ``"gaussian"`` and ``"point-prediction"`` fails before work.
+    """A model type that names neither ``"gaussian"`` nor ``"point-prediction"`` fails before work.
 
     Parameters
     ----------
     model_type : str | int
-        Case value: a letter-case variant, a short form, an underscore form, or an integer.
+        Case value: a short form, a form without the hyphen, a form with a space, or an
+        integer.
     error : type[Exception]
         Expected exception: ``ValueError`` for a string, ``TypeError`` for another type.
 
@@ -1638,11 +1636,12 @@ def test_top_down_mapping_accepts_only_the_exact_model_type_names(
     Notes
     -----
     The name check runs after the control checks and before the initial sampling, so a
-    wrong name calls neither the initial sampler nor the mapping. The exact names keep
-    their coverage in the other mapping tests.
+    wrong name calls neither the initial sampler nor the mapping. The choice-name rule folds
+    ASCII letter case and reads ``_`` as ``-``, which DesignOptRs applies too; it removes and
+    trims nothing, so these near misses name no model type.
 
-    Regression: Prevent an alias from being accepted again, so that a name that DesignOptRs
-    rejects runs in DesignOptPy.
+    Regression: Prevent an alias from being accepted, so that a name that DesignOptRs rejects
+    runs in DesignOptPy.
     """
     mapping = RecordingMapping()
     with pytest.raises(error, match="model_type"):

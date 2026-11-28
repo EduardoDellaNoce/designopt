@@ -366,15 +366,16 @@ pub(super) fn simplex_options(
             match name.as_str() {
                 "pivot_rule" => {
                     let rule: String = value.extract()?;
-                    settings.pivot_rule = match rule.as_str() {
-                        "dantzig" => PivotRule::Dantzig,
-                        "bland" => PivotRule::Bland,
-                        _ => {
-                            return Err(PyValueError::new_err(
-                                "pivot_rule must be 'dantzig' or 'bland'",
-                            ));
-                        }
-                    };
+                    settings.pivot_rule =
+                        match designopt_core::choice!(rule.as_str(), ["dantzig", "bland"]) {
+                            Some("dantzig") => PivotRule::Dantzig,
+                            Some("bland") => PivotRule::Bland,
+                            _ => {
+                                return Err(PyValueError::new_err(
+                                    "pivot_rule must be 'dantzig' or 'bland'",
+                                ));
+                            }
+                        };
                 }
                 "max_iterations" => {
                     settings.max_iterations = super::scalars::checked_extract(&value)?
@@ -435,9 +436,12 @@ pub(super) fn active_set_options(
                 }
                 "tangent_basis" => {
                     let basis: String = value.extract()?;
-                    settings.tangent_basis = match basis.as_str() {
-                        "gram-schmidt" => TangentBasis::GramSchmidt,
-                        "householder" => TangentBasis::Householder,
+                    settings.tangent_basis = match designopt_core::choice!(
+                        basis.as_str(),
+                        ["gram-schmidt", "householder"]
+                    ) {
+                        Some("gram-schmidt") => TangentBasis::GramSchmidt,
+                        Some("householder") => TangentBasis::Householder,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "tangent_basis must be 'gram-schmidt' or 'householder'",

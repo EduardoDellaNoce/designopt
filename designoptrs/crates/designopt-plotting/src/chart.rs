@@ -424,13 +424,17 @@ impl HistoryLine {
         }
     }
 
-    /// Return the variant with this exact shared name, or `None`; no case folding, no aliases.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 3] = [Self::Straight, Self::Step, Self::Stem];
+
+    /// Return the variant that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Straight, Self::Step, Self::Stem]
+        Self::ALL
             .into_iter()
-            .find(|line| line.as_str() == name)
+            .find(|line| designopt_core::choice_names::choice_name_matches(name, line.as_str()))
     }
 }
+designopt_core::assert_choice_names!(HistoryLine);
 
 /// A DesignOptPy history renderer: how a history joins its records, and which axes are
 /// logarithmic.
@@ -487,11 +491,11 @@ impl HistoryRenderer {
         }
     }
 
-    /// Return the renderer with this exact shared name, or `None`; no case folding, no aliases.
+    /// Return the renderer that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|renderer| renderer.as_str() == name)
+        Self::ALL.into_iter().find(|renderer| {
+            designopt_core::choice_names::choice_name_matches(name, renderer.as_str())
+        })
     }
 
     /// Return the joining rule: `Stairs` gives `Step`, `Stem` gives `Stem`, and every other
@@ -520,6 +524,7 @@ impl HistoryRenderer {
         }
     }
 }
+designopt_core::assert_choice_names!(HistoryRenderer);
 
 /// Draw history values against supplied iteration, evaluation-count, time, or other numerical coordinates.
 /// `coordinates` and `values` must have matching lengths within `options.max_points`.

@@ -16,6 +16,17 @@ pub(super) fn evaluate(
     )
 }
 
+/// Canonical names of `strategy`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const STRATEGY_NAMES: &[&str] = &[
+    "uncertainty",
+    "distance",
+    "limit",
+    "top-down",
+    "bayesian-uncertainty",
+    "custom",
+];
+
 /// Run native sequential response learning with exact strategy-specific controls.
 fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let model = model_template(args.object("model")?, context)?;
@@ -29,6 +40,18 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .map(Value::as_text)
         .transpose()?
         .unwrap_or("uncertainty");
+    let strategy = designopt_core::choice!(
+        strategy,
+        [
+            "bayesian-uncertainty",
+            "top-down",
+            "custom",
+            "uncertainty",
+            "distance",
+            "limit"
+        ]
+    )
+    .unwrap_or(strategy);
     let limits = args
         .optional("limits")
         .map(super::acquisition::limits_value)
@@ -102,7 +125,7 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     }
     if limits.is_some() && !matches!(strategy, "limit" | "top-down") {
         return Err(BridgeError::invalid(
-            "limits require limit or top_down strategy",
+            "limits require limit or top-down strategy",
         ));
     }
     if acquisition.is_some() && strategy != "custom" {
@@ -111,64 +134,74 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         ));
     }
     let latch = context.failure_latch.clone();
-    let mut selected: Box<dyn CandidateStrategy> = match strategy {
-        "uncertainty" | "distance" => Box::new(ExplorationCandidateStrategy {
-            mode: if strategy == "distance" {
-                ExplorationMode::Distance
-            } else {
-                ExplorationMode::Uncertainty
-            },
-            region,
-            candidate_count,
-            retain_candidates,
-        }),
-        "limit" => Box::new(LimitCandidateStrategy {
-            limits: limits.ok_or_else(|| BridgeError::invalid("limit strategy requires limits"))?,
-            exploration_factor,
-            candidate_count,
-            retain_candidates,
-        }),
-        "top-down" => Box::new(TopDownCandidateStrategy {
-            limit: LimitCandidateStrategy {
-                limits: limits
-                    .ok_or_else(|| BridgeError::invalid("top_down strategy requires limits"))?,
-                exploration_factor,
-                candidate_count,
-                retain_candidates,
-            },
-            exploration: ExplorationCandidateStrategy {
-                mode: ExplorationMode::Uncertainty,
+    let mut selected: Box<dyn CandidateStrategy> =
+        match designopt_core::choice!(strategy, STRATEGY_NAMES) {
+            Some("uncertainty" | "distance") => Box::new(ExplorationCandidateStrategy {
+                mode: if strategy == "distance" {
+                    ExplorationMode::Distance
+                } else {
+                    ExplorationMode::Uncertainty
+                },
                 region,
                 candidate_count,
                 retain_candidates,
-            },
-            limit_count,
-        }),
-        "bayesian-uncertainty" => Box::new(bayesian),
-        "custom" => {
-            let acquisition = acquisition
-                .ok_or_else(|| BridgeError::invalid("custom strategy requires acquisition"))?;
-            let latch = latch.clone();
-            Box::new(RandomAcquisitionStrategy {
+            }),
+            Some("limit") => Box::new(LimitCandidateStrategy {
+                limits: limits
+                    .ok_or_else(|| BridgeError::invalid("limit strategy requires limits"))?,
+                exploration_factor,
                 candidate_count,
                 retain_candidates,
-                acquisition: move |model: &dyn SurrogateModel, samples: ArrayView2<'_, f64>| {
-                    let prediction = model.predict_latent(samples)?;
-                    host_result(
-                        &latch,
-                        invoke_host(
-                            &acquisition,
-                            &latch,
-                            vec![prediction_object(prediction), samples.to_value()],
-                            None,
-                        )
-                        .and_then(|v| vector(&v)),
-                    )
+            }),
+            Some("top-down") => Box::new(TopDownCandidateStrategy {
+                limit: LimitCandidateStrategy {
+                    limits: limits
+                        .ok_or_else(|| BridgeError::invalid("top-down strategy requires limits"))?,
+                    exploration_factor,
+                    candidate_count,
+                    retain_candidates,
                 },
-            })
-        }
-        _ => return Err(BridgeError::invalid("unknown response-learning strategy")),
-    };
+                exploration: ExplorationCandidateStrategy {
+                    mode: ExplorationMode::Uncertainty,
+                    region,
+                    candidate_count,
+                    retain_candidates,
+                },
+                limit_count,
+            }),
+            Some("bayesian-uncertainty") => Box::new(bayesian),
+            Some("custom") => {
+                let acquisition = acquisition
+                    .ok_or_else(|| BridgeError::invalid("custom strategy requires acquisition"))?;
+                let latch = latch.clone();
+                Box::new(RandomAcquisitionStrategy {
+                    candidate_count,
+                    retain_candidates,
+                    acquisition: move |model: &dyn SurrogateModel, samples: ArrayView2<'_, f64>| {
+                        let prediction = model.predict_latent(samples)?;
+                        host_result(
+                            &latch,
+                            invoke_host(
+                                &acquisition,
+                                &latch,
+                                vec![prediction_object(prediction), samples.to_value()],
+                                None,
+                            )
+                            .and_then(|v| vector(&v)),
+                        )
+                    },
+                })
+            }
+            _ => {
+                return Err(BridgeError::invalid(
+                    designopt_core::choice_names::unknown_choice(
+                        "strategy",
+                        strategy,
+                        STRATEGY_NAMES,
+                    ),
+                ));
+            }
+        };
     let evaluator = |samples: ArrayView2<'_, f64>| evaluate(&evaluator_callback, &latch, samples);
     let mut rng = ChaCha8Rng::seed_from_u64(defaulted(args, "seed", 0u64)?);
     let result = match (initial_designs, initial_measures) {

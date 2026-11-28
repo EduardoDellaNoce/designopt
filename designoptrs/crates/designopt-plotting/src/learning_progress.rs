@@ -30,8 +30,9 @@ use crate::frame::{
 };
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{
-    AXIS, BACKGROUND, BACKGROUND_COLOR, BAD_COLOR, GUIDE_COLOR, NEUTRAL_COLOR, PHASE_COLOR,
-    PHASE_EDGE_COLOR, TRAINING_EDGE_COLOR, darker_color, hex, item_color,
+    AXIS, BACKGROUND, BACKGROUND_COLOR, BAD_COLOR, FigureColumn, FigureShape, GUIDE_COLOR,
+    NEUTRAL_COLOR, PHASE_COLOR, PHASE_EDGE_COLOR, TRAINING_EDGE_COLOR, darker_color, figure_size,
+    hex, item_color,
 };
 use crate::surrogate_views::{
     ComposedFigure, GridCell, column_names, column_selection, compose_figure, counted,
@@ -101,12 +102,12 @@ impl PlotDomain {
         }
     }
 
-    /// Return the domain of an exact shared name, or `None` for any other text (no case folding,
-    /// no alias).
+    /// Return the domain that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for any
+    /// other text. No alias applies.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "training" => Some(Self::Training),
-            "design_space" => Some(Self::DesignSpace),
+        match designopt_core::choice!(name, ["training", "design_space"]) {
+            Some("training") => Some(Self::Training),
+            Some("design_space") => Some(Self::DesignSpace),
             _ => None,
         }
     }
@@ -191,11 +192,15 @@ pub struct ProgressPlotOptions {
     /// Largest number of grid rows per prediction call; `None` predicts each grid (one map, one
     /// slice, or one volume) in one call. `Some(0)` is invalid. Default `Some(10_000)`.
     pub prediction_batch_size: Option<usize>,
-    /// Width in pixels of a map, slice, or volume figure; at least 240. Default 640.
+    /// Width in pixels of a map or volume figure; at least 240. Default 480, the square size of
+    /// [`crate::style::figure_size`] at full width.
     pub width: u32,
-    /// Height in pixels of a map or volume figure; at least 200. A slice figure takes the height
-    /// that its panels need. Default 690.
+    /// Height in pixels of a map or volume figure; at least 200. Default 480. A square figure
+    /// suits a map of two design variables and a 3D view, which fill a square region.
     pub height: u32,
+    /// Width in pixels of a slice figure, a grid of slice panels; at least 240. The figure takes
+    /// the height that its panels need. Default 640, the full column width.
+    pub slice_width: u32,
     /// Largest number of drawn designs (training or observed designs plus selected designs) of one
     /// figure, the count that `plotted` reports; positive. A slice figure counts only the designs
     /// that its slabs hold. Default 100000.
@@ -205,9 +210,10 @@ pub struct ProgressPlotOptions {
 impl Default for ProgressPlotOptions {
     /// Return the DesignOptPy defaults: 80 map and 21 volume grid nodes per variable, the training
     /// domain, every measure, the default round selection, the isosurface view, three slice columns,
-    /// at most 512 figures, and batches of 10000 rows; with 640 by 690 pixel figures and a
-    /// 100000-design limit.
+    /// at most 512 figures, and batches of 10000 rows; with 480 by 480 pixel map and volume
+    /// figures, 640-pixel slice figures, and a 100000-design limit.
     fn default() -> Self {
+        let [map_width, map_height] = figure_size(FigureShape::Square, FigureColumn::Full);
         Self {
             interpolation_points: 80,
             isosurface_points: 21,
@@ -221,8 +227,9 @@ impl Default for ProgressPlotOptions {
             max_columns: 3,
             maximum_figures: 512,
             prediction_batch_size: Some(10_000),
-            width: 640,
-            height: 690,
+            width: map_width,
+            height: map_height,
+            slice_width: FigureColumn::Full.width(),
             max_points: 100_000,
         }
     }
@@ -238,7 +245,7 @@ impl ProgressPlotOptions {
     /// zero column limit (`max_columns must be positive`), a zero figure budget
     /// (`maximum_figures must be positive`), a zero batch size
     /// (`prediction_batch_size must be positive or None`), a figure narrower than 240 or lower than
-    /// 200 pixels, a zero design limit, or a name longer than 4096 bytes or with a character that
+    /// 200 pixels (`width`, `height`, and `slice_width`), a zero design limit, or a name longer than 4096 bytes or with a character that
     /// XML forbids. The checks that need the history run in [`top_down_iteration_progress_svg`].
     pub fn validate(&self) -> Result<()> {
         for (name, points) in [
@@ -267,6 +274,9 @@ impl ProgressPlotOptions {
             return Err(invalid(
                 "width must be at least 240 and height at least 200",
             ));
+        }
+        if self.slice_width < 240 {
+            return Err(invalid("slice_width must be at least 240"));
         }
         if self.max_points == 0 {
             return Err(invalid("max_points must be positive"));
@@ -1613,7 +1623,7 @@ fn slice_figure(
         + 10.0)
         .ceil();
     let gaps = (columns - 1) as f64 * INNER_LEFT + columns as f64 * RIGHT_MARGIN;
-    let data_width = ((f64::from(options.width) - gutter - gaps) / columns as f64)
+    let data_width = ((f64::from(options.slice_width) - gutter - gaps) / columns as f64)
         .floor()
         .max(100.0);
     let ratio = (0.5 * y.high - 0.5 * y.low) / (0.5 * x.high - 0.5 * x.low);
@@ -1781,6 +1791,7 @@ fn slice_figure(
         svg,
         plotted,
         skipped: 0,
+        hidden_back_faces: 0,
     })
 }
 
@@ -1838,6 +1849,7 @@ fn volume_figure(
                         points: triangle.points,
                         color,
                         opacity,
+                        closed_surface: false,
                     }));
             }
             let level = number_text(limit);

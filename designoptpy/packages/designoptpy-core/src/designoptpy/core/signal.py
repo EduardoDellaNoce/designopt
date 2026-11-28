@@ -24,6 +24,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array, as_vector
+from designoptpy.core.choices import parse_choice
 
 type TimeConstantPolicy = Literal["clamp", "error"]
 
@@ -743,8 +744,7 @@ def _select_time_constant(
     the recurrence cannot revise that history. A larger interval therefore raises instead of
     changing the constant.
     """
-    if policy not in ("clamp", "error"):
-        raise ValueError("time_constant_policy must be 'clamp' or 'error'")
+    policy = parse_choice(policy, ("clamp", "error"), name="time_constant_policy")
     interval = float(np.max(np.diff(times)))
     if continuation is not None:
         if interval > continuation.time_constant:

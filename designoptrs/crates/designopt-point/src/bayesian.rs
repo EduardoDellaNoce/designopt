@@ -63,13 +63,17 @@ impl SamplingPhase {
         }
     }
 
-    /// Parse an exact interface name, or return `None` for another name.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 2] = [Self::Initial, Self::Trial];
+
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Initial, Self::Trial]
+        Self::ALL
             .into_iter()
-            .find(|phase| phase.as_str() == name)
+            .find(|phase| designopt_core::choice_names::choice_name_matches(name, phase.as_str()))
     }
 }
+designopt_core::assert_choice_names!(SamplingPhase);
 
 /// Name the score that the acquisition search of one iteration optimized.
 ///
@@ -97,17 +101,21 @@ impl BayesianAcquisitionKind {
         }
     }
 
-    /// Parse an exact interface name, or return `None` for another name. No case folding applies.
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 3] = [
+        Self::Acquisition,
+        Self::FeasibilityWeighted,
+        Self::Feasibility,
+    ];
+
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return `None` for another name.
     pub fn from_name(name: &str) -> Option<Self> {
-        [
-            Self::Acquisition,
-            Self::FeasibilityWeighted,
-            Self::Feasibility,
-        ]
-        .into_iter()
-        .find(|kind| kind.as_str() == name)
+        Self::ALL
+            .into_iter()
+            .find(|kind| designopt_core::choice_names::choice_name_matches(name, kind.as_str()))
     }
 }
+designopt_core::assert_choice_names!(BayesianAcquisitionKind);
 
 /// Return `count` finite design rows inside the box for the given phase.
 ///
@@ -118,11 +126,16 @@ pub type BayesianSampler<'a> =
 
 /// Return one finite nonnegative acquisition score per design row; larger scores are preferred.
 ///
-/// The inputs are the design rows, the model fitted before this acquisition, the incumbent
-/// objective (`current_best`), and the exploration offset. Rust names this type
-/// `AcquisitionCallback` because `AcquisitionFunction` is the choice of built-in or custom.
+/// The inputs are the design rows, a shared handle to the model fitted before this acquisition,
+/// the incumbent objective (`current_best`), and the exploration offset. The handle is the model
+/// that the solver holds and records (`BayesianIteration::previous_surrogate`). A callback that
+/// only scores calls `model.predict` or passes `model.as_ref()` to a function that takes
+/// `&dyn SurrogateModel`. A callback that must keep the model after the call clones the handle
+/// (`Rc::clone(model)`), which shares the model without a copy; an interface binding uses this to
+/// give the model to a host language. Rust names this type `AcquisitionCallback` because
+/// `AcquisitionFunction` is the choice of built-in or custom.
 pub type AcquisitionCallback<'a> =
-    dyn FnMut(ArrayView2<'_, f64>, &dyn SurrogateModel, f64, f64) -> Result<Array1<f64>> + 'a;
+    dyn FnMut(ArrayView2<'_, f64>, &Rc<dyn SurrogateModel>, f64, f64) -> Result<Array1<f64>> + 'a;
 
 /// Minimize the negative acquisition of one `AcquisitionProblem` and return its output record.
 pub type AcquisitionOptimizer<'a> =
@@ -1009,7 +1022,7 @@ pub fn bayesian_optimization_with_callbacks(
             (Some(_), false) => BayesianAcquisitionKind::Feasibility,
         };
         let score = SearchScore {
-            model: &*current_model,
+            model: &current_model,
             current_best: best_value,
             exploration,
             feasibility: feasibility_model.as_ref(),
@@ -1532,8 +1545,8 @@ impl AcquisitionRows {
 
 /// Hold the settings of the search score of one iteration.
 struct SearchScore<'s> {
-    /// Objective model fitted before this acquisition.
-    model: &'s dyn SurrogateModel,
+    /// Shared handle to the objective model fitted before this acquisition.
+    model: &'s Rc<dyn SurrogateModel>,
     /// Incumbent objective: the lowest feasible observed objective, or the lowest observed
     /// objective when no observation is feasible.
     current_best: f64,
@@ -1955,21 +1968,22 @@ fn predicted_means(
 
 /// Return the acquisition score of one design.
 ///
+/// The built-in acquisitions borrow the model; a custom acquisition receives the shared handle.
 /// Errors: the acquisition error, or `Evaluation` when it does not return exactly one value.
 fn single_score(
     acquisition: &mut AcquisitionFunction<'_>,
     point: ArrayView1<'_, f64>,
-    model: &dyn SurrogateModel,
+    model: &Rc<dyn SurrogateModel>,
     current_best: f64,
     exploration: f64,
 ) -> Result<f64> {
     let points = point.insert_axis(Axis(0));
     let scores = match acquisition {
         AcquisitionFunction::ExpectedImprovement => {
-            expected_improvement(points, model, current_best, exploration)?
+            expected_improvement(points, model.as_ref(), current_best, exploration)?
         }
         AcquisitionFunction::ProbabilityOfImprovement => {
-            probability_of_improvement(points, model, current_best, exploration)?
+            probability_of_improvement(points, model.as_ref(), current_best, exploration)?
         }
         AcquisitionFunction::Custom(callback) => {
             (**callback)(points, model, current_best, exploration)?

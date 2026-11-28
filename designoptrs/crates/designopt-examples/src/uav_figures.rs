@@ -53,8 +53,9 @@
 //! green or red, which mean good and bad), the catalogue hull is [`HULL_COLOR`], and the legend
 //! keys of the kinds of space are neutral. [`UavFigureOptions`] sets the sizes and the display
 //! toggles. By default, 2D tiles are 420 x 360 pixels in three columns, 3D tiles 420 x 460 pixels
-//! in two columns, the cost figure 640 x 440, an assignment figure 640 x 500, and a run-distribution
-//! panel 400 x 400 pixels. `figure_size` scales every size and every text size in proportion.
+//! in two columns, the cost figure 640 x 396 (landscape: width / height is the golden ratio), an
+//! assignment figure 480 x 480 (square, for its 3D view), and a run-distribution panel 400 x 247
+//! pixels (landscape). `figure_size` scales every size and every text size in proportion.
 //! [`UavFigureOptions::largest_figure_sizes`] computes the composed size of each figure kind without drawing it,
 //! with the grid size rule of the plotting crate, so [`UavFigureOptions::validate_formats`] can reject a size that a
 //! PNG copy cannot hold before the study runs.
@@ -157,12 +158,12 @@ impl FamilyKind {
         }
     }
 
-    /// Return the kind of an exact shared name, without case folding or aliases, or `None`.
+    /// Return the kind that a name selects under the choice-name rule of `designopt_core::choice_names` or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "box" => Some(Self::Box),
-            "component" => Some(Self::Component),
-            "compensation" => Some(Self::Compensation),
+        match designopt_core::choice!(name, ["box", "component", "compensation"]) {
+            Some("box") => Some(Self::Box),
+            Some("component") => Some(Self::Component),
+            Some("compensation") => Some(Self::Compensation),
             _ => None,
         }
     }
@@ -624,18 +625,23 @@ pub fn cheapest_per_design_count(points: &[(usize, f64)]) -> Vec<(usize, f64)> {
 }
 
 /// Default size of the cost figure in pixels, `[width, height]`: the base size that
-/// [`UavFigureOptions::figure_size`] replaces.
-const COST_FIGURE: [u32; 2] = [640, 440];
-/// Default size of one 2D solution-space tile in pixels.
+/// [`UavFigureOptions::figure_size`] replaces. It is the full-width landscape size of
+/// `designopt_plotting::style::figure_size` (width / height is the golden ratio).
+const COST_FIGURE: [u32; 2] = [640, 396];
+/// Default size of one 2D solution-space tile in pixels. The tiles of a grid keep their size, because the tile
+/// count sets the frame.
 const TILE_2D: [u32; 2] = [420, 360];
-/// Default size of one 3D solution-space tile in pixels.
+/// Default size of one 3D solution-space tile in pixels, kept as [`TILE_2D`].
 const TILE_3D: [u32; 2] = [420, 460];
-/// Default size of one assignment figure in pixels.
-const ASSIGNMENT_FIGURE: [u32; 2] = [640, 500];
-/// Default size of one run-distribution panel in pixels.
-const RUN_PANEL: [u32; 2] = [400, 400];
-/// Default size of the compensation work-count figure in pixels.
-const WORK_COUNT_FIGURE: [u32; 2] = [640, 400];
+/// Default size of one assignment figure in pixels: the full-width square size of
+/// `designopt_plotting::style::figure_size`, because a 3D view fills a square region.
+const ASSIGNMENT_FIGURE: [u32; 2] = [480, 480];
+/// Default size of one run-distribution panel in pixels: a landscape histogram panel, 400 pixels wide and
+/// 400 / 1.618 = 247 pixels high (the golden ratio).
+const RUN_PANEL: [u32; 2] = [400, 247];
+/// Default size of the compensation work-count figure in pixels: the full-width landscape size, as
+/// [`COST_FIGURE`].
+const WORK_COUNT_FIGURE: [u32; 2] = [640, 396];
 /// Every default figure and panel size, the sizes that [`UavFigureOptions::validate`] checks against the panel limit
 /// after scaling.
 const DEFAULT_SIZES: [[u32; 2]; 6] = [
@@ -648,7 +654,7 @@ const DEFAULT_SIZES: [[u32; 2]; 6] = [
 ];
 /// Smallest accepted [`UavFigureOptions::figure_size`], `[width, height]` in pixels: the smallest size at which every
 /// figure of a study draws (see the field documentation).
-const SMALLEST_FIGURE_SIZE: [u32; 2] = [406, 280];
+const SMALLEST_FIGURE_SIZE: [u32; 2] = [384, 320];
 /// Largest side of a panel in pixels: the panel limit of `svg_grid_with_title`.
 const LARGEST_PANEL_SIDE: u32 = 8192;
 
@@ -661,34 +667,36 @@ pub struct UavFigureOptions {
     /// Size of the cost figure in pixels, `[width, height]`; every other figure keeps its proportion to it.
     ///
     /// `None` (default) keeps the default sizes: 2D solution-space tiles 420 x 360, 3D tiles 420 x 460, the cost
-    /// figure 640 x 440, an assignment figure 640 x 500, a run-distribution panel 400 x 400, and the compensation
-    /// work-count figure 640 x 400 pixels. `Some([W, H])` scales every default width by `W / 640` and every default
-    /// height by `H / 440`, rounded to whole pixels, so the cost figure gets `W x H`.
+    /// figure 640 x 396, an assignment figure 480 x 480, a run-distribution panel 400 x 247, and the compensation
+    /// work-count figure 640 x 396 pixels. The cost, work-count, and run-distribution sizes are landscape (width /
+    /// height is the golden ratio), the assignment figure is square, and the tiles keep their size, because the tile
+    /// count sets the frame of a solution-space figure. `Some([W, H])` scales every default width by `W / 640` and
+    /// every default height by `H / 396`, rounded to whole pixels, so the cost figure gets `W x H`.
     ///
     /// The text scales with the figures: every text size (general text, tick labels, axis labels, titles, grid
-    /// titles, and legend entries) is its default size times `s = min(W / 640, H / 440)`, so `[1280, 880]` doubles
-    /// the text and `None` keeps it. Reason: the layout bands of a figure (title, legend rows, tick labels, axis
+    /// titles, and legend entries) is its default size times `s = min(W / 640, H / 396)`, so `[1280, 792]` doubles
+    /// the text and `None` keeps it. The reference size of the rule is the default cost figure, so the default
+    /// figures keep the default text sizes. Reason: the layout bands of a figure (title, legend rows, tick labels, axis
     /// labels) grow with their text, so a reduced figure with full-size text keeps a small data area, and its legend
     /// can leave none. With scaled text, a figure at another base size is close to the default figure drawn larger
     /// or smaller. The smaller of the two factors keeps text that fits the default figure inside the scaled figure in
     /// both directions. Tradeoff: marker sizes and line widths keep their pixel values, so they are relatively larger
     /// in a reduced figure. The SSO convergence views keep their own sizes and text sizes.
     ///
-    /// [`UavFigureOptions::validate`] rejects a width below 406 or a height below 280 pixels and a size that makes
+    /// [`UavFigureOptions::validate`] rejects a width below 384 or a height below 320 pixels and a size that makes
     /// any figure or panel larger than 8192 pixels per side (the panel limit of a figure grid), so no figure fails in
-    /// the middle of a run. 406 x 280 is the smallest size at which every figure of a study draws: below it, the
-    /// title, legend rows, and axes of a 2D solution-space tile leave its data area no height (the layout error of
-    /// `overlay_svg`), because the layout pads keep their pixel sizes. The size was found by drawing the figures of a
-    /// small study with step 4 and every assignment figure at decreasing sizes, and checked on a
-    /// `--fast-first-run`. The two limits apply separately, so the rule stays simple; a narrower but much higher
-    /// figure can still draw. The panel minimum 240 x 200 of `PlotOptions::validate` alone would allow 384 x 244, where
-    /// the 2D tiles fail. At 406 x 280, every panel is at least 254 x 229 pixels. DesignOptPy accepts any positive size and gives it in inches;
-    /// 1 inch is 100 pixels here.
+    /// the middle of a run. 384 x 320 is the smallest size at which every figure of a study draws: below it, a
+    /// run-distribution panel (400 x 247 at the default size) is narrower than 240 or lower than 200 pixels, the
+    /// panel minimum of `PlotOptions::validate`. Drawing the figures of a small study with step 4 at decreasing sizes
+    /// confirms that every figure, the 2D solution-space tiles included, draws at 384 x 320. The two limits apply
+    /// separately, so the rule stays simple; a narrower but much higher figure can still draw. At 384 x 320, every
+    /// panel is at least 240 x 200 pixels. DesignOptPy accepts any positive size and gives it in inches; 1 inch is
+    /// 100 pixels here.
     ///
     /// PNG copies (`RunOptions::figure_formats` with `Png`) have a smaller range: [`UavFigureOptions::validate_formats`]
     /// rejects a size whose largest composed figure needs a PNG copy beyond the raster limits (each side at most
-    /// 16384 and the area at most 16,777,216 pixels at 1.5 raster pixels per SVG pixel), and names the largest size of
-    /// the same proportions that fits. At the default proportions, that is 1609 x 1106 pixels for the five products
+    /// 16384 and the area at most 16,777,216 pixels at 2 raster pixels per SVG pixel), and names the largest size of
+    /// the same proportions that fits. At the default proportions, that is 1206 x 746 pixels for the five products
     /// of the quadrotor study, where the 3D solution-space figure sets the limit.
     pub figure_size: Option<[u32; 2]>,
     /// Draw the dashed `Median` line in the final-cost and the runtime panels of the run-distribution figure.
@@ -719,10 +727,10 @@ impl Default for UavFigureOptions {
 impl UavFigureOptions {
     /// Reject a figure size that a figure cannot draw, before any figure is drawn.
     ///
-    /// Input: these settings. Output: `Ok(())` for `figure_size` `None`, or for a size of at least 406 x 280
+    /// Input: these settings. Output: `Ok(())` for `figure_size` `None`, or for a size of at least 384 x 320
     /// pixels whose scaled figures and panels (the rule of [`UavFigureOptions::figure_size`], rounded to whole
     /// pixels) are at most 8192 pixels per side.
-    /// Errors (`InvalidInput`): `figure_size {w}x{h} is smaller than 406 x 280 pixels, the smallest size at which
+    /// Errors (`InvalidInput`): `figure_size {w}x{h} is smaller than 384 x 320 pixels, the smallest size at which
     /// every figure draws` for a smaller width or height (a zero entry included); `figure_size {w}x{h} makes a figure
     /// panel larger than 8192 pixels per side` for a panel above the upper limit.
     pub fn validate(&self) -> Result<()> {
@@ -731,7 +739,7 @@ impl UavFigureOptions {
         };
         if width < SMALLEST_FIGURE_SIZE[0] || height < SMALLEST_FIGURE_SIZE[1] {
             return Err(DesignOptError::InvalidInput(format!(
-                "figure_size {width}x{height} is smaller than 406 x 280 pixels, the smallest size at which every figure draws"
+                "figure_size {width}x{height} is smaller than 384 x 320 pixels, the smallest size at which every figure draws"
             )));
         }
         if DEFAULT_SIZES
@@ -749,7 +757,7 @@ impl UavFigureOptions {
     /// Reject a figure size whose figures the requested file formats cannot hold, before the study runs.
     ///
     /// A PNG copy has raster limits (each side at most 16384 pixels and the area at most 16,777,216 pixels, at
-    /// 1.5 raster pixels per SVG pixel), and a composed figure is larger than its panels: a solution-space figure
+    /// 2 raster pixels per SVG pixel), and a composed figure is larger than its panels: a solution-space figure
     /// holds `products + 1` tiles and a title band. Without this check, a run with PNG copies and a large
     /// `figure_size` would fail at its first solution-space figure, after the whole study.
     ///
@@ -762,13 +770,13 @@ impl UavFigureOptions {
     /// Errors (`InvalidInput`): the errors of [`UavFigureOptions::validate`] and of
     /// [`UavFigureOptions::largest_figure_sizes`]; with PNG, `figure_size {W}x{H} is too large for PNG copies: the
     /// {figure} is {w}x{h} pixels, and {raster error}; the largest figure_size of these proportions for PNG copies is
-    /// {W'}x{H'} (an SVG-only run accepts {W}x{H})`. `{W}x{H}` is the requested size (640x440 without `figure_size`),
+    /// {W'}x{H'} (an SVG-only run accepts {W}x{H})`. `{W}x{H}` is the requested size (640x396 without `figure_size`),
     /// `{figure}` the first figure kind that does not fit, and `{raster error}` the message of `png_raster_size`.
-    /// `{W'}x{H'}` is the largest size of at least 406 x 280 pixels whose height is `round(W' H / W)` and whose
+    /// `{W'}x{H'}` is the largest size of at least 384 x 320 pixels whose height is `round(W' H / W)` and whose
     /// figures all fit. When no such size exists, `no figure_size of these proportions allows PNG copies` replaces
-    /// the clause of the largest size. For the quadrotor study, `1920x1320` makes the 2D solution-space figure
-    /// 3780 x 2230 pixels and the 3D one 2520 x 4210 pixels; their PNG copies of 5670 x 3345 and 3780 x 6315 pixels
-    /// hold more than 16,777,216 pixels, and the largest size of these proportions for PNG copies is 1609x1106.
+    /// the clause of the largest size. For the quadrotor study, `1920x1188` makes the 2D solution-space figure
+    /// 3780 x 2230 pixels and the 3D one 2520 x 4210 pixels; their PNG copies of 7560 x 4460 and 5040 x 8420 pixels
+    /// hold more than 16,777,216 pixels, and the largest size of these proportions for PNG copies is 1206x746.
     pub fn validate_formats(&self, formats: &[FigureFormat], products: usize) -> Result<()> {
         self.validate()?;
         if !formats.contains(&FigureFormat::Png) {
@@ -857,13 +865,13 @@ impl UavFigureOptions {
             }))
     }
 
-    /// Return the largest figure size with the proportions of `figure_size` (640 x 440 without it) whose figures
+    /// Return the largest figure size with the proportions of `figure_size` (640 x 396 without it) whose figures
     /// all fit a PNG copy, or `None` when no such size exists.
     ///
-    /// The scan grows the width `W'` from 406 to the requested width `W`, with the height `round(W' H / W)`, and
-    /// skips heights below 280 (the smallest size of [`UavFigureOptions::validate`]). Every figure size grows with
+    /// The scan grows the width `W'` from 384 to the requested width `W`, with the height `round(W' H / W)`, and
+    /// skips heights below 320 (the smallest size of [`UavFigureOptions::validate`]). Every figure size grows with
     /// `W'`, so the first size that does not fit ends the scan, and the size before it is the largest that fits.
-    /// The scan takes at most `W - 405` steps (`validate` keeps `W` below about 12500 pixels), and each step
+    /// The scan takes at most `W - 383` steps (`validate` keeps `W` below about 12500 pixels), and each step
     /// computes six figure sizes.
     ///
     /// Errors: those of [`UavFigureOptions::largest_figure_sizes`].
@@ -891,7 +899,7 @@ impl UavFigureOptions {
     /// Return the size of a figure or panel whose default size is `size`, under the rule of
     /// [`UavFigureOptions::figure_size`].
     ///
-    /// `None` keeps `size`. `Some([W, H])` gives `[round(w W / 640), round(h H / 440)]` for `size = [w, h]`, the
+    /// `None` keeps `size`. `Some([W, H])` gives `[round(w W / 640), round(h H / 396)]` for `size = [w, h]`, the
     /// rounding that [`UavFigureOptions::validate`] checks; a value beyond `u32::MAX` saturates.
     fn scaled_size(&self, size: [u32; 2]) -> [u32; 2] {
         let Some(base) = self.figure_size else {
@@ -907,7 +915,7 @@ impl UavFigureOptions {
     /// [`UavFigureOptions::figure_size`].
     ///
     /// Output: `PlotOptions::default()` with the size of [`UavFigureOptions::scaled_size`] and each of the five text
-    /// sizes (12, 14, 16, 18, and 14 pixels by default) multiplied by the text scale `s = min(W / 640, H / 440)`, or
+    /// sizes (12, 14, 16, 18, and 14 pixels by default) multiplied by the text scale `s = min(W / 640, H / 396)`, or
     /// 1 without `figure_size`. Every figure of the module takes its size and text from here, so the size rule and
     /// the text rule exist once. A grid title takes the `title_font_size` of its panels.
     fn plot_options(&self, size: [u32; 2]) -> PlotOptions {
@@ -1023,6 +1031,7 @@ fn hull_scene_3d(
                     points: [point(face[0]), point(pair[0]), point(pair[1])],
                     color,
                     opacity: fill_opacity,
+                    closed_surface: false,
                 });
             }
         }
@@ -1842,7 +1851,7 @@ fn run_distribution_figure(
 /// iteration numbers; a missing count is a gap (NaN, marked on the axis), never zero. When a consolidation iteration
 /// follows the last exploration iteration, a reference line at `exploration_end + 1.5`, the boundary between the two
 /// phases on the one-based axis, is labeled `end of exploration`. The title gives the observed subtotal or says
-/// `no available counts`. Size: 640 x 400 pixels, scaled by `options`. Errors: those of `diagnostic_svg`.
+/// `no available counts`. Size: 640 x 396 pixels (landscape), scaled by `options`. Errors: those of `diagnostic_svg`.
 fn work_count_figure(series: &EvaluationSeries, options: &UavFigureOptions) -> Result<SvgPlot> {
     let count = series.iteration_evaluations.len();
     let points: Vec<[f64; 2]> = series

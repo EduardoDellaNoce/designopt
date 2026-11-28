@@ -1781,6 +1781,7 @@ fn spatial_scene(
                 points: [corners[a], corners[b], corners[c]],
                 color: PHASE_COLOR,
                 opacity: WALL_FACE_OPACITY,
+                closed_surface: false,
             });
         }
         for edge in 0..4 {
@@ -1805,7 +1806,8 @@ fn spatial_scene(
             });
         }
     }
-    // The region layers: slice faces without edge lines, and twelve edges per box.
+    // The region layers: slice faces without edge lines, and twelve edges per box. A closed
+    // slice surface keeps its mark, so the renderer skips its back faces.
     for region in regions {
         for slice in &region.slices {
             scene
@@ -1814,6 +1816,7 @@ fn spatial_scene(
                     points: face.map(|vertex| slice.vertices[vertex]),
                     color: region.color,
                     opacity: region.opacity,
+                    closed_surface: slice.closed_surface,
                 }));
         }
         for [lower, upper] in &region.boxes {

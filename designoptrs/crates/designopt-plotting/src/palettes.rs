@@ -13,7 +13,8 @@
 //! `ColorChoice::Index` is zero-based. IBM and Okabe-Ito indices must satisfy `0 <= i < n`.
 //! Tol indices are cyclic: index `i` selects row `i mod n` with a nonnegative remainder, so
 //! `n` selects the first color and `-1` the last. `ColorChoice::Name` matches a stored color
-//! name without regard to ASCII letter case (`"ORANGE"` selects `orange`). Ten Tol palettes
+//! name under the choice-name rule of `designopt_core::choice_names` (`"ORANGE"` selects
+//! `orange`, and `"Sky_Blue"` selects `sky-blue`). Ten Tol palettes
 //! (`sunset` to `smooth-rainbow`) have no color names and reject every name request.
 //! The last row of `muted`, `sunset`, `nightfall`, `burd`, `prgn`, `ylorbr`, `iridescent`,
 //! `incandescent`, `discrete-rainbow`, `discrete-rainbow-23`, and `smooth-rainbow` is the
@@ -460,14 +461,13 @@ impl TolPalette {
         }
     }
 
-    /// Return the palette with this exact shared name, or `None`.
+    /// Return the palette that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
     ///
-    /// The match is exact: no case folding and no aliases. DesignOptPy folds the letter case
-    /// of `palette_type`; a Rust caller passes the lowercase name.
+    /// No alias applies. DesignOptPy matches `palette_type` under the same rule.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|palette| palette.as_str() == name)
+        Self::ALL.into_iter().find(|palette| {
+            designopt_core::choice_names::choice_name_matches(name, palette.as_str())
+        })
     }
 
     /// Return the stored colors in palette order. Unnamed palettes have `name: None` in every row.
@@ -494,13 +494,15 @@ impl TolPalette {
         }
     }
 }
+designopt_core::assert_choice_names!(TolPalette);
 
 /// One color request: a zero-based index or a color name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorChoice<'a> {
     /// Zero-based row index. IBM and Okabe-Ito need `0 <= i < n`; Tol indices are cyclic.
     Index(i64),
-    /// Color name, matched without regard to ASCII letter case, such as `"Sky-Blue"`.
+    /// Color name, matched under the choice-name rule of `designopt_core::choice_names`, such as
+    /// `"Sky_Blue"` for `sky-blue`.
     Name(&'a str),
 }
 
@@ -508,7 +510,7 @@ pub enum ColorChoice<'a> {
 ///
 /// Input: `selection` is `None` for the five colors in palette order (blue, purple, pink,
 /// orange, yellow), or requests in output order: zero-based indices `0 <= i < 5` and color
-/// names in any ASCII letter case. An empty slice selects no color.
+/// names (choice-name rule). An empty slice selects no color.
 /// Output: one `[red, green, blue]` byte row per request. DesignOptPy `color_palette_ibm`
 /// returns the same rows divided by 255.
 ///
@@ -522,7 +524,7 @@ pub fn color_palette_ibm(selection: Option<&[ColorChoice<'_>]>) -> Result<Vec<[u
 ///
 /// Input: `selection` is `None` for the eight colors in palette order (black, orange, sky-blue,
 /// bluish-green, yellow, blue, vermilion, reddish-purple), or requests in output order:
-/// zero-based indices `0 <= i < 8` and color names in any ASCII letter case. An empty slice
+/// zero-based indices `0 <= i < 8` and color names (choice-name rule). An empty slice
 /// selects no color.
 /// Output: one `[red, green, blue]` byte row per request. DesignOptPy
 /// `color_palette_okabe_ito` returns the same rows divided by 255.
@@ -538,7 +540,7 @@ pub fn color_palette_okabe_ito(selection: Option<&[ColorChoice<'_>]>) -> Result<
 /// Inputs: `selection` is `None` for every color of `palette` in palette order, or requests in
 /// output order. An index `i` of any sign selects row `i.rem_euclid(n)` of the `n` stored rows,
 /// so on `bright` (n = 7) the requests `[0, 7, 14, -1, -8]` give blue, blue, blue, grey, grey.
-/// A name matches a stored color name in any ASCII letter case. An empty slice selects no color.
+/// A name matches a stored color name under the choice-name rule. An empty slice selects no color.
 /// `palette` is one of the 18 [`TolPalette`] values.
 /// Output: one `[red, green, blue]` byte row per request. DesignOptPy `color_palette_tol`
 /// returns the same rows divided by 255.
@@ -600,9 +602,9 @@ fn select(
                 colors
                     .iter()
                     .find(|color| {
-                        color
-                            .name
-                            .is_some_and(|stored| stored.eq_ignore_ascii_case(name))
+                        color.name.is_some_and(|stored| {
+                            designopt_core::choice_names::choice_name_matches(name, stored)
+                        })
                     })
                     .copied()
                     .ok_or_else(|| {

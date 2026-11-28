@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Shared model handle of a custom acquisition (breaking)
+
+- **Breaking:** `bayesian::AcquisitionCallback` receives `&Rc<dyn SurrogateModel>` instead of `&dyn SurrogateModel`:
+  a shared handle to the model fitted before the acquisition, the same model as the record's `previous_surrogate`. A
+  callback that only scores uses `model.predict` or passes `model.as_ref()`; a callback that keeps the model after the
+  call clones the handle, which shares the model without a copy. An interface binding uses this to give the solver's
+  fitted model to a host language, so a custom acquisition there no longer needs a trainer callback and keeps the
+  built-in fit with its warm start. Result signal: none (the solver passes the model that it used before).
+- Add the test `custom_acquisition_receives_the_shared_model_of_its_record` (`tests/bayesian_option_surface.rs`).
+
+### One matching rule for choice names
+
+- The `from_name` functions of point (`PointSolver`, `ReturnedPhase`, `ResponseRetention`, `ConstraintSelection`,
+  `BfgsSkipReason`, `GradientPolicy`, `GaussianKernel`, `GaussianBasis`, `UncertaintyKind`, `SamplingPhase`, and
+  `BayesianAcquisitionKind`) match under the choice-name rule of `designopt_core::choice_names`: a user-supplied
+  name matches a valid name when both are equal after the ASCII letters `A` to `Z` are lowered and `_` is read as
+  `-`; nothing else changes. Before, they compared exactly. The enumerations without an `ALL` list gain `ALL`, and a
+  compile-time check rejects two names of one normalized text. Result signal: none. Every name that was accepted
+  before selects the same choice and gives the same result; the rule only accepts more spellings.
+
 ### Bayesian study features: modeled feasibility, work budgets, and warm-started fits (P60; breaking for struct literals and exhaustive matches)
 
 - Add `BayesianOptions::modeled_feasibility` (default false, no change): one model per inequality column at the start

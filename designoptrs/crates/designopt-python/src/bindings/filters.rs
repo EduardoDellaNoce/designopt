@@ -9,9 +9,9 @@ use pyo3::types::PyDict;
 
 /// Parse the two native first-order filter operations without changing native defaults.
 fn filter_kind(value: &str) -> PyResult<FilterKind> {
-    match value {
-        "low-pass" => Ok(FilterKind::LowPass),
-        "derivative" => Ok(FilterKind::Derivative),
+    match designopt_core::choice!(value, ["low-pass", "derivative"]) {
+        Some("low-pass") => Ok(FilterKind::LowPass),
+        Some("derivative") => Ok(FilterKind::Derivative),
         _ => Err(PyValueError::new_err("kind must be low_pass or derivative")),
     }
 }
@@ -104,9 +104,12 @@ fn filter_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<FilterOptions
                     result.startup_polynomial_degree = checked_extract(&value)?
                 }
                 "time_constant_policy" => {
-                    result.time_constant_policy = match value.extract::<String>()?.as_str() {
-                        "clamp" => FilterTimeConstantPolicy::Clamp,
-                        "error" => FilterTimeConstantPolicy::Error,
+                    result.time_constant_policy = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["clamp", "error"]
+                    ) {
+                        Some("clamp") => FilterTimeConstantPolicy::Clamp,
+                        Some("error") => FilterTimeConstantPolicy::Error,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "time_constant_policy must be clamp or error",

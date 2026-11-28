@@ -131,9 +131,12 @@ pub(super) fn scalar_options(
             match (method, name.as_str()) {
                 (_, "population") => population_options(
                     value,
-                    match method {
-                        "differential-evolution" => &mut differential.population,
-                        "particle-swarm" => &mut swarm.population,
+                    match designopt_core::choice!(
+                        method,
+                        ["differential-evolution", "particle-swarm"]
+                    ) {
+                        Some("differential-evolution") => &mut differential.population,
+                        Some("particle-swarm") => &mut swarm.population,
                         _ => &mut genetic.population,
                     },
                 )?,
@@ -225,6 +228,15 @@ pub(super) fn result(value: Value, method: &str, seed: u64) -> Value {
 /// Run one native scalar population method with independent velocity sampling and progress.
 fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
+    let method = designopt_core::choice!(
+        method,
+        [
+            "particle-swarm",
+            "differential-evolution",
+            "genetic-algorithm"
+        ]
+    )
+    .unwrap_or(method);
     if !matches!(
         method,
         "differential-evolution" | "particle-swarm" | "genetic-algorithm"
@@ -287,8 +299,9 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     };
     let progress = progress.map(|_| &mut observer as &mut PopulationProgressCallback<'_>);
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let native = match method {
-        "differential-evolution" => differential_evolution(
+    let native = match designopt_core::choice!(method, ["differential-evolution", "particle-swarm"])
+    {
+        Some("differential-evolution") => differential_evolution(
             &mut scalar,
             &domain,
             initial.as_ref().map(|array| array.view()),
@@ -296,7 +309,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &differential,
             progress,
         ),
-        "particle-swarm" => particle_swarm_with_velocity_sampling(
+        Some("particle-swarm") => particle_swarm_with_velocity_sampling(
             &mut scalar,
             &domain,
             initial.as_ref().map(|array| array.view()),

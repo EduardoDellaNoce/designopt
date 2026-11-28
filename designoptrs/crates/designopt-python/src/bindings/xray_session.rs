@@ -1043,9 +1043,9 @@ impl PyXRaySession {
         control: Option<&PyXRayJobControl>,
         #[pyo3(from_py_with = super::scalars::checked_extract)] maximum_seconds: Option<f64>,
     ) -> PyResult<PyCheckedXRayResult> {
-        let scope = match scope {
-            "labels" => RelabelScope::Labels,
-            "labels-and-limits" => RelabelScope::LabelsAndLimits,
+        let scope = match designopt_core::choice!(scope, ["labels", "labels-and-limits"]) {
+            Some("labels") => RelabelScope::Labels,
+            Some("labels-and-limits") => RelabelScope::LabelsAndLimits,
             _ => {
                 return Err(PyValueError::new_err(
                     "relabel scope must be labels or labels-and-limits",

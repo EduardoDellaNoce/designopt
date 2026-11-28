@@ -34,6 +34,7 @@ from designoptpy.core.arrays import (
     as_samples,
     expand_row,
 )
+from designoptpy.core.choices import parse_choice
 
 type Metadata = object
 
@@ -43,7 +44,7 @@ class RequirementSpace(StrEnum):
 
     The four spaces are the requirement spaces ``Omega0`` through ``Omega3``. An
     enum is an enumeration: a named set of permitted values. :meth:`parse` accepts named members
-    or their case-insensitive string values.
+    or their string values under the choice-name rule of :mod:`designoptpy.core.choices`.
     """
 
     OMEGA_0 = "Omega0"
@@ -53,12 +54,13 @@ class RequirementSpace(StrEnum):
 
     @classmethod
     def parse(cls, value: RequirementSpace | str) -> RequirementSpace:
-        """Accept a requirement-space enumeration or a case-insensitive name.
+        """Accept a requirement-space enumeration or its name.
 
         Parameters
         ----------
         value : RequirementSpace or str
-            Enumeration member or one of ``"Omega0"`` through ``"Omega3"``.
+            Enumeration member or one of ``"Omega0"`` through ``"Omega3"``, matched under the
+            choice-name rule of :mod:`designoptpy.core.choices`.
 
         Returns
         -------
@@ -79,10 +81,7 @@ class RequirementSpace(StrEnum):
             raise TypeError(
                 f"requirement space must be RequirementSpace or str, not {type(value).__name__}"
             )
-        for member in cls:
-            if member.value.casefold() == value.casefold():
-                return member
-        raise ValueError(f"unknown requirement-space type {value!r}")
+        return parse_choice(value, cls, name="requirement space")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -511,7 +510,8 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
     deficit_weight : array_like, default=1.0
         Positive finite scalar or per-requirement ranking weights.
     score_good, score_bad : callable, str or None, optional
-        Custom scorer or a rule name, compared exactly. ``score_good`` accepts
+        Custom scorer or a rule name, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`. ``score_good`` accepts
         ``"geometric-mean"`` and ``"worst-case"``. ``score_bad`` accepts ``"euclidean-norm"`` and
         ``"worst-case"``. None selects the default rule: ``"geometric-mean"`` for good rows and
         ``"euclidean-norm"`` for bad rows. Supplied function objects retain their identity.
@@ -556,8 +556,14 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
         Scorer functions remain the same objects. Positive finite weights adjust ranking while
         preserving satisfaction signs. Requirement-width checks wait until a deficit batch is known.
         """
-        _validate_scoring_configuration(self.score_good, self.score_good_options, "score_good")
-        _validate_scoring_configuration(self.score_bad, self.score_bad_options, "score_bad")
+        for name in ("score_good", "score_bad"):
+            object.__setattr__(
+                self,
+                name,
+                _validate_scoring_configuration(
+                    getattr(self, name), getattr(self, f"{name}_options"), name
+                ),
+            )
         _validate_positive_weights(self.deficit_weight, "deficit_weight")
         ImmutableArrayRecord.__post_init__(self)
 
@@ -1227,11 +1233,11 @@ def deficit_to_label_score(
     deficit_weight : array_like, default=1.0
         Positive finite scalar or one positive finite weight per requirement.
     score_good : callable or {"geometric-mean", "worst-case"}, optional
-        Function, callable object, or rule name for satisfying rows, compared exactly. None
+        Function, callable object, or rule name for satisfying rows (choice-name rule). None
         selects ``"geometric-mean"``: the negative weighted geometric mean of margins. A custom
         good scorer receives signed deficits with NaN at inactive requirements.
     score_bad : callable or {"euclidean-norm", "worst-case"}, optional
-        Function, callable object, or rule name for violating rows, compared exactly. None
+        Function, callable object, or rule name for violating rows (choice-name rule). None
         selects ``"euclidean-norm"``: the weighted Euclidean norm of violations. A custom bad
         scorer receives nonnegative violations with zero at inactive or satisfied requirements.
     score_good_options, score_bad_options : sequence or mapping, optional
@@ -1283,8 +1289,8 @@ def deficit_to_label_score(
 
     # Validate both scorer configurations and the supplied weights once, before any data branch.
     # Every scorer is then None, a callable, or a rule name of its group.
-    _validate_scoring_configuration(score_good, score_good_options, "score_good")
-    _validate_scoring_configuration(score_bad, score_bad_options, "score_bad")
+    score_good = _validate_scoring_configuration(score_good, score_good_options, "score_good")
+    score_bad = _validate_scoring_configuration(score_bad, score_bad_options, "score_bad")
     _validate_positive_weights(deficit_weight, "deficit_weight")
     return _label_score(
         measure_deficit,
@@ -1503,14 +1509,14 @@ def _validate_scoring_configuration(
     scorer: ScoreFunction | str | None,
     options: ScoreOptions,
     name: str,
-) -> None:
+) -> ScoreFunction | str | None:
     """Validate one scorer and its options, even when no rows need that scorer.
 
     Parameters
     ----------
     scorer : callable, str, or None
-        Custom scorer, a rule name of the group that ``name`` selects (compared exactly), or
-        None for the default scorer.
+        Custom scorer, a rule name of the group that ``name`` selects (matched under the
+        choice-name rule of :mod:`designoptpy.core.choices`), or None for the default scorer.
     options : sequence, mapping, or None
         Extra scorer arguments.
     name : str
@@ -1518,8 +1524,8 @@ def _validate_scoring_configuration(
 
     Returns
     -------
-    None
-        Return after the scorer and its option container pass validation.
+    callable, str, or None
+        The scorer: the same callable or None, or the canonical rule name.
         The scorer is not called and the supplied objects are not changed.
 
     Raises
@@ -1533,18 +1539,17 @@ def _validate_scoring_configuration(
     -----
     Checking both configurations before selecting rows makes validity independent of the data.
     """
-    if (
-        scorer is not None
-        and not callable(scorer)
-        and (not isinstance(scorer, str) or scorer not in _SCORING_RULES[name])
-    ):
+    if scorer is not None and not callable(scorer) and not isinstance(scorer, str):
         raise ValueError(f"{name} must be callable, None, or one of {_SCORING_RULES[name]}")
+    if isinstance(scorer, str):
+        scorer = parse_choice(scorer, _SCORING_RULES[name], name=name)
     if (
         options is not None
         and not isinstance(options, Mapping)
         and (not isinstance(options, Sequence) or isinstance(options, (str, bytes, bytearray)))
     ):
         raise TypeError(f"{name}_options must be a mapping, non-string sequence, or None")
+    return scorer
 
 
 def _validate_positive_weights(value: ArrayLike, name: str) -> None:
@@ -1654,7 +1659,8 @@ def requirement_space_labels(
     Parameters
     ----------
     requirement_space : RequirementSpace or str
-        Combination convention, accepted case-insensitively.
+        Combination convention, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`.
     is_good_performance, is_physically_feasible : array_like of bool
         Equally shaped Boolean labels.
 

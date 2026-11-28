@@ -182,6 +182,7 @@ from numpy.typing import ArrayLike
 from scipy.linalg import cho_factor, cho_solve
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
@@ -454,8 +455,11 @@ class MmaOptions(ImmutableArrayRecord):
                 raise ValueError(f"{name} must be finite and positive.")
         if not isinstance(self.newton_system, str):
             raise TypeError("newton_system must be 'full' or 'schur'.")
-        if self.newton_system not in ("full", "schur"):
-            raise ValueError("newton_system must be 'full' or 'schur'.")
+        object.__setattr__(
+            self,
+            "newton_system",
+            parse_choice(self.newton_system, ("full", "schur"), name="newton_system"),
+        )
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)

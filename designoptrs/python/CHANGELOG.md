@@ -1,5 +1,20 @@
 # Python interface changes
 
+## Figure shapes
+
+- `PlotOptions` defaults to 640 by 396 pixels (was 640 by 480): the landscape shape of the native figures, whose width /
+  height is the golden ratio. The SSO metric, comparison, and batch views with one or two rows of panels are 640 by 396
+  pixels at `column="full"` and 453 by 280 at `"single"`, with the legend and notes inside the frame.
+- `top_down_iteration_progress_svg` draws its map and volume figures at 480 by 480 pixels by default (was 640 by 690),
+  and its options accept `slice_width` (default 640), the width of a slice figure, which `width` set before.
+
+## Smaller 3D region figures
+
+- `SvgPlot.hidden_back_faces` (read-only) counts the back faces of closed translucent region surfaces that the SVG
+  does not write (back-face culling); it is zero for other figures. `SvgPlot.plotted` still counts every surface
+  triangle, written or culled. `CandidateSliceData.closed_surface` (read-only) is True when the returned 3D faces form
+  a closed surface with outward winding; only such surfaces are culled. See `PLOTTING_INTERFACES.md`.
+
 ## Native figures, second pass
 
 - `scatter_matrix_svg` accepts `good` (Boolean per sample) and `box_lower`/`box_upper`.
@@ -41,6 +56,23 @@
 
 ## Unreleased
 
+- `bayesian_optimization` accepts `warm_start_hyperparameters=True` with a callable `acquisition_function` and no
+  `model_trainer`; it raised `ValueError` before. The callable then receives `BayesianSurrogate` objects of the native
+  fit, and each refit starts at the fitted values of the previous fit of the same response. A caller `model_trainer`
+  still rejects the warm start. Result signal (behavior change of the binding): a callable acquisition without
+  `model_trainer` now uses the native built-in fit instead of a binding trainer callback. Without a warm start both are
+  the same native fit, so records, statuses, flags, and `model_fits` do not change; a same-seed comparison of eleven
+  runs before and after the change found no difference.
+### One matching rule for choice names
+
+- Choice names follow one rule, described in the README section "Choice names": ASCII letter case and `_` against `-`
+  do not count, and nothing else changes. Every function and option record that names a choice applies it. Result
+  signal: none. Every name that was accepted before selects the same choice and gives the same result; the rule only
+  accepts more spellings.
+- The rule also covers the Gaussian-process `optimize_hyperparameters` selectors and the choice values of X-Ray
+  configuration JSON (`XRayDomain.from_json`). Errors for an unknown choice name list the canonical names, for example
+  `solver must be one of 'sqp', ...; got '<name>'` in place of `unknown solver: <name>`. Result signal: none.
+
 - `find_convex_hull_facet_normal_inside` accepts `face_point_preference` (`"center"` default, `"vertex"`): the reference
   point of each facet in `facet_points`, the first indexed vertex with `"vertex"`. Another text raises
   `ValueError("face_point_preference must be center or vertex")` before any hull work. Normals, indices, and the measure
@@ -67,8 +99,6 @@
   `acquisition_kind` (`BayesianAcquisitionKind`: `"acquisition"`, `"feasibility_weighted"`, `"feasibility"`),
   `predicted_feasibility`, and `previous_feasibility_model`. The new class `FeasibilityModel` (no constructor) holds the
   inequality models and tolerances of one iteration, and `probability(points)` gives the probability of feasibility.
-  `warm_start_hyperparameters` with a callable `acquisition_function` and no `model_trainer` raises `ValueError`, because
-  the binding then fits the models through its own trainer callback.
 - `bayesian_frame_svg` and `bayesian_history_svg` read the optional key `acquisition_kind` of the acquisition panel and of
   each history record (absent or None: `"acquisition"`; another text raises `ValueError("acquisition_kind must be
   acquisition, feasibility_weighted, or feasibility")`) and name a feasibility-weighted score truthfully. Add

@@ -1221,6 +1221,7 @@ impl Canvas {
             svg: self.svg,
             plotted,
             skipped,
+            hidden_back_faces: 0,
         }
     }
 }

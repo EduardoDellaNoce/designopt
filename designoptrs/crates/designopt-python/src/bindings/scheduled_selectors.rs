@@ -61,9 +61,12 @@ fn optimal_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<OptimalSa
                 }
                 "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
                 "nonconvergence" => {
-                    options.nonconvergence = match value.extract::<String>()?.as_str() {
-                        "use-candidate" => SamplingNonconvergence::UseCandidate,
-                        "error" => SamplingNonconvergence::Error,
+                    options.nonconvergence = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["use-candidate", "error"]
+                    ) {
+                        Some("use-candidate") => SamplingNonconvergence::UseCandidate,
+                        Some("error") => SamplingNonconvergence::Error,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "nonconvergence must be use_candidate or error",
@@ -117,8 +120,8 @@ impl PyScheduledSelector {
                 require_callable(callback.bind(py), name)?;
             }
         }
-        let settings = match method {
-            "random" => {
+        let settings = match designopt_core::choice!(method, ["random", "line-search", "optimal"]) {
+            Some("random") => {
                 if ray_count.is_some()
                     || start_selector.is_some()
                     || direction_sampler.is_some()
@@ -134,7 +137,7 @@ impl PyScheduledSelector {
                     options: pool_options(options)?,
                 }
             }
-            "line-search" => {
+            Some("line-search") => {
                 if candidate_count.is_some()
                     || sampler.is_some()
                     || acquisition.is_some()
@@ -149,7 +152,7 @@ impl PyScheduledSelector {
                     options: line_options(options)?,
                 }
             }
-            "optimal" => {
+            Some("optimal") => {
                 if candidate_count.is_some()
                     || ray_count.is_some()
                     || start_selector.is_some()

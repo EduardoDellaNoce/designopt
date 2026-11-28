@@ -31,6 +31,7 @@ from designoptpy.core.arrays import (
     as_vector,
     read_only_array,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.configuration import clone_configuration
 from designoptpy.core.geometry.box import Box
 
@@ -235,8 +236,9 @@ class CallableMapping:
         Parameter values passed according to ``parameter_mode``.
     parameter_mode : {"omit", "single", "expand"}, default="omit"
         Omit parameters, pass them as one positional object, or expand a sequence into
-        positional arguments or a dictionary-like mapping into keyword arguments. The mode is
-        case-insensitive and is stored in lower case.
+        positional arguments or a dictionary-like mapping into keyword arguments. The mode
+        follows the choice-name rule of :mod:`designoptpy.core.choices` and is stored in its
+        canonical spelling.
     feasibility_function : callable, optional
         Separate supplied function used only when ``system_function`` does not return a
         feasibility measure.
@@ -682,14 +684,15 @@ def _validate_parameter_mode(value: object, name: str) -> str:
     Parameters
     ----------
     value : object
-        Candidate mode text, in any letter case.
+        Candidate mode text, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`.
     name : str
         Argument name used in errors.
 
     Returns
     -------
     str
-        ``"single"``, ``"expand"``, or ``"omit"``, in lower case.
+        The canonical mode: ``"single"``, ``"expand"``, or ``"omit"``.
 
     Raises
     ------
@@ -701,10 +704,7 @@ def _validate_parameter_mode(value: object, name: str) -> str:
 
     if not isinstance(value, str):
         raise TypeError(f"{name} must be text")
-    mode = value.casefold()
-    if mode not in {"single", "expand", "omit"}:
-        raise ValueError(f"{name} must be 'single', 'expand', or 'omit'")
-    return mode
+    return parse_choice(value, ("single", "expand", "omit"), name=name)
 
 
 class Predictor(Protocol):

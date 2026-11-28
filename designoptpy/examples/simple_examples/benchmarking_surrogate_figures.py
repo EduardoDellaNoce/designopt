@@ -50,6 +50,7 @@ from matplotlib.figure import Figure, SubFigure
 from matplotlib.ticker import MaxNLocator
 
 from designoptpy.core.arrays import FloatArray
+from designoptpy.core.choices import choice_key
 from designoptpy.core.plotting import figure_style, save_figure
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -755,7 +756,7 @@ def plot_benchmarking_surrogate(
         (snapshots). None saves nothing.
     figure_formats : sequence of str, default=("png",)
         Nonempty formats of each saved figure: ``png``, ``pdf``, ``svg``, ``eps``, ``jpg``,
-        ``jpeg``, ``tif``, or ``tiff`` (case-insensitive).
+        ``jpeg``, ``tif``, or ``tiff`` (choice-name rule of :mod:`designoptpy.core.choices`).
     case_figures : bool, default=False
         Also draw one snapshot figure per method and retained model (one to three design
         coordinates). Each is saved and closed at once, so it needs ``save_folder``.
@@ -798,7 +799,7 @@ def plot_benchmarking_surrogate(
         raise ValueError("case figures need a save folder: they are saved and closed at once")
     formats = (figure_formats,) if isinstance(figure_formats, str) else tuple(figure_formats)
     if not formats or any(
-        not isinstance(item, str) or item.lower() not in _FIGURE_FORMATS for item in formats
+        not isinstance(item, str) or choice_key(item) not in _FIGURE_FORMATS for item in formats
     ):
         raise ValueError(
             f"figure_formats must be nonempty formats of {sorted(_FIGURE_FORMATS)}; "

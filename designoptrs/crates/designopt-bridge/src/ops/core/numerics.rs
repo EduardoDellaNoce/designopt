@@ -8,9 +8,9 @@ use designopt_core::{
 
 /// Parse an explicit derivative order without inferring it from an output shape.
 pub(super) fn derivative_order(value: &str) -> BridgeResult<DerivativeOrder> {
-    match value {
-        "jacobian" => Ok(DerivativeOrder::Jacobian),
-        "hessian" => Ok(DerivativeOrder::Hessian),
+    match designopt_core::choice!(value, ["jacobian", "hessian"]) {
+        Some("jacobian") => Ok(DerivativeOrder::Jacobian),
+        Some("hessian") => Ok(DerivativeOrder::Hessian),
         _ => Err(BridgeError::invalid("order must be jacobian or hessian")),
     }
 }
@@ -57,6 +57,18 @@ fn differentiation_options(value: Option<&Value>) -> BridgeResult<Differentiatio
     Ok(o)
 }
 
+/// Canonical names of `Runge-Kutta method`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const RUNGE_KUTTA_METHOD_NAMES: &[&str] = &[
+    "ForwardEuler",
+    "HeunMethod",
+    "MidpointRule",
+    "3rdOrder",
+    "4thOrder",
+    "3/8Rule",
+    "DormandPrince5Fixed",
+];
+
 /// Read built-in/custom integration controls.
 pub(super) fn integration_options(value: Option<&Value>) -> BridgeResult<IntegrationOptions> {
     let mut o = IntegrationOptions::default();
@@ -67,15 +79,23 @@ pub(super) fn integration_options(value: Option<&Value>) -> BridgeResult<Integra
     )? {
         match key.as_str() {
             "method" => {
-                o.method = match v.as_text()? {
-                    "ForwardEuler" => RungeKuttaMethod::ForwardEuler,
-                    "HeunMethod" => RungeKuttaMethod::Heun,
-                    "MidpointRule" => RungeKuttaMethod::Midpoint,
-                    "3rdOrder" => RungeKuttaMethod::ThirdOrder,
-                    "4thOrder" => RungeKuttaMethod::FourthOrder,
-                    "3/8Rule" => RungeKuttaMethod::ThreeEighths,
-                    "DormandPrince5Fixed" => RungeKuttaMethod::DormandPrince5,
-                    _ => return Err(BridgeError::invalid("unknown Runge-Kutta method")),
+                o.method = match designopt_core::choice!(v.as_text()?, RUNGE_KUTTA_METHOD_NAMES) {
+                    Some("ForwardEuler") => RungeKuttaMethod::ForwardEuler,
+                    Some("HeunMethod") => RungeKuttaMethod::Heun,
+                    Some("MidpointRule") => RungeKuttaMethod::Midpoint,
+                    Some("3rdOrder") => RungeKuttaMethod::ThirdOrder,
+                    Some("4thOrder") => RungeKuttaMethod::FourthOrder,
+                    Some("3/8Rule") => RungeKuttaMethod::ThreeEighths,
+                    Some("DormandPrince5Fixed") => RungeKuttaMethod::DormandPrince5,
+                    _ => {
+                        return Err(BridgeError::invalid(
+                            designopt_core::choice_names::unknown_choice(
+                                "Runge-Kutta method",
+                                v.as_text()?,
+                                RUNGE_KUTTA_METHOD_NAMES,
+                            ),
+                        ));
+                    }
                 }
             }
             "tableau" => {

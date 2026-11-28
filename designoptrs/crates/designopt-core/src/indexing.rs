@@ -44,11 +44,11 @@ impl IndexBaseDirection {
         }
     }
 
-    /// Return the direction with this exact option value, or None. No case folding or alias applies.
+    /// Return the direction that a name selects under the choice-name rule of `designopt_core::choice_names`, or None.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "subset-to-full" => Some(Self::SubsetToFull),
-            "full-to-subset" => Some(Self::FullToSubset),
+        match crate::choice!(name, ["subset-to-full", "full-to-subset"]) {
+            Some("subset-to-full") => Some(Self::SubsetToFull),
+            Some("full-to-subset") => Some(Self::FullToSubset),
             _ => None,
         }
     }

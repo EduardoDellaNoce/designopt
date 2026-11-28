@@ -59,7 +59,8 @@ def test_figure_shapes_have_the_golden_and_square_ratios(column: str) -> None:
     width. A square has equal sides of at most 4.8 inches. A portrait is the golden ratio
     times higher than wide and at most 8.5 inches high, so at the full width it is
     8.5 / 1.618 = 5.253 inches wide; at one column, 3.4 * 1.618 = 5.501 inches is below the
-    limit. An unknown shape fails.
+    limit. A shape name follows the choice-name rule, so ``"Square"`` selects the square,
+    and an unknown shape fails with the valid names.
 
     Regression: A shape with a rounded or inverted ratio, or a portrait taller than a page,
     would give figures of a wrong aspect.
@@ -76,5 +77,6 @@ def test_figure_shapes_have_the_golden_and_square_ratios(column: str) -> None:
     assert portrait[1] <= 8.5 + 1e-12
     expected_portrait = (5.253288904, 8.5) if column == "full" else (3.4, 5.501315562)
     assert portrait == pytest.approx(expected_portrait)
-    with pytest.raises(ValueError, match="shape"):
+    assert figure_size("Square", column) == square
+    with pytest.raises(ValueError, match="shape must be one of 'landscape', 'square', 'portrait'"):
         figure_size("wide", column)

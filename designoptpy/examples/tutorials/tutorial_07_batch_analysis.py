@@ -104,6 +104,7 @@ from typing import TYPE_CHECKING, Final, Literal, cast
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.sso import (
@@ -364,8 +365,9 @@ def run(
         declared = tuple(cases)
         if not all(isinstance(case, BatchCase) for case in declared):
             raise TypeError("cases must hold BatchCase records")
-    if solution_space_type not in ("box", "component"):
-        raise ValueError("solution_space_type must be 'box' or 'component'")
+    solution_space_type = parse_choice(
+        solution_space_type, ("box", "component"), name="solution_space_type"
+    )
     if maximum_iterations is not None:
         maximum_iterations = validate_integer(maximum_iterations, "maximum_iterations", minimum=1)
     if sample_count is not None:

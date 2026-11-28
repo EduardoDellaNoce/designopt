@@ -265,36 +265,65 @@ impl PointSolver {
         }
     }
 
-    /// Return the solver of an exact name with default options and seed 0, or `None`.
+    /// Return the solver that a name selects, with default options and seed 0, or `None`.
     ///
-    /// Names follow `as_str`, without case folding or aliases. A gradient method gets the default
+    /// Names follow `as_str` and match under the choice-name rule of
+    /// [`designopt_core::choice_names`]; no alias applies. A gradient method gets the default
     /// policy, which adds no constraint term.
     pub fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "sqp" => Self::Sqp(SequentialOptions::default()),
-            "slp" => Self::Slp(SequentialOptions::default()),
-            "augmented-lagrangian" => {
-                Self::AugmentedLagrangian(AugmentedLagrangianOptions::default())
-            }
-            "mma" => Self::MovingAsymptotes(MovingAsymptotesOptions::default()),
-            "pattern-search" => Self::PatternSearch(ConstrainedPatternSearchOptions::default()),
-            "nelder-mead" => Self::NelderMead(NelderMeadOptions::default()),
-            "differential-evolution" => Self::DifferentialEvolution(PopulationSolver::default()),
-            "particle-swarm" => Self::ParticleSwarm(PopulationSolver::default()),
-            "genetic-algorithm" => Self::GeneticAlgorithm(PopulationSolver::default()),
-            "covariance-matrix-adaptation" => {
-                Self::CovarianceMatrixAdaptation(PopulationSolver::default())
-            }
-            "sampling" => Self::Sampling(SamplingSolver::default()),
-            "bayesian" => Self::Bayesian(BayesianSolver::default()),
-            "steepest-descent" => Self::SteepestDescent(GradientSolver::default()),
-            "conjugate-gradient" => Self::ConjugateGradient(GradientSolver::default()),
-            "quasi-newton" => Self::QuasiNewton(GradientSolver::default()),
-            "modified-newton" => Self::ModifiedNewton(GradientSolver::default()),
-            "limited-memory-bfgs" => Self::LimitedMemoryBfgs(GradientSolver::default()),
-            "trust-region" => Self::TrustRegion(GradientSolver::default()),
-            _ => return None,
-        })
+        Some(
+            match designopt_core::choice!(
+                name,
+                [
+                    "sqp",
+                    "slp",
+                    "augmented-lagrangian",
+                    "mma",
+                    "pattern-search",
+                    "nelder-mead",
+                    "differential-evolution",
+                    "particle-swarm",
+                    "genetic-algorithm",
+                    "covariance-matrix-adaptation",
+                    "sampling",
+                    "bayesian",
+                    "steepest-descent",
+                    "conjugate-gradient",
+                    "quasi-newton",
+                    "modified-newton",
+                    "limited-memory-bfgs",
+                    "trust-region"
+                ]
+            ) {
+                Some("sqp") => Self::Sqp(SequentialOptions::default()),
+                Some("slp") => Self::Slp(SequentialOptions::default()),
+                Some("augmented-lagrangian") => {
+                    Self::AugmentedLagrangian(AugmentedLagrangianOptions::default())
+                }
+                Some("mma") => Self::MovingAsymptotes(MovingAsymptotesOptions::default()),
+                Some("pattern-search") => {
+                    Self::PatternSearch(ConstrainedPatternSearchOptions::default())
+                }
+                Some("nelder-mead") => Self::NelderMead(NelderMeadOptions::default()),
+                Some("differential-evolution") => {
+                    Self::DifferentialEvolution(PopulationSolver::default())
+                }
+                Some("particle-swarm") => Self::ParticleSwarm(PopulationSolver::default()),
+                Some("genetic-algorithm") => Self::GeneticAlgorithm(PopulationSolver::default()),
+                Some("covariance-matrix-adaptation") => {
+                    Self::CovarianceMatrixAdaptation(PopulationSolver::default())
+                }
+                Some("sampling") => Self::Sampling(SamplingSolver::default()),
+                Some("bayesian") => Self::Bayesian(BayesianSolver::default()),
+                Some("steepest-descent") => Self::SteepestDescent(GradientSolver::default()),
+                Some("conjugate-gradient") => Self::ConjugateGradient(GradientSolver::default()),
+                Some("quasi-newton") => Self::QuasiNewton(GradientSolver::default()),
+                Some("modified-newton") => Self::ModifiedNewton(GradientSolver::default()),
+                Some("limited-memory-bfgs") => Self::LimitedMemoryBfgs(GradientSolver::default()),
+                Some("trust-region") => Self::TrustRegion(GradientSolver::default()),
+                _ => return None,
+            },
+        )
     }
 
     /// Return true for a solver that starts from exactly one design: the local solvers and CMA-ES.
@@ -532,11 +561,11 @@ impl ReturnedPhase {
         }
     }
 
-    /// Return the phase of an exact name, or `None`.
+    /// Return the phase that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "search" => Some(Self::Search),
-            "refinement" => Some(Self::Refinement),
+        match designopt_core::choice!(name, ["search", "refinement"]) {
+            Some("search") => Some(Self::Search),
+            Some("refinement") => Some(Self::Refinement),
             _ => None,
         }
     }

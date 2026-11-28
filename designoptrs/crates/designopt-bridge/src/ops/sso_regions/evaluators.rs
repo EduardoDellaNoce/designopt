@@ -105,6 +105,11 @@ fn compensation_retention(dictionary: Option<&Value>) -> BridgeResult<Compensati
     Ok(options)
 }
 
+/// Canonical names of `selection_policy`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const SELECTION_POLICY_NAMES: &[&str] =
+    &["performance-score", "physical-violation-then-performance"];
+
 /// Read compensation_options inputs with strict typed values and unchanged native defaults.
 fn compensation_options(dictionary: Option<&Value>) -> BridgeResult<CompensationOptions> {
     let mut options = CompensationOptions::default();
@@ -147,17 +152,24 @@ fn compensation_options(dictionary: Option<&Value>) -> BridgeResult<Compensation
                 "requirement_widths" => options.requirement_widths = read(value)?,
                 "scoring" => options.scoring = compensation_scoring(Some(value))?,
                 "selection_policy" => {
-                    options.selection_policy = match value.as_text()? {
-                        "performance-score" => CompensationSelectionPolicy::PerformanceScore,
-                        "physical-violation-then-performance" => {
-                            CompensationSelectionPolicy::PhysicalViolationThenPerformance
+                    options.selection_policy =
+                        match designopt_core::choice!(value.as_text()?, SELECTION_POLICY_NAMES) {
+                            Some("performance-score") => {
+                                CompensationSelectionPolicy::PerformanceScore
+                            }
+                            Some("physical-violation-then-performance") => {
+                                CompensationSelectionPolicy::PhysicalViolationThenPerformance
+                            }
+                            _ => {
+                                return Err(BridgeError::invalid(
+                                    designopt_core::choice_names::unknown_choice(
+                                        "selection_policy",
+                                        value.as_text()?,
+                                        SELECTION_POLICY_NAMES,
+                                    ),
+                                ));
+                            }
                         }
-                        _ => {
-                            return Err(BridgeError::invalid(
-                                "invalid compensation selection policy",
-                            ));
-                        }
-                    }
                 }
                 "path" => options.path = path_policy(value)?,
                 "distance" => options.distance = distance_policy(value)?,
@@ -173,6 +185,16 @@ fn compensation_options(dictionary: Option<&Value>) -> BridgeResult<Compensation
     }
     Ok(options)
 }
+
+/// Canonical names of `calibration`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const CALIBRATION_NAMES: &[&str] = &[
+    "unspecified",
+    "observed-errors",
+    "no-errors-conservative",
+    "no-errors-empirical",
+    "insufficient-evidence",
+];
 
 /// Read threshold_options inputs with strict typed values and unchanged native defaults.
 fn threshold_options(dictionary: Option<&Value>) -> BridgeResult<ScoreThreshold> {
@@ -190,14 +212,27 @@ fn threshold_options(dictionary: Option<&Value>) -> BridgeResult<ScoreThreshold>
                 }
                 "scoring" => threshold.scoring = super::sso::scoring_from_value(value)?,
                 "calibration" => {
-                    threshold.calibration = match value.as_text()? {
-                        "unspecified" => CalibrationEvidence::Unspecified,
-                        "observed-errors" => CalibrationEvidence::ObservedErrors,
-                        "no-errors-conservative" => CalibrationEvidence::NoErrorsConservative,
-                        "no-errors-empirical" => CalibrationEvidence::NoErrorsEmpirical,
-                        "insufficient-evidence" => CalibrationEvidence::InsufficientEvidence,
-                        _ => return Err(BridgeError::invalid("invalid calibration evidence")),
-                    }
+                    threshold.calibration =
+                        match designopt_core::choice!(value.as_text()?, CALIBRATION_NAMES) {
+                            Some("unspecified") => CalibrationEvidence::Unspecified,
+                            Some("observed-errors") => CalibrationEvidence::ObservedErrors,
+                            Some("no-errors-conservative") => {
+                                CalibrationEvidence::NoErrorsConservative
+                            }
+                            Some("no-errors-empirical") => CalibrationEvidence::NoErrorsEmpirical,
+                            Some("insufficient-evidence") => {
+                                CalibrationEvidence::InsufficientEvidence
+                            }
+                            _ => {
+                                return Err(BridgeError::invalid(
+                                    designopt_core::choice_names::unknown_choice(
+                                        "calibration",
+                                        value.as_text()?,
+                                        CALIBRATION_NAMES,
+                                    ),
+                                ));
+                            }
+                        }
                 }
                 name => {
                     return Err(BridgeError::invalid(format!(
@@ -210,6 +245,19 @@ fn threshold_options(dictionary: Option<&Value>) -> BridgeResult<ScoreThreshold>
     Ok(threshold)
 }
 
+/// Canonical names of `parameter-free metric`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const PARAMETER_FREE_METRIC_NAMES: &[&str] =
+    &["euclidean", "sqeuclidean", "cityblock", "chebyshev"];
+
+/// Canonical names of `parameterized metric`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const PARAMETERIZED_METRIC_NAMES: &[&str] = &["minkowski", "seuclidean", "mahalanobis"];
+
+/// Canonical names of `pooled metric`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const POOLED_METRIC_NAMES: &[&str] = &["seuclidean", "mahalanobis"];
+
 /// Parse supplied or pooled native distance choices. Statistical preparation stays in the native adapter.
 fn distance_policy(value: &Value) -> BridgeResult<CompensationDistancePolicy> {
     if value.as_record()?.len() != 1 {
@@ -219,12 +267,20 @@ fn distance_policy(value: &Value) -> BridgeResult<CompensationDistancePolicy> {
     }
     if let Some(value) = value.field("supplied")? {
         let metric = if let Value::Text(name) = value {
-            match name.as_str() {
-                "euclidean" => DistanceMetric::Euclidean,
-                "sqeuclidean" => DistanceMetric::SquaredEuclidean,
-                "cityblock" => DistanceMetric::Manhattan,
-                "chebyshev" => DistanceMetric::Chebyshev,
-                _ => return Err(BridgeError::invalid("unsupported supplied distance metric")),
+            match designopt_core::choice!(name.as_str(), PARAMETER_FREE_METRIC_NAMES) {
+                Some("euclidean") => DistanceMetric::Euclidean,
+                Some("sqeuclidean") => DistanceMetric::SquaredEuclidean,
+                Some("cityblock") => DistanceMetric::Manhattan,
+                Some("chebyshev") => DistanceMetric::Chebyshev,
+                _ => {
+                    return Err(BridgeError::invalid(
+                        designopt_core::choice_names::unknown_choice(
+                            "parameter-free metric",
+                            name.as_str(),
+                            PARAMETER_FREE_METRIC_NAMES,
+                        ),
+                    ));
+                }
             }
         } else {
             let entries = value.as_record()?;
@@ -239,17 +295,25 @@ fn distance_policy(value: &Value) -> BridgeResult<CompensationDistancePolicy> {
                     "parameterized metric needs one named parameter",
                 ));
             }
-            match name.as_str() {
-                "minkowski" => DistanceMetric::Minkowski {
+            match designopt_core::choice!(name.as_str(), PARAMETERIZED_METRIC_NAMES) {
+                Some("minkowski") => DistanceMetric::Minkowski {
                     power: read(required(parameters, "power")?)?,
                 },
-                "seuclidean" => DistanceMetric::StandardizedEuclidean {
+                Some("seuclidean") => DistanceMetric::StandardizedEuclidean {
                     variance: vector(required(parameters, "variance")?)?,
                 },
-                "mahalanobis" => DistanceMetric::Mahalanobis {
+                Some("mahalanobis") => DistanceMetric::Mahalanobis {
                     inverse_covariance: matrix(required(parameters, "inverse_covariance")?)?,
                 },
-                _ => return Err(BridgeError::invalid("unsupported parameterized metric")),
+                _ => {
+                    return Err(BridgeError::invalid(
+                        designopt_core::choice_names::unknown_choice(
+                            "parameterized metric",
+                            name.as_str(),
+                            PARAMETERIZED_METRIC_NAMES,
+                        ),
+                    ));
+                }
             }
         };
         return Ok(CompensationDistancePolicy::Supplied(metric));
@@ -259,10 +323,18 @@ fn distance_policy(value: &Value) -> BridgeResult<CompensationDistancePolicy> {
     for (key, value) in pooled.as_record()? {
         match key.as_str() {
             "metric" => {
-                metric = match value.as_text()? {
-                    "seuclidean" => StatisticalDistance::StandardizedEuclidean,
-                    "mahalanobis" => StatisticalDistance::Mahalanobis,
-                    _ => return Err(BridgeError::invalid("invalid pooled distance metric")),
+                metric = match designopt_core::choice!(value.as_text()?, POOLED_METRIC_NAMES) {
+                    Some("seuclidean") => StatisticalDistance::StandardizedEuclidean,
+                    Some("mahalanobis") => StatisticalDistance::Mahalanobis,
+                    _ => {
+                        return Err(BridgeError::invalid(
+                            designopt_core::choice_names::unknown_choice(
+                                "pooled metric",
+                                value.as_text()?,
+                                POOLED_METRIC_NAMES,
+                            ),
+                        ));
+                    }
                 }
             }
             name => {
@@ -710,8 +782,16 @@ fn leaf(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
 fn prediction_range(value: Option<&Value>) -> BridgeResult<PredictionRange> {
     match value {
         None => Ok(PredictionRange::Unrestricted),
-        Some(Value::Text(name)) if name == "unrestricted" => Ok(PredictionRange::Unrestricted),
-        Some(Value::Text(name)) if name == "reject-all" => Ok(PredictionRange::RejectAll),
+        Some(Value::Text(name))
+            if designopt_core::choice_names::choice_name_matches(name, "unrestricted") =>
+        {
+            Ok(PredictionRange::Unrestricted)
+        }
+        Some(Value::Text(name))
+            if designopt_core::choice_names::choice_name_matches(name, "reject-all") =>
+        {
+            Ok(PredictionRange::RejectAll)
+        }
         Some(Value::Object(object)) if object.class() == "DesignBox" => {
             Ok(PredictionRange::TrainingBox(design_box(value.unwrap())?))
         }

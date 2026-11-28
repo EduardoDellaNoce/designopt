@@ -107,6 +107,13 @@ A tiny deviation gives `z = +-inf` and the deterministic limit without NaN. The 
 uncertainty, which excludes observation noise; the records report `acquisition_uncertainty_kind: Some(Latent)`.
 A custom acquisition declares no uncertainty kind (`None`).
 
+A custom acquisition (`AcquisitionCallback`) receives a shared handle, `&Rc<dyn SurrogateModel>`, to the model
+fitted before the acquisition: the model that the record keeps in `previous_surrogate`. A callback that only scores
+designs uses the handle as a borrow (`model.predict`, or `model.as_ref()` for a function that takes
+`&dyn SurrogateModel`). A callback that keeps the model after the call clones the handle (`Rc::clone`), which shares
+the model without a copy. An interface binding uses this to give the model to a host language, so a custom
+acquisition does not need a `model_trainer`: the built-in fit runs, with its warm start when requested.
+
 The default acquisition search is the native sequential quadratic programming (SQP) method of this crate
 (`constrained::sequential_quadratic_programming` with `acquisition_max_iterations` iterations). It is the native
 analog of SciPy SLSQP, the default of DesignOptPy: both are gradient-based constrained local solvers.
@@ -192,7 +199,7 @@ Neither status is a success or a useful completion. The messages are "The model-
 `signal_variance`, `noise`, and, for the rational-quadratic kernel, `rational_quadratic_alpha` of the previous fit of
 the same response; the configured start values apply to the first fit of each response only. It needs
 `fit_hyperparameters` and the built-in fit (a `model_trainer` owns its fitting policy, so the combination is an input
-error). Theory and tradeoff: the previous values belong to the standardized coordinates of the previous data, and
+error). A custom acquisition without a `model_trainer` keeps the built-in fit and its warm start. Theory and tradeoff: the previous values belong to the standardized coordinates of the previous data, and
 the refit standardizes with the current rows, so the start is near, not at, the previous optimum. The likelihood
 search usually needs fewer evaluations, but it can stay near the previous optimum, so models, selected designs, and
 work counts can change.

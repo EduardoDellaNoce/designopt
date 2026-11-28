@@ -7,6 +7,29 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
 
 - **Breaking:** the distribution is `designoptpy-core` and the import namespace is `designoptpy.core`. Before, they were
   `designopt-core` and `designopt.core`. No alias keeps the old names.
+- Choice names follow one rule, the choice-name rule of the new module `designoptpy.core.choices`. A user-supplied
+  choice name matches a valid name when both are equal after the ASCII letters `A` to `Z` are lowered and `_` is read as
+  `-`; nothing else changes. `parse_choice(value, choices, *, name)` returns the canonical choice (a member for a string
+  enumeration), `choice_key(name)` returns the normalized text, and `check_choice_names(names)` rejects a set with two
+  names of one key and names both. Every core parser of a named choice uses it: `RequirementSpace.parse`,
+  `RungeKuttaMethod.parse`, `convert_index_base` directions, the scoring rule names of `DeficitScoringPolicy` and
+  `deficit_to_label_score`, `extract_fields` policies, `HitAndRunOptions` and `LatinHypercubeBackendOptions` choices,
+  `region_limit_line_search`, filter time-constant policies, function parameter modes, grid roles, palette, colormap,
+  color, interpolation, print, unit, interpreter, and video-profile names, figure formats, `column_layout`, `sso_color`,
+  and `ConsoleLogging` level names. Before, some parsers compared exactly, some used Unicode case folding, and some also
+  read `_` as `-`. A spelling that one of them accepted is still accepted and gives the same result, with one exception:
+  a non-ASCII character that Unicode case folding mapped to an ASCII letter (such as the long s, U+017F, for `s`) no longer
+  matches. Records store the canonical name, and an error for an unknown name lists the canonical names. A non-string
+  value now raises `TypeError` where some parsers raised `ValueError`. Column and field names, option keys, and file paths
+  keep their own rules.
+- The SciPy distance names of `prepare_distance_metric`, `closest_points_with_different_labels`, `boundary_samples`,
+  `select_max_distance`, and `sort_min_distance` match under the same rule against the SciPy metric names, their SciPy
+  aliases (such as `euclid` and `chebychev`), and their `test_` forms, and reach SciPy in its own spelling. So
+  `"test-euclidean"` now selects `"test_euclidean"`. Before, the name was Unicode case folded and passed to SciPy. A name
+  that only Unicode case folding matched (the long s, U+017F) is now rejected. An unknown name now fails in
+  `prepare_distance_metric` with `ValueError` that lists the valid names; before, SciPy raised `ValueError` at the first
+  distance. Result signal: none; a name that was accepted before gives the same distances. Distance functions are
+  unchanged.
 - **Breaking:** `convert_color_name_or_hexcode_to_rgb` resolves every color name through Matplotlib, which uses the
   Cascading Style Sheets (CSS) color table. The private table of 40 names is removed. Three names change color visibly:
   `green` becomes `(0, 0.502, 0)` instead of `(0, 1, 0)`, `brown` becomes `(0.647, 0.165, 0.165)` instead of `(0.6, 0.4, 0.2)`,
@@ -58,6 +81,10 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   console log and the figures, so the numbers of a run were not saved in a machine-readable form.
 - Stability: the module `designoptpy.core.io.run_results` (`write_run_results`, `read_run_results`, `RUN_RESULTS_FILE`,
   `RUN_RESULTS_SCHEMA`, and `RunResultsValue`) and the run-archive workflow `RunArchive`, `save_diary_files`, and
+  `archive_files` are Not yet in DesignOptRs. Their DesignOptRs counterpart is incomplete: it is lesson code in
+  designopt-examples, not a library component. Their docstrings and the README sections "Run archives" and
+  "Run results files" carry the marker, and their contract can change in DesignOptPy alone. The workspace README section
+  "Stability labels" defines the labels.
   `archive_files` are Experimental. Their DesignOptRs counterpart is incomplete: it is lesson code in designopt-examples,
   not a library component. Their docstrings and the README sections "Run archives" and "Run results files" carry the
   marker, and their contract can change in DesignOptPy alone. The workspace README section "Stability labels" defines
@@ -72,8 +99,8 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   2.101 inches for `column="single"` (before 3.4 by 2.55). New `figure_size(shape, column="full")` returns the
   `"landscape"` (width / height = `GOLDEN_RATIO`, 1.6180339887), `"square"` (at most `SQUARE_SIDE_LIMIT`, 4.8 inches), and
   `"portrait"` (height / width = `GOLDEN_RATIO`, at most `PORTRAIT_HEIGHT_LIMIT`, 8.5 inches high) sizes of both print widths.
-  `FigureShape` names the shapes. Tradeoff: a golden landscape is about 18 % lower than the former default, so its data
-  area is shorter.
+  `FigureShape` names the shapes; a shape name follows the choice-name rule. Tradeoff: a golden landscape is about
+  18 % lower than the former default, so its data area is shorter.
 - Visible change: `save_figure` and `save_print_figure` save the whole figure canvas. Before, they cut each image to the drawn
   content (a tight bounding box). An image now has the size and the shape of its figure: at 200 dots per inch, a full-width
   golden landscape is 1280 by 791 pixels, a square 960 by 960 pixels, and a portrait 1050 by 1700 pixels. The new keyword
@@ -97,6 +124,16 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   version differs from the installed one. Load only trusted files: loading a pickle can run code. Event callbacks are not
   stored. A failed load, also one whose version warning a warning filter turns into an error, closes the figures that it
   registered and makes the previous current figure current again.
+- New `designoptpy.core.io.rename_staged(staged, destination)` renames a staged file or folder onto its destination. On
+  Windows, a rename that fails with the access-denied error (Windows error 5) or the sharing violation (Windows error 32)
+  is tried again after waits of 10, 20, 40, 80, 160, 320, 640, and 640 ms (1.91 s in all); then the error of the last attempt
+  propagates unchanged. On other systems, and for other errors, it is a single `Path.replace`. Windows refuses the rename
+  while another process, such as a virus scanner or the search indexer, briefly holds a staged file open. Before, one such
+  refusal made the publication fail. `staged_output_files` (and so `save_figure`, `save_print_figure`, the GIF and video
+  export, and `write_run_results`), the resource policy file of `RunArchive`, and the `Files` folder commit and recovery of
+  `archive_files` now publish through it. The keywords `rename`, `is_windows`, and `wait` replace the rename, the system
+  test, and the wait for controlled failure tests. DesignOptRs `designopt_core::rename_staged` has the same rule.
+  Limit: a refusal that lasts longer than the bound still fails, about 2 s later than before.
 - New module `designoptpy.core.plotting.style`: `figure_style()` (Computer Modern via mathtext, Tol item-color cycle,
   constrained layout, a golden landscape of 6.4 x 3.955 in), the color roles `GOOD_COLOR`, `BAD_COLOR`, `ITEM_COLORS`, `NEUTRAL_COLOR`,
   `PHASE_COLOR`, `TOL_BRIGHT`, and the helpers `item_color`, `darker_color`, `is_light_color`.

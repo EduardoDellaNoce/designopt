@@ -2426,12 +2426,12 @@ impl ConstraintSelection {
         }
     }
 
-    /// Parse an exact interface name, or return None for an unsupported name.
-    /// Accept `feasible-first` and `scalar-merit`. Do not fold case or add aliases.
+    /// Parse a name under the choice-name rule of `designopt_core::choice_names`, or return None for an unsupported name.
+    /// Accept `feasible-first` and `scalar-merit`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "feasible-first" => Some(Self::FeasibleFirst),
-            "scalar-merit" => Some(Self::ScalarMerit),
+        match designopt_core::choice!(name, ["feasible-first", "scalar-merit"]) {
+            Some("feasible-first") => Some(Self::FeasibleFirst),
+            Some("scalar-merit") => Some(Self::ScalarMerit),
             _ => None,
         }
     }

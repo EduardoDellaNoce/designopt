@@ -125,6 +125,8 @@ impl PyScene3d {
                     .map(|v| checked_extract(&v))
                     .transpose()?
                     .unwrap_or(0.6),
+                // Caller triangles have no known winding, so both sides are drawn.
+                closed_surface: false,
             });
         }
         for item in labels.unwrap_or_default() {

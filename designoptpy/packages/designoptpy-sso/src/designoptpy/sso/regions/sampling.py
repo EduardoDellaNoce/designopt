@@ -28,6 +28,7 @@ from designoptpy.core.arrays import (
     IntArray,
     as_float_array,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.regions import region_limit_line_search, select_max_distance
 from designoptpy.core.validation import validate_integer
@@ -1159,11 +1160,7 @@ def sample_set_hit_and_run(
         10 * number_samples if number_candidate_samples is None else number_candidate_samples
     )
     chain_count = validate_integer(chain_count, "number_candidate_samples", minimum=number_samples)
-    if not isinstance(selection, str):
-        raise TypeError("selection must be str")
-    criterion = selection.casefold().replace("-", "_")
-    if criterion not in ("max_distance", "random"):
-        raise ValueError("selection must be 'max_distance' or 'random'")
+    criterion = parse_choice(selection, ("max_distance", "random"), name="selection")
     sample_direction = _sample_uniform if sampler is None else sampler
     direction_options = _sampling_options(sampling_method_options, "sampling_method_options")
     locate_boundary = _region_chord if boundary_locator is None else boundary_locator

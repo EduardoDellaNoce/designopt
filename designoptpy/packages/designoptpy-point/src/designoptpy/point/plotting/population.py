@@ -23,6 +23,7 @@ from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator, ScalarFormatter
 
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.style import (
     NEUTRAL_COLOR,
     FigureColumn,
@@ -534,6 +535,7 @@ def plot_population_progress(
         each option.
     """
 
+    column = parse_choice(column, ("full", "single"), name="column")
     layout = column_layout(column)
     single_column_rejected = "column='single' applies to the algorithm-stage figures only."
     if result.problem.bounds.dimension < 2 and animate:

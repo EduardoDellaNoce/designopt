@@ -422,7 +422,7 @@ def test_boolean_index_queries_pad_shorter_columns() -> None:
         (np.zeros(0, dtype=bool), [[0]], "subset-to-full", ValueError, "is_in_subset"),
         (_FIVE, [[3]], "subset-to-full", ValueError, "outside the source list"),
         (_FIVE, [[True], [False]], "subset-to-full", ValueError, "3 rows"),
-        (_FIVE, [[0]], "Subset-To-Full", ValueError, "direction"),
+        (_FIVE, [[0]], "subset to full", ValueError, "direction"),
         (_FIVE, [[0]], 1.0, TypeError, "direction"),
     ],
     ids=[
@@ -431,7 +431,7 @@ def test_boolean_index_queries_pad_shorter_columns() -> None:
         "empty-mask",
         "position-outside",
         "boolean-row-count",
-        "direction-letter-case",
+        "direction-with-spaces",
         "float-direction",
     ],
 )
@@ -466,7 +466,9 @@ def test_index_conversion_rejects_invalid_masks_queries_and_directions(
     -----
     A matrix mask has no unique reading order, and a numeric mask is not a selection. The
     subset of ``[T, F, T, F, T]`` has three entries, so the subset position 3 and a Boolean
-    query of two rows do not fit it. Directions are exact names without letter-case folding.
+    query of two rows do not fit it. A direction name follows the choice-name rule, which
+    folds ASCII letter case and reads ``_`` as ``-`` but keeps spaces, so ``"subset to full"``
+    names no direction.
 
     Regression: Ambiguous inputs accepted.
     """

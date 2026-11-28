@@ -158,12 +158,13 @@ fn component_table_configuration_preserves_phase_options_and_rejects_invalid_inp
     Ok(())
 }
 
-/// Translate one table of option names into both Rust option records, with exact values.
-/// Regression: a column name or an enumerated value matched in another letter case, or a cap ignored `Inf`,
+/// Translate one table of option names into both Rust option records. Column names are exact; enumerated values
+/// follow the choice-name rule, so `OMEGA1` names `Omega1` and `omega 1` names nothing.
+/// Regression: a column name matched in another letter case, an enumerated value near miss accepted, or a cap ignored `Inf`,
 /// or `growth_adaptation` `[]` failed instead of selecting the default policy of both readers,
 /// or padding `[]` fell back to a fixed scalar padding limit instead of meaning no limit.
 #[test]
-fn option_name_columns_prepare_both_workflows_with_exact_values() -> Result<()> {
+fn option_name_columns_prepare_both_workflows() -> Result<()> {
     let table = |column: &str, value: BatchOptionValue| {
         BatchCase::new(
             "case",
@@ -180,7 +181,14 @@ fn option_name_columns_prepare_both_workflows_with_exact_values() -> Result<()> 
         components[0].options.requirement_space,
         RequirementSpace::Omega1
     );
-    for rejected in ["omega1", "OMEGA1"] {
+    let folded = [table("requirement_space", text("OMEGA1"))?];
+    assert_eq!(
+        prepare_box_batch_cases(&folded, &BoxSsoOptions::default())?[0]
+            .options
+            .requirement_space,
+        RequirementSpace::Omega1
+    );
+    for rejected in ["omega 1", "Omega-1"] {
         let cases = [table("requirement_space", text(rejected))?];
         assert!(prepare_box_batch_cases(&cases, &BoxSsoOptions::default()).is_err());
     }
@@ -236,8 +244,11 @@ fn option_name_columns_prepare_both_workflows_with_exact_values() -> Result<()> 
             .growth_adaptation,
         GrowthAdaptation::VolumeConservative
     );
-    let error = prepare_box_batch_cases(&[table("growth_adaptation", text("Volume"))?], &fixed)
-        .expect_err("growth_adaptation compares exactly");
+    let error = prepare_box_batch_cases(
+        &[table("growth_adaptation", text("volume conservative"))?],
+        &fixed,
+    )
+    .expect_err("a name with a space names no growth adaptation");
     assert!(error.to_string().contains("volume-conservative"), "{error}");
     // Padding `[]` means no limit, also when the fixed options hold scalar padding limits.
     let padded = ComponentSsoOptions {
@@ -406,6 +417,7 @@ fn candidate_sampler_caps_follow_the_shared_rules() -> Result<()> {
 /// a phase shape column overrode `shape_type`, and a misspelled column with only blank cells passed silently.
 /// Regression: a type column turned shape rows back on that the fixed options removed.
 /// Regression: a true `save_evaluation_metadata` cell failed, although Rust records keep the evaluator metadata.
+/// A shape type follows the choice-name rule, so the near miss `simple shape` fails.
 #[test]
 fn save_groups_shape_override_and_blank_columns_follow_the_table_rules()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -561,7 +573,7 @@ fn save_groups_shape_override_and_blank_columns_follow_the_table_rules()
         ("save_sampling_box_after_trim", flag(true)),
         ("save_candidate_box_before_trim", flag(false)),
         ("trimming_slack", BatchOptionValue::Number(0.1)),
-        ("shape_type", text("Simple")),
+        ("shape_type", text("simple shape")),
         (
             "candidate_sampler_options",
             BatchOptionValue::Cells(vec![vec![

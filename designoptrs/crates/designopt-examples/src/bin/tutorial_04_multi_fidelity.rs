@@ -73,8 +73,8 @@ use designopt_examples::lesson_records::{bounds_record, box_search_record};
 use designopt_examples::run_results::{
     number, numbers, optional_count, optional_number, unavailable,
 };
-use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{NEUTRAL_COLOR, item_color};
+use designopt_examples::{Capabilities, RunOptions, RunOutput, height_below_title, say};
+use designopt_plotting::style::{FigureColumn, FigureShape, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
     BoxSceneStyle, Camera3d, CoordinateOrder, FieldLimits, LinePattern, PlotOptions, Scene3d,
     SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SvgPlot, box_scene, diagnostic_svg,
@@ -272,9 +272,12 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
         match flag.as_str() {
             "--seed" => settings.seed = parse(&flag, &value)?,
             "--surrogate-model" => {
-                settings.surrogate_model = match value.as_str() {
-                    "polynomial" => SurrogateModelName::Polynomial,
-                    "cascade-forward-network" => SurrogateModelName::CascadeForwardNetwork,
+                settings.surrogate_model = match designopt_core::choice!(
+                    value.as_str(),
+                    ["polynomial", "cascade-forward-network"]
+                ) {
+                    Some("polynomial") => SurrogateModelName::Polynomial,
+                    Some("cascade-forward-network") => SurrogateModelName::CascadeForwardNetwork,
                     _ => {
                         return Err(DesignOptError::InvalidInput(
                             "--surrogate-model must be polynomial or cascade-forward-network"
@@ -285,9 +288,12 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
             }
             "--surrogate-degree" => settings.surrogate_degree = Some(positive(&flag, &value)?),
             "--training-method" => {
-                settings.training_method = match value.as_str() {
-                    "active-learning" => TrainingMethod::ActiveLearning,
-                    "latin-hypercube" => TrainingMethod::LatinHypercube,
+                settings.training_method = match designopt_core::choice!(
+                    value.as_str(),
+                    ["active-learning", "latin-hypercube"]
+                ) {
+                    Some("active-learning") => TrainingMethod::ActiveLearning,
+                    Some("latin-hypercube") => TrainingMethod::LatinHypercube,
                     _ => {
                         return Err(DesignOptError::InvalidInput(
                             "--training-method must be active-learning or latin-hypercube".into(),
@@ -948,8 +954,9 @@ where
 /// Draw the three boxes, the sphere `r = 5`, and the analytical cube in one 3-D scene.
 ///
 /// Inputs: the legend name, the search result, and the item color of each box, in table order; the analytical
-/// cube; the comparison rows in the same order, for the sampled purity in the legend. Output: the scene below the
-/// figure title `Radius-five sphere: exact, surrogate, and multi-fidelity boxes`, with the scene title
+/// cube; the comparison rows in the same order, for the sampled purity in the legend. Output: a 480 x 480 square
+/// figure, the scene below the figure title `Radius-five sphere: exact, surrogate, and multi-fidelity boxes` (a title
+/// band inside the square), with the scene title
 /// `purity: sampled fraction of good designs` (a figure has one title line, so the two lines of the DesignOptPy
 /// title become the grid title and the scene title). The sphere is a translucent neutral surface (opacity 0.1),
 /// each box a translucent box (face opacity 0.1, edge width 1.5), and the cube has neutral dashed edges and no
@@ -1033,20 +1040,22 @@ fn boxes_figure(
         axis_labels: ["x1".into(), "x2".into(), "x3".into()],
         ..Default::default()
     };
+    // A square figure: the grid title band takes its room inside the square, and the view gets the rest.
+    let square = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
+    let height = height_below_title([square.width, square.height], square.title_font_size)?;
     let view = scene3d_svg(
         &scene,
         &camera,
         &PlotOptions {
-            width: 760,
-            height: 680,
-            ..Default::default()
+            height,
+            ..square.clone()
         },
     )?;
     svg_grid_with_title(
         &[view],
         1,
         "Radius-five sphere: exact, surrogate, and multi-fidelity boxes",
-        PlotOptions::default().title_font_size,
+        square.title_font_size,
     )
 }
 

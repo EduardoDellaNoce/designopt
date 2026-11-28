@@ -272,9 +272,12 @@ fn bayesian_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bayesian
                 }
                 "retain_diagnostics" => options.retain_diagnostics = checked_extract(&value)?,
                 "nonconvergence" => {
-                    options.nonconvergence = match value.extract::<String>()?.as_str() {
-                        "use-candidate" => SamplingNonconvergence::UseCandidate,
-                        "error" => SamplingNonconvergence::Error,
+                    options.nonconvergence = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["use-candidate", "error"]
+                    ) {
+                        Some("use-candidate") => SamplingNonconvergence::UseCandidate,
+                        Some("error") => SamplingNonconvergence::Error,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "nonconvergence must be use_candidate or error",
@@ -526,6 +529,8 @@ fn train_bayesian_workflow<'py>(
     optimizer: Option<Py<PyAny>>,
     #[pyo3(from_py_with=checked_extract)] seed: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let initialization =
+        designopt_core::choice!(initialization, ["sample"]).unwrap_or(initialization);
     require_callable(evaluate.bind(py), "evaluate")?;
     for (name, callback) in [("sampler", &sampler), ("optimizer", &optimizer)] {
         if let Some(callback) = callback {

@@ -7,6 +7,10 @@ This distribution provides truss analysis, plotting, and parametric design model
 
 - **Breaking:** the distribution is `designoptpy-truss` and the import namespace is `designoptpy.truss`. Before, they were
   `designopt-truss` and `designopt.truss`. No alias keeps the old names.
+- Truss choice names follow the choice-name rule of `designoptpy.core.choices` (ASCII letter case and `_` against `-` do
+  not count; nothing else changes): topology and study names, tuning studies, trimming passes, condition methods,
+  nonfinite-material policies, and `value_orientation`. Records store the canonical name, and an unknown name lists the
+  canonical names. Results do not change for a spelling that was accepted before.
 - Linear truss analysis: `analyze_truss` solves small-displacement, linear axial-elastic equilibrium with the direct-stiffness method.
   It returns nodal displacements, support reactions, tension-positive bar axial forces, strain, and stress.
   `truss_stress` and `truss_strain` compute the stress quotient and the geometric strain separately.
@@ -65,9 +69,9 @@ This distribution provides truss analysis, plotting, and parametric design model
   without values, raises `ValueError` that lists the valid names; no pair falls back to a default. Limit: the values are
   selected constants of research runs and do not guarantee convergence.
 - Stability: `truss_topology_tuning`, `TrussTopologyTuning`, `TrussTuningStudy`, and `TRUSS_TUNING_STUDIES` are
-  Experimental, because DesignOptRs has no counterpart. Their docstrings and the README section "Research tuning values"
-  carry the marker, and their contract can change in DesignOptPy alone. The workspace README section "Stability labels"
-  defines the labels.
+  Not yet in DesignOptRs, because DesignOptRs has no counterpart. Their docstrings and the README section
+  "Research tuning values" carry the marker, and their contract can change in DesignOptPy alone. The workspace README
+  section "Stability labels" defines the labels.
 - New evaluator `evaluate_truss_bar_properties_movable_nodes`: each design row holds the radius, wall thickness, and
   Young's modulus of every bar, then the movable node coordinates, so one design chooses both. Before, an evaluator
   took either tube properties on a fixed geometry or fixed bar properties with movable nodes. `density`,

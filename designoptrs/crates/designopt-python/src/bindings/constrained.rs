@@ -94,11 +94,16 @@ fn differential_evolution_inner(
                 settings.options.crossover_probability = super::scalars::checked_extract(&value)?
             }
             "crossover" => {
-                settings.options.crossover = match value.extract::<String>()?.as_str() {
-                    "whole-vector" => {
+                settings.options.crossover = match designopt_core::choice!(
+                    value.extract::<String>()?.as_str(),
+                    ["whole-vector", "binomial"]
+                ) {
+                    Some("whole-vector") => {
                         designopt_point::population::DifferentialCrossover::WholeVector
                     }
-                    "binomial" => designopt_point::population::DifferentialCrossover::Binomial,
+                    Some("binomial") => {
+                        designopt_point::population::DifferentialCrossover::Binomial
+                    }
                     _ => {
                         return Err(PyValueError::new_err(
                             "differential crossover must be whole-vector or binomial",
@@ -126,19 +131,29 @@ fn inner_solver(
     if let Some(kind) = dictionary.get_item("inner_solver")?
         && !kind.is_none()
     {
-        solver = Some(match kind.extract::<String>()?.as_str() {
-            "differential-evolution" => ConstrainedInnerSolver::default(),
-            "quasi-newton" => ConstrainedInnerSolver::augmented_lagrangian_default(),
-            "limited-memory-bfgs" => FeasibleStartOptions::default().inner_solver,
-            "pattern-search" => {
-                ConstrainedInnerSolver::PatternSearch(PatternSearchOptions::default())
-            }
-            _ => {
-                return Err(PyValueError::new_err(
-                    "inner_solver must be differential-evolution, quasi-newton, limited-memory-bfgs, or pattern-search",
-                ));
-            }
-        });
+        solver = Some(
+            match designopt_core::choice!(
+                kind.extract::<String>()?.as_str(),
+                [
+                    "differential-evolution",
+                    "quasi-newton",
+                    "limited-memory-bfgs",
+                    "pattern-search"
+                ]
+            ) {
+                Some("differential-evolution") => ConstrainedInnerSolver::default(),
+                Some("quasi-newton") => ConstrainedInnerSolver::augmented_lagrangian_default(),
+                Some("limited-memory-bfgs") => FeasibleStartOptions::default().inner_solver,
+                Some("pattern-search") => {
+                    ConstrainedInnerSolver::PatternSearch(PatternSearchOptions::default())
+                }
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "inner_solver must be differential-evolution, quasi-newton, limited-memory-bfgs, or pattern-search",
+                    ));
+                }
+            },
+        );
     }
     if let Some(inner) = dictionary.get_item("inner_options")? {
         let inner = inner.cast::<PyDict>()?;
@@ -179,9 +194,9 @@ pub(super) fn apply_nonfinite_policy<'a>(
     constraints: NonlinearConstraints<'a>,
     policy: &str,
 ) -> PyResult<NonlinearConstraints<'a>> {
-    match policy {
-        "error" => Ok(constraints),
-        "reject" => Ok(constraints.with_rejection()),
+    match designopt_core::choice!(policy, ["error", "reject"]) {
+        Some("error") => Ok(constraints),
+        Some("reject") => Ok(constraints.with_rejection()),
         _ => Err(PyValueError::new_err(
             "nonfinite_policy must be error or reject",
         )),
@@ -320,9 +335,12 @@ fn sequential_option(
         }
         "use_bfgs" => options.use_bfgs = super::scalars::checked_extract(value)?,
         "curvature_policy" => {
-            options.curvature_policy = match value.extract::<String>()?.as_str() {
-                "diagonal-shift" => SqpCurvaturePolicy::DiagonalShift,
-                "strict" => SqpCurvaturePolicy::Strict,
+            options.curvature_policy = match designopt_core::choice!(
+                value.extract::<String>()?.as_str(),
+                ["diagonal-shift", "strict"]
+            ) {
+                Some("diagonal-shift") => SqpCurvaturePolicy::DiagonalShift,
+                Some("strict") => SqpCurvaturePolicy::Strict,
                 _ => {
                     return Err(PyValueError::new_err(
                         "curvature_policy must be diagonal-shift or strict",
@@ -1011,6 +1029,17 @@ pub(super) fn result_to_python<'py>(
     Ok(item)
 }
 
+/// Canonical names of the constrained methods, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const CONSTRAINED_METHOD_NAMES: &[&str] = &[
+    "slp",
+    "sqp",
+    "mma",
+    "augmented-lagrangian",
+    "penalty",
+    "barrier",
+];
+
 /// Minimize a scalar with native penalty, barrier, multiplier, sequential, or reciprocal models.
 ///
 /// Constraint callback returns ConstraintResiduals. Tolerance vectors define the
@@ -1048,15 +1077,16 @@ fn optimize_constrained<'py>(
     callbacks: Option<&Bound<'py, PyDict>>,
     vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let method = designopt_core::choice!(method, CONSTRAINED_METHOD_NAMES).ok_or_else(|| {
+        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+            "constrained method",
+            method,
+            CONSTRAINED_METHOD_NAMES,
+        ))
+    })?;
     let bounds = extract_point_bounds(bounds)?;
     let errors = Rc::new(RefCell::new(None));
     super::constrained_callbacks::validate_method_callbacks(method, callbacks)?;
-    if !matches!(
-        method,
-        "penalty" | "barrier" | "augmented-lagrangian" | "slp" | "sqp" | "mma"
-    ) {
-        return Err(PyValueError::new_err("unknown native constrained method"));
-    }
     let common_dictionary = options
         .map(|dictionary| dictionary.get_item("common"))
         .transpose()?
@@ -1068,11 +1098,21 @@ fn optimize_constrained<'py>(
             .as_ref()
             .map(|value| value.cast::<PyDict>())
             .transpose()?,
-        match method {
-            "slp" | "sqp" => SequentialOptions::default().common,
-            "mma" => MovingAsymptotesOptions::default().common,
-            "augmented-lagrangian" => AugmentedLagrangianOptions::default().common,
-            "penalty" | "barrier" => PenaltyOptions::default().common,
+        match designopt_core::choice!(
+            method,
+            [
+                "slp",
+                "sqp",
+                "mma",
+                "augmented-lagrangian",
+                "penalty",
+                "barrier"
+            ]
+        ) {
+            Some("slp" | "sqp") => SequentialOptions::default().common,
+            Some("mma") => MovingAsymptotesOptions::default().common,
+            Some("augmented-lagrangian") => AugmentedLagrangianOptions::default().common,
+            Some("penalty" | "barrier") => PenaltyOptions::default().common,
             _ => unreachable!("validated constrained method"),
         },
     )?;
