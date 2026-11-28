@@ -1043,9 +1043,10 @@ fn py_find_common_design<'py>(
     common_to_python(py, &finish_native(result, &owned)?)
 }
 
-/// Canonical names of `grouping method`, matched under the choice-name rule of
-/// `designopt_core::choice_names`.
+/// Canonical names of `grouping method` (random coverage and the clique searches), matched under the
+/// choice-name rule of `designopt_core::choice_names`.
 const GROUPING_METHOD_NAMES: &[&str] = &[
+    "random",
     "clique-auto",
     "clique-repeat-search",
     "clique-depth-level",
@@ -1075,17 +1076,13 @@ fn group_regions<'py>(
     variant_good: Option<Bound<'py, PyAny>>,
     variant_bad: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let method = designopt_core::choice!(
-        method,
-        [
-            "random",
-            "clique-auto",
-            "clique-repeat-search",
-            "clique-depth-level",
-            "clique-pure-backtracking"
-        ]
-    )
-    .unwrap_or(method);
+    let method = designopt_core::choice!(method, GROUPING_METHOD_NAMES).ok_or_else(|| {
+        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+            "grouping method",
+            method,
+            GROUPING_METHOD_NAMES,
+        ))
+    })?;
     let owned = region_values(regions)?;
     let refs = owned
         .iter()
@@ -1231,20 +1228,12 @@ fn group_regions<'py>(
                 "sampler applies only to random grouping",
             ));
         }
-        let method = match designopt_core::choice!(method, GROUPING_METHOD_NAMES) {
-            Some("clique-auto") => CliqueSelectionMethod::Auto,
-            Some("clique-repeat-search") => CliqueSelectionMethod::RepeatSearch,
-            Some("clique-depth-level") => CliqueSelectionMethod::DepthLevel,
-            Some("clique-pure-backtracking") => CliqueSelectionMethod::PureBacktracking,
-            _ => {
-                return Err(PyValueError::new_err(
-                    designopt_core::choice_names::unknown_choice(
-                        "grouping method",
-                        method,
-                        GROUPING_METHOD_NAMES,
-                    ),
-                ));
-            }
+        let method = match method {
+            "clique-auto" => CliqueSelectionMethod::Auto,
+            "clique-repeat-search" => CliqueSelectionMethod::RepeatSearch,
+            "clique-depth-level" => CliqueSelectionMethod::DepthLevel,
+            "clique-pure-backtracking" => CliqueSelectionMethod::PureBacktracking,
+            _ => unreachable!("the grouping method is a validated canonical clique name"),
         };
         let mut execution = GroupingExecution {
             common: CommonDesignExecution {

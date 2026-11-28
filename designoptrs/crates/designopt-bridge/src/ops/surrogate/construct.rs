@@ -87,6 +87,10 @@ impl NativeFamily {
     }
 }
 
+/// Canonical names of `neural connections`, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const NEURAL_CONNECTIONS_NAMES: &[&str] = &["feed-forward", "cascade-forward"];
+
 /// Canonical names of `neural activation`, matched under the choice-name rule of
 /// `designopt_core::choice_names`.
 const NEURAL_ACTIVATION_NAMES: &[&str] = &["tanh", "logistic", "relu", "identity"];
@@ -379,12 +383,20 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                             }
                         }
                         "connections" => {
-                            settings.connections = match checked_extract::<String>(value)?.as_str()
-                            {
-                                "feed-forward" => NeuralConnections::FeedForward,
-                                "cascade-forward" => NeuralConnections::CascadeForward,
+                            settings.connections = match designopt_core::choice!(
+                                value.as_text()?,
+                                NEURAL_CONNECTIONS_NAMES
+                            ) {
+                                Some("feed-forward") => NeuralConnections::FeedForward,
+                                Some("cascade-forward") => NeuralConnections::CascadeForward,
                                 _ => {
-                                    return Err(BridgeError::invalid("unknown neural connections"));
+                                    return Err(BridgeError::invalid(
+                                        designopt_core::choice_names::unknown_choice(
+                                            "neural connections",
+                                            value.as_text()?,
+                                            NEURAL_CONNECTIONS_NAMES,
+                                        ),
+                                    ));
                                 }
                             }
                         }

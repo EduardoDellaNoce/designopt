@@ -78,11 +78,18 @@ fn boundary_schema(value: &Value) -> BridgeResult<()> {
         .map_or(Ok("supplied"), Value::as_text)?;
     let metric = value.field("metric")?.map(Value::as_text).transpose()?;
     match designopt_core::choice!(source, ["supplied", "pooled"]) {
-        Some("supplied") => match metric.unwrap_or("euclidean") {
-            "euclidean" | "sqeuclidean" | "cityblock" | "chebyshev" | "cosine" | "correlation"
-            | "minkowski" | "seuclidean" | "mahalanobis" => Ok(()),
-            _ => Err(BridgeError::invalid("unsupported native distance metric")),
-        },
+        Some("supplied") => {
+            let given = metric.unwrap_or("euclidean");
+            designopt_core::choice!(given, super::distance::METRIC_NAMES)
+                .map(|_| ())
+                .ok_or_else(|| {
+                    BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                        "metric",
+                        given,
+                        super::distance::METRIC_NAMES,
+                    ))
+                })
+        }
         Some("pooled") => {
             let metric =
                 metric.ok_or_else(|| BridgeError::invalid("pooled metric requires metric"))?;

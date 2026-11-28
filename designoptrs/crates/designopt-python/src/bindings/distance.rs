@@ -18,7 +18,7 @@ pub(super) fn worker_count(workers: usize) -> PyResult<WorkerCount> {
 
 /// Canonical names of `metric`, matched under the choice-name rule of
 /// `designopt_core::choice_names`.
-const METRIC_NAMES: &[&str] = &[
+pub(super) const METRIC_NAMES: &[&str] = &[
     "euclidean",
     "sqeuclidean",
     "cityblock",

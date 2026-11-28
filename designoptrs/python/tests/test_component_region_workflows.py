@@ -531,6 +531,9 @@ class DynamicRegionBehavior(unittest.TestCase):
         unrestricted = analytical_region(DesignBox([0.0], [1.0]), score=DetachedAnalyticalScore(2.0),
             consider_sampling_box=False)
         grouped = group_regions([unrestricted], method="random", options={"number_samples": 2}, seed=3)
+        # An unknown method lists every canonical method, random coverage included.
+        with self.assertRaisesRegex(ValueError, "grouping method must be one of 'random', 'clique-auto', .*; got 'clique'"):
+            group_regions([unrestricted], method="clique", seed=3)  # type: ignore[arg-type]
         # Group bounds enforce the declared domain; they do not certify total proposal support.
         self.assertEqual(len(grouped["bounds"]), 1)
         group_bounds = grouped["bounds"][0]

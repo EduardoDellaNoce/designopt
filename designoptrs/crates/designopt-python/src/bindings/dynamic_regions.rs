@@ -391,6 +391,16 @@ fn work(value: &Bound<'_, PyAny>) -> PyResult<Option<DynamicWorkEvidence>> {
     Ok(Some(output))
 }
 
+/// Canonical names of the provider sampling terminations, matched under the choice-name rule of
+/// `designopt_core::choice_names`.
+const SAMPLING_TERMINATION_NAMES: &[&str] = &[
+    "complete",
+    "proposal-limit",
+    "batch-limit",
+    "no-seed",
+    "direction-limit",
+];
+
 /// Parse a complete native sampler report, preserving real counts, termination, optional history, and copied arrays.
 fn sampling_result(value: &Bound<'_, PyAny>) -> PyResult<RegionSamplingResult> {
     let dictionary = value.cast::<PyDict>()?;
@@ -434,19 +444,23 @@ fn sampling_result(value: &Bound<'_, PyAny>) -> PyResult<RegionSamplingResult> {
         attempted_count: checked_extract(&required(dictionary, "attempted_count")?)?,
         batches: checked_extract(&required(dictionary, "batches")?)?,
         direction_draws: checked_extract(&required(dictionary, "direction_draws")?)?,
-        termination: match required(dictionary, "termination")?
-            .extract::<String>()?
-            .as_str()
-        {
-            "complete" => RegionSamplingTermination::Complete,
-            "proposal-limit" => RegionSamplingTermination::ProposalLimit,
-            "batch-limit" => RegionSamplingTermination::BatchLimit,
-            "no-seed" => RegionSamplingTermination::NoSeed,
-            "direction-limit" => RegionSamplingTermination::DirectionLimit,
-            _ => {
-                return Err(PyValueError::new_err(
-                    "unknown provider sampling termination",
-                ));
+        termination: {
+            let given = required(dictionary, "termination")?.extract::<String>()?;
+            match designopt_core::choice!(given.as_str(), SAMPLING_TERMINATION_NAMES) {
+                Some("complete") => RegionSamplingTermination::Complete,
+                Some("proposal-limit") => RegionSamplingTermination::ProposalLimit,
+                Some("batch-limit") => RegionSamplingTermination::BatchLimit,
+                Some("no-seed") => RegionSamplingTermination::NoSeed,
+                Some("direction-limit") => RegionSamplingTermination::DirectionLimit,
+                _ => {
+                    return Err(PyValueError::new_err(
+                        designopt_core::choice_names::unknown_choice(
+                            "provider sampling termination",
+                            &given,
+                            SAMPLING_TERMINATION_NAMES,
+                        ),
+                    ));
+                }
             }
         },
         history,

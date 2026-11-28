@@ -185,11 +185,18 @@ fn boundary_metric_schema(value: &Bound<'_, PyDict>) -> PyResult<()> {
         .map(|value| value.extract::<String>())
         .transpose()?;
     match designopt_core::choice!(source.as_str(), ["supplied", "pooled"]) {
-        Some("supplied") => match metric.as_deref().unwrap_or("euclidean") {
-            "euclidean" | "sqeuclidean" | "cityblock" | "chebyshev" | "cosine" | "correlation"
-            | "minkowski" | "seuclidean" | "mahalanobis" => Ok(()),
-            _ => Err(PyValueError::new_err("unsupported native distance metric")),
-        },
+        Some("supplied") => {
+            let given = metric.as_deref().unwrap_or("euclidean");
+            designopt_core::choice!(given, super::distance::METRIC_NAMES)
+                .map(|_| ())
+                .ok_or_else(|| {
+                    PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                        "metric",
+                        given,
+                        super::distance::METRIC_NAMES,
+                    ))
+                })
+        }
         Some("pooled") => {
             let metric =
                 metric.ok_or_else(|| PyValueError::new_err("pooled metric requires metric"))?;

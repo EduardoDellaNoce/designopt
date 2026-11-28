@@ -643,6 +643,7 @@ fn selected_objects(
             .collect::<BridgeResult<_>>()?,
     ))
 }
+
 /// Canonical names of `finder outcome`, matched under the choice-name rule of
 /// `designopt_core::choice_names`.
 const FINDER_OUTCOME_NAMES: &[&str] = &["feasible", "certified-infeasible", "search-miss"];
@@ -779,6 +780,17 @@ enum CommonWorkflow {
     Group,
     Validate,
 }
+
+/// Canonical names of the `group_regions` methods (random coverage and the four clique searches), matched
+/// under the choice-name rule of `designopt_core::choice_names`.
+const GROUPING_METHOD_NAMES: &[&str] = &[
+    "random",
+    "clique-auto",
+    "clique-repeat-search",
+    "clique-depth-level",
+    "clique-pure-backtracking",
+];
+
 /// Run native common-design, clique/random grouping, or cardinality-frontier commonality validation.
 /// Each branch calls its owning native algorithm. No membership, optimization, or search mathematics is repeated here.
 fn common_workflow(
@@ -896,14 +908,26 @@ fn common_workflow(
         )
     };
     let mut rng = ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?);
-    if matches!(workflow, CommonWorkflow::Group)
-        && args
+    // The canonical grouping method of `group_regions`; the other workflows have none.
+    let grouping_method = if matches!(workflow, CommonWorkflow::Group) {
+        let given = args
             .optional("method")
             .map(Value::as_text)
             .transpose()?
-            .unwrap_or("clique-auto")
-            == "random"
-    {
+            .unwrap_or("clique-auto");
+        Some(
+            designopt_core::choice!(given, GROUPING_METHOD_NAMES).ok_or_else(|| {
+                BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                    "grouping method",
+                    given,
+                    GROUPING_METHOD_NAMES,
+                ))
+            })?,
+        )
+    } else {
+        None
+    };
+    if grouping_method == Some("random") {
         if options.is_some() || finder_callback.is_some() {
             return Err(BridgeError::invalid(
                 "random grouping accepts physical/ranking/sampler controls, not common-design controls",
@@ -984,17 +1008,12 @@ fn common_workflow(
             common_value(&result?)
         }
         CommonWorkflow::Group => {
-            let method = match args
-                .optional("method")
-                .map(Value::as_text)
-                .transpose()?
-                .unwrap_or("clique-auto")
-            {
-                "clique-auto" => CliqueSelectionMethod::Auto,
-                "clique-repeat-search" => CliqueSelectionMethod::RepeatSearch,
-                "clique-depth-level" => CliqueSelectionMethod::DepthLevel,
-                "clique-pure-backtracking" => CliqueSelectionMethod::PureBacktracking,
-                _ => return Err(BridgeError::invalid("unsupported grouping method")),
+            let method = match grouping_method {
+                Some("clique-auto") => CliqueSelectionMethod::Auto,
+                Some("clique-repeat-search") => CliqueSelectionMethod::RepeatSearch,
+                Some("clique-depth-level") => CliqueSelectionMethod::DepthLevel,
+                Some("clique-pure-backtracking") => CliqueSelectionMethod::PureBacktracking,
+                _ => unreachable!("the grouping method is a validated canonical clique name"),
             };
             let mut execution = GroupingExecution {
                 common,
