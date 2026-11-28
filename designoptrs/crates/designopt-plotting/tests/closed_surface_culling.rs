@@ -252,3 +252,44 @@ fn isosurface_winding_follows_the_field_on_huge_and_tiny_axes() {
         assert!(triangles > 0, "s = {s}");
     }
 }
+
+/// Marching tetrahedra wind every triangle away from the corner below the level, also when every
+/// crossing lies a rounding step from that corner.
+///
+/// Fixture: one voxel with the axes `[-1e200, 0]` on all three coordinates, level 0, the value
+/// -1e-200 at the corner `[1, 1, 1]` (physical `(0, 0, 0)`), and 1 at the other corners. Every
+/// crossing lies at the fraction 1e-200 of its edge from that corner, so in voxel offsets every
+/// crossing rounds onto the corner, while the physical crossings stay distinct (coordinates 0 and
+/// -1). Expected: triangles exist, and each normal `(p1 - p0) × (p2 - p0)` has a positive dot
+/// product with `p0 - c`, where `c = (0, 0, 0)` is the corner below the level.
+///
+/// Regression: a winding test from interpolated voxel coordinates, whose normal is zero here, so
+/// all six triangles faced inward.
+#[test]
+fn isosurface_winding_holds_when_crossings_round_onto_a_corner() {
+    let axis = [-1e200, 0.0];
+    let mut values = ndarray::Array3::from_elem((2, 2, 2), 1.0);
+    values[[1, 1, 1]] = -1e-200;
+    let surface = isosurfaces_3d(
+        &axis,
+        &axis,
+        &axis,
+        values.view(),
+        &[0.0],
+        &FieldLimits::default(),
+    )
+    .unwrap();
+    assert!(!surface.triangles.is_empty());
+    for triangle in &surface.triangles {
+        let p = triangle.points;
+        let u: [f64; 3] = std::array::from_fn(|i| p[1][i] - p[0][i]);
+        let v: [f64; 3] = std::array::from_fn(|i| p[2][i] - p[0][i]);
+        let normal = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let away: f64 = (0..3).map(|i| normal[i] * p[0][i]).sum();
+        assert!(away > 0.0, "{p:?}");
+    }
+}

@@ -852,11 +852,13 @@ anti-aliasing seams between neighbors.
 
 `Triangle3d::closed_surface` marks a face of a closed surface with outward winding. `candidate_slice` sets
 `CandidateSliceData::closed_surface` only when its returned 3D faces form a closed surface: every edge belongs to
-exactly two faces, which traverse it in opposite directions. The check compares vertex indices after the map to
-physical coordinates, so it is exact; a planar sheet, or a region one grid layer thin whose two sides round to one
-plane, stays unmarked. Marching tetrahedra in `isosurfaces_3d` order each face toward the values above the level (a
-test in local voxel coordinates, valid for any finite axes) and give a crossing on a shared grid edge the same bits in
-every tetrahedron, so the faces join exactly. `candidate_slice_scene`, `truss_structure_scene`, and
+exactly two faces, which traverse it in opposite directions. The check is exact and runs after the map to physical
+coordinates: the crossing triangles in grid-edge identity (two tetrahedra can compute one crossing with different last
+bits) must form a closed surface, and no face dropped as a repeat of a returned face may have area and wind against
+it. A planar sheet, or a region one grid layer thin whose two sides round to one plane, stays unmarked. Marching tetrahedra in `isosurfaces_3d` order
+each face toward the values above the level, decided exactly from the case orientation of each tetrahedron (the sign of
+the determinant of its integer corner offsets), so the order holds for any finite axes. `candidate_slice_scene`,
+`truss_structure_scene`, and
 `component_evolution_scene` copy the mark to their triangles. A translucent marked face that turns away from the
 viewer, a back face, is not written: a viewing ray enters a closed surface through a front face first, and inside
 the group only the nearest face shows, so a back face never shows. This is called back-face culling. The written

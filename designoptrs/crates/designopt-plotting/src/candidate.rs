@@ -6,15 +6,17 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::field::{CrossingFaces, has_area, isosurfaces_3d_with_edges, odd_order};
 use crate::frame::number;
 use crate::frame::{Handle, LegendEntry};
 use crate::style::{GOOD_COLOR, NEUTRAL_COLOR, hex};
 use crate::{
     Axis, Canvas, Decor, FieldLimits, Line3d, LinePattern, PlotOptions, Result, Scene3d,
-    SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d, invalid, isosurfaces_3d,
+    SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d, invalid,
 };
 use designopt_core::DesignBox;
 use ndarray::{Array2, Array3, ArrayView2};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -135,10 +137,12 @@ pub struct CandidateSliceData {
     /// True when `vertices` and `faces` form a closed surface with outward winding: every edge of a
     /// face belongs to exactly two faces, which traverse it in opposite directions, and the normal
     /// `(v1 - v0) × (v2 - v0)` of each face points out of the accepted region. The 3D extraction of
-    /// [`candidate_slice`] checks the returned faces exactly (by vertex index) after the map to
-    /// physical coordinates. False for 1D and 2D slices, for an empty surface, for the open sheet
-    /// of a planar envelope, and for a surface that rounding in the physical map leaves open (such
-    /// as a region one grid layer thin whose two sides round to one plane).
+    /// [`candidate_slice`] checks the returned faces after the map to physical coordinates with
+    /// exact identities: its crossings in grid-edge identity form a closed surface, and no dropped
+    /// duplicate face winds against its kept twin. False for 1D and 2D slices, for an empty
+    /// surface, for the open sheet of a planar envelope, and for a surface that rounding in the
+    /// physical map leaves open (such as a region one grid layer thin whose two sides round to
+    /// one plane).
     /// [`candidate_slice_scene`] copies it to [`crate::Triangle3d::closed_surface`], so the
     /// renderer can skip the back faces.
     pub closed_surface: bool,
@@ -869,24 +873,31 @@ type IndexedSurfaceMesh = (Vec<[f64; 3]>, Vec<[usize; 3]>, bool);
 /// count overflows.
 ///
 /// Behavior: the faces are joined at vertices with equal physical coordinates, and a face with a
-/// repeated vertex or with the vertex set of an earlier face is dropped. The mark is then decided
-/// on the returned faces: it is true only when they form a closed surface with one consistent
-/// winding (see [`is_closed_surface`]). With three noncollapsed axes this is the usual result. A
-/// planar envelope (one fixed axis) keeps only the faces in the plane, an open sheet, so its mark
-/// is false.
+/// repeated vertex or with the vertex set of an earlier face is dropped. The mark is decided on
+/// the returned faces with exact identities. It is true when three conditions hold: no envelope
+/// axis is fixed and there is a face; every crossing triangle of the extraction, in grid-edge
+/// identity (see [`crate::field::isosurfaces_3d_with_edges`]), forms a closed surface with one
+/// consistent winding ([`is_closed_surface`]); and no dropped face with area winds against the
+/// kept face with the same vertices. A planar envelope (one fixed axis) keeps only the faces in
+/// the plane, an open sheet, so its mark is false.
 ///
 /// Theory: the outside layer has a positive score, so every accepted node lies strictly inside
 /// the level-0 surface of the padded grid, and that surface has no boundary. Marching tetrahedra
 /// orders each face so that its normal points toward positive scores, which is outward here,
-/// because accepted nodes have negative scores. It also computes the crossing on one grid edge
-/// with the same bits in every tetrahedron, so the faces join exactly at shared vertices. The
-/// clamp onto the envelope and the map to physical coordinates are continuous and keep which faces
-/// meet at which vertex, so in exact arithmetic the faces stay closed. Rounding can still join
-/// distinct vertices: the two sides of a region one grid layer thin can round to one plane, which
-/// leaves one open sheet. So the mark is decided on the returned faces. A closed surface with one
-/// consistent winding has no hole: a viewing line that meets it enters the enclosed volume as
-/// often as it leaves it, so it meets at least one front face, and the renderer can skip the back
-/// faces.
+/// because accepted nodes have negative scores. In grid-edge identity (the sorted pair of grid
+/// nodes of each crossing), the crossing triangles therefore form a closed surface; the check
+/// confirms it exactly, also where two tetrahedra compute one crossing with different last bits.
+/// The returned faces are these triangles, clamped onto the envelope and mapped to physical
+/// coordinates, minus two kinds of dropped faces. A face with a repeated vertex has no area. A
+/// face with the vertex set of a kept face covers the same points; when it winds the same way, it
+/// also faces the viewer the same way. So the returned faces cover what the closed surface covers,
+/// with the same front faces, unless a dropped face with area winds the other way. That happens
+/// when rounding joins the two sides of a region one grid layer thin into one plane: the returned
+/// faces are then one sheet with one winding, so the mark stays false and every face is drawn.
+/// Faces that the clamp folds onto an envelope edge have exactly zero area and do not count. A
+/// closed surface with one consistent winding has no hole: a viewing line that meets it enters the
+/// enclosed volume as often as it leaves it, so it meets at least one front face, and the renderer
+/// can skip the back faces.
 fn closed_surface(
     envelope: &DesignBox,
     n: usize,
@@ -933,11 +944,20 @@ fn closed_surface(
         max_cell_levels: usize::MAX,
         max_primitives: usize::MAX,
     };
-    let surface = isosurfaces_3d(&axis, &axis, &axis, values.view(), &[0.0], &limits)?;
+    let mut crossings = CrossingFaces::default();
+    let surface = isosurfaces_3d_with_edges(
+        &axis,
+        &axis,
+        &axis,
+        values.view(),
+        &[0.0],
+        &limits,
+        &mut crossings,
+    )?;
     let mut vertices = Vec::new();
     let mut faces = Vec::new();
     let mut vertex_indices = BTreeMap::new();
-    let mut seen = BTreeSet::new();
+    let mut seen = BTreeMap::new();
     let mut unit_triangles = Vec::new();
     for triangle in surface.triangles {
         let unit = triangle
@@ -960,6 +980,7 @@ fn closed_surface(
         unit_triangles[row / 3][row % 3][axis]
     });
     let physical = envelope.interpolate(unit_array.view())?;
+    let mut dropped_opposite = crossings.dropped_opposite;
     for triangle in 0..unit_triangles.len() {
         let mut face = [0usize; 3];
         for (row, vertex_index) in face.iter_mut().enumerate() {
@@ -981,23 +1002,35 @@ fn closed_surface(
         }
         let mut key = face;
         key.sort();
-        if seen.insert(key) {
-            faces.push(face);
+        // The first face with a vertex set is kept; its winding parity tells whether a repeat
+        // winds the other way.
+        match seen.entry(key) {
+            Entry::Vacant(entry) => {
+                entry.insert(odd_order(&face));
+                faces.push(face);
+            }
+            Entry::Occupied(entry) => {
+                dropped_opposite |=
+                    *entry.get() != odd_order(&face) && has_area(&face.map(|v| vertices[v]));
+            }
         }
     }
-    let closed = is_closed_surface(&faces);
+    let closed = fixed.is_empty()
+        && !faces.is_empty()
+        && !dropped_opposite
+        && is_closed_surface(&crossings.faces);
     Ok((vertices, faces, closed))
 }
 
 /// Return true when triangle faces form a closed surface with one consistent winding.
 ///
-/// Input: faces of zero-based vertex indices, each with three distinct vertices. Output: true
-/// when there is at least one face and each directed edge `(a, b)` of a face occurs once and its
-/// reverse `(b, a)` occurs once. Then every edge belongs to exactly two faces, which traverse it
-/// in opposite directions: the surface has no boundary edge (it is closed), no edge shared by
-/// more than two faces, and no face turned against its neighbors. The test is exact: it compares
-/// vertex indices, not coordinates.
-fn is_closed_surface(faces: &[[usize; 3]]) -> bool {
+/// Input: faces of vertex identities, each with three distinct vertices (here grid edges). Output:
+/// true when there is at least one face and each directed edge `(a, b)` of a face occurs once and
+/// its reverse `(b, a)` occurs once. Then every edge belongs to exactly two faces, which traverse it
+/// in opposite directions: the surface has no boundary edge (it is closed), no edge shared by more
+/// than two faces, and no face turned against its neighbors. The test is exact: it compares
+/// identities, not coordinates.
+fn is_closed_surface<T: Ord + Copy>(faces: &[[T; 3]]) -> bool {
     let mut directed = BTreeSet::new();
     for face in faces {
         for k in 0..3 {

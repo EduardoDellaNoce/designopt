@@ -429,7 +429,8 @@ Affine exactness requires unchanged, sign-consistent scores.
 Boundary-vertex bounds do not certify triangle interiors or features thinner than the grid.
 A planar three-dimensional envelope produces one sheet; a line or point produces no triangles.
 `closed_surface` is True when the returned faces form a closed surface with outward winding: every edge belongs to
-exactly two faces, which traverse it in opposite directions. The check uses vertex indices, so it is exact.
+exactly two faces, which traverse it in opposite directions. The check is exact: the crossings in grid-edge identity
+form a closed surface, and no dropped repeat of a face winds against it.
 It is False for one and two dimensions, an empty surface, a planar sheet, and a region one grid layer thin whose two
 sides round to one plane in physical coordinates (that leaves one open sheet).
 Fixed geometry is not widened. The retained data renders without another membership call.

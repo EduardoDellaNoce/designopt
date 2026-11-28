@@ -10,14 +10,16 @@
   same path form with their full style. A vertex moves by at most 0.05 pixel, and shared vertices stay shared.
 - Add `Triangle3d::closed_surface` and `CandidateSliceData::closed_surface`. `candidate_slice` sets the slice mark only
   when its returned 3D faces form a closed surface: every edge belongs to exactly two faces, which traverse it in opposite
-  directions. The check is exact (by vertex index) and runs after the map to physical coordinates, so a planar sheet,
-  1D or 2D slices, and a region one grid layer thin whose two sides round to one plane stay unmarked.
+  directions. The check is exact and runs after the map to physical coordinates: the crossing triangles in grid-edge
+  identity (the sorted pair of grid nodes of each crossing) must form a closed surface, and no face dropped as a repeat
+  of a returned face may have area and wind against it. So a planar sheet, 1D or 2D slices, and a region one grid layer
+  thin whose two sides round to one plane stay unmarked.
   `candidate_slice_scene`, `truss_structure_scene`, `component_evolution_scene`, and the 3D truss figure copy the mark to
   their triangles. Every other scene builder sets false. `isosurfaces_3d` now orders every triangle so that its normal
   `(p1 - p0) × (p2 - p0)` points toward the values above the level, which is outward for the region below the level. It
-  decides the order in local voxel coordinates, so the order holds for any finite axes (also `[0, 1e200]` and
-  `[0, 1e-200]`). It computes the crossing on a grid edge from the corner below the level, so every tetrahedron that
-  shares the edge gets the same coordinate bits (crossings can change in the last bit).
+  decides the order exactly from the case orientation of each tetrahedron (the sign of the determinant of its integer
+  corner offsets, corners below the level first), so the order holds for any finite axes and crossing fractions. Only
+  the vertex order changes: the crossing coordinates, the triangle count, and the primitive-limit errors stay as before.
 - Back-face culling: a translucent marked face whose outward normal points away from the viewer is not written, because
   a nearer front face of the same closed surface always covers it. The written faces of a closed surface take a
   0.8-pixel seam stroke instead of 0.4, so no triangle seam shows; the silhouette grows by 0.2 pixel. Open surfaces,
