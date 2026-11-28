@@ -95,12 +95,10 @@ spreads the A-space designs across each coordinate range while randomizing their
 
 A call without options, ``run_compensation_sweep()``, runs the full study: the 23 benchmarks of
 :data:`DEFAULT_BENCHMARK_KEYS`, 10 runs of 100 A-space designs each, and a witness budget of
-1,000,000 rows per A-space design. This run is very long and was not timed as a whole. On one
-development computer, one run of each benchmark took 575 s; the preparation time plus 10 times
-the run time, summed over the benchmarks, estimates the full study at about 5,200 s (1.5 h).
-``run_compensation_sweep(**FAST_FIRST_RUN)`` runs the reduced settings of
-:data:`FAST_FIRST_RUN`; as a direct script run, it took about 13 s on that computer. A bounded
-call without files, whose result the reader can inspect::
+1,000,000 rows per A-space design. This run is very long (see ``examples/README.md``, "Relative
+run times"). ``run_compensation_sweep(**FAST_FIRST_RUN)`` runs the reduced settings of
+:data:`FAST_FIRST_RUN`, a short run. A bounded call without files, whose result the reader can
+inspect::
 
     from examples.simple_examples.benchmarking_solution_compensation_spaces import (
         FAST_FIRST_RUN,

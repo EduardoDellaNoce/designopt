@@ -68,8 +68,8 @@ evaluations, with the final box measures 220.6 (S001), 246 (S002), 225.5 (S003),
 0.85, ended with a last sample purity below 1 (0.98), and its box is the largest. Every
 final volume exceeds the volume 192.45 of the largest cube in the ball (tutorial 04), so every
 box holds bad designs, also where the last sample purity is 1. A saved
-default run draws 61 figures (9 per case and 7 summary figures). The figures take most of
-its time: on a loaded computer the batch took 34 s without figures and 179 s with them.
+default run draws 61 figures (9 per case and 7 summary figures), and the figures take most
+of its time.
 
 Interactive path (from a Python session started in ``designoptpy``)::
 

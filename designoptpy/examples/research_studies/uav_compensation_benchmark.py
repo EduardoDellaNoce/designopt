@@ -85,12 +85,10 @@ A bounded call without files, whose result the reader can inspect::
     study.shared_work.number_of_evaluations, study.benchmark.policy_totals("ModeB")
     study.benchmark.runs[0].policies[0].evaluation_metadata.termination
 
-Run time (measured on 2026-11-26 on a development computer that parallel work loaded, so the
-values are upper estimates): ``run(**FAST_FIRST_RUN)`` took about 1 s as a call, and about 11 s
-as a direct script run with the interpreter start and the imports (the shortest of nine runs).
-The default run took 489 s as one direct script run: the preparation used 40,847 model rows (13
-valid designs from 45 of 130 starts), and the run of five A-space designs took 259 s. Direct
-execution runs the default study; ``--fast-first-run`` runs the reduced settings of
+Run time: the default study is long, and the fast first run is short (see
+``examples/README.md``, "Relative run times"). The preparation of the default study uses 40,847
+model rows (13 valid designs from 45 of 130 starts), and then the study runs five A-space
+designs. Direct execution runs the default study; ``--fast-first-run`` runs the reduced settings of
 :data:`FAST_FIRST_RUN`, ``--no-save`` writes no file, and ``--no-show`` opens no window.
 Importing the module runs no search and does not import Matplotlib.
 """

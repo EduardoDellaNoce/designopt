@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Run-time tables (documentation)
+
+- Documentation: the run-time tables use new measurements of 2026-11-27 and 2026-11-28. A new release-build table
+  holds every binary and every fast first run; the two debug-build tables keep their earlier values and lose their
+  release columns. The documentation of tutorials 03, 04, and 07 refers to the tables instead of stating release run
+  times, and the default movable-node solution-space study is a long run in the release build and a very long run in
+  the debug build.
+
 ### UAV product family: results file, checkpoints, and redraw (P60; breaking)
 
 - Add the module `uav_results` with the plain figure record `UavFigureData` (`Polytope`, `GroupBounds`,

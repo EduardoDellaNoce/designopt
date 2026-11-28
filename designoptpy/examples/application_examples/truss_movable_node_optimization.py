@@ -24,9 +24,9 @@ deformations; these are the summary figures. A spatial truss also gets a rotatin
 figure.
 
 The default topology ``16-coordinate-planar`` with the default sequential quadratic programming
-(SQP) solver runs each problem to its solver default of 100 iterations, which takes minutes. A
-fast first run with the small settings of :data:`FAST_FIRST_RUN` stops each problem after 5
-iterations::
+(SQP) solver runs each problem to its solver default of 100 iterations, a medium run (see
+``examples/README.md``, "Relative run times"). A fast first run with the small settings of
+:data:`FAST_FIRST_RUN` stops each problem after 5 iterations::
 
     from examples.application_examples.truss_movable_node_optimization import (
         FAST_FIRST_RUN,

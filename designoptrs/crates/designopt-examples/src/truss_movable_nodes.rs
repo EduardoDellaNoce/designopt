@@ -895,7 +895,8 @@ pub fn optimization_summary_table(lesson: &MovableNodeOptimization) -> String {
 ///
 /// `Default::default()` is the full study of the DesignOptPy defaults: the 36-coordinate spatial
 /// truss, the displacement study with the box and planar trimming, and the catalogue budgets of
-/// 300 iterations per phase of 100 samples with 1000 to 10000 padding rows. It is a very long run.
+/// 300 iterations per phase of 100 samples with 1000 to 10000 padding rows. It is a long run in the
+/// release build and a very long run in the debug build.
 /// [`MovableNodeStudyOptions::fast_first_run`] uses the 4-coordinate planar truss with 10
 /// iterations per phase.
 #[derive(Debug, Clone)]

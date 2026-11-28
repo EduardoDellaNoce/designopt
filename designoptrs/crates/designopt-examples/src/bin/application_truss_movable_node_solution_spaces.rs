@@ -12,8 +12,9 @@
 //!
 //! A call without options runs the full study of `MovableNodeStudyOptions::default()`: the 36-coordinate
 //! spatial truss, the displacement study with the box and planar trimming, and 300 iterations per phase of
-//! 100 samples. It is a very long run. For a fast first run on the 4-coordinate planar truss with 10
-//! iterations per phase, add `-- --fast-first-run`. Options replace single settings; `--help` lists them.
+//! 100 samples. It is a long run in the release build and a very long run in the debug build. For a fast
+//! first run on the 4-coordinate planar truss with 10 iterations per phase, add `-- --fast-first-run`.
+//! Options replace single settings; `--help` lists them.
 //! Lists are comma-separated, such as `--studies displacement,mass`; `--component-methods ""` runs the box
 //! only.
 //!

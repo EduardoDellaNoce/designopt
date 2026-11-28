@@ -26,7 +26,7 @@ factorial grid. It records this console output in a new ``RESULTS/sampling_metho
 shows the figures and waits until their windows close. ``results_folder=None``, or the
 script option ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, shows
 no window. ``keep_figures=True`` keeps the figures open after the call for interactive
-inspection. The three hit-and-run chains take most of the run time, about 10 s in total.
+inspection. The three hit-and-run chains take most of the run time.
 
 Theory: full factorial levels give every combination of equally spaced coordinate values.
 A Latin hypercube divides each coordinate into ``number_samples`` equal intervals (strata)

@@ -590,33 +590,36 @@ Pass `--no-save` to write no file, `--no-show` to open no figure window, and `--
 
 Most lessons are short. Some take longer:
 
-- Tutorial 04 trains its surrogate with one million candidates per acquisition. `--fast-first-run` runs its short settings,
-  about one fifth of the default run.
+- Tutorial 04 trains its surrogate with one million candidates per acquisition. `--fast-first-run` runs its short settings
+  in a fraction of the default time.
 - Tutorials 05, 08, 09, and 10 also have a fast first run, `--fast-first-run`, with smaller settings.
 - A saved run of tutorial 07 draws 61 figures, and they take most of its run. `case_figures=False` skips the 54 case figures.
-  A run without a run folder draws no figure: the batch alone took about 6 s on the computer of the table.
+  A run without a run folder draws no figure, so it is much shorter.
 
-The table gives the time of one direct script run, `uv run python examples/tutorials/<file>`, as a multiple of the default Tutorial 02 run.
-Each run saved its run folder with its figures and, where the lesson writes one, its results file.
-Scripts with figures ran with `--no-show`, so the times exclude the time a window stays open.
-The values are the shortest of three runs of each script, measured on 2026-11-26 on one development computer with little other load,
-with the Agg Matplotlib backend. The shortest Tutorial 02 run took 10.1 s.
+The table gives the time of one direct script run as a multiple of the default Tutorial 02 run.
+The runs took place on 2026-11-27 and 2026-11-28, one at a time, on one development computer with no other heavy work.
+Each script ran as `uv run --project designoptpy python <script>` from a separate current folder,
+so each run saved its run folder there, with its figures and, where the lesson writes one, its results file.
+Scripts that accept `--no-show` ran with it, so the times exclude the time that a window stays open.
+Each run also used the Agg Matplotlib backend and the `offscreen` Qt platform as guards, so no window could appear.
+Each default run took less than 60 s, so each default-run value is the shortest of five runs.
+Each `--fast-first-run` value is the shortest of three runs. The shortest Tutorial 02 run took 9.204 s.
 Each time includes the start of the interpreter and the imports, which are most of the work of the shortest lessons.
 Another computer or another load changes the times, so read the values as rough ratios.
 
 | Script | Default run | `--fast-first-run` |
 | --- | --- | --- |
-| `tutorial_01_system_mapping.py` | about 0.05 | none |
+| `tutorial_01_system_mapping.py` | about 0.051 | none |
+| `starting_recipes.py` | about 0.20 | none |
+| `tutorial_06_point_optimization.py` | about 0.23 | none |
+| `tutorial_03_surrogate_model.py` | about 0.51 | none |
+| `tutorial_05_compensation.py` | about 0.57 | about 0.29 |
 | `tutorial_02_box_solution_space.py` | 1 (reference) | none |
-| `tutorial_03_surrogate_model.py` | about 0.6 | none |
-| `tutorial_04_multi_fidelity.py` | about 2 | about 0.4 |
-| `tutorial_05_compensation.py` | about 0.65 | about 0.4 |
-| `tutorial_06_point_optimization.py` | about 0.35 | none |
-| `tutorial_07_batch_analysis.py` | about 2.9 | none |
-| `tutorial_08_requirement_spaces.py` | about 2.6 | about 1.5 |
-| `tutorial_09_component_solution_space.py` | about 2.4 | about 1.1 |
-| `tutorial_10_independent_replicates.py` | about 1.35 | about 0.45 |
-| `starting_recipes.py` | about 0.3 | none |
+| `tutorial_10_independent_replicates.py` | about 1.5 | about 0.48 |
+| `tutorial_04_multi_fidelity.py` | about 1.9 | about 0.31 |
+| `tutorial_09_component_solution_space.py` | about 2.4 | about 1.0 |
+| `tutorial_08_requirement_spaces.py` | about 2.8 | about 1.6 |
+| `tutorial_07_batch_analysis.py` | about 3.1 | none |
 
 Tutorial 02 draws the convergence views of two searches and three sphere figures, which take most of its run.
 A saved run of Tutorial 08 also saves 40 convergence views, ten per rule; they take most of its fast first run. `--no-save` skips them.

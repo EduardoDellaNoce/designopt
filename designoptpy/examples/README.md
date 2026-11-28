@@ -198,7 +198,8 @@ Some example studies are long; the [run-time table](#relative-run-times) compare
   change other settings with `dataclasses.replace(FAST_FIRST_RUN, ...)`.
 - Smaller settings reduce work and can change solution quality.
 
-Tutorials 04, 05, 08, 09, and 10 define `FAST_FIRST_RUN` too and accept `--fast-first-run`; the other lessons are short.
+Tutorials 04, 05, 08, 09, and 10 define `FAST_FIRST_RUN` too and accept `--fast-first-run`.
+The other lessons are short, except the saved default run of tutorial 07, which draws 61 figures.
 Tutorial 04 needs it because its default training uses one million candidates per acquisition.
 The tutorials accept their search settings as keywords too.
 For example, configure a shorter box lesson explicitly:
@@ -227,195 +228,111 @@ Or import the function and inspect its result.
 
 ### Relative run times
 
-The table gives the time of one direct script run, `uv run python examples/<folder>/<file>`, as a multiple of the
-`solution_space_sphere.py` run.
-Each run saved its run folder. Scripts with figures or a window ran with `--no-show`,
-so the times exclude the time that a window stays open.
-The Qt window platform was set to `offscreen` as a guard, so no window could appear.
-Each value of a short default run is the shortest of five runs, and each `--fast-first-run` value is the shortest of at least three runs.
-The runs used one development computer while other work ran on it.
+The table gives the time of one direct script run as a multiple of the `solution_space_sphere.py` run.
+The runs took place on 2026-11-27 and 2026-11-28, one at a time, on one development computer with no other heavy work.
+Each script ran as `uv run --project designoptpy python <script>` from a separate current folder, so each run saved its run folder there.
+Scripts that accept `--no-show` ran with it, so the times exclude the time that a window stays open.
+Each run also used the Agg Matplotlib backend and the `offscreen` Qt platform as guards, so no window could appear.
+The value of a default run below 60 s is the shortest of five runs. A default run of 60 s or more ran once, and its value says "one run".
+Each `--fast-first-run` value is the shortest of three runs.
+The shortest reference run took 1.607 s.
 Each time includes the start of the interpreter and the imports, which are most of the work of the shortest scripts.
 Another computer or another load changes the times, so read the values as rough ratios.
 The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutorials, including the fast first runs of tutorials 04, 05, 08, 09, and 10.
 
 | Script | Default run | `--fast-first-run` | Length of the default run |
 | --- | --- | --- | --- |
+| `simple_examples/geometric_models.py` | about 0.21 | none | short |
+| `simple_examples/product_family_restricted_assignments.py` | about 0.32 | none | short |
+| `simple_examples/product_family_commonality_frontier.py` | about 0.32 | none | short |
+| `simple_examples/surrogate_workbook_layouts.py` | about 0.39 | none | short |
+| `simple_examples/surrogate_linear_model.py` | about 0.64 | none | short |
+| `simple_examples/surrogate_weighted_cross_validation.py` | about 0.66 | none | short |
+| `simple_examples/runge_kutta_oscillator.py` | about 0.66 | none | short |
+| `simple_examples/surrogate_formula_versus_network.py` | about 0.66 | none | short |
+| `simple_examples/product_family_design.py` | about 0.68 | none | short |
+| `simple_examples/surrogate_line_search_samplers.py` | about 0.72 | none | short |
+| `simple_examples/performance_score_contour.py` | about 0.74 | none | short |
+| `simple_examples/product_family_shared_intervals.py` | about 0.75 | none | short |
+| `simple_examples/point_optimization.py` | about 0.77 | none | short |
+| `simple_examples/signal_filtering.py` | about 0.79 | none | short |
+| `simple_examples/product_sampling_comparison.py` | about 0.80 | none | short |
+| `simple_examples/hollow_sphere_projection.py` | about 0.81 | none | short |
+| `simple_examples/growth_and_measure_alternatives.py` | about 1.0 | none | short |
 | `simple_examples/solution_space_sphere.py` | 1 (reference) | none | short |
-| `simple_examples/geometric_models.py` | about 0.2 | none | short |
-| `simple_examples/product_family_restricted_assignments.py` | about 0.3 | none | short |
-| `simple_examples/surrogate_workbook_layouts.py` | about 0.5 | none | short |
-| `simple_examples/surrogate_line_search_samplers.py` | about 0.6 | none | short |
-| `simple_examples/surrogate_weighted_cross_validation.py` | about 0.6 | none | short |
-| `simple_examples/hollow_sphere_projection.py` | about 0.6 | none | short |
-| `simple_examples/point_optimization.py` | about 0.7 | none | short |
-| `simple_examples/product_family_design.py` | about 0.7 | none | short |
-| `simple_examples/runge_kutta_oscillator.py` | about 0.7 | none | short |
-| `simple_examples/surrogate_linear_model.py` | about 0.7 | none | short |
-| `simple_examples/surrogate_formula_versus_network.py` | about 0.7 | none | short |
-| `simple_examples/product_family_shared_intervals.py` | about 0.7 | none | short |
-| `simple_examples/performance_score_contour.py` | about 0.8 | none | short |
-| `simple_examples/bounding_box_samples.py` | about 0.9 | none | short |
-| `simple_examples/convex_hull_membership.py` | about 0.9 | none | short |
-| `simple_examples/signal_filtering.py` | about 0.9 | none | short |
-| `simple_examples/product_family_box_optimization.py` | about 0.9 | none | short |
-| `simple_examples/product_family_commonality_frontier.py` | about 0.9 | none | short |
-| `simple_examples/product_family_component_sharing.py` | about 1.1 | none | short |
-| `simple_examples/growth_and_measure_alternatives.py` | about 1.2 | none | short |
-| `simple_examples/product_sampling_comparison.py` | about 1.2 | none | short |
+| `simple_examples/bounding_box_samples.py` | about 1.0 | none | short |
+| `simple_examples/convex_hull_membership.py` | about 1.0 | none | short |
+| `simple_examples/coefficient_extraction.py` | about 1.1 | none | short |
+| `simple_examples/product_family_box_optimization.py` | about 1.1 | none | short |
 | `simple_examples/surrogate_regression.py` | about 1.2 | none | short |
-| `simple_examples/coefficient_extraction.py` | about 1.3 | none | short |
-| `simple_examples/point_gradient_search.py` | about 1.3 | none | short |
+| `simple_examples/product_family_component_sharing.py` | about 1.2 | none | short |
 | `simple_examples/point_population_search.py` | about 1.3 | none | short |
-| `simple_examples/ellipse_classification.py` | about 1.4 | none | short |
 | `simple_examples/surrogate_mapping_equivalence.py` | about 1.4 | none | short |
-| `simple_examples/color_gallery.py` | about 1.6 | none | short |
-| `simple_examples/product_family_clique_policies.py` | about 1.6 | none | short |
-| `simple_examples/pareto_search_demo.py` | about 1.9 | none | short |
-| `simple_examples/point_constrained_search.py` | about 1.9 | none | short |
-| `simple_examples/surrogate_cross_validation_plots.py` | about 2.2 | none | short |
-| `simple_examples/steepest_descent.py` | about 2.2 | none | short |
-| `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
-| `simple_examples/surrogate_svm_classifier_views.py` | about 2.4 | none | short |
-| `simple_examples/two_ellipses_box_requirement_space.py` | about 2.5 | none | short |
-| `simple_examples/trimming_proposals.py` | about 2.7 | none | short |
-| `simple_examples/point_progress_views.py` | about 2.7 | none | short |
-| `simple_examples/data_to_model_to_solution_space.py` | about 3.5 | none | short |
-| `simple_examples/programming_solver_demos.py` | about 3.6 | none | short |
-| `simple_examples/candidate_region_growth_and_update.py` | about 3.8 | none | short |
-| `simple_examples/two_ellipses_component_requirement_space.py` | about 4 | none | short |
-| `simple_examples/bayesian_feasibility_search.py` | about 4.4 | none | short |
-| `simple_examples/population_progress_views.py` | about 4.6 | none | short |
-| `simple_examples/visualize_benchmark_functions.py` | about 6 | about 3 | short |
-| `simple_examples/sampling_methods.py` | about 7 | none | short |
-| `simple_examples/hollow_sphere_component_solution_spaces.py` | about 13 | about 11 | medium |
-| `simple_examples/hollow_sphere_surrogate_comparison.py` | about 90 | about 17 | long |
-| `simple_examples/benchmarking_surrogate.py` | about 500 (one run, upper estimate) | about 3.6 | long |
-| `simple_examples/benchmarking_solution_compensation_spaces.py` | about 2000 (estimate) | about 5 | very long |
-| `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
-| `application_examples/two_link_beams.py` | about 0.4 | none | short |
-| `application_examples/truss_analysis.py` | about 0.6 | none | short |
-| `application_examples/two_bar_truss_closed_form.py` | about 0.6 | none | short |
-| `application_examples/engineering_applications.py` | about 0.7 | none | short |
-| `application_examples/crash_point_optimization.py` | about 0.9 | none | short |
-| `application_examples/crash_score_landscape.py` | about 1.1 | none | short |
-| `application_examples/truss_bar_restrictions.py` | about 1.2 | none | short |
-| `application_examples/truss_analysis_cases.py` | about 2.1 | none | short |
-| `application_examples/xray_session.py` | about 3 | none | short |
-| `application_examples/crash_box_solution_space.py` | about 3.5 | none | short |
-| `application_examples/uav_seed_search.py` | about 3.5 | none | short |
-| `application_examples/xray_stored_data.py` | about 4 | none | short |
-| `application_examples/truss_movable_node_optimization.py` | about 70 (estimate) | about 16 | long |
-| `application_examples/bead_slide_solution_spaces.py` | about 200 (one run) | about 45 | long |
-| `application_examples/springs_series_parallel.py` | about 540 (upper estimate) | about 23 | long |
-| `application_examples/truss_movable_node_solution_spaces.py` | more than 1100 (estimate) | about 14 | very long |
-| `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
-| `application_examples/uav_product_family.py` | about 3000 | about 19 | very long |
-| `application_examples/truss_bar_property_solution_spaces.py` | more than 7500 (estimate) | about 80 | very long |
-| `research_studies/component_ball_volume_fraction.py` | about 0.8 | none | short |
-| `research_studies/growth_rate_update_factors.py` | about 0.9 | none | short |
-| `research_studies/compensation_evaluation_order.py` | about 1.2 | none | short |
+| `simple_examples/point_gradient_search.py` | about 1.4 | none | short |
+| `simple_examples/color_gallery.py` | about 1.4 | none | short |
+| `simple_examples/ellipse_classification.py` | about 1.5 | none | short |
+| `simple_examples/steepest_descent.py` | about 1.7 | none | short |
+| `simple_examples/pareto_search_demo.py` | about 1.8 | none | short |
+| `simple_examples/product_family_clique_policies.py` | about 1.8 | none | short |
+| `simple_examples/point_constrained_search.py` | about 2.1 | none | short |
+| `simple_examples/surrogate_cross_validation_plots.py` | about 2.1 | none | short |
+| `simple_examples/surrogate_svm_classifier_views.py` | about 2.2 | none | short |
+| `simple_examples/point_progress_views.py` | about 2.4 | none | short |
+| `simple_examples/trimming_proposals.py` | about 2.5 | none | short |
+| `simple_examples/data_to_model_to_solution_space.py` | about 3.1 | none | short |
+| `simple_examples/two_ellipses_box_requirement_space.py` | about 3.1 | none | short |
+| `simple_examples/candidate_region_growth_and_update.py` | about 3.1 | none | short |
+| `simple_examples/programming_solver_demos.py` | about 3.4 | none | short |
+| `simple_examples/inspect_optimization_decisions.py` | about 3.9 | none | short |
+| `simple_examples/two_ellipses_component_requirement_space.py` | about 4.0 | none | short |
+| `simple_examples/population_progress_views.py` | about 4.1 | none | short |
+| `simple_examples/bayesian_feasibility_search.py` | about 4.6 | none | short |
+| `simple_examples/sampling_methods.py` | about 5.5 | none | short |
+| `simple_examples/visualize_benchmark_functions.py` | about 9.6 | about 2.1 | medium |
+| `simple_examples/hollow_sphere_component_solution_spaces.py` | about 14 | about 8.9 | medium |
+| `simple_examples/hollow_sphere_surrogate_comparison.py` | about 100 (one run) | about 20 | long |
+| `simple_examples/benchmarking_surrogate.py` | about 240 (one run) | about 3.8 | long |
+| `simple_examples/benchmarking_solution_compensation_spaces.py` | about 1100 (one run) | about 4.8 | very long |
+| `application_examples/quadrotor_uav.py` | about 0.22 | none | short |
+| `application_examples/two_link_beams.py` | about 0.22 | none | short |
+| `application_examples/two_bar_truss_closed_form.py` | about 0.48 | none | short |
+| `application_examples/truss_analysis.py` | about 0.61 | none | short |
+| `application_examples/engineering_applications.py` | about 0.64 | none | short |
+| `application_examples/truss_bar_restrictions.py` | about 1.1 | none | short |
+| `application_examples/crash_point_optimization.py` | about 1.4 | none | short |
+| `application_examples/crash_score_landscape.py` | about 1.7 | none | short |
+| `application_examples/truss_analysis_cases.py` | about 2.2 | none | short |
+| `application_examples/xray_session.py` | about 3.5 | none | short |
+| `application_examples/uav_seed_search.py` | about 3.6 | none | short |
+| `application_examples/crash_box_solution_space.py` | about 3.8 | none | short |
+| `application_examples/xray_stored_data.py` | about 4.6 | none | short |
+| `application_examples/truss_movable_node_optimization.py` | about 24 | about 16 | medium |
+| `application_examples/bead_slide_solution_spaces.py` | about 150 (one run) | about 26 | long |
+| `application_examples/springs_series_parallel.py` | about 250 (one run) | about 17 | long |
+| `application_examples/truss_movable_node_solution_spaces.py` | about 730 (one run) | about 14 | very long |
+| `application_examples/continuous_area_stiffness.py` | about 900 (one run) | about 28 | very long |
+| `application_examples/uav_product_family.py` | about 2500 (one run) | about 46 | very long |
+| `application_examples/truss_bar_property_solution_spaces.py` | about 19000 (one run) | about 60 | very long |
+| `research_studies/product_family_scaling.py` | about 0.79 | none | short |
+| `research_studies/component_ball_volume_fraction.py` | about 0.89 | none | short |
+| `research_studies/compensation_evaluation_order.py` | about 0.96 | none | short |
+| `research_studies/growth_rate_update_factors.py` | about 0.98 | none | short |
 | `research_studies/partial_commonality_score.py` | about 1.4 | none | short |
 | `research_studies/trimming_slack.py` | about 1.5 | none | short |
-| `research_studies/trimming_method_schematics.py` | about 2.1 | none | short |
-| `research_studies/candidate_space_geometry.py` | about 5 | about 2.7 | short |
-| `research_studies/product_family_scaling.py` | about 1.6 | none | short |
-| `research_studies/uav_compensation_benchmark.py` | about 150 (one run) | about 3.5 | long |
-| `research_studies/product_family_ellipses.py` | about 4.4 | none | short |
+| `research_studies/trimming_method_schematics.py` | about 2.4 | none | short |
+| `research_studies/candidate_space_geometry.py` | about 4.5 | about 2.5 | short |
+| `research_studies/product_family_ellipses.py` | about 4.7 | none | short |
+| `research_studies/uav_compensation_benchmark.py` | about 83 (one run) | about 1.9 | long |
 
-The rows of `product_family_scaling.py` and `uav_compensation_benchmark.py`
-come from a later session (2026-11-26) with a heavier and more variable load:
-the reference run took 3.2 s to 11 s there. Each value is the shortest run of the study divided by the shortest
-of 16 reference runs of the same session: the shortest of nine or more runs for the short study and the fast first run,
-and one run for the default drone study. Read them as rough ratios.
+The length of a default run follows its measured time on that computer, where the reference run took 1.607 s: short below 15 s, medium from 15 s to 2 min, long from 2 to 15 min, and very long above 15 min.
 
-The row of `bayesian_feasibility_search.py` was measured on 2026-11-26 while parallel work loaded the computer: five runs of the
-lesson, each directly after a run of `solution_space_sphere.py`; the ratio divides the shortest lesson run (11.5 s) by the shortest
-reference run (2.6 s).
-
-The rows of `surrogate_regression.py` and `steepest_descent.py` were measured on 2026-11-25: the shortest of two runs each,
-between three runs of the reference on the same computer under heavy load.
-
-On 2026-11-25, the rows of `visualize_benchmark_functions.py` and `benchmarking_surrogate.py` were measured again while other work loaded the computer heavily.
-Each of their runs ran directly after a run of `solution_space_sphere.py`, and each ratio divides the shortest time of the script by the shortest time of these reference runs.
-The default surrogate study ran once (1,363 s). Its ratio divides by the shortest reference run of that session (2.7 s), so it is an upper estimate.
-
-On 2026-11-25, the `benchmarking_solution_compensation_spaces.py` row was measured again for the three-policy study.
-Its `--fast-first-run` ran five times, each directly after a run of `solution_space_sphere.py`.
-The ratio divides the shortest time of the script (13.0 s) by the shortest time of these reference runs (2.5 s).
-Its default study is too long for one timed run, so its value is an estimate.
-One run of each of the 23 benchmarks, with every other default setting, took 575 s.
-The preparation time plus 10 times the run time, summed over the benchmarks, gives about 5,200 s, and the ratio divides it by the same reference time.
-The default runs of the two other long studies were not measured again.
-Their values come from earlier measurements, which also opened no window.
-The seven `surrogate_` lessons were timed later, with the same method and a new `solution_space_sphere.py` reference run.
-
-The rows of the ten tool lessons, the [numerical tool demos](simple_examples/README.md#numerical-tool-demos) and
-`truss_analysis_cases.py`, were measured later, on 2026-11-25, while other heavy work ran on the computer.
-Each of their values is the shortest of eight or nine runs, against the shortest of nine reference runs, with the Agg Matplotlib backend.
-In the same session, `geometric_models.py` and `truss_analysis.py` measured about 0.17 and 0.65, close to their rows,
-so the two measurements compare.
-
-The rows of the seven point-optimization lessons were measured later, while other heavy work ran on the computer.
-Each is the shortest of at least eight runs, divided by the shortest reference run of the same sessions.
-The rows of `surrogate_mapping_equivalence.py` and of the `product_family_*` lessons other than `product_family_design.py` come from a later session with its own reference run.
-In that session, `product_family_design.py` measured about 0.5.
-
-The two ellipse lessons and the bead-slide study were timed later, in one session with a new `solution_space_sphere.py` reference,
-while much other work ran on the computer. The default bead-slide study was timed once.
-Its three searches took about seven tenths of that run, and the export of its figures most of the rest.
-Most of its fast first run is the export of the summary, comparison, and case figures in PNG and PDF; the three searches take about one eighth of it.
-
-The three crash studies and the data-to-model lesson were measured later, together with a new reference run, on a computer under heavy load;
-their values are rougher than the others.
-
-The three truss studies were measured later, while other work kept the processor fully loaded, so read their values as upper estimates.
-The reference run took 1.7 s then. Each `--fast-first-run` value comes from two runs.
-The element-property `--fast-first-run` value comes from two later runs, after its reduced configuration changed; the reference run took 1.8 s then.
-Their default values are estimates:
-
-- Movable-node optimization: one default run without a run folder and without figures. Its displacement problem stalled after 12 SQP iterations.
-- Movable-node solution spaces: the searches with 5 instead of 300 iterations per phase, scaled linearly to 300 iterations.
-  The searches can slow down as their padding grows, and the truss figures and their rotating views add to that time.
-- Element properties: one earlier timed run of the default 12-bar truss with 50 and 100 samples and 20 iterations per phase (about 380),
-  scaled by the iteration count (200 instead of 20), the number of cases (10 instead of 4),
-  and the padding rows of each component iteration, which bound the work of one iteration from below. Larger sample counts add to that time.
-
-The three hollow-sphere rows come from one later session on a development computer, under heavy load from other work.
-That session timed the reference script 11 times and used its shortest run.
-The default runs of the hollow-sphere component and surrogate studies are single runs.
-Most of the time of the component study goes to its figures, the case figures included, so its fast first run is almost as long as its default run.
-
-The default continuous-area study is too long for one timed run, so its value is an estimate.
-The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.
-The growth of the time with the sample count at 4 divisions scales them to the other sample counts, and the estimate sums the 20 runs. The 4-division runs are the most expensive,
-and corner removal takes most of their time. Most of the fast first run is the export of the figures of each run.
-
-The default drone product-family row was measured with an earlier version of the script that drew no figures.
-Drawing and saving the figures add to that time.
-Its component searches (step 2) took about four fifths of that run and the metaheuristic study about one eighth.
-
-The seven `research_studies` rows from `component_ball_volume_fraction.py` to `candidate_space_geometry.py`
-were measured on 2026-11-26 in one session with a new `solution_space_sphere.py` reference run,
-while parallel runs of other work loaded the computer heavily.
-Each script ran five times, also with `--fast-first-run`, interleaved with five reference runs.
-Each value divides the shortest time of the script by the shortest reference run (3.3 s; the reference runs took 3.3 s to 12.3 s).
-The load changed from run to run, so read these values as rough ratios.
-
-The four rows of `two_link_beams.py`, `two_bar_truss_closed_form.py`, `truss_bar_restrictions.py`, and `springs_series_parallel.py`
-were measured on 2026-11-26 in one session with 12 new `solution_space_sphere.py` reference runs,
-while other work kept the processor fully loaded; the times of one script varied by a factor of up to ten.
-Each short value is the shortest of five runs, and the spring `--fast-first-run` value the shortest of three runs (72.6 s),
-each divided by the shortest reference run of the session (3.2 s).
-Most of the spring fast first run is the drawing and export of its figures; its two searches took about 12 s of it.
-The default spring study is too long for one timed run under this load, so its value is an estimate.
-The searches alone, with 300 samples and without figures, took 252 s with 10 + 10 iterations and 540 s with 20 + 20.
-A per-iteration time that grows linearly with the iteration count fits both runs and gives about 1,600 s for 50 + 50 iterations.
-The estimate adds 100 s for the figures, about twice their time in the fast first run, because the regions of the default run have more cuts.
-The ratio divides this sum of about 1,700 s by the shortest reference run, so it is an upper estimate:
-the reference runs directly after the searches took 8 to 17 s, which would give a ratio of about 100 to 200.
-
-The `research_studies/product_family_ellipses.py` row was measured on 2026-11-26 while other heavy work loaded the computer:
-the shortest of five runs (22.2 s), each directly after a run of `solution_space_sphere.py`, divided by the shortest of these five reference runs (5.0 s).
+The fast first run of the hollow-sphere component study draws the same figures as its default run, the case figures included.
+In the default bead-slide study, the three searches take most of the run, and the export of its figures most of the rest.
+Most of its fast first run is the export of the summary, comparison, and case figures in PNG and PDF; the three searches take a small part of it.
+In the default continuous-area study, the 4-division runs are the most expensive, and corner removal takes most of their time.
+Most of its fast first run is the export of the figures of each run.
+The two searches take most of the default spring study, and the drawing and export of its figures take most of its fast first run.
+The component searches of step 2 take most of the default drone product-family study.
 
 A run that shows figures or the X-Ray window lasts until you close the windows.
 

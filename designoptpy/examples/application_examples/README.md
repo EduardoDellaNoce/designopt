@@ -12,8 +12,8 @@ Read each model's assumptions and units before applying it to another physical s
 Each module has a callable `run()` entry point with inspectable return values.
 
 - The default call runs the full example configuration of the module.
-  The truss element-property study is the longest default run (an estimate), then the drone product-family study and the continuous-area study.
-  The spring study (an estimate) and the bead-slide study are shorter, but each default run still takes many minutes.
+  The truss element-property study is the longest default run, then the drone product-family study, the continuous-area study, and the movable-node solution-space study.
+  The spring study and the bead-slide study are shorter, but each default run still takes several minutes.
   The sections of the long studies give a fast first run: [truss element properties](#truss-element-properties), [truss movable nodes](#truss-movable-nodes), [drone](#drone-product-family), [continuous area](#continuous-area-stiffness), [bead slide](#bead-slide), and [springs](#springs-in-series-and-in-parallel).
 - A script run and a plain `run()` call record the run in a new `RESULTS/<module>/<timestamp>/` folder below the current folder.
   The run first prints the path of this run folder.
@@ -214,7 +214,7 @@ The outer radius `r`, the wall thickness `t`, and the Young's modulus `E` of eac
   The iterations, the growth rate, and the trimming passes come from the topology catalogue `designoptpy.truss.bar_property_truss_study`.
   Each returned region is checked with 1,000 independent validation draws.
 - The default study is the 12-bar spatial truss with three and then two variables per element and 100 to 500 samples in steps of 100:
-  10 cases with 200 iterations per phase. It is very long, the longest example; the [run-time table](../README.md#relative-run-times) gives an estimate.
+  10 cases with 200 iterations per phase. It is very long, the longest example; the [run-time table](../README.md#relative-run-times) compares it with the other examples.
 - After each case, `run()` prints the normalized measure of each method and one line per method with the termination reason, the validation purity, and its 95 percent Wilson interval.
 - Summary figures: `MaterialDensity`, `MaterialYieldStrength`, `Truss`, and for each variable count `VariablesPerElement-<k>/NormalizedMeasure` and `VariablesPerElement-<k>/SearchTime`.
 - With a run folder and `case_figures=True` (the default), each case also saves its case figures below `VariablesPerElement-<k>/Sample-<count>`:
@@ -226,7 +226,7 @@ The outer radius `r`, the wall thickness `t`, and the Young's modulus `E` of eac
 - `run(**FAST_FIRST_RUN)` runs a reduced configuration: the 2-bar planar truss with 50 and 100 samples per iteration and 10 iterations per phase, four cases in all.
   The default study keeps the 12-bar spatial truss and its full budgets.
   `uv run python examples/application_examples/truss_bar_property_solution_spaces.py --fast-first-run` records it and shows its summary figures.
-  It still takes a few minutes, and the export of the case figures takes more than half of that time.
+  It still takes more than a minute, and the export of the case figures takes more than half of that time.
   In each case of this run, the component regions are larger than the box, which is the lesson of the study.
 
 ## Truss movable nodes
@@ -265,7 +265,7 @@ The solution-space study `truss_movable_node_solution_spaces.py`:
   `<Label>` is `Displacement`, `Mass`, or `DisplacementAndMass`. With reference searches, the reference designs get their own truss figures.
 - The comparison of the methods (`PerformanceComparison<Label>`) and, with `case_figures=True`, the metric figures of each method (`Performance<Method><Label>`)
   are saved and never shown.
-- The default study, the 36-coordinate spatial truss with 300 iterations per phase, is very long; the [run-time table](../README.md#relative-run-times) gives an estimate.
+- The default study, the 36-coordinate spatial truss with 300 iterations per phase, is very long; the [run-time table](../README.md#relative-run-times) compares it with the other examples.
   `run(**FAST_FIRST_RUN)` uses the 4-coordinate planar truss with 10 iterations per phase.
 
 Figures of both scripts:
@@ -361,7 +361,7 @@ Validation in `run()`:
   the metric figures of each run in `planar_trimming` and `corner_removal` (saved and closed at once), and the comparison views in `comparison`, all in PNG and PDF.
   `evolution_iterations=(47, 48, 49, 50)` adds the evolution of the corner-removal regions in `evolution` (PNG); it takes several more minutes.
   The component, comparison, and evolution figures are shown.
-- The default run is long (many minutes); the [run-time table](../README.md#relative-run-times) gives an estimate.
+- The default run is long (several minutes); the [run-time table](../README.md#relative-run-times) compares it with the other examples.
   `run(**FAST_FIRST_RUN)` runs 100 samples with 5 + 5 iterations.
   `uv run python examples/application_examples/springs_series_parallel.py --fast-first-run` records it and shows its figures.
   Smaller settings reduce work and can change solution quality.
@@ -670,7 +670,7 @@ Cost searches:
 Defaults and run time:
 
 - The default call runs the full study: 300 exploration and 300 consolidation iterations with 300 samples each, padding of 1,000 to 10,000 rows per component iteration, five metaheuristic runs, and random seed 4.
-- The component searches of step 2 take about four fifths of the time, and the metaheuristic study about one eighth.
+- The component searches of step 2 take most of the time; the metaheuristic study and the figures take a small part of it.
   The default run is very long; the [examples README](../README.md#relative-run-times) gives the measured ratio.
 - In a default run with random seed 4, the former single random generator, and the former frame price constant 18.553, the box family cost 10.36 percent less and the component family 9.67 percent less than the independent designs.
   The corrected constant 18.855 moves each percentage by less than 0.007 percentage points.

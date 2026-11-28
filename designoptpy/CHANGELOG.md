@@ -93,6 +93,9 @@ Each component distribution and the X-Ray application has its own changelog:
   a new `RESULTS/<workflow>/<timestamp>` run folder below the current folder, and the figures or the X-Ray window.
   The examples README lists the run time of each script relative to a reference run, measured with `--no-show`.
   Tests pass their own small budgets, `results_folder=None` or a temporary folder, and `show_figures=False`.
+- Documentation: the run-time tables use new measurements of 2026-11-27 and 2026-11-28.
+  The examples table states the limits of its run lengths, and module docstrings whose stated run times
+  these measurements contradict now give the run length instead.
 - **Breaking:** every example saves its results and shows its figures by default.
   Criterion: a person who runs an example sees its results saved and its figures shown. Tests and qualification opt out explicitly.
   - Every entry function takes the keyword-only `results_folder` with the default `"RESULTS"` (formerly `None`).

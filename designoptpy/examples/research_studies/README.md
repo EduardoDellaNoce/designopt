@@ -106,7 +106,7 @@ candidate regions look like when they grow, how do their scores rank designs, an
 - Main keywords: `hull_growth_rate`, `corner_growth_rate` (at 0.5, growth drops two of the five corner cuts, and the run says so),
   `trimming_slack`, `grid_points` (score grids of 1000 by 1000 points), and `rng`.
   `FAST_FIRST_RUN` uses 201 by 201 points: `--fast-first-run`.
-- Run time: short, the longest of the folder; the fast first run takes about half as long.
+- Run time: short, the longest of the six scripts that draw one SSO mechanic each; the fast first run takes about half as long.
 - See also [candidate_region_growth_and_update.py](../simple_examples/candidate_region_growth_and_update.py): planar and hull regions
   that fit, grow, and update inside a search loop.
 

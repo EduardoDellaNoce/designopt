@@ -231,50 +231,148 @@ See [the qualification guide](../../qualification.md) for the metadata keys.
 ### Relative run time
 
 A run time depends on the computer and its load.
-The table gives each binary as a rough multiple of `tutorial_02_box_solution_space` in the same build.
-Each value is the median of five runs on one computer, measured on 2026-11-26 (three runs for
-the continuous-area study and the default `tutorial_09_component_solution_space` in the debug build, and for the UAV
-product-family study with `--fast-first-run`), so it is an estimate. The computer ran other jobs at the same time, so the
-debug values spread: the five reference runs took 1.9 to 4.8 s.
-The reference took about 3.0 s in the debug build and 0.11 s in the release build.
+The tables give each binary as a rough multiple of `tutorial_02_box_solution_space` in the same build.
+The first table holds the release build (`cargo run --release`) from the newest series.
+The two tables after it hold the debug build from earlier series, with their own reference runs.
+
+The release table comes from runs on 2026-11-27 and 2026-11-28, one at a time, on one development computer with no other heavy work.
+It holds every binary and every `--fast-first-run` variant.
+The value of a default run below 60 s is the shortest of five runs. A default run of 60 s or more ran once, and its value says "one run".
+Each `--fast-first-run` value is the shortest of three runs.
+The shortest reference run took 0.092 s.
 The binaries with figures ran with `--no-show`, and the other binaries ran without options.
 Each run therefore saved its run folder (console record, SVG files, figure index, `Results.json`, and X-Ray bundle), and no viewer opened.
 The executables ran directly, so the times do not include the start of Cargo.
-The debug build is the build of `cargo run` and of the qualification behavior group, which passes `--no-save` instead.
-In the release build (`cargo run --release`), process start dominates the short lessons: the shortest runs take about 0.01 s.
+Process start and the run folder dominate the short lessons: the shortest runs take about 0.01 s, so their multiples are rough.
+This series did not time the `--preview` run of `application_uav_product_family` or any debug-build run.
+Another computer or another load changes the times, so read the values as rough ratios.
+
+| Binary | Release build |
+| --- | --- |
+| surrogate_linear_model | about 0.087 |
+| tutorial_01_system_mapping | about 0.087 |
+| application_beam_point | about 0.098 |
+| coefficient_extraction | about 0.098 |
+| global_compensation | about 0.098 |
+| starting_recipes | about 0.098 |
+| application_truss | about 0.12 |
+| convex_hull_membership | about 0.12 |
+| runge_kutta_oscillator | about 0.12 |
+| bounding_box_samples | about 0.13 |
+| color_gallery | about 0.13 |
+| performance_score_contour | about 0.13 |
+| product_family_restricted_assignments | about 0.14 |
+| surrogate_workbook_layouts | about 0.14 |
+| product_family_commonality_frontier | about 0.15 |
+| product_family_shared_intervals | about 0.15 |
+| signal_filtering | about 0.15 |
+| surrogate_mapping_equivalence | about 0.15 |
+| surrogate_weighted_cross_validation | about 0.15 |
+| application_bead_descent | about 0.16 |
+| application_product_family | about 0.16 |
+| product_family_box_optimization | about 0.16 |
+| product_sampling_comparison | about 0.17 |
+| surrogate_formula_versus_network | about 0.18 |
+| application_xray | about 0.20 |
+| ellipse_classification | about 0.20 |
+| application_truss_cases | about 0.21 |
+| learning_response_boundary | about 0.21 |
+| product_family_component_sharing | about 0.21 |
+| trimming_proposals | about 0.21 |
+| tutorial_06_point_optimization | about 0.21 |
+| growth_and_measure_alternatives | about 0.22 |
+| surrogate_cross_validation_plots | about 0.23 |
+| surrogate_line_search_samplers | about 0.27 |
+| point_population_search | about 0.32 |
+| point_gradient_search | about 0.34 |
+| application_crash | about 0.36 |
+| surrogate_regression | about 0.37 |
+| sampling_methods | about 0.38 |
+| tutorial_05_compensation `--fast-first-run` | about 0.40 |
+| point_constrained_search | about 0.42 |
+| two_ellipses_box_requirement_space | about 0.45 |
+| product_family_clique_policies | about 0.46 |
+| data_to_model_to_solution_space | about 0.59 |
+| application_uav_seed_search | about 0.60 |
+| steepest_descent | about 0.64 |
+| application_crash_workbook | about 0.68 |
+| inspect_optimization_decisions | about 0.77 |
+| tutorial_02_box_solution_space | 1 (reference) |
+| tutorial_10_independent_replicates `--fast-first-run` | about 1.0 |
+| tutorial_08_requirement_spaces `--fast-first-run` | about 1.1 |
+| tutorial_05_compensation | about 1.1 |
+| tutorial_07_batch_analysis `--fast-first-run` | about 1.2 |
+| tutorial_09_component_solution_space `--fast-first-run` | about 1.4 |
+| pareto_search_demo | about 1.5 |
+| tutorial_04_multi_fidelity `--fast-first-run` | about 1.8 |
+| point_progress_views | about 1.8 |
+| two_ellipses_component_requirement_space | about 2.1 |
+| surrogate_svm_classifier_views | about 2.2 |
+| application_xray_stored_data | about 2.7 |
+| tutorial_07_batch_analysis | about 2.8 |
+| programming_solver_demos | about 2.9 |
+| application_truss_movable_node_optimization `--fast-first-run` | about 2.9 |
+| tutorial_10_independent_replicates | about 3.0 |
+| tutorial_08_requirement_spaces | about 3.9 |
+| bayesian_point_optimization | about 4.2 |
+| application_truss_movable_node_optimization | about 4.3 |
+| candidate_region_growth_and_update | about 4.6 |
+| application_continuous_area_stiffness `--fast-first-run` | about 5.2 |
+| population_progress_views | about 5.2 |
+| tutorial_03_surrogate_model `--fast-first-run` | about 8.2 |
+| tutorial_03_surrogate_model | about 16 |
+| application_truss_movable_node_solution_spaces `--fast-first-run` | about 17 |
+| application_bead_slide_solution_spaces `--fast-first-run` | about 27 |
+| tutorial_09_component_solution_space | about 57 |
+| application_uav_product_family `--fast-first-run` | about 84 |
+| tutorial_04_multi_fidelity | about 96 |
+| application_bead_slide_solution_spaces | about 540 |
+| application_truss_movable_node_solution_spaces | about 1900 (one run) |
+| application_continuous_area_stiffness | about 2900 (one run) |
+| application_uav_product_family | about 22000 (one run) |
+
+The debug build is the build of `cargo run` and of the qualification behavior group, which passes `--no-save` instead of `--no-show`.
+The two debug tables come from earlier series; the newest series did not measure the debug build again.
+In the first debug table, each value is the median of five runs on one computer, measured on 2026-11-26 (three runs for
+the continuous-area study and the default `tutorial_09_component_solution_space`), so it is an estimate. The computer
+ran other jobs at the same time, so the values spread: the five reference runs took 1.9 to 4.8 s, and the reference took
+about 3.0 s. The binaries with figures ran with `--no-show`, the other binaries ran without options, and the executables
+ran directly.
 The behavior group runs the two UAV binaries with the bundled catalogue; the product-family study runs its `--preview` there.
 The debug multiple of the product-family study with `--fast-first-run` is not timed.
-`steepest_descent` and `surrogate_regression` are the former tutorials 06 and 03; this series timed them under their former names.
+`steepest_descent` and `surrogate_regression` are the former tutorials 06 and 03; that series timed them under their former names.
 
-| Binary | Debug build | Release build |
-| --- | --- | --- |
-| starting_recipes, global_compensation, application_beam_point, application_product_family, application_truss, application_xray, learning_response_boundary, application_bead_descent, application_uav_product_family `--preview` | below 0.1 | about 0.07 to 0.2 |
-| tutorial_01_system_mapping | about 0.13 | about 0.08 |
-| application_crash_workbook | about 0.09 | about 0.6 |
-| inspect_optimization_decisions (Bayesian section: 600 acquisition searches in six iterations) | about 0.3 | about 0.7 |
-| application_uav_seed_search | about 0.3 | about 0.5 |
-| tutorial_08_requirement_spaces `--fast-first-run` | about 0.4 | about 1 |
-| tutorial_10_independent_replicates `--fast-first-run` | about 0.5 | about 0.9 |
-| surrogate_regression | about 0.5 | about 0.3 |
-| steepest_descent | about 0.5 | about 0.6 |
-| application_xray_stored_data | about 0.5 | about 2.5 |
-| tutorial_05_compensation `--fast-first-run` | about 0.6 | about 0.4 |
-| tutorial_09_component_solution_space `--fast-first-run` | about 0.7 | about 1.2 |
-| tutorial_02_box_solution_space (reference) | 1 | 1 |
-| tutorial_10_independent_replicates | about 1.6 | about 2.9 |
-| tutorial_05_compensation | about 1.7 | about 1.1 |
-| bayesian_point_optimization (rewritten on the library solver; one debug run with `--no-save` took about 13 s) | not timed | not timed |
-| application_continuous_area_stiffness `--fast-first-run` | about 3.5 | about 4.8 |
-| tutorial_08_requirement_spaces | about 4.4 | about 3.7 |
-| tutorial_09_component_solution_space | about 120 | about 57 |
-| application_uav_product_family `--fast-first-run` | not timed | about 78 |
-| application_continuous_area_stiffness (default study, estimated) | about 4200 | about 5800 |
+| Binary | Debug build |
+| --- | --- |
+| starting_recipes, global_compensation, application_beam_point, application_product_family, application_truss, application_xray, learning_response_boundary, application_bead_descent, application_uav_product_family `--preview` | below 0.1 |
+| tutorial_01_system_mapping | about 0.13 |
+| application_crash_workbook | about 0.09 |
+| inspect_optimization_decisions (Bayesian section: 600 acquisition searches in six iterations) | about 0.3 |
+| application_uav_seed_search | about 0.3 |
+| tutorial_08_requirement_spaces `--fast-first-run` | about 0.4 |
+| tutorial_10_independent_replicates `--fast-first-run` | about 0.5 |
+| surrogate_regression | about 0.5 |
+| steepest_descent | about 0.5 |
+| application_xray_stored_data | about 0.5 |
+| tutorial_05_compensation `--fast-first-run` | about 0.6 |
+| tutorial_09_component_solution_space `--fast-first-run` | about 0.7 |
+| tutorial_02_box_solution_space (reference) | 1 |
+| tutorial_10_independent_replicates | about 1.6 |
+| tutorial_05_compensation | about 1.7 |
+| bayesian_point_optimization (rewritten on the library solver; one debug run with `--no-save` took about 13 s) | not timed |
+| application_continuous_area_stiffness `--fast-first-run` | about 3.5 |
+| tutorial_08_requirement_spaces | about 4.4 |
+| tutorial_09_component_solution_space | about 120 |
+| application_uav_product_family `--fast-first-run` | not timed |
+| application_continuous_area_stiffness (default study, estimated) | about 4200 |
 
-The default continuous-area study is too long for routine timing, so its row is an estimate.
+The default continuous-area study is too long for routine timing in the debug build, so its debug row is an estimate.
 An earlier series timed, in the release build, the four cases with 500 samples (division counts 1 to 4) and the case with
 4 divisions and 100 samples once each with the default budgets. The growth of the time with the sample count at 4 divisions
 gave the other cases. The sum over the 20 cases gave a default study about 1200 times as long as the fast first run.
-The row multiplies the fast-first-run values of both builds by that factor.
+The row multiplies the debug fast-first-run value by that factor.
+For the release build, this method gave a much longer default study than the measured run of the release table,
+so the debug estimate is probably too high as well.
 The fast-first-run row includes the current case figures: the region figures, the metric views of each method, and the
 comparison views.
 Run the default study with `--release`, or pass `--fast-first-run`.
@@ -282,16 +380,16 @@ The default component search of tutorial 09 (300 samples, 20 + 20 iterations) ta
 start with its `--fast-first-run`, or run it with `--release`.
 
 The lessons of the next table were timed in earlier series, before `tutorial_02_box_solution_space` gained its sphere part.
-Their values are multiples of that shorter reference run, so they do not compare directly with the table above.
-Five binaries were timed in both series: `application_crash_workbook`, `application_xray_stored_data`,
+Their values are multiples of that shorter reference run, so they do not compare directly with the first debug table.
+Five binaries were timed in both debug series: `application_crash_workbook`, `application_xray_stored_data`,
 `application_uav_seed_search`, `inspect_optimization_decisions`, and the continuous-area fast first run. Their earlier
-multiples were about 9 to 10 times the values above in the debug build and about 1.5 to 3 times in the release build.
+multiples were about 9 to 10 times the values of the first debug table.
 `bayesian_point_optimization` now runs the library solver with modeled feasibility, so its earlier timings no longer
-apply, and it is not timed in this series.
-The ten numerical tool demos were timed in the debug build only; their release multiples are not timed.
+apply, and its debug multiple is not timed.
+Those series timed the ten numerical tool demos in the debug build only.
 The rows of the rewritten tutorials 03, 04, 06, and 07 were timed on 2026-11-26 against a new timing of the earlier
 reference, on a computer shared with other work: five runs for tutorial 06, three runs for the other rows, and one run
-for the default runs of tutorials 03, 04, and 07 in the debug build. Their debug and release runs print the same results.
+for the default runs of tutorials 03, 04, and 07. Their debug and release runs print the same results.
 The rewritten `application_crash` and `data_to_model_to_solution_space` were timed again in the debug build only, on a
 computer under varying load (two series of five runs; the data-to-model range spans both series), so their values are rougher.
 The bead-slide and two-ellipse rows are medians of three runs on a computer under heavy load from other builds, with the
@@ -299,43 +397,43 @@ reference tutorial timed in the same series (0.4 to 1.8 s), so they are rough es
 the iterations and twice the samples of its fast first run; run it with `--release`. The component lesson with
 `--components 0+1` (one polygon component) takes three to ten times as long as its default run (100 to 190 s in the debug build under load).
 
-| Binary | Debug build | Release build |
-| --- | --- | --- |
-| product_sampling_comparison, growth_and_measure_alternatives | about 0.2 to 0.3 | not timed |
-| tutorial_07_batch_analysis `--fast-first-run` | about 0.3 | about 1 |
-| trimming_proposals | about 0.4 | not timed |
-| tutorial_06_point_optimization | about 0.4 | about 1 |
-| application_crash | about 0.5 to 0.8 | about 0.8 to 1 |
-| point_gradient_search, point_constrained_search, point_population_search (two lesson figures with 201 by 201 contour grids) | about 0.5 to 0.9 | about 0.8 to 1 |
-| two_ellipses_box_requirement_space | about 0.9 | not timed |
-| tutorial_02_box_solution_space with the disk search only (earlier reference) | 1 | 1 |
-| data_to_model_to_solution_space (rewritten: workbooks, seed search, 4000-row box search, four figures) | about 1.1 to 1.5 | not timed |
-| point_progress_views (four views and three frame sequences) | about 1.3 | about 1.9 |
-| tutorial_04_multi_fidelity `--fast-first-run` | about 4 | about 3 |
-| programming_solver_demos (ten solves, five dashboards with 100 by 100 landscapes) | about 5 | about 3.3 |
-| population_progress_views (six views and six frame sequences) | about 7.5 | about 5 |
-| tutorial_07_batch_analysis (61 figures) | about 7.5 | about 1 |
-| two_ellipses_component_requirement_space | about 10 | not timed |
-| candidate_region_growth_and_update (planar trimming of 1000 annulus samples, and 11 region grids of 63,001 nodes) | about 13 | not timed |
-| pareto_search_demo (three searches of up to 100 generations with 40 members) | about 13 | about 2 |
-| tutorial_03_surrogate_model `--fast-first-run` | about 20 | about 5 |
-| application_truss_movable_node_optimization `--fast-first-run` (one run, see below) | about 22 | not timed |
-| application_truss_movable_node_optimization (default lesson, one run with `--no-save`) | about 34 | not timed |
-| tutorial_03_surrogate_model | about 40 | about 8 |
-| application_truss_movable_node_solution_spaces `--fast-first-run` (one run, see below) | about 110 | not timed |
-| application_bead_slide_solution_spaces `--fast-first-run` | about 150 | not timed |
-| tutorial_04_multi_fidelity (one million candidates per acquisition request) | about 390 | about 44 |
-| application_truss_movable_node_solution_spaces (default study, estimated) | more than 19000 | not timed |
-| application_bead_slide_solution_spaces (default study) | not timed | not timed |
-| bounding_box_samples, coefficient_extraction, color_gallery, signal_filtering, application_truss_cases, convex_hull_membership, ellipse_classification (numerical tool demos) | about 0.1 to 0.25 | not timed |
-| runge_kutta_oscillator, performance_score_contour (numerical tool demos) | about 0.35 | not timed |
-| sampling_methods (numerical tool demo: three hit-and-run chains) | about 1.7 | not timed |
-| surrogate_workbook_layouts, surrogate_linear_model, surrogate_cross_validation_plots (timed under full processor load, see below) | about 0.1 to 0.3 | not timed |
-| surrogate_formula_versus_network, surrogate_weighted_cross_validation, surrogate_line_search_samplers (timed under full processor load) | about 0.3 to 0.8 | not timed |
-| surrogate_svm_classifier_views (timed under full processor load; the two figure grids take most of the time) | about 16 | not timed |
-| product_family_clique_policies | about 1 | not timed |
-| product_family_component_sharing | about 0.2 | not timed |
-| product_family_shared_intervals, product_family_box_optimization, product_family_restricted_assignments, product_family_commonality_frontier, surrogate_mapping_equivalence | about 0.03 to 0.05 | not timed |
+| Binary | Debug build |
+| --- | --- |
+| product_sampling_comparison, growth_and_measure_alternatives | about 0.2 to 0.3 |
+| tutorial_07_batch_analysis `--fast-first-run` | about 0.3 |
+| trimming_proposals | about 0.4 |
+| tutorial_06_point_optimization | about 0.4 |
+| application_crash | about 0.5 to 0.8 |
+| point_gradient_search, point_constrained_search, point_population_search (two lesson figures with 201 by 201 contour grids) | about 0.5 to 0.9 |
+| two_ellipses_box_requirement_space | about 0.9 |
+| tutorial_02_box_solution_space with the disk search only (earlier reference) | 1 |
+| data_to_model_to_solution_space (rewritten: workbooks, seed search, 4000-row box search, four figures) | about 1.1 to 1.5 |
+| point_progress_views (four views and three frame sequences) | about 1.3 |
+| tutorial_04_multi_fidelity `--fast-first-run` | about 4 |
+| programming_solver_demos (ten solves, five dashboards with 100 by 100 landscapes) | about 5 |
+| population_progress_views (six views and six frame sequences) | about 7.5 |
+| tutorial_07_batch_analysis (61 figures) | about 7.5 |
+| two_ellipses_component_requirement_space | about 10 |
+| candidate_region_growth_and_update (planar trimming of 1000 annulus samples, and 11 region grids of 63,001 nodes) | about 13 |
+| pareto_search_demo (three searches of up to 100 generations with 40 members) | about 13 |
+| tutorial_03_surrogate_model `--fast-first-run` | about 20 |
+| application_truss_movable_node_optimization `--fast-first-run` (one run, see below) | about 22 |
+| application_truss_movable_node_optimization (default lesson, one run with `--no-save`) | about 34 |
+| tutorial_03_surrogate_model | about 40 |
+| application_truss_movable_node_solution_spaces `--fast-first-run` (one run, see below) | about 110 |
+| application_bead_slide_solution_spaces `--fast-first-run` | about 150 |
+| tutorial_04_multi_fidelity (one million candidates per acquisition request) | about 390 |
+| application_truss_movable_node_solution_spaces (default study, estimated) | more than 19000 |
+| application_bead_slide_solution_spaces (default study) | not timed |
+| bounding_box_samples, coefficient_extraction, color_gallery, signal_filtering, application_truss_cases, convex_hull_membership, ellipse_classification (numerical tool demos) | about 0.1 to 0.25 |
+| runge_kutta_oscillator, performance_score_contour (numerical tool demos) | about 0.35 |
+| sampling_methods (numerical tool demo: three hit-and-run chains) | about 1.7 |
+| surrogate_workbook_layouts, surrogate_linear_model, surrogate_cross_validation_plots (timed under full processor load, see below) | about 0.1 to 0.3 |
+| surrogate_formula_versus_network, surrogate_weighted_cross_validation, surrogate_line_search_samplers (timed under full processor load) | about 0.3 to 0.8 |
+| surrogate_svm_classifier_views (timed under full processor load; the two figure grids take most of the time) | about 16 |
+| product_family_clique_policies | about 1 |
+| product_family_component_sharing | about 0.2 |
+| product_family_shared_intervals, product_family_box_optimization, product_family_restricted_assignments, product_family_commonality_frontier, surrogate_mapping_equivalence | about 0.03 to 0.05 |
 
 The seven surrogate lessons were timed in the debug build only, in two series of five runs each, while the computer
 ran at full processor load. Single runs of the reference lesson varied between 0.4 and 2.6 s, so their multiples are rough.
@@ -734,7 +832,7 @@ Printed product numbers are one-based; arrays, pattern masks, and group labels a
 | [product_family_restricted_assignments](src/bin/product_family_restricted_assignments.rs) | Check the pruned enumeration `restricted_assignment_schemes` against an exhaustive filter of all set partitions on random allowed patterns, and enumerate two component types in one call. `--maximum-variants`, `--trials`, `--seed`. | Every trial must give equal sets. Small random cases do not prove correctness for every family, and the filter grows with the Bell number. Native seeds do not reproduce the NumPy draws. |
 | [product_family_commonality_frontier](src/bin/product_family_commonality_frontier.rs) | Grow commonality patterns with `increase_binary_cardinality` (duplicates removed, mixed cardinalities rejected), and validate two interval families with the midpoint rule `MidpointOptimizer`. | An empty subset intersection proves every superset empty, so the superset is pruned without a search. The exact one-dimensional case does not show the completeness of a nonlinear search, where a search miss stays inconclusive. |
 
-The default runs take a fraction of a second to about one second in the debug build (see the run-time table).
+The default runs take a fraction of a second to about one second in the debug build (see the run-time tables).
 
 ## Additional engineering studies
 
@@ -746,7 +844,7 @@ The study is a batch: each combination of a division count (area values per bar)
 `ContinuousAreaStudyOptions::default()` is the full study: division counts 1 to 4, sample counts 100 to 500 in steps of 100,
 seed 4, 50 fixed iterations per phase, 1000 to 10000 padding rows, 1000 integration points, a stiffness within ten percent
 of the midpoint design, 1000 independent validation draws per region, and 1000 drawn trusses per area figure. It holds 20 runs
-and is a long run in the release build and a very long run in the debug build (see the run-time table). `-- --fast-first-run` starts from `ContinuousAreaStudyOptions::fast_first_run()`:
+and is a long run in the release build and a very long run in the debug build (see the run-time tables). `-- --fast-first-run` starts from `ContinuousAreaStudyOptions::fast_first_run()`:
 one and two area values per bar, 100 samples, 10 iterations per phase, 100 to 1000 padding rows, 200 validation draws, and
 100 drawn trusses. With two area values per bar, the methods already return different regions.
 The 50 iterations per phase are a time choice: with 4 divisions and 500 samples, 200 iterations took about 3 times as long
@@ -821,7 +919,7 @@ spaces (`--component-methods planar,corner`; `""` runs the box only) for the stu
 displacement-and-mass, run in that order). Each node gets its own region, so the position of one node does not restrict
 the others. `MovableNodeStudyOptions::default()` is the full study of DesignOptPy: `36-coordinate-spatial`, the
 displacement study with the box and planar trimming, and the catalogue budget of 300 iterations per phase of 100 samples
-with 1000 to 10000 padding rows. It is a very long run (see the run-time table). `--fast-first-run` uses
+with 1000 to 10000 padding rows. It is a long run in the release build and a very long run in the debug build (see the run-time tables). `--fast-first-run` uses
 `4-coordinate-planar` with 10 iterations per phase. Every method of a study starts a new ChaCha8 generator from
 `--seed` (common random numbers), and native seeds do not reproduce NumPy samples.
 `--validation-samples N` checks each region with independent draws (95 percent Wilson interval), and

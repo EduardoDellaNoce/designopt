@@ -30,7 +30,7 @@ figures.
 ``results_folder=None``, or the script option ``--no-save``, writes no file; ``--no-show`` opens
 no window.
 
-The default study is long (several minutes): 18 top-down iterations and 100,000 validation
+The default study is long (a few minutes): 18 top-down iterations and 100,000 validation
 designs. ``FAST_FIRST_RUN`` (script option ``--fast-first-run``) runs 4 iterations, 2,000
 validation designs, and 41 grid points per axis for the boundary figures. Interactive path::
 
@@ -442,12 +442,10 @@ def run(
 
     Limits. A smaller budget usually increases the error fraction. Validation cannot replace
     missing training evidence, so a method without a model stops the run. The default study
-    is long. In one measurement on a development computer that other work also loaded, the
-    default run without figures took about 9 minutes: about 5 minutes for top-down active
-    learning, about 3 minutes for Bayesian uncertainty, and less than a minute for the other
-    two methods and the validation. The boundary figures add ``6 * interpolation_points ** 3``
-    regression predictions (two levels for each of three models) and ``interpolation_points
-    ** 3`` classifier scores.
+    is long (see ``examples/README.md``, "Relative run times"). Top-down active learning and
+    Bayesian uncertainty take most of its search time. The boundary figures add
+    ``6 * interpolation_points ** 3`` regression predictions (two levels for each of three
+    models) and ``interpolation_points ** 3`` classifier scores.
     """
     # Input checks: an invalid input raises before the run folder exists.
     center_row = as_float_array(center, name="center").reshape(1, -1)
