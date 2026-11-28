@@ -239,6 +239,96 @@ def test_public_metric_preparation_has_analytic_pooled_scale_and_covariance() ->
 
 
 @pytest.mark.parametrize(
+    ("metric", "spelling"),
+    [
+        ("seuclidean", "se"),
+        ("seuclidean", "s"),
+        ("seuclidean", "test_seuclidean"),
+        ("mahalanobis", "mahal"),
+        ("mahalanobis", "mah"),
+        ("mahalanobis", "test_mahalanobis"),
+        ("euclidean", "euclid"),
+        ("euclidean", "eu"),
+        ("euclidean", "e"),
+        ("sqeuclidean", "sqeuclid"),
+        ("sqeuclidean", "sqe"),
+        ("cityblock", "cblock"),
+        ("cityblock", "cb"),
+        ("cityblock", "c"),
+        ("chebyshev", "chebychev"),
+        ("chebyshev", "cheby"),
+        ("chebyshev", "cheb"),
+        ("chebyshev", "ch"),
+        ("minkowski", "pnorm"),
+        ("minkowski", "mi"),
+        ("minkowski", "m"),
+        ("cosine", "cos"),
+        ("correlation", "co"),
+        ("jensenshannon", "js"),
+        ("hamming", "matching"),
+        ("hamming", "hamm"),
+        ("hamming", "ha"),
+        ("hamming", "h"),
+        ("jaccard", "jacc"),
+        ("jaccard", "ja"),
+        ("jaccard", "j"),
+    ],
+)
+@pytest.mark.parametrize("supplied", [False, True], ids=["pooled", "supplied"])
+def test_metric_aliases_measure_the_distances_of_their_metric_name(
+    metric: str, spelling: str, supplied: bool
+) -> None:
+    """Check that a SciPy alias or ``test_`` form measures the distances of its metric name.
+
+    Parameters
+    ----------
+    metric : str
+        SciPy metric name.
+    spelling : str
+        SciPy alias or ``test_`` form of ``metric``.
+    supplied : bool
+        True supplies ``V`` and ``VI``. False lets the preparation estimate them from the pooled
+        rows.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The preparation uses all six rows, but the distances use only rows 0 to 1 against rows 2
+    to 4. Without the prepared ``V`` or ``VI``, SciPy estimates them from these five rows, and
+    a supplied value is lost. Both change the standardized Euclidean and Mahalanobis
+    distances. The ``test_`` forms run the SciPy reference implementation written in Python,
+    whose rounding can differ in the last bit, so the comparison uses a relative tolerance.
+
+    Regression: An alias or a ``test_`` form skipped the preparation and the checks of its
+    metric name, so it measured another distance than the metric name.
+    """
+    pooled = np.array(
+        [
+            [0.5, 1.0, 2.0],
+            [1.5, 3.0, 0.5],
+            [0.8, 0.2, 1.1],
+            [2.0, 2.5, 0.3],
+            [1.1, 0.6, 1.9],
+            [0.3, 1.8, 0.7],
+        ]
+    )
+    options = {"V": [1.0, 4.0, 9.0], "VI": np.diag([1.0, 0.25, 4.0])} if supplied else None
+    first, second = pooled[:2], pooled[2:5]
+    name, name_options = prepare_distance_metric(pooled, metric, options)
+    alias, alias_options = prepare_distance_metric(pooled, spelling, options)
+    assert_allclose(
+        cdist(first, second, metric=alias, **alias_options),
+        cdist(first, second, metric=name, **name_options),
+        rtol=1e-14,
+        atol=0.0,
+    )
+
+
+@pytest.mark.parametrize(
     ("metric", "options", "token"),
     [
         ("seuclidean", {"V": [1, 0]}, "V"),

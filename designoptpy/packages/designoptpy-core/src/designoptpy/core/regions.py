@@ -58,13 +58,15 @@ _SCIPY_METRIC_ALIASES: Final[dict[str, tuple[str, ...]]] = {
     "sqeuclidean": ("sqeuclid", "sqe"),
     "yule": (),
 }
-# Every SciPy distance name: the metric names, their aliases, and the "test_" form of each
-# metric name, which selects the SciPy reference implementation written in Python.
-_SCIPY_METRIC_NAMES: Final[tuple[str, ...]] = (
-    *_SCIPY_METRIC_ALIASES,
-    *(alias for aliases in _SCIPY_METRIC_ALIASES.values() for alias in aliases),
-    *(f"test_{name}" for name in _SCIPY_METRIC_ALIASES),
-)
+# Every SciPy distance name mapped to the metric name that it selects: the metric names, their
+# aliases, and the "test_" form of each metric name, which selects the SciPy reference
+# implementation written in Python. The metric name decides the preparation of V and VI.
+_SCIPY_METRIC_OF_NAME: Final[dict[str, str]] = {
+    **{name: name for name in _SCIPY_METRIC_ALIASES},
+    **{alias: name for name, aliases in _SCIPY_METRIC_ALIASES.items() for alias in aliases},
+    **{f"test_{name}": name for name in _SCIPY_METRIC_ALIASES},
+}
+_SCIPY_METRIC_NAMES: Final[tuple[str, ...]] = tuple(_SCIPY_METRIC_OF_NAME)
 
 
 def _scipy_metric_name(metric: str) -> str:
@@ -93,7 +95,9 @@ def _scipy_metric_name(metric: str) -> str:
     The choice-name rule of :mod:`designoptpy.core.choices` lowers only ASCII letters and
     reads ``_`` as ``-``. The names go to SciPy in its own spelling, so SciPy selects the same
     metric, with the same results, as for the name typed in that spelling. An alias stays an
-    alias: SciPy, not DesignOptPy, maps it to its metric.
+    alias in the returned name: SciPy maps it to its metric for the distance computation.
+    :func:`prepare_distance_metric` looks up the metric of the name in
+    ``_SCIPY_METRIC_OF_NAME`` to prepare its parameters.
     """
     name = parse_choice(metric, _SCIPY_METRIC_NAMES, name="metric")
     return "chebyshev" if name == "chebychev" else name
@@ -176,10 +180,11 @@ def closest_points_with_different_labels(
         :class:`DistanceFunction`. The function receives blocks of the negative and positive
         rows in the given coordinates; each entry must depend only on its own two rows.
     distance_options : mapping, optional
-        Additional metric-specific keyword arguments. Only ``"seuclidean"`` uses the variance
-        ``V`` and only ``"mahalanobis"`` uses the inverse covariance ``VI``; other metrics
-        ignore them, as described for :func:`prepare_distance_metric`. A distance function
-        accepts only ``V`` and ``VI``, which it ignores.
+        Additional metric-specific keyword arguments. Only ``"seuclidean"``, its aliases, and
+        its ``test_`` form use the variance ``V``. Only ``"mahalanobis"``, its aliases, and its
+        ``test_`` form use the inverse covariance ``VI``. Other metrics ignore them, as
+        described for :func:`prepare_distance_metric`. A distance function accepts only ``V``
+        and ``VI``, which it ignores.
     maximum_pairwise_distances : int | None, default=1000000
         Positive maximum count of distance values stored in one block. ``None`` stores the
         complete matrix of opposite-class distances in one block.
@@ -305,7 +310,8 @@ def boundary_samples(
         (:class:`DistanceFunction`), or both.
     distance_options : mapping, optional
         One shared list of metric keyword arguments. The variance vector ``V`` goes only to
-        ``"seuclidean"``, and the inverse covariance ``VI`` goes only to ``"mahalanobis"``.
+        ``"seuclidean"``, and the inverse covariance ``VI`` goes only to ``"mahalanobis"``,
+        each also under its aliases and its ``test_`` form.
         Every other key goes to every named metric, so a list with a distance function accepts
         only ``V`` and ``VI``. ``None`` estimates ``V`` and ``VI`` from the pooled samples.
     maximum_pairwise_distances : int | None, default=1000000
@@ -324,7 +330,8 @@ def boundary_samples(
     ValueError
         If an input or a metric setting is invalid, as for
         :func:`closest_points_with_different_labels`. Singular pooled statistics raise; select
-        a metric list without ``"seuclidean"`` or ``"mahalanobis"``, or supply ``V`` or ``VI``.
+        a metric list without ``"seuclidean"`` or ``"mahalanobis"`` (in any spelling), or
+        supply ``V`` or ``VI``.
     TypeError
         If ``distance_options`` is not a mapping or None.
     DistanceMetricError
@@ -499,27 +506,31 @@ def prepare_distance_metric(
         step.
     metric : str or DistanceFunction
         SciPy distance metric name, or a :class:`DistanceFunction`. A name matches a SciPy
-        name under the choice-name rule: ASCII letter case does not count, and ``_`` equals
-        ``-``.
+        name, alias, or ``test_`` form under the choice-name rule: ASCII letter case does not
+        count, and ``_`` equals ``-``. An alias and a ``test_`` form get the same preparation
+        and checks as their metric name, so ``"se"``, ``"s"``, and ``"test_seuclidean"``
+        prepare like ``"seuclidean"``, and ``"mahal"``, ``"mah"``, and
+        ``"test_mahalanobis"`` prepare like ``"mahalanobis"``.
     distance_options : mapping, optional
         Authoritative metric options. Standardized Euclidean accepts a finite positive
         variance vector V; Mahalanobis accepts a finite, symmetric, positive-definite,
-        well-conditioned inverse covariance VI. Only ``"seuclidean"`` uses ``V`` and only
-        ``"mahalanobis"`` uses ``VI``; other metrics ignore them without validation. A
-        distance function accepts only ``V`` and ``VI``, which it ignores like every other
-        metric that does not use them.
+        well-conditioned inverse covariance VI. Only ``"seuclidean"``, its aliases, and its
+        ``test_`` form use ``V``. Only ``"mahalanobis"``, its aliases, and its ``test_`` form
+        use ``VI``. Other metrics ignore them without validation. A distance function accepts
+        only ``V`` and ``VI``, which it ignores like every other metric that does not use them.
 
     Returns
     -------
     metric : str or DistanceFunction
         Effective metric: the SciPy distance name, alias, or ``test_`` name that ``metric``
         names under the choice-name rule of :mod:`designoptpy.core.choices`, in the SciPy
-        spelling. For example, ``"SEuclidean"`` gives ``"seuclidean"``. The misspelling
-        ``"chebychev"`` becomes ``"chebyshev"``. A distance function is returned unchanged.
+        spelling. For example, ``"SEuclidean"`` gives ``"seuclidean"`` and ``"SE"`` gives
+        ``"se"``. The misspelling ``"chebychev"`` becomes ``"chebyshev"``. A distance
+        function is returned unchanged.
     options : dict
         Fixed options suitable for scipy.spatial.distance.cdist. They contain ``V`` only for
-        ``"seuclidean"`` and ``VI`` only for ``"mahalanobis"``. A distance function gets an
-        empty dictionary.
+        ``"seuclidean"`` and ``VI`` only for ``"mahalanobis"``, each also under its aliases and
+        its ``test_`` form. A distance function gets an empty dictionary.
 
     Raises
     ------
@@ -562,6 +573,12 @@ def prepare_distance_metric(
     their own metric. One shared option mapping then stays valid for a list of metrics, as in
     :func:`boundary_samples`. SciPy would otherwise reject ``V`` or ``VI`` as an unexpected
     keyword of another metric.
+
+    Without a prepared ``V`` or ``VI``, SciPy would estimate the statistic from the two blocks
+    of each call. That estimate would change with the block and would skip the checks above.
+    So the function decides the preparation by the metric that a name selects, not by its
+    spelling. An alias or a ``test_`` form keeps its spelling in the result, because SciPy
+    accepts ``V`` and ``VI`` under every spelling of their metric.
     """
 
     if not (isinstance(metric, str) and metric) and not callable(metric):
@@ -578,14 +595,17 @@ def prepare_distance_metric(
             )
         return metric, {}
     normalized_metric = _scipy_metric_name(metric)
+    # An alias or a test_ form selects the same metric as its metric name, so it gets the same
+    # statistics and checks. SciPy accepts V and VI under every spelling of their metric.
+    metric_name = _SCIPY_METRIC_OF_NAME[normalized_metric]
     supplied = dict(distance_options or {})
     # Each statistic belongs to one metric. Other metrics ignore it.
-    if normalized_metric != "seuclidean":
+    if metric_name != "seuclidean":
         supplied.pop("V", None)
-    if normalized_metric != "mahalanobis":
+    if metric_name != "mahalanobis":
         supplied.pop("VI", None)
     dimension = reference_population.shape[1]
-    if normalized_metric == "seuclidean":
+    if metric_name == "seuclidean":
         with np.errstate(over="ignore", invalid="ignore"):
             variance = (
                 as_float_array(supplied["V"], name="distance_options V")
@@ -600,11 +620,11 @@ def prepare_distance_metric(
             if "V" in supplied:
                 raise ValueError("distance_options V must contain positive finite variances")
             raise ValueError(
-                "metric 'seuclidean' has a singular pooled variance; choose an explicit "
-                "metric such as 'euclidean'"
+                f"metric {normalized_metric!r} has a singular pooled variance; choose an "
+                "explicit metric such as 'euclidean'"
             )
         supplied["V"] = variance
-    elif normalized_metric == "mahalanobis":
+    elif metric_name == "mahalanobis":
         if "VI" in supplied:
             inverse = as_float_array(supplied["VI"], name="distance_options VI")
             if inverse.shape != (dimension, dimension):
@@ -623,8 +643,8 @@ def prepare_distance_metric(
             failure = _positive_definite_failure(covariance)
             if failure:
                 raise ValueError(
-                    f"metric 'mahalanobis' has a singular pooled covariance ({failure}); "
-                    "choose an explicit metric such as 'euclidean'"
+                    f"metric {normalized_metric!r} has a singular pooled covariance "
+                    f"({failure}); choose an explicit metric such as 'euclidean'"
                 )
             supplied["VI"] = np.linalg.inv(covariance)
     return normalized_metric, supplied
@@ -705,9 +725,10 @@ def select_max_distance(
         them once from the pooled reference rows and all query rows. It holds them fixed
         throughout selection, which chooses the farthest available row at each step. A singular
         pooled estimate raises. Only ``"seuclidean"`` uses ``V`` and only ``"mahalanobis"``
-        uses ``VI``. A distance function receives the coordinates after the optional
-        normalization: blocks of query rows against the references, then the query rows against
-        each selected row. Each entry must depend only on its own two rows.
+        uses ``VI``, each also under its aliases and its ``test_`` form. A distance function
+        receives the coordinates after the optional normalization: blocks of query rows
+        against the references, then the query rows against each selected row. Each entry
+        must depend only on its own two rows.
 
     Returns
     -------
@@ -807,8 +828,9 @@ def sort_min_distance(
     metric, distance_options : optional
         SciPy distance name or :class:`DistanceFunction`, and keyword arguments. A singular
         pooled estimate raises. Only ``"seuclidean"`` uses ``V`` and only ``"mahalanobis"``
-        uses ``VI``. A distance function receives all rows twice, as one ``(n, n)`` call in
-        the coordinates after the optional normalization.
+        uses ``VI``, each also under its aliases and its ``test_`` form. A distance function
+        receives all rows twice, as one ``(n, n)`` call in the coordinates after the optional
+        normalization.
 
     Returns
     -------
