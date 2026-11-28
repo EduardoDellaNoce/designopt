@@ -2850,7 +2850,17 @@ BayesianAcquisition: TypeAlias = 'Callable[[FloatArray, BayesianSurrogate | Baye
 AcquisitionRequest: TypeAlias = "FloatArray | tuple[Literal['constraints'], FloatArray]"
 AcquisitionOptimizer: TypeAlias = 'Callable[[FloatArray, DesignBox, BayesianConstraintTolerances | None], ArrayLike | AcquisitionOptimizerOutput | Generator[AcquisitionRequest, float | ConstraintResiduals, ArrayLike | AcquisitionOptimizerOutput]]'
 ExplorationUpdate: TypeAlias = Callable[[float, float, int], float]
-ModelTrainer: TypeAlias = 'Callable[[FloatArray, FloatArray, BayesianOptions], BayesianSurrogate | BayesianModel]'
+class BayesianResponse(TypedDict):
+    """Response of one model fit: kind 'objective', 'inequality', or 'equality'; column is the zero-based constraint column (None for the objective)."""
+    kind: Literal['objective', 'inequality', 'equality']
+    column: int | None
+
+class BayesianFitContext(TypedDict):
+    """Context of one model_trainer call: the response, and with warm starts the object that the trainer returned at the previous fit of it (else None)."""
+    response: BayesianResponse
+    previous: BayesianSurrogate | BayesianModel | None
+
+ModelTrainer: TypeAlias = 'Callable[[FloatArray, FloatArray, BayesianOptions, BayesianFitContext], BayesianSurrogate | BayesianModel]'
 
 class LinearConstraintsEvidence(TypedDict):
     """Describe checked native fields for LinearConstraintsEvidence."""

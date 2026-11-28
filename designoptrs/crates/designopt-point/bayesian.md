@@ -198,11 +198,38 @@ Neither status is a success or a useful completion. The messages are "The model-
 `warm_start_hyperparameters` (default false) starts each built-in refit of a response at the fitted `length_scale`,
 `signal_variance`, `noise`, and, for the rational-quadratic kernel, `rational_quadratic_alpha` of the previous fit of
 the same response; the configured start values apply to the first fit of each response only. It needs
-`fit_hyperparameters` and the built-in fit (a `model_trainer` owns its fitting policy, so the combination is an input
-error). A custom acquisition without a `model_trainer` keeps the built-in fit and its warm start. Theory and tradeoff: the previous values belong to the standardized coordinates of the previous data, and
-the refit standardizes with the current rows, so the start is near, not at, the previous optimum. The likelihood
-search usually needs fewer evaluations, but it can stay near the previous optimum, so models, selected designs, and
-work counts can change.
+`fit_hyperparameters`. With a `model_trainer`, the trainer receives the previous model of the response in
+`BayesianFitContext::previous` (see "Custom model trainers" below). A custom acquisition without a `model_trainer` keeps
+the built-in fit and its warm start. Theory and tradeoff: the previous values belong to the standardized coordinates
+of the previous data, and the refit standardizes with the current rows, so the start is near, not at, the previous
+optimum. The likelihood search usually needs fewer evaluations, but it can stay near the previous optimum, so models,
+selected designs, and work counts can change.
+
+## Custom model trainers
+
+A `model_trainer` (`ModelTrainer`) replaces the built-in fit. The solver calls it once per model fit with the training
+window (the newest `max_training_samples` observations), the options, and a `BayesianFitContext`. It returns a shared
+handle, `Rc<dyn SurrogateModel>`, to any model with `predict`.
+
+- `context.response` is a `BayesianResponse`: `Objective`, `Inequality(j)`, or `Equality(j)` with the zero-based
+  constraint column `j`. `kind_str()` gives `"objective"`, `"inequality"`, or `"equality"`, and `column()` gives
+  `None` or `Some(j)`. The value is a map key, so a trainer can keep its own state, or choose another model family, per
+  response.
+- `context.previous` is the model that the trainer returned at the previous fit of the same response, when
+  `warm_start_hyperparameters` is true. It is `None` at the first fit of each response, and always `None` without the
+  option. The solver keeps the last model of each response until the next fit of that response; a denied refit keeps it
+  unchanged.
+- `fit_bayesian_model(points, values, options, previous)` is the public built-in fit. It reads the start values,
+  `fit_hyperparameters`, `noise_standard_deviation_lower_bound`, `hyperparameter_max_iterations`, `kernel`, and `basis`
+  from `options`. A `previous` Gaussian process replaces the start values with its fitted values (the shape only when
+  both kernels are rational quadratic). It reads `previous` through the provided trait method
+  `SurrogateModel::gaussian_process`, which `GaussianProcess` overrides; another model is
+  `InvalidInput("previous must be a GaussianProcess or None.")`.
+- The trainer `|points, values, options, context| Ok(Rc::new(fit_bayesian_model(points, values, options,
+  context.previous.map(|model| model.as_ref()))?))` reproduces the built-in fit exactly, with and without warm starts.
+  A trainer that wraps or post-processes the Gaussian process keeps the warm start of the built-in fit in the same way.
+- In each iteration, the solver fits the objective first (when its model is stale), then the inequality columns in
+  column order, then the equality columns.
 
 ## Gaussian process
 

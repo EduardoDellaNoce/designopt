@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Fit context and warm starts of a custom model trainer (breaking)
+
+- **Breaking:** `bayesian::ModelTrainer` takes a fourth argument, the fit context `&BayesianFitContext<'_>`:
+  `(points, values, options, context)`. Before, a trainer took `(points, values, options)` and could not tell the
+  objective from a constraint column. Every trainer adds the parameter; no shim accepts the old form. New public items:
+  `BayesianResponse` (`Objective`, `Inequality(j)`, `Equality(j)` with the zero-based column `j`; `kind_str()` gives
+  `"objective"`, `"inequality"`, or `"equality"`, and `column()` the column or `None`) names the response of a fit;
+  `BayesianFitContext<'m> { response, previous: Option<&'m Rc<dyn SurrogateModel>> }` is the context; and
+  `fit_bayesian_model(points, values, options, previous: Option<&dyn SurrogateModel>) -> Result<GaussianProcess>` is
+  the built-in fit that the solver calls. A trainer that returns `fit_bayesian_model(points, values, options,
+  context.previous.map(|model| model.as_ref()))` reproduces the built-in fit exactly, with and without warm starts.
+  `fit_bayesian_model` validates the options and returns `InvalidInput("previous must be a GaussianProcess or None.")`
+  for another model. The trait `SurrogateModel` gains the provided method `gaussian_process(&self) ->
+  Option<&GaussianProcess>` (default `None`; `GaussianProcess` returns itself), so other implementers keep compiling.
+- Result-signal change: `warm_start_hyperparameters` with a `model_trainer` is accepted. Before, it returned
+  `InvalidInput("warm_start_hyperparameters applies to the built-in model fit; a model_trainer owns its fitting
+  policy")` before any callback. Now `context.previous` holds the model that the trainer returned at the previous fit of
+  the same response (`None` at the first fit of each response, and always `None` without the option), and the trainer
+  decides how to use it. Reason: a trainer can now warm-start its fits as the built-in fit does. The rule that the option
+  requires `fit_hyperparameters` stays. Tradeoff: with the option, the solver keeps the last model of each response
+  (built-in or from the trainer) until the next fit of that response; before, it kept four fitted values of each
+  built-in fit.
+- Runs without a trainer, and trainer runs without warm starts, keep their results: the built-in fit keeps its starts,
+  settings, and fit order. A same-seed comparison of eleven runs before and after the change (built-in fits with and
+  without warm starts, surrogate constraints, modeled feasibility, the rational-quadratic kernel, a training window,
+  and a model-fit budget; trainer runs without warm starts) found no bit difference in observations, records, model
+  predictions, statuses, or counts.
+- Add the tests `trainer_that_calls_the_public_fit_reproduces_the_builtin_warm_start` and
+  `trainer_receives_the_response_and_its_previous_model` (`tests/bayesian_trainer_warm_start.rs`), and remove the
+  rejection case of a trainer with warm starts from `bayesian_feasibility_options_reject_unused_or_conflicting_inputs`.
+
 ### Shared model handle of a custom acquisition (breaking)
 
 - **Breaking:** `bayesian::AcquisitionCallback` receives `&Rc<dyn SurrogateModel>` instead of `&dyn SurrogateModel`:
@@ -39,7 +70,7 @@
   shortening it. `Some(0)` is `InvalidInput`. **Breaking:** an exhaustive `match` on `OptimizationStatus` needs the
   two new arms.
 - Add `BayesianOptions::warm_start_hyperparameters` (default false, no change): each built-in refit starts at the
-  fitted values of the previous fit of the same response. It requires `fit_hyperparameters` and no `model_trainer`.
+  fitted values of the previous fit of the same response. It requires `fit_hyperparameters`.
   Tradeoff: fewer likelihood evaluations, but models, selected designs, and work counts can change.
 - Add `BayesianAcquisitionKind` (`Acquisition`, `FeasibilityWeighted`, `Feasibility`; `as_str`, `from_name`) and the
   fields `BayesianIteration::acquisition_kind`, `predicted_feasibility`, and `previous_feasibility_model`, and

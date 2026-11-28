@@ -8,10 +8,13 @@ import unittest
 
 import numpy as np
 
-from designoptrs import BayesianSurrogate, ConstraintResiduals, DesignBox, FeasibilityModel, bayesian_optimization
+from designoptrs import (
+    BayesianSurrogate, ConstraintResiduals, DesignBox, FeasibilityModel, bayesian_optimization, fit_bayesian_model,
+)
 from designoptrs.contracts import (
-    AcquisitionOptimizerOutput, BayesianConstraintTolerances, BayesianIteration, BayesianOptimizationResult, BayesianOptions,
-    BayesianPrediction, FloatArray, UncertaintyKind,
+    AcquisitionOptimizerOutput, BayesianConstraintTolerances, BayesianFitContext, BayesianIteration, BayesianModel,
+    BayesianOptimizationResult, BayesianOptions, BayesianPrediction, BayesianResponse, FloatArray, ModelTrainer,
+    UncertaintyKind,
 )
 
 SMALL: BayesianOptions = {"max_iterations": 3, "initial_evaluations": 4, "trial_batch_size": 3}
@@ -148,8 +151,9 @@ class BayesianOptimizationBehavior(unittest.TestCase):
         received: list[object] = []
         queries: list[int] = []
 
-        def trainer(points: FloatArray, values: FloatArray, options: BayesianOptions) -> MeanModel:
-            """Fit the mean model and record it."""
+        def trainer(points: FloatArray, values: FloatArray, options: BayesianOptions,
+                    context: BayesianFitContext) -> MeanModel:
+            """Fit the mean model and record it; the fit context is unused."""
             self.assertEqual(options["trial_batch_size"], 3)
             trained.append(MeanModel(values))
             return trained[-1]
@@ -230,8 +234,9 @@ class BayesianOptimizationBehavior(unittest.TestCase):
 
         trained: list[SwitchModel] = []
 
-        def trainer(points: FloatArray, values: FloatArray, options: BayesianOptions) -> SwitchModel:
-            """Fit the mean model, check the echoed options, and record the model."""
+        def trainer(points: FloatArray, values: FloatArray, options: BayesianOptions,
+                    context: BayesianFitContext) -> SwitchModel:
+            """Fit the mean model, check the echoed options, and record the model; the fit context is unused."""
             self.assertIs(options["modeled_feasibility"], True)
             self.assertIsNone(options["max_model_fits"])
             trained.append(SwitchModel(values))
@@ -278,28 +283,65 @@ class BayesianOptimizationBehavior(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^max_model_fits must be positive when supplied$"):
             bayesian_optimization(parabola, DesignBox([0.0], [1.0]), options={"max_model_fits": 0})
 
-    def test_warm_started_fits_run_with_the_builtin_fit_only(self) -> None:
-        """warm_start_hyperparameters reaches the native fit; a caller model_trainer rejects it.
+    def test_trainer_that_calls_fit_bayesian_model_reproduces_the_builtin_warm_start(self) -> None:
+        """A trainer that passes its previous model to fit_bayesian_model is the built-in warm-started fit.
 
-        A default run accepts the warm start. A caller `model_trainer` owns its fitting policy, so the native
-        solver rejects the combination before any callback.
-        Regression: the key is unknown, or the warm start is accepted with a trainer that ignores it.
+        Fixture: the modeled-feasibility run (bowl objective, ring constraint, seed 41) with
+        `warm_start_hyperparameters`, once with the native built-in fit and once with a trainer that returns
+        `fit_bayesian_model(points, values, options, previous=context["previous"])`. Both runs evaluate the same
+        rows, record the same scores, and fit models with the same `length_scale`, `signal_variance`, and `noise`.
+        The trainer sees the responses in fit order as `{"kind", "column"}` records: the objective, then in each
+        iteration the inequality column 0 and the objective refit. `previous` is None at the first fit of each
+        response and afterwards the caller's own object of the previous fit of that response. A run without
+        the warm start fits other length scales, so the fixture detects a lost warm start.
+        Regression: the binding drops the fit context or the warm start, `previous` is a new object instead of
+        the caller's object, or the public fit differs from the built-in fit.
         """
-        calls: list[int] = []
+        warm_options: BayesianOptions = {**MODELED, "warm_start_hyperparameters": True}
 
-        def counted(point: FloatArray) -> float:
-            """Count the objective calls and return the parabola."""
-            calls.append(1)
-            return parabola(point)
+        def run(options: BayesianOptions, model_trainer: ModelTrainer | None = None) -> BayesianOptimizationResult:
+            """Run the modeled-feasibility fixture with the given options and trainer."""
+            return bayesian_optimization(bowl, DesignBox([0.0], [1.0]), initial_design=[[0.45], [0.55]], options=options,
+                                         constraints=ring, seed=41, model_trainer=model_trainer)
 
-        warm = bayesian_optimization(parabola, DesignBox([0.0], [1.0]),
-                                     options={**SMALL, "warm_start_hyperparameters": True}, seed=2)
-        self.assertEqual(warm["n_iterations"], 3)
-        self.assertEqual(warm["model_fits"], 1 + warm["n_iterations"])
-        with self.assertRaisesRegex(ValueError, "^warm_start_hyperparameters applies to the built-in model fit"):
-            bayesian_optimization(counted, DesignBox([0.0], [1.0]), options={"warm_start_hyperparameters": True},
-                                  model_trainer=lambda points, values, options: MeanModel(values))
-        self.assertEqual(calls, [])
+        calls: list[tuple[BayesianResponse, BayesianSurrogate | BayesianModel | None, BayesianSurrogate]] = []
+
+        def trainer(points: FloatArray, values: FloatArray, options: BayesianOptions,
+                    context: BayesianFitContext) -> BayesianSurrogate:
+            """Run the public built-in fit with the previous model of the context, and record the call."""
+            model = fit_bayesian_model(points, values, options, previous=context["previous"])
+            calls.append((context["response"], context["previous"], model))
+            return model
+
+        built_in, trained, cold = run(warm_options), run(warm_options, trainer), run(MODELED)
+
+        def fitted(result: BayesianOptimizationResult) -> list[tuple[float | None, float | None, float | None]]:
+            """Return the fitted settings of the objective and inequality models of every record."""
+            settings: list[tuple[float | None, float | None, float | None]] = []
+            for record in result["history"]:
+                feasibility = record["previous_feasibility_model"]
+                assert feasibility is not None
+                for model in [record["surrogate"], *feasibility.inequality_models]:
+                    assert isinstance(model, BayesianSurrogate)
+                    settings.append((model.length_scale, model.signal_variance, model.noise))
+            return settings
+
+        np.testing.assert_array_equal(trained["evaluated_points"], built_in["evaluated_points"])
+        np.testing.assert_array_equal(trained["evaluated_objectives"], built_in["evaluated_objectives"])
+        self.assertEqual(trained["model_fits"], built_in["model_fits"])
+        self.assertEqual(len(trained["history"]), len(built_in["history"]))
+        for trained_record, built_in_record in zip(trained["history"], built_in["history"]):
+            np.testing.assert_array_equal(trained_record["predicted_improvement"], built_in_record["predicted_improvement"])
+        self.assertEqual(fitted(trained), fitted(built_in))
+        self.assertNotEqual(fitted(trained), fitted(cold))
+        objective: BayesianResponse = {"kind": "objective", "column": None}
+        inequality: BayesianResponse = {"kind": "inequality", "column": 0}
+        self.assertEqual([response for response, _, _ in calls],
+                         [objective] + [inequality, objective] * trained["n_iterations"])
+        last: dict[str, BayesianSurrogate] = {}
+        for response, previous, model in calls:
+            self.assertIs(previous, last.get(response["kind"]))
+            last[response["kind"]] = model
 
     def test_callable_acquisition_receives_warm_started_native_models(self) -> None:
         """A callable acquisition without model_trainer keeps the native fit and its warm start.

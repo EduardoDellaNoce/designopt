@@ -211,7 +211,8 @@ fn deterministic_bayesian_loop_matches_the_reference_vectors() {
         };
         let mut trainer = |_: ArrayView2<'_, f64>,
                            _: ArrayView1<'_, f64>,
-                           _: &BayesianOptions|
+                           _: &BayesianOptions,
+                           _: &BayesianFitContext<'_>|
          -> Result<Rc<dyn SurrogateModel>> { Ok(Rc::new(ZeroMeanModel)) };
         let mut plus_one = |_: f64, current: f64, _: usize| -> Result<f64> { Ok(current + 1.0) };
         let mut callbacks = BayesianCallbacks {

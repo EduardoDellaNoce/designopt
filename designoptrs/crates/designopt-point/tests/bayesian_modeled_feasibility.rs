@@ -85,6 +85,7 @@ fn nearest_neighbor(
     points: ArrayView2<'_, f64>,
     values: ArrayView1<'_, f64>,
     _: &BayesianOptions,
+    _: &BayesianFitContext<'_>,
 ) -> Result<Rc<dyn SurrogateModel>> {
     Ok(Rc::new(NearestNeighbor {
         points: points.to_owned(),
@@ -445,9 +446,9 @@ fn warm_started_fit_starts_at_the_previous_fitted_values() {
 /// Fixture: the objective and inequality of the reference loop, with counting callbacks. Each case expects
 /// `InvalidInput` and no callback call: a zero `max_model_fits` or `max_acquisition_rows`; a warm start
 /// without fitted hyperparameters; modeled feasibility together with surrogate constraints; modeled
-/// feasibility without a constraint source, with a bound-only source, or with sized equality tolerances; and
-/// a warm start with a `model_trainer`. With omitted tolerances and a callback that also returns an equality
-/// residual, the error comes after the initial evaluation (two objective calls) and before any trainer call.
+/// feasibility without a constraint source, with a bound-only source, or with sized equality tolerances.
+/// With omitted tolerances and a callback that also returns an equality residual, the error comes after the
+/// initial evaluation (two objective calls) and before any trainer call.
 ///
 /// Regression: an unused or conflicting input reaches the solver, or an equality column is fitted.
 #[test]
@@ -483,16 +484,13 @@ fn bayesian_feasibility_options_reject_unused_or_conflicting_inputs() {
         ));
     }
 
-    // Each problem case: (constraint source kind, options, with a trainer).
-    for case in 0..5 {
+    // Each problem case is one constraint source of a modeled-feasibility run with a trainer.
+    for case in 0..4 {
         let calls = Cell::new(0);
         let trainer_calls = Cell::new(0);
         let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
             calls.set(calls.get() + 1);
             Ok(objective_value(x))
-        };
-        let mut inequality = |x: ArrayView1<'_, f64>| {
-            ConstraintResiduals::new(array![0.04 - (x[0] - 0.5).powi(2)], array![])
         };
         let mut both = |x: ArrayView1<'_, f64>| {
             ConstraintResiduals::new(array![0.04 - (x[0] - 0.5).powi(2)], array![x[0] - 0.5])
@@ -508,31 +506,20 @@ fn bayesian_feasibility_options_reject_unused_or_conflicting_inputs() {
                 )
                 .unwrap(),
             ),
-            3 => Some(
-                NonlinearConstraints::with_optional_tolerances(&mut inequality, None, None)
-                    .unwrap(),
-            ),
-            4 => {
+            3 => {
                 Some(NonlinearConstraints::with_optional_tolerances(&mut both, None, None).unwrap())
             }
             _ => None,
         };
         let mut problem = PopulationProblem::new(&mut objective, &bounds);
         problem.constraints = source.as_mut();
-        let options = if case == 3 {
-            BayesianOptions {
-                warm_start_hyperparameters: true,
-                ..fixture_options()
-            }
-        } else {
-            modeled.clone()
-        };
         let mut trainer = |points: ArrayView2<'_, f64>,
                            values: ArrayView1<'_, f64>,
-                           options: &BayesianOptions|
+                           options: &BayesianOptions,
+                           context: &BayesianFitContext<'_>|
          -> Result<Rc<dyn SurrogateModel>> {
             trainer_calls.set(trainer_calls.get() + 1);
-            nearest_neighbor(points, values, options)
+            nearest_neighbor(points, values, options, context)
         };
         let mut callbacks = BayesianCallbacks {
             model_trainer: Some(&mut trainer),
@@ -542,7 +529,7 @@ fn bayesian_feasibility_options_reject_unused_or_conflicting_inputs() {
             &mut problem,
             Some(array![[0.45], [0.55]].view()),
             &mut ChaCha8Rng::seed_from_u64(1),
-            &options,
+            &modeled,
             &mut callbacks,
         );
         assert!(
@@ -550,7 +537,7 @@ fn bayesian_feasibility_options_reject_unused_or_conflicting_inputs() {
             "case {case}: {:?}",
             result.map(|found| found.status)
         );
-        let expected_calls = if case == 4 { 2 } else { 0 };
+        let expected_calls = if case == 3 { 2 } else { 0 };
         assert_eq!(calls.get(), expected_calls, "case {case}");
         assert_eq!(trainer_calls.get(), 0, "case {case}");
     }

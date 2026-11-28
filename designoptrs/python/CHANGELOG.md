@@ -56,10 +56,23 @@
 
 ## Unreleased
 
+- **Breaking:** a `model_trainer` of `bayesian_optimization` takes a fourth argument, the fit context:
+  `model_trainer(points, values, options, context)` with the `BayesianFitContext` record `{"response": BayesianResponse,
+  "previous": model or None}`. `BayesianResponse` is `{"kind": "objective" | "inequality" | "equality", "column": int |
+  None}` (the zero-based constraint column, None for the objective). A three-argument trainer now raises `TypeError` at
+  its first fit. Result-signal change: `warm_start_hyperparameters=True` with a `model_trainer` is accepted (it raised
+  `ValueError` before); `context["previous"]` is then the trainer's own object of the previous fit of the same response
+  (None at the first fit of each response, and always None without the option).
+- New `fit_bayesian_model(points, values, options=None, *, previous=None) -> BayesianSurrogate`: the native built-in
+  fit. A trainer that returns `fit_bayesian_model(points, values, options, previous=context["previous"])` reproduces the
+  built-in fit, with and without warm starts. A `previous` of another type raises `TypeError`.
+- `BayesianSurrogate` has the read-only properties `length_scale`, `signal_variance`, `noise`, and
+  `rational_quadratic_alpha` (fitted values in standardized units, or None for a model that is not a native Gaussian
+  process). A `BayesianSurrogate` that a trainer returns reaches the records and the acquisition as that same object.
+  Runs without a trainer, and trainer runs without warm starts, keep their results.
 - `bayesian_optimization` accepts `warm_start_hyperparameters=True` with a callable `acquisition_function` and no
   `model_trainer`; it raised `ValueError` before. The callable then receives `BayesianSurrogate` objects of the native
-  fit, and each refit starts at the fitted values of the previous fit of the same response. A caller `model_trainer`
-  still rejects the warm start. Result signal (behavior change of the binding): a callable acquisition without
+  fit, and each refit starts at the fitted values of the previous fit of the same response. Result signal (behavior change of the binding): a callable acquisition without
   `model_trainer` now uses the native built-in fit instead of a binding trainer callback. Without a warm start both are
   the same native fit, so records, statuses, flags, and `model_fits` do not change; a same-seed comparison of eleven
   runs before and after the change found no difference.

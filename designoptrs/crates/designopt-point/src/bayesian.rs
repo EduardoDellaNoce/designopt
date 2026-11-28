@@ -146,17 +146,80 @@ pub type AcquisitionOptimizer<'a> =
 /// for a constant schedule.
 pub type ExplorationUpdate<'a> = dyn FnMut(f64, f64, usize) -> Result<f64> + 'a;
 
-/// Fit a model to the training window: design rows, one response per row, and the run options.
+/// Fit a model to the training window of one response and return a shared handle to it.
 ///
-/// The window holds the newest `max_training_samples` observations (all by default). The solver
-/// calls the trainer for the objective and, in surrogate mode and with modeled feasibility, for
-/// each fitted constraint column. Each call is one model fit of `max_model_fits`.
+/// Inputs: the design rows of the window `(n_samples, n_variables)`, one response value per row,
+/// the run options, and the fit context (`BayesianFitContext`: the response of the fit and, with
+/// `warm_start_hyperparameters`, the model that the trainer returned at the previous fit of that
+/// response). The window holds the newest `max_training_samples` observations (all by default).
+/// The solver calls the trainer for the objective and, in surrogate mode and with modeled
+/// feasibility, for each fitted constraint column. Each call is one model fit of `max_model_fits`.
+/// A trainer that returns `fit_bayesian_model(points, values, options, context.previous.map(|model|
+/// model.as_ref()))` reproduces the built-in fit exactly, with and without warm starts.
 pub type ModelTrainer<'a> = dyn FnMut(
         ArrayView2<'_, f64>,
         ArrayView1<'_, f64>,
         &BayesianOptions,
+        &BayesianFitContext<'_>,
     ) -> Result<Rc<dyn SurrogateModel>>
     + 'a;
+
+/// Name the response of one model fit: the objective, or one constraint column.
+///
+/// The solver fits one model per response. The objective is one response. With
+/// `use_surrogate_constraints`, each inequality and each equality column of the constraint
+/// residuals is one response too; with `modeled_feasibility`, each inequality column is one. A
+/// `ModelTrainer` receives the response in its `BayesianFitContext`, so it can tell the objective
+/// from a constraint column. The value is `Copy`, `Eq`, and `Hash`, so it can be a map key: a
+/// trainer can keep its own state per response, or choose another model family for one response.
+/// DesignOptPy has the same record name, kind names, and zero-based column
+/// (`BayesianResponse(kind, column)`).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum BayesianResponse {
+    /// The objective (kind `objective`, no column).
+    Objective,
+    /// Zero-based column `j` of `ConstraintResiduals::inequality` (kind `inequality`).
+    Inequality(usize),
+    /// Zero-based column `j` of `ConstraintResiduals::equality` (kind `equality`).
+    Equality(usize),
+}
+
+impl BayesianResponse {
+    /// Return the exact kind name: `objective`, `inequality`, or `equality`.
+    pub const fn kind_str(self) -> &'static str {
+        match self {
+            Self::Objective => "objective",
+            Self::Inequality(_) => "inequality",
+            Self::Equality(_) => "equality",
+        }
+    }
+
+    /// Return the zero-based constraint column, or `None` for the objective.
+    pub const fn column(self) -> Option<usize> {
+        match self {
+            Self::Objective => None,
+            Self::Inequality(column) | Self::Equality(column) => Some(column),
+        }
+    }
+}
+
+/// State of one model fit that the solver passes to a `ModelTrainer`.
+///
+/// The solver builds one context per trainer call. `response` names what the call fits.
+/// `previous` is the model that the trainer returned at the previous fit of the same response in
+/// the same run, when `BayesianOptions::warm_start_hyperparameters` is true. It is `None` at the
+/// first fit of each response, and always `None` when the option is false. The trainer decides
+/// what to do with it; `fit_bayesian_model` uses it as the start of the likelihood search, as the
+/// built-in fit does. The handle is the one that the solver keeps, so it points to the model that
+/// the trainer returned (`Rc::ptr_eq` holds); `Rc::clone` keeps the model after the call.
+/// DesignOptPy has the same record name and fields (`BayesianFitContext(response, previous)`).
+#[derive(Clone, Copy)]
+pub struct BayesianFitContext<'m> {
+    /// Response of this fit.
+    pub response: BayesianResponse,
+    /// Model of the previous fit of `response`, or `None`.
+    pub previous: Option<&'m Rc<dyn SurrogateModel>>,
+}
 
 /// Observe each completed iteration record and return true to stop the run with `Stopped`.
 pub type BayesianStopCallback<'a> = dyn FnMut(&BayesianIteration) -> bool + 'a;
@@ -182,7 +245,7 @@ pub enum AcquisitionFunction<'a> {
 ///
 /// A missing collaborator uses the native default: uniform box sampling (`sample_box`),
 /// expected improvement, the native SQP acquisition search, halving of the exploration offset,
-/// `GaussianProcess::fit`, and no stop request.
+/// `fit_bayesian_model`, and no stop request.
 #[derive(Default)]
 pub struct BayesianCallbacks<'a> {
     /// Generates the missing initial rows and the trial starts of each iteration.
@@ -193,7 +256,7 @@ pub struct BayesianCallbacks<'a> {
     pub acquisition_optimizer: Option<&'a mut AcquisitionOptimizer<'a>>,
     /// Updates the exploration offset from iteration 2.
     pub exploration_update: Option<&'a mut ExplorationUpdate<'a>>,
-    /// Fits the objective model and the surrogate constraint models.
+    /// Fits the objective model and the constraint models, one call per response fit.
     pub model_trainer: Option<&'a mut ModelTrainer<'a>>,
     /// Observes each completed iteration and can request a stop.
     pub stop_callback: Option<&'a mut BayesianStopCallback<'a>>,
@@ -323,7 +386,10 @@ pub struct BayesianOptions {
     /// constraint column) at the fitted `length_scale`, `signal_variance`, `noise`, and, for the
     /// rational-quadratic kernel, `rational_quadratic_alpha` of the previous fit of the same
     /// response. The configured start values apply to the first fit of each response only. It
-    /// requires `fit_hyperparameters` and the built-in fit (no `model_trainer`). Theory and
+    /// requires `fit_hyperparameters`. With a `model_trainer`, the solver passes the model that the
+    /// trainer returned at the previous fit of the same response in `BayesianFitContext::previous`,
+    /// and the trainer decides how to use it; `fit_bayesian_model` uses it as the built-in fit
+    /// does. The solver keeps the last model of each response until its next fit. Theory and
     /// tradeoff: the previous values belong to the standardized coordinates of the previous data,
     /// and the refit standardizes with the current rows, so the start is near, not at, the previous
     /// optimum. The likelihood search usually needs fewer evaluations, but it can stay near the
@@ -466,8 +532,9 @@ impl BayesianOptions {
     ///
     /// Output: the covariance start (or fixed) values, the kernel and basis families, the
     /// hyperparameter switch, the noise bound, and the likelihood-search limit of these options.
-    /// The built-in trainer calls `GaussianProcess::fit` with them. A `ModelTrainer` that calls
-    /// `GaussianProcess::fit` with the same window and these options fits the same model.
+    /// `fit_bayesian_model` calls `GaussianProcess::fit` with them; a warm start replaces the start
+    /// values first. A `ModelTrainer` that calls `GaussianProcess::fit` with the same window and
+    /// these options fits the same model as the built-in fit without a warm start.
     pub fn fit_options(&self) -> GaussianProcessFitOptions {
         GaussianProcessFitOptions {
             length_scale: self.kernel_length_scale,
@@ -812,11 +879,9 @@ pub fn bayesian_optimization(
 /// constraints"` without a constraint source or with a source without inequality rows, and
 /// `"modeled_feasibility supports inequality constraints only"` with equality rows. Omitted
 /// tolerances size the rows only at the first evaluation, so these two checks run again after the
-/// initial evaluation and before the first fit. `"warm_start_hyperparameters applies to the
-/// built-in model fit; a model_trainer owns its fitting policy"` for a warm start with a
-/// `model_trainer`. `Evaluation` for a nonfinite objective or residual, or a callback
-/// output that breaks its contract (sampler rows, scores, optimizer design, exploration offset,
-/// prediction length). Callback errors propagate.
+/// initial evaluation and before the first fit. `Evaluation` for a nonfinite objective or residual,
+/// or a callback output that breaks its contract (sampler rows, scores, optimizer design,
+/// exploration offset, prediction length). Callback errors propagate.
 pub fn bayesian_optimization_with_callbacks(
     problem: &mut PopulationProblem<'_, '_>,
     initial_design: Option<ArrayView2<'_, f64>>,
@@ -829,7 +894,7 @@ pub fn bayesian_optimization_with_callbacks(
     let bounds: &DesignBox = problem.bounds;
     let dimension = bounds.dimension();
     let supplied = validate_problem(problem, initial_design, options)?;
-    validate_study_inputs(problem, options, callbacks)?;
+    check_modeled_feasibility_source(problem, options)?;
     let initial_rng_state = (&*rng as &dyn std::any::Any)
         .downcast_ref::<ChaCha8Rng>()
         .cloned();
@@ -904,7 +969,7 @@ pub fn bayesian_optimization_with_callbacks(
             options,
             &mut callbacks.model_trainer,
             &mut fits,
-            Response::Objective,
+            BayesianResponse::Objective,
         )?;
         model = Some(fitted);
         model_is_current = true;
@@ -966,7 +1031,7 @@ pub fn bayesian_optimization_with_callbacks(
                     options,
                     &mut callbacks.model_trainer,
                     &mut fits,
-                    Response::Objective,
+                    BayesianResponse::Objective,
                 )?;
                 model = Some(fitted.clone());
                 training_sample_count = Some(count);
@@ -1238,7 +1303,7 @@ pub fn bayesian_optimization_with_callbacks(
                 options,
                 &mut callbacks.model_trainer,
                 &mut fits,
-                Response::Objective,
+                BayesianResponse::Objective,
             )?;
             model = Some(fitted);
             model_is_current = true;
@@ -1456,34 +1521,28 @@ fn validate_problem(
     Ok(supplied)
 }
 
-/// Check the problem-dependent inputs of modeled feasibility and of warm starts before any callback.
+/// Check the constraint source of modeled feasibility before any callback.
 ///
 /// Modeled feasibility needs a constraint source with inequality rows and without equality rows.
 /// A source with omitted tolerances shows its widths only at the first evaluation; the solver then
-/// checks them after the initial evaluation (`check_modeled_widths`). A warm start applies to the
-/// built-in fit, so it excludes a `model_trainer`. Errors: the `InvalidInput` texts of
+/// checks them after the initial evaluation (`check_modeled_widths`). Without modeled feasibility,
+/// the check accepts every problem. Errors: the `InvalidInput` texts of
 /// `bayesian_optimization_with_callbacks`.
-fn validate_study_inputs(
+fn check_modeled_feasibility_source(
     problem: &PopulationProblem<'_, '_>,
     options: &BayesianOptions,
-    callbacks: &BayesianCallbacks<'_>,
 ) -> Result<()> {
-    if options.modeled_feasibility {
-        match problem.constraints.as_ref() {
-            None => return input_error("modeled_feasibility requires inequality constraints"),
-            Some(source) if source.rows_known() => check_modeled_widths(
-                source.tolerances.inequality.len(),
-                source.tolerances.equality.len(),
-            )?,
-            Some(_) => {}
-        }
+    if !options.modeled_feasibility {
+        return Ok(());
     }
-    if options.warm_start_hyperparameters && callbacks.model_trainer.is_some() {
-        return input_error(
-            "warm_start_hyperparameters applies to the built-in model fit; a model_trainer owns its fitting policy",
-        );
+    match problem.constraints.as_ref() {
+        None => input_error("modeled_feasibility requires inequality constraints"),
+        Some(source) if source.rows_known() => check_modeled_widths(
+            source.tolerances.inequality.len(),
+            source.tolerances.equality.len(),
+        ),
+        Some(_) => Ok(()),
     }
-    Ok(())
 }
 
 /// Require at least one inequality column and no equality column for modeled feasibility.
@@ -1600,42 +1659,19 @@ impl SearchScore<'_> {
     }
 }
 
-/// Name the response of one model fit: the objective, or one inequality or equality column.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum Response {
-    /// The objective.
-    Objective,
-    /// Inequality column `j`.
-    Inequality(usize),
-    /// Equality column `j`.
-    Equality(usize),
-}
-
-/// Fitted covariance values of one built-in fit: the start of the next fit of the same response.
-#[derive(Clone, Copy, Debug)]
-struct WarmStart {
-    /// Fitted length scale in standardized design units.
-    length_scale: f64,
-    /// Fitted signal variance in standardized response units.
-    signal_variance: f64,
-    /// Fitted noise variance in standardized response units.
-    noise: f64,
-    /// Fitted rational-quadratic shape, or `None` for another kernel.
-    rational_quadratic_alpha: Option<f64>,
-}
-
-/// Count the model fits of a run and keep the warm starts of the built-in fit.
+/// Count the model fits of a run and keep the last model of each response for warm starts.
 struct ModelFits {
     /// Fits so far: one per call of the built-in fit or of the trainer for one response column.
     count: usize,
-    /// Keep the fitted values of each response (`BayesianOptions::warm_start_hyperparameters`).
+    /// Keep the last model of each response (`BayesianOptions::warm_start_hyperparameters`).
     warm_start: bool,
-    /// Fitted values of the last built-in fit of each response.
-    previous: HashMap<Response, WarmStart>,
+    /// Last model of each response, from the built-in fit or from the trainer. It stays empty
+    /// without warm starts, so every fit then has no previous model.
+    previous: HashMap<BayesianResponse, Rc<dyn SurrogateModel>>,
 }
 
 impl ModelFits {
-    /// Start the counter of a run; `warm_start` keeps the fitted values of each response.
+    /// Start the counter of a run; `warm_start` keeps the last model of each response.
     fn new(warm_start: bool) -> Self {
         Self {
             count: 0,
@@ -1839,17 +1875,17 @@ fn unique_rows(points: Array2<f64>) -> Array2<f64> {
 ///
 /// Inputs: all observation rows, one response per row, the options, the optional trainer, the fit
 /// counter of the run, and the response of the fit. Output: the model and the window size
-/// `min(n, max_training_samples)`. With warm starts, a built-in refit starts at the fitted
-/// `length_scale`, `signal_variance`, `noise`, and, for the rational-quadratic kernel,
-/// `rational_quadratic_alpha` of the previous fit of the same response; the first fit of each
-/// response uses the configured start values.
+/// `min(n, max_training_samples)`. The fit context holds the response and, with warm starts, the
+/// last model of the same response (`None` at its first fit). The trainer receives the context;
+/// without a trainer, `fit_bayesian_model` starts at the previous model. With warm starts, the new
+/// model replaces the kept model of its response.
 fn train_model(
     points: ArrayView2<'_, f64>,
     values: ArrayView1<'_, f64>,
     options: &BayesianOptions,
     trainer: &mut Option<&mut ModelTrainer<'_>>,
     fits: &mut ModelFits,
-    response: Response,
+    response: BayesianResponse,
 ) -> Result<(Rc<dyn SurrogateModel>, usize)> {
     fits.count += 1;
     let rows = points.nrows();
@@ -1859,34 +1895,90 @@ fn train_model(
     let window = Slice::from(rows - count..);
     let window_points = points.slice_axis(Axis(0), window);
     let window_values = values.slice_axis(Axis(0), window);
-    let model: Rc<dyn SurrogateModel> = match trainer.as_deref_mut() {
-        Some(trainer) => trainer(window_points, window_values, options)?,
-        None => {
-            let mut fit_options = options.fit_options();
-            if let Some(previous) = fits.previous.get(&response) {
-                fit_options.length_scale = Some(previous.length_scale);
-                fit_options.signal_variance = Some(previous.signal_variance);
-                fit_options.noise = Some(previous.noise);
-                if options.kernel == GaussianKernel::RationalQuadratic {
-                    fit_options.rational_quadratic_alpha = previous.rational_quadratic_alpha;
-                }
-            }
-            let fitted = GaussianProcess::fit(window_points, window_values, &fit_options)?;
-            if fits.warm_start {
-                fits.previous.insert(
-                    response,
-                    WarmStart {
-                        length_scale: fitted.length_scale(),
-                        signal_variance: fitted.signal_variance(),
-                        noise: fitted.noise(),
-                        rational_quadratic_alpha: fitted.rational_quadratic_alpha(),
-                    },
-                );
-            }
-            Rc::new(fitted)
-        }
+    let context = BayesianFitContext {
+        response,
+        previous: fits.previous.get(&response),
     };
+    let model: Rc<dyn SurrogateModel> = match trainer.as_deref_mut() {
+        Some(trainer) => trainer(window_points, window_values, options, &context)?,
+        None => Rc::new(fit_bayesian_model(
+            window_points,
+            window_values,
+            options,
+            context.previous.map(|model| model.as_ref()),
+        )?),
+    };
+    if fits.warm_start {
+        fits.previous.insert(response, Rc::clone(&model));
+    }
     Ok((model, count))
+}
+
+/// Fit one Gaussian process with the model-fit policy of the Bayesian solver.
+///
+/// This function is the built-in model fit of `bayesian_optimization_with_callbacks`, for the
+/// objective and for each constraint column. It calls `GaussianProcess::fit` with
+/// `BayesianOptions::fit_options`: the start values `kernel_length_scale`, `signal_variance`,
+/// `noise`, and `rational_quadratic_alpha`; the switch `fit_hyperparameters`; the
+/// `noise_standard_deviation_lower_bound`; the iteration limit `hyperparameter_max_iterations`;
+/// and the `kernel` and `basis` families. It reads no other field. The caller chooses the training
+/// rows: the solver passes its training window (`max_training_samples`).
+///
+/// With `previous` (a warm start), the fitted `length_scale`, `signal_variance`, and `noise` of
+/// `previous` replace the configured start values. When `options.kernel` and the kernel of
+/// `previous` are both `RationalQuadratic`, the fitted shape of `previous` also replaces the
+/// configured shape start. With `fit_hyperparameters` false, the start values are the fixed
+/// settings, so the settings of `previous` are then used without a fit.
+///
+/// A `ModelTrainer` that returns this fit with `context.previous` reproduces the built-in fit of
+/// the solver exactly, with and without `warm_start_hyperparameters`. A trainer can also wrap or
+/// post-process the returned model and keep the warm start of the built-in fit.
+///
+/// # Inputs and outputs
+///
+/// `points` holds finite training designs `(n_samples, n_variables)`, one design per row, and
+/// `values` one finite response per row. `options` supplies the fit settings listed above.
+/// `previous` is the previous fit of the same response, read through
+/// `SurrogateModel::gaussian_process`, or `None` for the configured start values. The output is a
+/// model of the family of `options`, fitted to `points` and `values`.
+///
+/// # Errors
+///
+/// `InvalidInput` for options that `BayesianOptions::validate` rejects, `"previous must be a
+/// GaussianProcess or None"` for a `previous` without a Gaussian process, and the input errors of
+/// `GaussianProcess::fit` (training data and start values). `Numerical` when the standardization
+/// leaves the float64 range or the starting covariance is not positive definite.
+///
+/// # Theory of the warm start
+///
+/// The fitted values of `previous` belong to the standardized coordinates of its own training
+/// rows. This fit standardizes with the current rows, so the start lies near, not at, the previous
+/// optimum. The likelihood search then usually needs fewer evaluations. It can also stay in the
+/// basin of the previous optimum, so the fitted model can differ from a fit with the configured
+/// starts. Tradeoff: in a run, the selected designs and the work counts can change too.
+/// DesignOptPy has the same function, rule, and error text (`fit_bayesian_model`).
+pub fn fit_bayesian_model(
+    points: ArrayView2<'_, f64>,
+    values: ArrayView1<'_, f64>,
+    options: &BayesianOptions,
+    previous: Option<&dyn SurrogateModel>,
+) -> Result<GaussianProcess> {
+    options.validate()?;
+    let mut fit_options = options.fit_options();
+    if let Some(previous) = previous {
+        let Some(previous) = previous.gaussian_process() else {
+            return input_error("previous must be a GaussianProcess or None.");
+        };
+        fit_options.length_scale = Some(previous.length_scale());
+        fit_options.signal_variance = Some(previous.signal_variance());
+        fit_options.noise = Some(previous.noise());
+        if options.kernel == GaussianKernel::RationalQuadratic
+            && previous.kernel() == GaussianKernel::RationalQuadratic
+        {
+            fit_options.rational_quadratic_alpha = previous.rational_quadratic_alpha();
+        }
+    }
+    GaussianProcess::fit(points, values, &fit_options)
 }
 
 /// Fit one model per inequality column and one per equality column, with the objective window.
@@ -1909,7 +2001,7 @@ fn constraint_models(
     let first = &constraints[0];
     let mut fit_columns = |width: usize,
                            column: &dyn Fn(&ConstraintResiduals, usize) -> f64,
-                           response: &dyn Fn(usize) -> Response|
+                           response: &dyn Fn(usize) -> BayesianResponse|
      -> Result<Vec<Rc<dyn SurrogateModel>>> {
         (0..width)
             .map(|index| {
@@ -1930,13 +2022,13 @@ fn constraint_models(
     let inequality = fit_columns(
         first.inequality.len(),
         &|record, index| record.inequality[index],
-        &Response::Inequality,
+        &BayesianResponse::Inequality,
     )?;
     let equality = if fit_equalities {
         fit_columns(
             first.equality.len(),
             &|record, index| record.equality[index],
-            &Response::Equality,
+            &BayesianResponse::Equality,
         )?
     } else {
         Vec::new()
