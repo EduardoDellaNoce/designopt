@@ -1413,7 +1413,8 @@ def extract_program_coefficients_symbolic(
 ) -> ProgramCoefficients:
     """Recover standard-form program coefficients exactly by symbolic differentiation.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+    Python only: this adapter wraps SymPy. DesignOptRs fills this role with its native numeric
+    ``extract_affine_coefficients`` and ``extract_quadratic_coefficients`` and has no counterpart.
 
     The function calls each callback once with a ``(1, n_dimension)`` object array of real SymPy
     symbols in place of a numeric design batch. It expands the returned expressions. For

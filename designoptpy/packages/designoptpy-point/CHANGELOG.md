@@ -337,9 +337,10 @@ This distribution provides point optimization: the search for one best design. I
 - Retained history: `history_stride` and `history_limit` limit saved records. They do not reduce the model work.
   Plots of histories and populations are in `designoptpy.point.plotting`. Benchmark functions are in `designoptpy.point.benchmarks`.
 - Optional extras: `symbolic` (SymPy, for exact symbolic coefficient extraction) and `all`.
-- Stability: `extract_program_coefficients_symbolic` is Not yet in DesignOptRs, because DesignOptRs has no counterpart.
-  Its docstring and its paragraph in the README section "Recover coefficients from callbacks" carry the marker, and its
-  contract can change in DesignOptPy alone. The workspace README section "Stability labels" defines the labels.
+- Stability: `extract_program_coefficients_symbolic` is Python only: it wraps SymPy, and DesignOptRs fills its role with
+  the numeric `extract_affine_coefficients` and `extract_quadratic_coefficients` (exact symbolic differentiation needs a
+  computer-algebra library, which DesignOptRs does not use). Its docstring and its paragraph in the README section
+  "Recover coefficients from callbacks" carry the marker, and its contract can change in DesignOptPy alone. The workspace README section "Stability labels" defines the labels.
   The SciPy adapters are Python only: `scipy_minimize`, `scipy_differential_evolution`, `ScipyMinimizeOptions`,
   `ScipyDifferentialEvolutionOptions`, and the `solve` values `scipy-minimize` (the default) and
   `scipy-differential-evolution`. Their docstrings, the `solver` parameter of `solve`, and the README section

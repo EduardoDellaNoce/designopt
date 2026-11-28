@@ -232,7 +232,7 @@ It also tells a caller what to expect when the item changes, and what replaces t
   A caller finds no complete counterpart in DesignOptRs yet.
   All quality rules still apply: correct mathematics, truthful result signals, documentation, and behavior tests.
   The label does not mean that the item is unfinished. It does not say whether DesignOptRs will take over the item.
-- **Python only**: the item is an adapter that wraps SciPy or scikit-learn, and a caller selects or passes it.
+- **Python only**: the item is an adapter that wraps SciPy, scikit-learn, or SymPy, and a caller selects or passes it.
   An adapter converts the inputs and results between a third-party library and the DesignOptPy interface.
   DesignOptRs fills the role of the adapter with a native algorithm, so the adapter gets no counterpart.
   The marker names that native algorithm. A caller uses it in DesignOptRs instead of the adapter.
@@ -244,7 +244,7 @@ Theory: DesignOptPy is the reference implementation for learning, research, and 
 DesignOptRs is the stable, fast implementation, and it takes over confirmed DesignOptPy behavior.
 A shared behavior must change in both implementations at the same time, so a stable item changes only in a coordinated change.
 An item that is not yet in DesignOptRs has no such tie, so its contract can follow new research results in DesignOptPy first.
-The selected adapters get no counterpart by policy: they give DesignOptPy callers the methods of SciPy and scikit-learn,
+The selected adapters get no counterpart by policy: they give DesignOptPy callers the methods of SciPy, scikit-learn, and SymPy,
 and DesignOptRs does not call Python libraries.
 DesignOptRs fills the same roles with native algorithms, with their own names and options.
 
@@ -256,7 +256,7 @@ Where the label appears:
   The paragraph starts with one of three texts:
   - `Not yet in DesignOptRs: this contract can change in DesignOptPy alone.`
   - `Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (<what is missing>). This contract can change in DesignOptPy alone.`
-  - `Python only: this adapter wraps <SciPy or scikit-learn>. DesignOptRs fills this role with its native <algorithm> and has no counterpart.`
+  - `Python only: this adapter wraps <SciPy, scikit-learn, or SymPy>. DesignOptRs fills this role with its native <algorithm> and has no counterpart.`
   A marker that covers several adapters uses the plural: "these adapters wrap" and "these roles".
 - A module docstring marker covers every public name of the module. A class marker covers its members.
   A marker at the start of a parameter, attribute, or result field description covers that entry.

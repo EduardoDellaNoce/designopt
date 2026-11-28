@@ -49,7 +49,7 @@ This guide uses these terms:
   Code that exists only in `designopt-examples` is lesson code, not a counterpart.
 - A **marker** is the DesignOptPy documentation text that labels an item **Not yet in DesignOptRs** or **Python only**.
   DesignOptPy marks a public item Not yet in DesignOptRs when DesignOptRs has no counterpart or an incomplete one.
-  It marks a SciPy or scikit-learn adapter Python only when DesignOptRs fills the role of the adapter with a native algorithm.
+  It marks a SciPy, scikit-learn, or SymPy adapter Python only when DesignOptRs fills the role of the adapter with a native algorithm.
   Such an adapter gets no counterpart, and its marker names the native algorithm.
   A **stable** item carries no marker. `designoptpy/README.md`, section "Stability labels", defines the three labels
   and what each label promises to a caller.

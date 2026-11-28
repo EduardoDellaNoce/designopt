@@ -21,7 +21,7 @@ Each component distribution and the X-Ray application has its own changelog:
 - Stability labels: each public item of the five library distributions is Stable, Not yet in DesignOptRs, or Python only.
   An unmarked public item is stable: DesignOptRs has a counterpart, and both implementations change it together.
   An item without a complete DesignOptRs counterpart is marked Not yet in DesignOptRs; its contract can change in
-  DesignOptPy alone until a promotion. A SciPy or scikit-learn adapter whose role DesignOptRs fills with a native
+  DesignOptPy alone until a promotion. A SciPy, scikit-learn, or SymPy adapter whose role DesignOptRs fills with a native
   algorithm is marked Python only; it gets no counterpart, and its marker names the native algorithm. The label says
   nothing about maturity: the same quality rules apply to every item. The marker is a paragraph that starts with
   `Not yet in DesignOptRs:` or `Python only:` directly after the docstring summary line and in the README section that
@@ -34,7 +34,9 @@ Each component distribution and the X-Ray application has its own changelog:
   `scipy_differential_evolution` (DesignOptRs uses its native `sqp` and `differential-evolution` solvers), their
   options records, the `solve` values `scipy-minimize` (the DesignOptPy default; the DesignOptRs default is `sqp`) and
   `scipy-differential-evolution`, `SklearnRegressorSurrogate` (the native regression learners of `designopt-surrogate`),
-  and `hyperparameter_search_surrogate` (the native search of `RegressionFactorySurrogate`).
+  `hyperparameter_search_surrogate` (the native search of `RegressionFactorySurrogate`), and the SymPy adapter
+  `extract_program_coefficients_symbolic` (the numeric `extract_affine_coefficients` and `extract_quadratic_coefficients`
+  of `designopt-point`).
   The scikit-learn learner factories and the default inner optimizers `scipy_bounded_optimizer`,
   `scipy_compensation_optimizer`, `scipy_uncertainty_optimizer`, and `scipy_internal_acquisition_optimizer` carry no
   label; DesignOptRs fills each role with a native algorithm, and each docstring names it. Limit: the first labeling

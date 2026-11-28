@@ -238,7 +238,7 @@ Marker format and placement:
 - In a docstring, the marker is a paragraph directly after the summary line. It starts with one of three texts:
   - `Not yet in DesignOptRs: this contract can change in DesignOptPy alone.`
   - `Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (<what is missing>). This contract can change in DesignOptPy alone.`
-  - `Python only: this adapter wraps <SciPy or scikit-learn>. DesignOptRs fills this role with its native <algorithm> and has no counterpart.`
+  - `Python only: this adapter wraps <SciPy, scikit-learn, or SymPy>. DesignOptRs fills this role with its native <algorithm> and has no counterpart.`
   Name the native algorithm with its DesignOptRs name, for example the solver name `sqp` or the type `RegressionFactorySurrogate`.
 - Mark the smallest element that lacks a counterpart.
   A module docstring marker covers every public name of the module. A class marker covers its members.
