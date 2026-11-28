@@ -634,7 +634,8 @@ def _comparison_figure(record: SurrogateBenchmarkRecord) -> Figure:
     axes.legend(loc="best")
     axes.set_xlabel("Observed training designs")
     axes.set_ylabel("Holdout misclassification fraction")
-    axes.set_title(title)
+    # Two lines keep a long benchmark name inside the width of the figure.
+    axes.set_title(f"{record.benchmark.display_name}\nrun {record.run}")
     return figure
 
 
@@ -829,10 +830,13 @@ def plot_benchmarking_surrogate(
                 for method in record.methods:
                     for model_index, count in enumerate(method.sample_counts):
                         case = _snapshot_figure(record, method, model_index, index, reference)
+                        # A panel grid of its own size: the crop keeps the 3-D axis labels and
+                        # the long title.
                         save_figure(
                             case,
                             save_folder / f"{stem}-{method.name}-n{int(count)}",
                             formats=formats,
+                            crop=True,
                         )
                         plt.close(case)
     except BaseException:

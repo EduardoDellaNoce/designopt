@@ -5131,18 +5131,33 @@ def _metric_views(
         # the axes. At the full width, the figure keeps its size, so the saved image keeps its
         # golden shape: the legend and the caption rows take their room from the axes. Only
         # when the axes would be lower than _PLOT_HEIGHT, which a long legend can cause, does
-        # the figure grow to keep that height, as at one column. The layout is computed, the
-        # axes measured, and the figure height corrected, twice, because the layout depends a
-        # little on the figure height.
+        # the figure grow to keep that height, as at one column. It also grows when a vertical
+        # axis label, centered on the axes and longer than it, reaches past the canvas: each
+        # inch of growth moves both label ends half an inch away from the canvas edges. The
+        # layout is computed, the axes measured, and the figure height corrected, twice,
+        # because the layout depends a little on the figure height.
         engine = figure.get_layout_engine()
         if fixed_height and engine is not None and get_renderer is not None:
             main_axis = figure.axes[0]
             for _ in range(2):
                 engine.execute(figure)
                 drawn_height = main_axis.get_position().height * figure.get_figheight()
-                if column == "full" and drawn_height >= _PLOT_HEIGHT:
+                if column == "single":
+                    figure.set_figheight(figure.get_figheight() + _PLOT_HEIGHT - drawn_height)
+                    continue
+                boxes = [axis.yaxis.get_tightbbox(get_renderer()) for axis in figure.axes]
+                label_overflow = max(
+                    0.0,
+                    *(
+                        max(-box.y0, box.y1 - figure.bbox.height) / figure.dpi
+                        for box in boxes
+                        if box is not None
+                    ),
+                )
+                growth = max(_PLOT_HEIGHT - drawn_height, 2.0 * label_overflow)
+                if growth <= 0.0:
                     break
-                figure.set_figheight(figure.get_figheight() + _PLOT_HEIGHT - drawn_height)
+                figure.set_figheight(figure.get_figheight() + growth)
         manager = figure.canvas.manager
         if manager is not None:
             manager.set_window_title(name)
@@ -5316,14 +5331,28 @@ def _metric_views(
                         break
         if ends:
             bottom, top_value = axis.get_ylim()
-            points_per_unit = _axes_points(axis)[1] / (top_value - bottom)
+            # The legend and the caption, added later, take height from the axes down to
+            # _PLOT_HEIGHT (see finish). Spacing the labels for that height keeps them apart
+            # in the finished figure.
+            points_per_unit = 72.0 * _PLOT_HEIGHT / (top_value - bottom)
+            gap = 12.0 * text_scale / points_per_unit
             # Each entry: line-end value, label position, item, iteration of the end.
             placed_ends = sorted([value, value, item, end] for value, item, end in ends)
+            # Labels move up until each lies one gap above the label below it, then down until
+            # the top label lies at most at the top of the axes and each lies one gap below the
+            # label above it.
             for position in range(1, len(placed_ends)):
                 placed_ends[position][1] = max(
-                    placed_ends[position][1],
-                    placed_ends[position - 1][1] + 12.0 * text_scale / points_per_unit,
+                    placed_ends[position][1], placed_ends[position - 1][1] + gap
                 )
+            placed_ends[-1][1] = min(placed_ends[-1][1], top_value)
+            for position in range(len(placed_ends) - 2, -1, -1):
+                placed_ends[position][1] = min(
+                    placed_ends[position][1], placed_ends[position + 1][1] - gap
+                )
+            # Labels that do not fit beside the axes are left out: the legend names every item.
+            if placed_ends[0][1] < bottom:
+                placed_ends = []
             for value, label_value, item, end in placed_ends:
                 item_color = identity[int(item) % len(identity)]
                 text_color = to_hex(_darker(item_color)) if _is_light(item_color) else item_color

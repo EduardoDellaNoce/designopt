@@ -77,7 +77,9 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
 - Visible change: `save_figure` and `save_print_figure` save the whole figure canvas. Before, they cut each image to the drawn
   content (a tight bounding box). An image now has the size and the shape of its figure: at 200 dots per inch, a full-width
   golden landscape is 1280 by 791 pixels, a square 960 by 960 pixels, and a portrait 1050 by 1700 pixels. The new keyword
-  `crop` (default `False`) restores the cut; EPS output of `save_print_figure` still follows `eps_bounding_box`. Reason: the
+  `crop` (default `False`) restores the cut; EPS output of `save_print_figure` still follows `eps_bounding_box`. A global
+  `rcParams["savefig.bbox"]` of `"tight"` does not crop the whole-canvas output; an explicit `savefig_options["bbox_inches"]`
+  still applies. Reason: the
   golden and square shapes apply to the saved image. Tradeoff: an artist that reaches past the canvas, such as a legend wider
   than the figure, is now cut at the canvas edge; give it room inside the figure (a layout engine, fewer legend columns) or
   pass `crop=True`.

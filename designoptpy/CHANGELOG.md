@@ -26,8 +26,8 @@ Each component distribution and the X-Ray application has its own changelog:
   To keep text inside the canvas, the legends of square figures have fewer columns, long titles take two or three lines, square
   three-dimensional views draw a smaller box (`zoom` 0.8 or 0.85), and the figures of `continuous_area_stiffness.py`
   and the two-variable projection of `visualize_benchmark_functions.py` use the constrained layout. The color gallery, the
-  results grid of the surrogate benchmark, and the movable-node truss drawings keep their own sizes and a cut to the drawn
-  content (`crop=True`).
+  results grid and the snapshot figures of the surrogate benchmark, and the movable-node truss drawings keep their own sizes
+  and a cut to the drawn content (`crop=True`).
 - Examples: the run distributions of the drone product-family study have golden landscape panels, 4.0 by 2.472 inches each
   (before 4.0 by 4.0). The new field `UavFigureOptions.pickle_file` (default `True`) adds the editable figure file
   `<name>.pickle.gz` of each saved figure; `False` leaves it out. `UavFigureOptions.formats` selects the image files only, so

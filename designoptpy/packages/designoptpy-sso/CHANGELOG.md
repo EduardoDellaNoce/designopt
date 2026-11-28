@@ -18,6 +18,11 @@
   most one. Such a layout is used only when it is lower than every grouped layout that fits. Reason: in a run with nine
   timing stages, the legend of `CumulativeTimeElapsed` took nine rows and left the axes 0.9 inches high, lower than its
   vertical axis label, so the saved image cut the label.
+- Visible change: a full-width metric view also grows when its vertical axis label is longer than the axes and would reach
+  past the canvas, as in `ComponentMeasures` of 12 components. The labels at the line ends of the views with one line per
+  variable or component (`IntervalSizeNormalized`, `ComponentMeasures`) are spaced for a 1.92-inch axes and kept inside it;
+  when they do not fit, as for 36 variables, they are left out and the legend names the lines. Before, 36 labels stacked
+  above the canvas and the constrained layout failed.
 - Visible change: the SSO figure export saves through `designoptpy.core.plotting.save_figure`. Raster images have 200 dots per
   inch (before 100) unless `save_options` gives `"dpi"`, and the saved image stays the whole figure. Every saved figure also
   gets the editable figure file `<name>.pickle.gz`; the `save_options` entry `"pickle_file": False` leaves it out. When any

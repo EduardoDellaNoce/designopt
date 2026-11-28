@@ -1205,7 +1205,8 @@ def plot_benchmark_2d_projection(
     axes.set_ylim(entry.design_space_lower_bound[1], entry.design_space_upper_bound[1])
     axes.set_xlabel("$x_1$")
     axes.set_ylabel("$x_2$")
-    axes.set_title(f"{statistics.display_name} - Design Classification")
+    # Two lines keep a long benchmark name inside the square figure.
+    axes.set_title(f"{statistics.display_name}\nDesign Classification")
     axes.grid(True, alpha=0.25)
     axes.legend(loc="best")
     return figure

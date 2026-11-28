@@ -22,7 +22,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
-from matplotlib import rcParams
+from matplotlib import rc_context, rcParams
 from matplotlib.animation import FFMpegWriter
 from matplotlib.artist import Artist
 from matplotlib.backend_bases import RendererBase
@@ -935,6 +935,64 @@ def test_default_raster_saves_have_200_pixels_per_inch(figure: Figure, tmp_path:
         assert image.size == (400, 200)
     with Image.open(tmp_path / "figure-dpi.png") as image:
         assert image.size == (100, 50)
+
+
+def test_whole_canvas_saves_ignore_a_global_tight_bounding_box(
+    figure: Figure, tmp_path: Path
+) -> None:
+    """Check that a global ``savefig.bbox`` of ``"tight"`` does not crop whole-canvas saves.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+    tmp_path : Path
+        Pytest-owned temporary directory for generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Matplotlib reads ``bbox_inches=None`` as the global setting. Under
+    ``rc_context({"savefig.bbox": "tight"})``, which restores the setting on exit, a 2 by 1
+    inch figure must still give 400 by 200 pixels at 200 dots per inch from both save
+    functions, and an EPS file with ``eps_bounding_box="loose"`` the bounding box 144 by 72
+    points. An explicit ``bbox_inches`` of the caller still crops.
+
+    Regression: whole-canvas exports that inherit a global tight crop and lose the shape of
+    the figure.
+    """
+    figure.set_size_inches(2.0, 1.0)
+    figure.subplots().plot([0, 1], [0, 1])
+    with rc_context({"savefig.bbox": "tight"}):
+        save_figure(figure, tmp_path / "shared", pickle_file=False)
+        save_print_figure(
+            figure,
+            tmp_path / "print",
+            print_format=("png", "eps"),
+            eps_bounding_box="loose",
+            pickle_file=False,
+        )
+        save_figure(
+            figure,
+            tmp_path / "explicit",
+            savefig_options={"bbox_inches": "tight"},
+            pickle_file=False,
+        )
+    for name in ("shared.png", "print.png"):
+        with Image.open(tmp_path / name) as image:
+            assert image.size == (400, 200)
+    bounding_box = re.search(
+        rb"%%BoundingBox: (\d+) (\d+) (\d+) (\d+)", (tmp_path / "print.eps").read_bytes()
+    )
+    assert bounding_box is not None
+    left, bottom, right, top = (int(value) for value in bounding_box.groups())
+    assert (right - left, top - bottom) == (144, 72)
+    with Image.open(tmp_path / "explicit.png") as image:
+        assert image.size != (400, 200)
 
 
 def test_basic_render_failure_preserves_existing_destination(tmp_path: Path) -> None:

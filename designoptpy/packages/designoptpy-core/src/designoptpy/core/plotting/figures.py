@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 import matplotlib
 import numpy as np
-from matplotlib import rcParams
+from matplotlib import rc_context, rcParams
 from matplotlib.artist import Artist, ArtistInspector
 from matplotlib.axes import Axes
 from matplotlib.colors import to_rgba
@@ -585,7 +585,9 @@ def save_figure(
         Whether to cut each image to the drawn content plus the margin
         ``rcParams["savefig.pad_inches"]`` (0.1 inch by default), a tight bounding box,
         instead of the whole canvas. A cropped image loses the shape of the figure. It also
-        includes artists that reach past the canvas.
+        includes artists that reach past the canvas. ``False`` gives the whole canvas also
+        when ``rcParams["savefig.bbox"]`` is ``"tight"``; only an explicit
+        ``savefig_options["bbox_inches"]`` changes it.
 
     Returns
     -------
@@ -666,7 +668,11 @@ def save_figure(
                 "bbox_inches": "tight" if crop else None,
             }
             merged.update(options)
-            figure.savefig(temporary, **cast(dict[str, Any], merged))
+            # Matplotlib reads bbox_inches=None as rcParams["savefig.bbox"]. The value
+            # "standard" makes None the whole canvas also under a global "tight" setting; an
+            # explicit bbox_inches of the caller still wins.
+            with rc_context({"savefig.bbox": "standard"}):
+                figure.savefig(temporary, **cast(dict[str, Any], merged))
     return created
 
 
@@ -890,7 +896,8 @@ def save_print_figure(
     crop : bool, default=False
         Whether to cut the images other than EPS to the drawn content, as in
         :func:`save_figure`. A cropped image loses the physical size and the shape of the
-        figure.
+        figure. As there, ``rcParams["savefig.bbox"]`` does not change the whole canvas of
+        ``crop=False`` or of ``eps_bounding_box="loose"``.
 
     Returns
     -------
@@ -1037,7 +1044,10 @@ def save_print_figure(
                 if output == figure_file_output and figure_file is not None:
                     temporary.write_bytes(figure_file)
                     continue
-                figure.savefig(temporary, **cast(dict[str, Any], save_options))
+                # bbox_inches=None is the whole canvas also under a global "tight" setting,
+                # as in save_figure.
+                with rc_context({"savefig.bbox": "standard"}):
+                    figure.savefig(temporary, **cast(dict[str, Any], save_options))
     except BaseException:
         # Compare at each assignment: restoring one property can change another property.
         property_order = ("dpi", "size_inches", *original_properties)

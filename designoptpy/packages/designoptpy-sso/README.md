@@ -1912,6 +1912,8 @@ At the full width, a view with one or two stacked axes is a golden landscape of 
 A long legend at the full width may fill up to three balanced columns (all entries in order, the column lengths differing by at most one) when that makes it lower than the grouped layout, which keeps related entries in one column.
 At one column, a 2.1-inch golden frame would leave the axes almost no height beside the legend and the caption, so a view with one axes keeps an axes height of 1.92 inches and its figure grows with the legend and the caption.
 The same 1.92 inches are the floor at the full width: when the legend and the caption would leave a lower axes, as a timing legend with nine stages does, the figure grows to keep that height and is no longer golden. Views with room keep 6.4 by 3.955 inches (1280 by 791 pixels at 200 dots per inch).
+A full-width view also grows when its vertical axis label is longer than the axes and would reach past the canvas.
+The views with one line per variable or component name each line at its end; the labels are spaced for a 1.92-inch axes and kept inside it, and when they do not fit, as for 36 variables, only the legend names the lines.
 `IntervalBounds` with three or more variables and `TotalTimeElapsed` keep a height per row of panels or bars.
 With `save_folder`, every view is saved through `designoptpy.core.plotting.save_figure`: PNG files at 200 dots per inch (unless `save_options` gives `"dpi"`), the whole figure without a tight crop, and the editable figure file `<name>.pickle.gz` (`save_options={"pickle_file": False}` leaves it out).
 When any file of a view would replace an existing file, all files of that view get the same suffix `_1`, `_2`, and so on.

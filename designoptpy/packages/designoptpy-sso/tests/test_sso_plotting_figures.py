@@ -1902,6 +1902,59 @@ def test_full_width_timing_view_with_nine_stage_entries_keeps_its_y_label_and_pl
     assert plot_height >= 1.92 - 0.01
 
 
+def test_full_width_item_views_of_many_items_draw_inside_the_canvas() -> None:
+    """Full-width item views of a large problem keep every label inside the figure canvas.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A box run of 36 variables and a component run of 12 components, whose line ends lie
+    close together, are the worst case for the direct labels at the line ends. The 36
+    labels need more height than the axes has, so they are left out and the legend names the
+    variables. The vertical axis label of the component measures is longer than its axes, so
+    the figure grows until the label fits. In each view, the drawn content must lie inside
+    the canvas, which a saved image shows whole.
+
+    Regression: direct labels stacked above the canvas, and vertical axis labels cut at the
+    canvas edge, in the full-width views of a 36-variable truss study.
+    """
+    widths = np.linspace(0.6, 1.0, 36)
+    box = replace(
+        _full_box_metrics(),
+        normalized_interval_size_before_trim=np.vstack([0.5 * widths, widths]),
+        normalized_interval_size_after_trim=np.vstack([0.4 * widths, 0.95 * widths]),
+    )
+    measures = np.linspace(0.3, 0.6, 12)
+    component = replace(
+        _full_component_metrics(),
+        component_measure_before_trim=np.vstack([measures, 1.5 * measures]),
+        component_measure_after_trim=np.vstack([0.9 * measures, 1.4 * measures]),
+        normalized_component_measure_before_trim=np.vstack([0.5 * measures, measures]),
+        normalized_component_measure_after_trim=np.vstack([0.4 * measures, 0.9 * measures]),
+    )
+    views = {"IntervalSizeNormalized", "ComponentMeasures"}
+    checked = []
+    for figure in [*plot_box_metrics(box), *plot_component_metrics(component)]:
+        manager = figure.canvas.manager
+        name = manager.get_window_title() if manager is not None else ""
+        if name not in views:
+            continue
+        checked.append(name)
+        figure.canvas.draw()
+        drawn = figure.get_tightbbox()
+        width, height = figure.get_size_inches()
+        assert drawn is not None
+        assert drawn.x0 >= -0.01 and drawn.x1 <= width + 0.01, name
+        assert drawn.y0 >= -0.01 and drawn.y1 <= height + 0.01, name
+    assert sorted(checked) == ["ComponentMeasures", "IntervalSizeNormalized"]
+
+
 def test_sample_stack_counts_good_samples_not_acceptable_and_useful_ones() -> None:
     """The good and bad stack uses the recorded good counts.
 

@@ -1506,6 +1506,10 @@ def _plot_case_figures(case: ContinuousAreaRun, folder: Path) -> None:
             )
             # At most five ticks per axis keep the tick labels of the square view apart.
             axes.locator_params(nbins=4)
+            if division == 3:
+                # Matplotlib leaves the labels of 3-D axes out of the layout; a smaller box
+                # keeps them inside the square figure.
+                cast(Axes3D, axes).set_box_aspect(None, zoom=0.85)
             handles: list[Patch] = []
             for level, search in enumerate(components):
                 region = cast(ComponentOptimizationResult, search.result).candidate_regions[bar]

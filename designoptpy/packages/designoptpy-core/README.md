@@ -854,6 +854,7 @@ A context manager controls setup and cleanup for a Python `with` block.
   Its GIF writer writes each frame before it captures the next one, so memory does not grow with the frame count.
 - The `savefig_options` of Matplotlib override basic export defaults, including dots per inch (DPI) and the bounding box (`"bbox_inches"`).
 - `save_figure` and `save_print_figure` save the whole figure canvas by default, so an image has the size and the shape of the figure.
+  A global `rcParams["savefig.bbox"] = "tight"` does not change that; only an explicit `savefig_options["bbox_inches"]` does.
   `crop=True` cuts each image to the drawn content plus the margin `rcParams["savefig.pad_inches"]` (a tight bounding box).
   A cropped image keeps artists that reach past the canvas and loses its empty margins, but it no longer has the shape of the figure.
   EPS output of `save_print_figure` follows `eps_bounding_box` instead: `"tight"` (default) crops, and `"loose"` keeps the whole figure.
