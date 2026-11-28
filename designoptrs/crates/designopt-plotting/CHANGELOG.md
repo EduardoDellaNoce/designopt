@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### A 3D view laid out again keeps its figure size
+
+- A 3D view that is laid out again with a smaller box, so that its axis names fit, now keeps the figure size of its
+  first layout. Before, the canvas trimmed the empty bands above and below the smaller box, so the saved figure got
+  lower than its shape: the square 480 x 480 propeller assignment views of the UAV product family example were saved
+  at 480 x 449 and 480 x 470, and the product tiles of its 3D solution-space grids (420 x 444 in the first layout) at
+  420 x 321 to 420 x 420 (the all-products tile of the propeller at 420 x 405 instead of 420 x 460). They now keep
+  their first-layout sizes. The data area
+  of the new layout now keeps the height of the first data area, and the box with the rooms for its text is centered
+  in it; the scale and the text placement relative to the box do not change. The figure grows only when the text
+  needs more height than a first layout that wide content made lower than `PlotOptions::height`, and at most to
+  `height`. Views whose text fits keep their first layout and their exact SVG. Result signal: none (counts and notes
+  do not change).
+
 ### Room for the axis names beside a 3D box
 
 - `scene3d_svg` and the other 3D views keep the box tick labels and axis names beside the box inside the figure. The
@@ -12,7 +26,7 @@
   text with the crate's text width estimate. When the text comes closer than 8 pixels to the left or right figure
   edge, or passes the data area toward a color key, the view is laid out again: the box shrinks to the width that the
   widest data area keeps after the text on both sides, with 58 and 16 pixels of room below and above it, and the
-  figure can become lower. The new layout is drawn at exactly the scale chosen from the measured text, and that
+  figure keeps its size (see "A 3D view laid out again keeps its figure size"). The new layout is drawn at exactly the scale chosen from the measured text, and that
   scale is never larger than the scale of the first layout: the box never grows, and an edge that was too short for
   ticks and a name (under 40 pixels) does not get them back. The text of the new layout is measured and checked
   again, up to three new layouts. The camera azimuth decides which edge carries each name, so the check covers both

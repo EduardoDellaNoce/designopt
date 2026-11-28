@@ -354,8 +354,12 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// no stage fits, stage 4 stays and the text passes its limits. The new layout is drawn at exactly
 /// the scale chosen from the measured text, never at a larger scale than the first layout, so the
 /// box never grows, and an edge too short for ticks and a name does not get them back; its text
-/// is measured and checked again, up to three new layouts. The figure can then become lower, as
-/// for any wide content. With names such as `Mass of all four propellers [g]` and the default
+/// is measured and checked again, up to three new layouts. A new layout keeps the figure size of
+/// the first layout: its data area keeps the height of the first data area, and the box with the
+/// rooms for its text is centered in it, so the canvas does not trim the empty bands above and
+/// below the smaller box. Only when the text needs more height than the first data area (a first
+/// layout that wide content made lower than `options.height`) does the figure grow, at most to
+/// `options.height`. With names such as `Mass of all four propellers [g]` and the default
 /// text sizes, the 480 x 480, 420 x 460, 420 x 360, and 640 x 396 figures fit at the tested
 /// camera angles, with and without a color key. A view whose text fits keeps the first layout.
 /// Explicit `options.x_limits` or `options.y_limits` keep the first layout too. Which edge
@@ -1196,6 +1200,9 @@ pub(crate) fn render_scene(
         // the first layout.
         if !turn_frame && options.x_limits.is_none() && options.y_limits.is_none() {
             let key = decor.colorbar.is_some();
+            // The data height of the first layout. A new layout keeps it, so the figure keeps
+            // the size that it has without the new layout.
+            let first_height = canvas.height;
             let fit_box_text = |canvas: &Canvas, drawn: &BoxText| {
                 // The widest data area: the canvas centers a narrower one between its margins.
                 let widest = canvas.width + 2.0 * (canvas.left - SCENE_MARGIN);
@@ -1330,14 +1337,22 @@ pub(crate) fn render_scene(
                     // sets it, and the drawn text is the measured text.
                     let free = (widest - box_width * scale).max(0.0);
                     let room_left = (left + (free - left - right) / 2.0).clamp(0.0, free);
+                    // A y range shorter than the data area of the first layout would make the
+                    // canvas trim the empty bands above and below it, so the figure would be
+                    // lower than the same view without the new layout. The y range therefore
+                    // grows to the data height of the first layout, and each side gets its room
+                    // and half of the rest (`spare`): the box and its text stay centered. A range
+                    // that is taller already keeps its height.
+                    let spare =
+                        ((first_height - box_height * scale - above - below) / 2.0).max(0.0);
                     return Some((
                         Axis {
                             low: box_x.low - room_left / scale,
                             high: box_x.high + (free - room_left) / scale,
                         },
                         Axis {
-                            low: box_y.low - below / scale,
-                            high: box_y.high + above / scale,
+                            low: box_y.low - (below + spare) / scale,
+                            high: box_y.high + (above + spare) / scale,
                         },
                         names,
                     ));
