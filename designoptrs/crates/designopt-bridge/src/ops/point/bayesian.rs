@@ -316,11 +316,14 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         };
     // Acquisition: [designs, current_best, exploration] -> one nonnegative score per row; the model
     // answers point.surrogate_prediction during the call.
+    // The bridge answers predictions only during the call, so it borrows the shared model.
     let mut scores = |points: ArrayView2<'_, f64>,
-                      model: &dyn SurrogateModel,
+                      model: &Rc<dyn SurrogateModel>,
                       current_best: f64,
                       offset: f64| {
-        let mut services = PredictionServices { model };
+        let mut services = PredictionServices {
+            model: model.as_ref(),
+        };
         callbacks.call::<Array1<f64>>(
             custom_acquisition.expect("supplied acquisition"),
             vec![points.value(), current_best.value(), offset.value()],

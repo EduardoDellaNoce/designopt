@@ -194,7 +194,7 @@ fn deterministic_bayesian_loop_matches_the_reference_vectors() {
             })
         };
         let mut acquisition = |points: ArrayView2<'_, f64>,
-                               _: &dyn SurrogateModel,
+                               _: &Rc<dyn SurrogateModel>,
                                _: f64,
                                _: f64|
          -> Result<Array1<f64>> {

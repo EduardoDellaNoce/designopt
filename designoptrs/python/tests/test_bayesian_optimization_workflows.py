@@ -10,7 +10,7 @@ import numpy as np
 
 from designoptrs import BayesianSurrogate, ConstraintResiduals, DesignBox, FeasibilityModel, bayesian_optimization
 from designoptrs.contracts import (
-    AcquisitionOptimizerOutput, BayesianConstraintTolerances, BayesianIteration, BayesianOptions,
+    AcquisitionOptimizerOutput, BayesianConstraintTolerances, BayesianIteration, BayesianOptimizationResult, BayesianOptions,
     BayesianPrediction, FloatArray, UncertaintyKind,
 )
 
@@ -279,13 +279,11 @@ class BayesianOptimizationBehavior(unittest.TestCase):
             bayesian_optimization(parabola, DesignBox([0.0], [1.0]), options={"max_model_fits": 0})
 
     def test_warm_started_fits_run_with_the_builtin_fit_only(self) -> None:
-        """warm_start_hyperparameters reaches the native fit; the two fits that own their policy reject it.
+        """warm_start_hyperparameters reaches the native fit; a caller model_trainer rejects it.
 
         A default run accepts the warm start. A caller `model_trainer` owns its fitting policy, so the native
-        solver rejects the combination. A callable acquisition without a trainer makes the binding fit every model
-        through its own trainer callback, so the binding rejects that combination before any callback.
-        Regression: the key is unknown, the warm start is silently ignored with a callable acquisition, or the
-        error names a model_trainer that the caller did not supply.
+        solver rejects the combination before any callback.
+        Regression: the key is unknown, or the warm start is accepted with a trainer that ignores it.
         """
         calls: list[int] = []
 
@@ -301,10 +299,52 @@ class BayesianOptimizationBehavior(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^warm_start_hyperparameters applies to the built-in model fit"):
             bayesian_optimization(counted, DesignBox([0.0], [1.0]), options={"warm_start_hyperparameters": True},
                                   model_trainer=lambda points, values, options: MeanModel(values))
-        with self.assertRaisesRegex(ValueError, "^warm_start_hyperparameters is unavailable with a callable acquisition_function"):
-            bayesian_optimization(counted, DesignBox([0.0], [1.0]), options={"warm_start_hyperparameters": True},
-                                  acquisition_function=lambda points, model, best, exploration: np.ones(len(points)))
         self.assertEqual(calls, [])
+
+    def test_callable_acquisition_receives_warm_started_native_models(self) -> None:
+        """A callable acquisition without model_trainer keeps the native fit and its warm start.
+
+        Fixture: the parabola, the same seed, one iteration, and a callable acquisition that scores the latent
+        mean below the incumbent, with and without `warm_start_hyperparameters`. The initial fit and iteration 1
+        use the same model in both runs, so both runs evaluate the same rows. Only the refit after iteration 1
+        differs: the warm start begins its likelihood search at the fitted values of the initial model, so the
+        final model predicts other values on the same observations. The initial means compare exactly; the final
+        means differ by more than 1e-9 (the fixture gives about 1e-6 on an objective range of about 0.28, far above
+        rounding). The callable receives `BayesianSurrogate`
+        objects with finite predictions, and every iteration counts one native fit.
+        Regression: the call rejects the combination, the warm start is silently ignored, or the callable
+        receives no working model.
+        """
+        grid = np.linspace(0.0, 1.0, 5).reshape(-1, 1)
+        runs: dict[bool, BayesianOptimizationResult] = {}
+        for warm in (False, True):
+            received: list[object] = []
+
+            def acquisition(points: FloatArray, model: object, current_best: float, exploration: float,
+                            received: list[object] = received) -> FloatArray:
+                """Return the latent mean decrease below the incumbent plus a small deviation bonus."""
+                received.append(model)
+                assert isinstance(model, BayesianSurrogate)
+                prediction = model.predict(points, uncertainty_kind="latent")
+                return np.maximum(current_best - prediction["mean"], 0.0) + 0.01 * prediction["standard_deviation"]
+
+            result = bayesian_optimization(parabola, DesignBox([0.0], [1.0]), seed=2, acquisition_function=acquisition,
+                                           options={**SMALL, "max_iterations": 1, "warm_start_hyperparameters": warm})
+            self.assertTrue(received)
+            self.assertTrue(all(isinstance(model, BayesianSurrogate) for model in received))
+            self.assertEqual(result["model_fits"], 1 + result["n_iterations"])
+            runs[warm] = result
+        cold, warm_run = runs[False], runs[True]
+        self.assertEqual(warm_run["n_iterations"], 1)
+        np.testing.assert_array_equal(warm_run["evaluated_points"], cold["evaluated_points"])
+        cold_initial, warm_initial = cold["initial_surrogate"], warm_run["initial_surrogate"]
+        cold_final, warm_final = cold["surrogate"], warm_run["surrogate"]
+        assert isinstance(cold_initial, BayesianSurrogate) and isinstance(warm_initial, BayesianSurrogate)
+        assert isinstance(cold_final, BayesianSurrogate) and isinstance(warm_final, BayesianSurrogate)
+        np.testing.assert_array_equal(warm_initial.predict(grid)["mean"], cold_initial.predict(grid)["mean"])
+        warm_mean = warm_final.predict(grid)["mean"]
+        self.assertTrue(np.all(np.isfinite(warm_mean)))
+        self.assertGreater(float(np.max(np.abs(warm_mean - cold_final.predict(grid)["mean"]))), 1e-9)
 
 
 if __name__ == "__main__":

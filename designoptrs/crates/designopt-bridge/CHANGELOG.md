@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Shared model handle of a custom acquisition
+
+- point: the custom acquisition of `bayesian_optimization` follows the new native callback signature, a shared model
+  handle (`&Rc<dyn SurrogateModel>`), and borrows the model to answer `point.surrogate_prediction` during the call.
+  Results do not change.
+
 ### Exposure of the third and fourth parity waves
 
 These entries expose native additions of the third and fourth parity waves. Results of existing calls do not

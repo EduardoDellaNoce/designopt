@@ -203,7 +203,7 @@ fn surrogate_constraints_gate_equality_on_actual_residuals() {
             Ok(AcquisitionOptimizerOutput::design_only(start))
         };
     let mut acquisition = |points: ArrayView2<'_, f64>,
-                           _: &dyn SurrogateModel,
+                           _: &Rc<dyn SurrogateModel>,
                            _: f64,
                            _: f64|
      -> Result<Array1<f64>> { Ok(points.column(0).to_owned()) };
@@ -635,4 +635,63 @@ fn constraint_violation_reports_the_raw_excess_of_the_selected_observation() {
         bayesian_optimization(&mut problem, Some(initial.view()), &mut rng, &denied).unwrap();
     assert_eq!(result.feasible, None);
     assert_eq!(result.constraint_violation, None);
+}
+
+#[test]
+/// A custom acquisition receives a shared handle to the model that its record keeps, and a kept
+/// handle still predicts after the run. Fixture: the built-in fit of `(x - 0.3)^2` on `[0, 1]`,
+/// three sampled initial rows, two iterations of two starts, the start as the design (so each
+/// iteration scores its two candidates once), and a constant acquisition that keeps a clone of
+/// every handle. Each kept handle is the `previous_surrogate` of its iteration (`Rc::ptr_eq`).
+///
+/// Regression: the acquisition receives a copy or another model than the record keeps, so an
+/// interface binding cannot give the solver's fitted model to a host language.
+fn custom_acquisition_receives_the_shared_model_of_its_record() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok((x[0] - 0.3).powi(2)) };
+    let mut problem = PopulationProblem::new(&mut objective, &bounds);
+    let kept: RefCell<Vec<Rc<dyn SurrogateModel>>> = RefCell::new(Vec::new());
+    let mut acquisition = |points: ArrayView2<'_, f64>,
+                           model: &Rc<dyn SurrogateModel>,
+                           _: f64,
+                           _: f64|
+     -> Result<Array1<f64>> {
+        kept.borrow_mut().push(Rc::clone(model));
+        Ok(Array1::ones(points.nrows()))
+    };
+    let mut optimizer = return_start;
+    let mut callbacks = BayesianCallbacks {
+        acquisition_function: AcquisitionFunction::Custom(&mut acquisition),
+        acquisition_optimizer: Some(&mut optimizer),
+        ..BayesianCallbacks::default()
+    };
+    let options = BayesianOptions {
+        initial_evaluations: 3,
+        max_iterations: 2,
+        trial_batch_size: 2,
+        ..BayesianOptions::default()
+    };
+    let mut rng = ChaCha8Rng::seed_from_u64(3);
+    let result = bayesian_optimization_with_callbacks(
+        &mut problem,
+        None,
+        &mut rng,
+        &options,
+        &mut callbacks,
+    )
+    .unwrap();
+    assert_eq!(result.n_iterations, 2);
+    let kept = kept.borrow();
+    assert_eq!(kept.len(), 4);
+    for (index, handle) in kept.iter().enumerate() {
+        let previous = result.history[index / 2]
+            .previous_surrogate
+            .as_ref()
+            .unwrap();
+        assert!(Rc::ptr_eq(handle, previous));
+    }
+    let prediction = kept[0]
+        .predict(array![[0.5]].view(), UncertaintyKind::Latent)
+        .unwrap();
+    assert!(prediction.mean()[0].is_finite());
 }

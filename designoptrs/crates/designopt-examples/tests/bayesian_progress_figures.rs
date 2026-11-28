@@ -641,7 +641,7 @@ fn objective_curve_and_grid_cap_match_the_reference_vector() -> Result<()> {
         };
         let mut supplied =
             |points: ArrayView2<'_, f64>,
-             _: &dyn SurrogateModel,
+             _: &Rc<dyn SurrogateModel>,
              _: f64,
              _: f64|
              -> Result<Array1<f64>> { Ok(points.column(0).mapv(|x| 0.5 * (x + 1.0))) };

@@ -504,7 +504,7 @@ pub fn bayesian_progress_1d(
     };
 
     let mut figures = Vec::with_capacity(selected.len() + 1);
-    let (mean, standard_deviation) = prediction(initial_model, grid.view())?;
+    let (mean, standard_deviation) = prediction(initial_model.as_ref(), grid.view())?;
     let (title, mean_label, earlier_label) = frame_texts(None, initial_count);
     let frame = BayesianFrame {
         title,
@@ -563,7 +563,7 @@ pub fn bayesian_progress_1d(
             _ => panel.zero_test.clone(),
         };
         let (mean, standard_deviation) =
-            prediction(retained_model(&record.surrogate)?, grid.view())?;
+            prediction(retained_model(&record.surrogate)?.as_ref(), grid.view())?;
         let (title, mean_label, earlier_label) = frame_texts(Some(record.iteration), initial_count);
         let frame = BayesianFrame {
             title,
@@ -655,8 +655,8 @@ fn input_error<T>(message: &str) -> Result<T> {
 }
 
 /// Return the retained model, or the input error that names the retention option.
-fn retained_model(model: &Option<Rc<dyn SurrogateModel>>) -> Result<&dyn SurrogateModel> {
-    model.as_deref().ok_or_else(|| {
+fn retained_model(model: &Option<Rc<dyn SurrogateModel>>) -> Result<&Rc<dyn SurrogateModel>> {
+    model.as_ref().ok_or_else(|| {
         DesignOptError::InvalidInput(
             "the result does not retain a surrogate for this frame; rerun the optimization with BayesianOptions::retain_surrogates set and retained iteration history".into(),
         )
@@ -714,23 +714,24 @@ fn prediction(
 
 /// Return the acquisition scores of the previous model on the grid.
 ///
-/// Inputs: the acquisition, the grid rows, the model before the iteration, its incumbent
-/// objective (`previous_best_value`), and the exploration offset of the record.
+/// Inputs: the acquisition, the grid rows, the shared handle of the model before the iteration
+/// (the record's `previous_surrogate`, as the solver passed it), its incumbent objective
+/// (`previous_best_value`), and the exploration offset of the record.
 /// Errors: the acquisition or model error, or `Evaluation` when the scores are not one finite
 /// nonnegative value per grid point (the score contract of the solver).
 fn acquisition_scores(
     acquisition: &mut AcquisitionFunction<'_>,
     grid: ArrayView2<'_, f64>,
-    model: &dyn SurrogateModel,
+    model: &Rc<dyn SurrogateModel>,
     previous_best_value: f64,
     exploration: f64,
 ) -> Result<Vec<f64>> {
     let scores = match acquisition {
         AcquisitionFunction::ExpectedImprovement => {
-            expected_improvement(grid, model, previous_best_value, exploration)?
+            expected_improvement(grid, model.as_ref(), previous_best_value, exploration)?
         }
         AcquisitionFunction::ProbabilityOfImprovement => {
-            probability_of_improvement(grid, model, previous_best_value, exploration)?
+            probability_of_improvement(grid, model.as_ref(), previous_best_value, exploration)?
         }
         AcquisitionFunction::Custom(callback) => {
             (**callback)(grid, model, previous_best_value, exploration)?

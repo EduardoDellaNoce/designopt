@@ -41,6 +41,13 @@
 
 ## Unreleased
 
+- `bayesian_optimization` accepts `warm_start_hyperparameters=True` with a callable `acquisition_function` and no
+  `model_trainer`; it raised `ValueError` before. The callable then receives `BayesianSurrogate` objects of the native
+  fit, and each refit starts at the fitted values of the previous fit of the same response. A caller `model_trainer`
+  still rejects the warm start. Result signal (behavior change of the binding): a callable acquisition without
+  `model_trainer` now uses the native built-in fit instead of a binding trainer callback. Without a warm start both are
+  the same native fit, so records, statuses, flags, and `model_fits` do not change; a same-seed comparison of eleven
+  runs before and after the change found no difference.
 - `find_convex_hull_facet_normal_inside` accepts `face_point_preference` (`"center"` default, `"vertex"`): the reference
   point of each facet in `facet_points`, the first indexed vertex with `"vertex"`. Another text raises
   `ValueError("face_point_preference must be center or vertex")` before any hull work. Normals, indices, and the measure
@@ -67,8 +74,6 @@
   `acquisition_kind` (`BayesianAcquisitionKind`: `"acquisition"`, `"feasibility_weighted"`, `"feasibility"`),
   `predicted_feasibility`, and `previous_feasibility_model`. The new class `FeasibilityModel` (no constructor) holds the
   inequality models and tolerances of one iteration, and `probability(points)` gives the probability of feasibility.
-  `warm_start_hyperparameters` with a callable `acquisition_function` and no `model_trainer` raises `ValueError`, because
-  the binding then fits the models through its own trainer callback.
 - `bayesian_frame_svg` and `bayesian_history_svg` read the optional key `acquisition_kind` of the acquisition panel and of
   each history record (absent or None: `"acquisition"`; another text raises `ValueError("acquisition_kind must be
   acquisition, feasibility_weighted, or feasibility")`) and name a feasibility-weighted score truthfully. Add
