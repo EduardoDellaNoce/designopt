@@ -455,7 +455,8 @@ Each component distribution and the X-Ray application has its own changelog:
   the metric figures of each method, and shows the truss figures: the regions drawn at the nodes that they move and trusses sampled inside them.
   The default call (36-coordinate spatial truss, 300 iterations per phase) is very long; `FAST_FIRST_RUN` and `--fast-first-run` use the 4-coordinate
   planar truss with 10 iterations per phase. A saved run also writes `Results.json` with the settings and the values of every
-  reference search, study, and method.
+  reference search, study, and method. A reference search that evaluated no design has an unavailable objective: the console line
+  prints `unavailable`, and `Results.json` writes the unavailable tag, not the nonfinite NaN tag.
 - Continuous-area study: a saved run also writes `Results.json` with the settings and the values of every run and method.
 - Add the helper module `application_examples/truss_movable_node_figures.py` of the two movable-node examples: the truss model as a mapping, one
   component per movable node, the requirement limits from the initial responses, the static 3-D view from the catalogue camera position, and

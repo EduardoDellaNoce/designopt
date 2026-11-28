@@ -924,6 +924,8 @@ def _reference_searches(
     -----
     Each search starts a new generator from ``seed`` through the ``rng`` field of the options.
     The references serve only for comparison; they do not change the limits of the studies.
+    The printed line shows ``unavailable`` for a NaN objective, which means that the search
+    evaluated no design.
     """
     population = settings["reference_population_size"]
     generations = settings["reference_max_iterations"]
@@ -969,8 +971,9 @@ def _reference_searches(
                 solver="genetic-algorithm",
                 options=options,
             )
+        objective = "unavailable" if math.isnan(result.objective) else f"{result.objective:.6g}"
         print(
-            f"Reference search, {kind}: objective {result.objective:.6g}, status "
+            f"Reference search, {kind}: objective {objective}, status "
             f"{result.optimization.status.value}, {result.number_of_evaluations} model "
             "evaluations.",
             flush=True,
@@ -1656,12 +1659,18 @@ def _results_record(
     The file holds numbers, text, and Booleans only. Regions, search results, and sampled
     designs have no JSON form; the returned :class:`MovableNodeSolutionSpaceStudy` keeps them.
     A value that ``Summary.csv`` writes as an empty field is ``None``, which the writer writes
-    as the unavailable tag. A rejected design keeps its ``+inf`` objective as the nonfinite tag.
+    as the unavailable tag. A NaN reference objective means that the search evaluated no design;
+    it is ``None``, the unavailable tag. A rejected design keeps its ``+inf`` objective as the
+    nonfinite tag.
     """
     reference_records: list[RunResultsValue] = [
         {
             "kind": reference.kind,
-            "objective": float(reference.result.objective),
+            "objective": (
+                None
+                if math.isnan(reference.result.objective)
+                else float(reference.result.objective)
+            ),
             "status": reference.result.optimization.status.value,
             "evaluations": reference.result.number_of_evaluations,
             "design": [float(value) for value in reference.result.design],
