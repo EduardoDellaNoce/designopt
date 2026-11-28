@@ -4,6 +4,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use designopt_plotting::style::FigureColumn;
 use designopt_plotting::{
     DesignOptError, SsoComparisonOptions, SsoComparisonRun, SsoPhase, SsoRunHistory, SsoRunKind,
     sso_comparison_views,
@@ -308,6 +309,107 @@ fn end_names_stay_inside_the_image() {
                 y - size >= 0.0 && y + 0.25 * size <= height,
                 "{}: a run name at y = {y} leaves the {height}-pixel image",
                 view.name
+            );
+        }
+    }
+}
+
+/// Return the box `[left, top, right, bottom]` in pixels of a text of `chars` characters with its
+/// baseline at `(x, y)` in `size`-pixel type, anchored at its start or, with `middle`, at its
+/// middle: 0.6 font sizes per character, one font size above the baseline, and a quarter font size
+/// below it.
+fn text_box(x: f64, y: f64, chars: usize, size: f64, middle: bool) -> [f64; 4] {
+    let width = 0.6 * size * chars as f64;
+    let left = if middle { x - width / 2.0 } else { x };
+    [left, y - size, left + width, y + 0.25 * size]
+}
+
+/// In a view that keeps its row heights, a row grows to the height of its end-name stack: no end
+/// name overlaps an iteration tick label, and every name stays inside the saved image. Text boxes
+/// come from [`text_box`]. Fixture: eight box runs `run1` to `run8` over 100 exploration
+/// iterations with unit purity, 20 evaluations per iteration, and the measures `[0.1, 1, ..., 1]`
+/// before and after trimming, in a single column, so `MeasureRatioPurity` has an axis-break strip
+/// and three rows.
+///
+/// Regression: the three-row view kept its 85-pixel purity row for a 113-pixel stack, so the name
+/// `run1 (box)` overlapped the tick label 100.
+#[test]
+fn end_names_clear_the_tick_labels_of_a_three_row_view() {
+    let n = 100;
+    let mut measure = vec![1.0; n];
+    measure[0] = 0.1;
+    let history = SsoRunHistory {
+        kind: SsoRunKind::Box,
+        phase: vec![SsoPhase::Exploration; n],
+        evaluations: vec![20; n],
+        cumulative_evaluations: (1..=n).map(|k| 20 * k).collect(),
+        purity: vec![1.0; n],
+        measure_before_trim: measure.clone(),
+        normalized_measure: Some(measure.iter().map(|v| v / 4.0).collect()),
+        measure_after_trim: measure,
+        growth_rate: vec![0.1; n],
+        cumulative_time: (1..=n).map(|k| 0.1 * k as f64).collect(),
+        ..SsoRunHistory::default()
+    };
+    let runs: Vec<SsoComparisonRun> = (1..=8)
+        .map(|i| SsoComparisonRun {
+            history: history.clone(),
+            label: Some(format!("run{i}")),
+            ..SsoComparisonRun::default()
+        })
+        .collect();
+    let options = SsoComparisonOptions {
+        column: FigureColumn::Single,
+        ..SsoComparisonOptions::default()
+    };
+    let views = sso_comparison_views(&runs, &[], &options).unwrap();
+    let svg = &views
+        .iter()
+        .find(|view| view.name == "MeasureRatioPurity")
+        .unwrap()
+        .plot
+        .svg;
+    let height = attribute(&svg[..svg.find('>').unwrap()], "height").unwrap();
+    // The tick labels take the font size of the text group.
+    let group = &svg[svg.find("<g font-family=").unwrap()..];
+    let tick_size = attribute(&group[..group.find('>').unwrap()], "font-size").unwrap();
+    let (mut names, mut ticks) = (Vec::new(), Vec::new());
+    for piece in svg.split("<text ").skip(1) {
+        let (element, rest) = piece.split_once('>').unwrap();
+        // A space before the first attribute, as before every other one.
+        let element = &format!(" {element}");
+        let content = &rest[..rest.find("</text>").unwrap()];
+        let (Some(x), Some(y)) = (attribute(element, "x"), attribute(element, "y")) else {
+            continue;
+        };
+        let halo = element.contains(" stroke=\"#ffffff\"");
+        match attribute(element, "font-size") {
+            Some(size) if halo && content.starts_with("run") => {
+                names.push((y, text_box(x, y, content.chars().count(), size, false)));
+            }
+            None if element.contains("text-anchor=\"middle\"")
+                && content.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                ticks.push(text_box(x, y, content.len(), tick_size, true));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(names.len(), 8, "the purity panel names every run");
+    assert!(!ticks.is_empty(), "the view has iteration tick labels");
+    for (y, name) in &names {
+        assert!(
+            name[1] >= 0.0 && name[3] <= height,
+            "a run name at y = {y} leaves the {height}-pixel image"
+        );
+        for tick in &ticks {
+            let apart = name[2] <= tick[0]
+                || tick[2] <= name[0]
+                || name[3] <= tick[1]
+                || tick[3] <= name[1];
+            assert!(
+                apart,
+                "the run name at y = {y} overlaps a tick label at {tick:?}"
             );
         }
     }

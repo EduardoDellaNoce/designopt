@@ -26,8 +26,9 @@
   moves down, and one that would pass the panel bottom moves up. A golden frame reserves the height of each name
   stack in its row, under the rule of the 60-pixel floor: when the stack needs more than the frame gives, the figure
   grows and the rows keep their proportions (for example, 30 interval names give a 640 x 643 `IntervalSizeNormalized`
-  view, and eight comparison runs that end at purity 1 a 640 x 466 `MeasureRatioPurity` view). A stack that fits
-  draws as before. In a row that keeps its height, a stack taller than the panel starts at the panel top. On a
+  view, and eight comparison runs that end at purity 1 a 640 x 466 `MeasureRatioPurity` view). A view that keeps its
+  row heights (three or more rows, such as a ratio view with an axis-break strip) grows only a row that is shorter
+  than its stack, to the stack height, and the figure grows by the difference. A stack that fits draws as before. On a
   logarithmic measure axis the distances are now measured in the drawn coordinate. Before, the names were spread
   only upward, so in the fitted frame eight runs that end close together put names above the image, and a tall
   stack put names below it. Result signal: none.

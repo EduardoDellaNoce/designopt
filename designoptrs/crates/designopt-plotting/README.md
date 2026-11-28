@@ -1866,7 +1866,8 @@ name), the figure grows instead, and the rows keep their proportions.
 `IntervalBounds` with three or more variables (84 pixels per variable row) and `TotalTimeElapsed` (30 pixels per
 stage bar) keep a height per row. `sso_comparison_views` and
 `batch_comparison_svgs` apply the same frame to their views with one or two rows of one panel each; views with more
-rows or with side-by-side panels keep their row heights. The stage times stack when no stage value is infinite, the iteration times are
+rows or with side-by-side panels keep their row heights, except that a row shorter than its name stack grows to
+the stack height and the figure grows by the difference. The stage times stack when no stage value is infinite, the iteration times are
 finite with a positive sum, and the stages fit inside each iteration; then stages of at least 2 % of the run time
 are major, the others merge into "minor stages", and recorded time that no stage covers reads "not attributed to a
 stage". The box stage table holds the trimming-order and leanness stages, which box runs time too.
