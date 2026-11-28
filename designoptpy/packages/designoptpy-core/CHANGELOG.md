@@ -30,6 +30,17 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   `prepare_distance_metric` with `ValueError` that lists the valid names; before, SciPy raised `ValueError` at the first
   distance. Result signal: none; a name that was accepted before gives the same distances. Distance functions are
   unchanged.
+- Correction: `prepare_distance_metric` prepares a SciPy alias or `test_` form exactly as its metric name. So `"se"`,
+  `"s"`, and `"test_seuclidean"` now get the pooled or supplied variance `V` of `"seuclidean"`, and `"mahal"`, `"mah"`,
+  and `"test_mahalanobis"` get the pooled or supplied inverse covariance `VI` of `"mahalanobis"`, with the same checks.
+  Before, these six spellings dropped a supplied `V` or `VI` and skipped the checks. SciPy then estimated the statistic
+  from the two row blocks of each distance call, so the distances depended on the rows of the call and on
+  `maximum_pairwise_distances`, and singular statistics raised SciPy or NumPy errors, or `DistanceMetricError`, instead of
+  the `ValueError` that names the metric. `closest_points_with_different_labels`, `boundary_samples`,
+  `select_max_distance`, `sort_min_distance`, and their callers in the SSO and surrogate packages inherit the
+  correction. The returned name keeps its spelling, because SciPy accepts `V` and `VI` under every spelling of their
+  metric. Result signal: results change only for these six spellings, which now give the results of their metric name.
+  Metric names and all other aliases give the same results as before.
 - **Breaking:** `convert_color_name_or_hexcode_to_rgb` resolves every color name through Matplotlib, which uses the
   Cascading Style Sheets (CSS) color table. The private table of 40 names is removed. Three names change color visibly:
   `green` becomes `(0, 0.502, 0)` instead of `(0, 1, 0)`, `brown` becomes `(0.647, 0.165, 0.165)` instead of `(0.6, 0.4, 0.2)`,

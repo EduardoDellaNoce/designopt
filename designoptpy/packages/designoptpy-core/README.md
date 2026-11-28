@@ -465,6 +465,10 @@ Parameter forwarding:
 
 - Every distance function forwards the variance `V` only to `"seuclidean"` and the inverse covariance `VI` only to `"mahalanobis"`.
   Other metrics ignore them.
+- A SciPy alias or `test_` form gets the preparation and the checks of its metric name.
+  So `"se"`, `"s"`, and `"test_seuclidean"` use the pooled or supplied `V` of `"seuclidean"`.
+  `"mahal"`, `"mah"`, and `"test_mahalanobis"` use the pooled or supplied `VI` of `"mahalanobis"`.
+  The name reaches SciPy in the given spelling, because SciPy accepts `V` and `VI` under every spelling of their metric.
 - `boundary_samples` can therefore accept one shared `distance_options` mapping for its default list of metrics.
 - `designoptpy.core.regions.prepare_distance_metric` exposes the same pooled parameters to consumers that process one row or block at a time.
 
