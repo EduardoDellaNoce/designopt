@@ -323,7 +323,11 @@ fn main() -> Result<()> {
                 y_label: "component value".into(),
                 x_limits: Some((0.4, SHARED_INTERVALS.len() as f64 + 0.6)),
                 equal_aspect: Some(false),
-                height: legend_height(labeled, DEFAULT_LEGEND_ENTRIES),
+                height: legend_height(
+                    PlotOptions::default().height,
+                    labeled,
+                    DEFAULT_LEGEND_ENTRIES,
+                ),
                 ..Default::default()
             },
         )?;

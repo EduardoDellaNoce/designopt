@@ -4,11 +4,12 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use designopt_plotting::style::FigureColumn;
 use designopt_plotting::{
     DesignOptError, GrowthTarget, SsoBoxBounds, SsoMetricOptions, SsoPhase, SsoRunHistory,
     SsoRunKind, SsoStage, StageTimeSeries, sso_metric_views,
 };
-use ndarray::{Array2, array};
+use ndarray::{Array2, Axis, array};
 use serde_json::Value;
 use std::path::Path;
 
@@ -285,6 +286,65 @@ fn views_without_optional_series_are_left_out() {
 fn a_run_without_iterations_has_no_views() {
     let views = sso_metric_views(&SsoRunHistory::default(), &SsoMetricOptions::default()).unwrap();
     assert!(views.is_empty());
+}
+
+/// Return the `width` and `height` attributes of the root `<svg>` element of a view.
+fn root_size(svg: &str) -> [u32; 2] {
+    let root = &svg[..svg.find('>').expect("root element")];
+    ["width", "height"].map(|name| {
+        let start = root.find(&format!(" {name}=\"")).expect("size attribute") + name.len() + 3;
+        root[start..start + root[start..].find('"').unwrap()]
+            .parse()
+            .unwrap()
+    })
+}
+
+/// A view with one or two rows of panels is saved in the golden landscape frame: 640 x 396 pixels
+/// at full width, with its title, legend, and notes inside. In a single column the frame is
+/// 453 x 280; `TotalMeasure` fits it, and a view whose text would leave a row less than 60 pixels
+/// grows instead. `IntervalBounds` with three variables keeps 84 pixels per variable row, and
+/// `TotalTimeElapsed` keeps 30 pixels per stage bar, so both are higher than the frame. Fixture:
+/// [`box_fixture`], and the same history with a third variable for the bounds.
+///
+/// Regression: a legend or note that grows a one- or two-row view beyond its golden frame, text
+/// pushed out of a single-column view, or stacked rows squeezed into a frame too low for them.
+#[test]
+fn one_and_two_row_views_fill_the_golden_frame() {
+    for view in sso_metric_views(&box_fixture(), &SsoMetricOptions::default()).unwrap() {
+        let size = root_size(&view.plot.svg);
+        if view.name == "TotalTimeElapsed" {
+            assert!(size[0] == 640 && size[1] > 396, "{}: {size:?}", view.name);
+        } else {
+            assert_eq!(size, [640, 396], "{}", view.name);
+        }
+    }
+    let single = SsoMetricOptions {
+        column: FigureColumn::Single,
+        ..Default::default()
+    };
+    for view in sso_metric_views(&box_fixture(), &single).unwrap() {
+        let size = root_size(&view.plot.svg);
+        assert!(size[0] == 453 && size[1] >= 280, "{}: {size:?}", view.name);
+        if view.name == "TotalMeasure" {
+            assert_eq!(size, [453, 280]);
+        }
+    }
+    // A third variable that repeats the first one.
+    let three = |bounds: Array2<f64>| {
+        let first = bounds.column(0).to_owned().insert_axis(Axis(1));
+        ndarray::concatenate(Axis(1), &[bounds.view(), first.view()]).unwrap()
+    };
+    let mut history = box_fixture();
+    let bounds = history.box_bounds.take().unwrap();
+    history.box_bounds = Some(SsoBoxBounds {
+        lower_before: three(bounds.lower_before),
+        upper_before: three(bounds.upper_before),
+        lower_after: three(bounds.lower_after),
+        upper_after: three(bounds.upper_after),
+    });
+    let views = sso_metric_views(&history, &SsoMetricOptions::default()).unwrap();
+    let bounds_view = views.iter().find(|v| v.name == "IntervalBounds").unwrap();
+    assert!(root_size(&bounds_view.plot.svg)[1] > 396);
 }
 
 /// The growth view draws the target that the run used, and only that one: the run's own target

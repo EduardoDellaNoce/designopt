@@ -42,6 +42,7 @@ use designopt_core::{
     Result, measure_to_deficit, score_deficits_with_policy,
 };
 use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_plotting::style::{FigureColumn, FigureShape};
 use designopt_plotting::{FieldLimits, PlotOptions, SvgPlot, contour_svg, contours_2d};
 use ndarray::{Array1, Array2, array};
 
@@ -262,8 +263,7 @@ fn contour_figure(coordinates: &[f64], scores: &Array1<f64>) -> Result<SvgPlot> 
             x_label: "first measure".into(),
             y_label: "second measure".into(),
             equal_aspect: Some(true),
-            height: 560,
-            ..Default::default()
+            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },
     )
 }

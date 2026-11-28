@@ -38,6 +38,7 @@ use designopt_core::{
 };
 use designopt_examples::product_family_demos::{checked_count, scientific};
 use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_plotting::style::{FigureColumn, FigureShape};
 use designopt_plotting::{PlotOptions, surrogate_svg, svg_grid};
 use designopt_surrogate::{LinearOptions, LinearSurrogate, PredictionModel, TrainableModel};
 use ndarray::{Array1, Array2, Axis, array};
@@ -312,7 +313,7 @@ fn main() -> Result<()> {
                     ),
                     x_label: format!("observed output {}", output + 1),
                     y_label: format!("mapping response {}", output + 1),
-                    ..Default::default()
+                    ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
                 },
             )?);
         }

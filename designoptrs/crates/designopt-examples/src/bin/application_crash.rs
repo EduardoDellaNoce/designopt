@@ -76,7 +76,9 @@ use designopt_examples::lesson_records::{bounds_record, box_reason_text};
 use designopt_examples::run_results;
 use designopt_examples::sso_figures::box_run_history;
 use designopt_examples::{Capabilities, RunOptions, crash_measures, say};
-use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR, MarkerShape, item_color};
+use designopt_plotting::style::{
+    BAD_COLOR, FigureColumn, FigureShape, GOOD_COLOR, MarkerShape, item_color,
+};
 use designopt_plotting::{
     LinePattern, OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, SsoMetricOptions,
     SvgPlot, overlay_svg, sso_metric_views,
@@ -408,7 +410,7 @@ fn solution_box_figure(
             x_label: "F1 [N]".into(),
             y_label: "F2 [N]".into(),
             equal_aspect: Some(true),
-            ..Default::default()
+            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },
     )
 }

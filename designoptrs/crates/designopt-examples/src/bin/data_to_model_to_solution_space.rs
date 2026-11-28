@@ -79,7 +79,7 @@ use designopt_examples::lesson_records::{bounds_record, box_reason_text};
 use designopt_examples::run_results::{
     number, numbers, optional_count, optional_number, unavailable,
 };
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_io::model_data::read_workbook_model_data;
 use designopt_io::workbook::WorkbookLimits;
 use designopt_plotting::{
@@ -879,10 +879,14 @@ fn main() -> LessonResult<()> {
                 },
                 ..projection_style(session.domain.config())?
             };
+            // A row of projection panels keeps its panel size: the panel count sets the frame.
+            let panel = PlotOptions {
+                width: PANEL_SIZE[0],
+                height: PANEL_SIZE[1],
+                ..PlotOptions::default()
+            };
             let panels = (0..config.desired_pairs.len())
-                .map(|index| {
-                    session.projection_svg_with_style(index, &style, &PlotOptions::default())
-                })
+                .map(|index| session.projection_svg_with_style(index, &style, &panel))
                 .collect::<designopt_xray::Result<Vec<_>>>()?;
             let columns = panels.len().min(config.maximum_number_of_plots_per_row);
             out.write_svg("solution_box_projections.svg", &svg_grid(&panels, columns)?)?;

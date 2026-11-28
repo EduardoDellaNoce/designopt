@@ -87,9 +87,20 @@ pub const CONSOLE_OUTPUT_FILE: &str = "Console Output.txt";
 /// Name of the folder in a saved run folder that holds the copies of [`RunOptions::archive_files`].
 pub const ARCHIVE_FOLDER: &str = "Files";
 
-/// Raster pixels per SVG pixel of the PNG copies: 150 pixels per inch at the 100 SVG pixels per inch of the
-/// figure sizes, the PNG resolution of DesignOptPy. The UAV figure-size check (`uav_figures`) uses it in every build.
-pub(crate) const PNG_SCALE: f64 = 1.5;
+/// Raster pixels per SVG pixel of the PNG copies: 200 pixels per inch at the 100 SVG pixels per inch of the
+/// figure sizes, the 200 DPI raster resolution of DesignOptPy. A 640-pixel figure gives a 1280-pixel PNG. The SVG
+/// keeps its nominal size, because a vector figure has no resolution. The UAV figure-size check (`uav_figures`) uses
+/// it in every build.
+pub(crate) const PNG_SCALE: f64 = 2.0;
+
+/// Panel size in pixels, `[width, height]`, of the figures that keep their size: 640 x 480.
+///
+/// The progress views, the result dashboards, the Pareto archive view, the rows of projection panels, the tile grid
+/// of tutorial 09, the side-by-side region panels of the area-stiffness study, and the truss drawings keep this size
+/// instead of a figure shape of `designopt_plotting::style::figure_size`: the panel count of a multi-panel figure
+/// sets its frame, and a truss drawing is drawn to scale. The lessons pass it where they would otherwise take the
+/// default (landscape) plot size.
+pub const PANEL_SIZE: [u32; 2] = [640, 480];
 
 /// The optional command-line options that a lesson uses.
 ///
@@ -155,9 +166,9 @@ pub struct RunOptions {
     /// File formats of each saved figure, `--figure-formats LIST` for a lesson with figures. Default `[Svg]`.
     ///
     /// The list holds distinct formats and always SVG, because the figure index shows the SVG files. With the
-    /// Cargo feature `figure-export`, `Png` adds a PNG copy of each SVG at 1.5 raster pixels per SVG pixel (150
-    /// pixels per inch at the 100 SVG pixels per inch of the figure sizes, the resolution of DesignOptPy), written
-    /// next to the SVG with the same stem. No build writes `Pdf`: no PDF converter matches the SVG renderer of
+    /// Cargo feature `figure-export`, `Png` adds a PNG copy of each SVG at 2 raster pixels per SVG pixel (200
+    /// pixels per inch at the 100 SVG pixels per inch of the figure sizes, the 200 DPI resolution of DesignOptPy),
+    /// written next to the SVG with the same stem. No build writes `Pdf`: no PDF converter matches the SVG renderer of
     /// `designopt-plotting` (see `FigureFormat::is_available`). DesignOptPy saves PNG and PDF by default
     /// (`UavFigureOptions.formats`); SVG stays the default here, because PNG needs an optional renderer and the
     /// system fonts.
@@ -744,7 +755,7 @@ impl RunOutput {
     /// `file_name` is a relative path that ends in `.svg`, such as `truss.svg` or `cases/case-1.svg`.
     /// Missing subfolders are created. Without a run folder (`--no-save`), the function writes nothing.
     /// With PNG in [`RunOptions::figure_formats`] (feature `figure-export`), the function then writes the PNG copy
-    /// with the same stem, at 1.5 raster pixels per SVG pixel, and prints `PNG: PATH`. The figure index keeps
+    /// with the same stem, at 2 raster pixels per SVG pixel, and prints `PNG: PATH`. The figure index keeps
     /// listing the SVG files.
     /// Errors: an input error when the lesson does not declare figures, or when `file_name` is not a
     /// relative `.svg` path inside the run folder. An I/O error when writing fails; the errors of

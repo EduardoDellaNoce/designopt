@@ -41,9 +41,10 @@ use designopt_examples::product_family_demos::{
     rejection_reason_name, sharing_cost, stop_reason_name, subproblem_stop_reason_name,
 };
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{GOOD_COLOR, NEUTRAL_COLOR, item_color};
+use designopt_plotting::style::{FigureColumn, FigureShape, GOOD_COLOR, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
     LinePattern, OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, overlay_svg,
+    svg_grid_with_title,
 };
 use designopt_regions::CandidateRegion;
 use designopt_sso::family::{
@@ -537,27 +538,30 @@ fn main() -> Result<()> {
             .iter()
             .filter(|layer| !layer.label.is_empty())
             .count();
-        let note = if shared.is_none() {
-            " (common bounds: empty)"
-        } else {
-            ""
+        let title = format!("Shared component designs of {count} circular solution spaces");
+        let square = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
+        let options = |title: String| PlotOptions {
+            title,
+            x_label: "x1".into(),
+            y_label: "x2".into(),
+            x_limits: Some((0.0, 1.0)),
+            y_limits: Some((0.0, 1.0)),
+            equal_aspect: Some(true),
+            height: legend_height(square.height, labeled, DEFAULT_LEGEND_ENTRIES),
+            ..square.clone()
         };
-        let plot = overlay_svg(
-            &layers,
-            &OverlayOptions::default(),
-            &PlotOptions {
-                title: format!(
-                    "Shared component designs of {count} circular solution spaces{note}"
-                ),
-                x_label: "x1".into(),
-                y_label: "x2".into(),
-                x_limits: Some((0.0, 1.0)),
-                y_limits: Some((0.0, 1.0)),
-                equal_aspect: Some(true),
-                height: legend_height(labeled, DEFAULT_LEGEND_ENTRIES),
-                ..Default::default()
-            },
-        )?;
+        // The square figure holds one title line; with empty common bounds, the title goes into a title band
+        // above the figure, and the figure names the empty bounds.
+        let plot = if shared.is_none() {
+            let panel = overlay_svg(
+                &layers,
+                &OverlayOptions::default(),
+                &options("common bounds: empty".into()),
+            )?;
+            svg_grid_with_title(&[panel], 1, &title, square.title_font_size)?
+        } else {
+            overlay_svg(&layers, &OverlayOptions::default(), &options(title))?
+        };
         out.write_svg("component_sharing.svg", &plot)?;
     }
     out.finish()

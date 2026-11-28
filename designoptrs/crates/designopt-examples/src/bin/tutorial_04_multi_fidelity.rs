@@ -74,7 +74,7 @@ use designopt_examples::run_results::{
     number, numbers, optional_count, optional_number, unavailable,
 };
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{NEUTRAL_COLOR, item_color};
+use designopt_plotting::style::{FigureColumn, FigureShape, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
     BoxSceneStyle, Camera3d, CoordinateOrder, FieldLimits, LinePattern, PlotOptions, Scene3d,
     SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SvgPlot, box_scene, diagnostic_svg,
@@ -1036,11 +1036,7 @@ fn boxes_figure(
     let view = scene3d_svg(
         &scene,
         &camera,
-        &PlotOptions {
-            width: 760,
-            height: 680,
-            ..Default::default()
-        },
+        &PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full),
     )?;
     svg_grid_with_title(
         &[view],

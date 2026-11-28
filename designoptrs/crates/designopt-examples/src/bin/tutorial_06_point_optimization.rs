@@ -66,7 +66,7 @@ use designopt_examples::run_results::{
     number, numbers, optional_count, optional_number, unavailable,
 };
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{NEUTRAL_COLOR, item_color};
+use designopt_plotting::style::{FigureColumn, FigureShape, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
     Camera3d, FieldLimits, PlotOptions, Point3d, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot,
     ellipsoid_scene, scene3d_svg,
@@ -456,11 +456,7 @@ fn candidates_figure(
             axis_labels: ["x1".into(), "x2".into(), "x3".into()],
             ..Default::default()
         },
-        &PlotOptions {
-            width: 760,
-            height: 680,
-            ..Default::default()
-        },
+        &PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full),
     )
 }
 

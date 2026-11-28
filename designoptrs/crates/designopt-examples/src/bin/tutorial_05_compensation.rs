@@ -19,7 +19,9 @@ use designopt_examples::lesson_records::{
 };
 use designopt_examples::run_results::{matrix, numbers, optional_count, optional_number};
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{MarkerShape, NEUTRAL_COLOR, item_color};
+use designopt_plotting::style::{
+    FigureColumn, FigureShape, MarkerShape, NEUTRAL_COLOR, item_color,
+};
 use designopt_plotting::{
     LinePattern, OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, overlay_svg,
 };
@@ -538,12 +540,10 @@ fn a_space_figure(
             title: "Radius-5 sphere: A-space boxes and projected full-design boxes".into(),
             x_label: "x1 (A-space)".into(),
             y_label: "x2 (A-space)".into(),
-            width: 720,
-            height: 700,
             equal_aspect: Some(true),
             x_limits: Some((-6.0, 6.0)),
             y_limits: Some((-6.0, 6.0)),
-            ..Default::default()
+            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },
     )
 }

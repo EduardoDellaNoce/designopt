@@ -41,12 +41,14 @@ use designopt_examples::sso_figures::{
     box_run_history, component_run_history, region_outline_2d, region_slice,
 };
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{BLUE, CYAN, NEUTRAL_COLOR, PHASE_COLOR, PURPLE};
+use designopt_plotting::style::{
+    BLUE, CYAN, FigureColumn, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, PURPLE,
+};
 use designopt_plotting::{
     BoxSceneStyle, Camera3d, CoordinateOrder, NamedPlot, PlotOptions, ReferenceLine,
     SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SsoComparisonOptions, SsoComparisonRun,
     SsoMetricOptions, SvgPlot, Triangle3d, box_scene, diagnostic_svg, scene3d_svg,
-    sso_comparison_views, sso_metric_views,
+    sso_comparison_views, sso_metric_views, svg_grid_with_title,
 };
 use designopt_regions::Region;
 use designopt_sso::components::ComponentOptimizationResult;
@@ -276,8 +278,9 @@ fn joined_series(
 /// One height gives three rows: the box interval (row 0, dashed), the planar intervals (row 1), and the
 /// corner intervals (row 2), from `region_slice` with the step 0.001. Two heights give the box outline
 /// (dashed) and the outlines of the two regions from `region_outline_2d` with the step 0.01. Three
-/// heights give a 3D scene with the box edges and the two regions as translucent surfaces from
-/// `region_slice` with the step 0.05. The steps are those of the DesignOptPy figures. The regions are
+/// heights give a square 3D scene with the box edges and the two regions as translucent surfaces from
+/// `region_slice` with the step 0.05, below a title band that names the component. The steps are those of the
+/// DesignOptPy figures. The regions are
 /// drawn from classified grids, so their boundaries are approximate.
 fn component_figure<'a>(study: &'a BeadSlideStudy, index: usize) -> Result<SvgPlot> {
     let group = &study.component_indices[index];
@@ -405,17 +408,24 @@ fn component_figure<'a>(study: &'a BeadSlideStudy, index: usize) -> Result<SvgPl
                     symbol,
                 })
                 .collect();
-            scene3d_svg(
+            // A square 3D view holds one short title line, so the component name goes into a title band above
+            // the view and the measures stay the view title.
+            let square = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
+            let (name, measures) = title
+                .split_once(": ")
+                .map_or((title.as_str(), ""), |(name, measures)| (name, measures));
+            let view = scene3d_svg(
                 &scene,
                 &Camera3d {
                     axis_labels: [labels[0].clone(), labels[1].clone(), labels[2].clone()],
                     ..Default::default()
                 },
                 &PlotOptions {
-                    title,
-                    ..Default::default()
+                    title: measures.into(),
+                    ..square.clone()
                 },
-            )
+            )?;
+            svg_grid_with_title(&[view], 1, name, square.title_font_size)
         }
     }
 }

@@ -24,7 +24,8 @@
 
 use crate::frame::{GlyphPaint, text_width};
 use crate::sso_frame::{
-    Anchor, AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Pos, Stroke, TickSpec, render,
+    Anchor, AxisSpec, FigureSpec, Fill, Key, Mark, Panel, PanelRow, Pos, Stroke, TickSpec,
+    landscape_frame, render,
 };
 use crate::sso_history::validate_history;
 use crate::sso_metrics::{figure, finite_max, finite_min, finite_or_nan};
@@ -116,6 +117,7 @@ pub(crate) const DEGREE_NOTE: &str = "° after a name: last sample purity below 
 const DENSE_POINTS: usize = 40;
 
 /// One run with its resolved style.
+#[derive(Clone)]
 struct Series<'a> {
     history: &'a SsoRunHistory,
     /// Box runs are family 0, component runs family 1.
@@ -164,6 +166,7 @@ impl Series<'_> {
 }
 
 /// Shared state of one comparison.
+#[derive(Clone)]
 struct Ctx<'a> {
     series: Vec<Series<'a>>,
     boxes: usize,
@@ -172,6 +175,8 @@ struct Ctx<'a> {
     /// First consolidation iteration shared by every run.
     shared_start: Option<usize>,
     width: f64,
+    /// Factor of every row height: the height scale of the width class, times the factor of the
+    /// golden landscape frame when a view is built for it.
     height_scale: f64,
     /// Box and component members of the method blocks, when the runs are split.
     blocks: Option<Vec<Vec<usize>>>,
@@ -246,7 +251,20 @@ pub fn sso_comparison_views(
     }
     let ctx = Ctx::new(box_runs, component_runs, options.column, longest);
     let mut views = Vec::new();
-    let mut push = |name: &str, figure: FigureSpec| -> Result<()> {
+    // `build` draws one view from the shared comparison values.
+    let mut push = |name: &str, build: &dyn Fn(&Ctx<'_>) -> FigureSpec| -> Result<()> {
+        let mut figure = build(&ctx);
+        // A view with one or two rows of one panel each is a golden landscape figure: it is
+        // built again with its row heights scaled to fill the frame. Views with more rows or
+        // side-by-side panels keep their row heights.
+        if let Some((height, factor)) = landscape_frame(&figure, options.column) {
+            let fitted = Ctx {
+                height_scale: ctx.height_scale * factor,
+                ..ctx.clone()
+            };
+            figure = build(&fitted);
+            figure.fixed_height = Some(height);
+        }
         if figure.plotted + figure.skipped > options.max_points {
             return Err(invalid("view records exceed max_points"));
         }
@@ -257,9 +275,8 @@ pub fn sso_comparison_views(
         Ok(())
     };
     let (samples_note, constant_counts, varying) = ctx.samples_note();
-    push(
-        "Measure",
-        ctx.history_view(HistoryView {
+    push("Measure", &|ctx| {
+        ctx.history_view(&HistoryView {
             ylabel: "measure V".into(),
             values: Box::new(|s: &Series<'_>| finite_or_nan(&s.history.measure_before_trim)),
             allow_break: true,
@@ -268,11 +285,10 @@ pub fn sso_comparison_views(
             blocks: true,
             end_names: true,
             growth: false,
-        }),
-    )?;
-    push(
-        "NormalizedMeasure",
-        ctx.history_view(HistoryView {
+        })
+    })?;
+    push("NormalizedMeasure", &|ctx| {
+        ctx.history_view(&HistoryView {
             ylabel: "normalized measure\nV_after / V_ds".into(),
             values: Box::new(normalized),
             allow_break: true,
@@ -281,34 +297,36 @@ pub fn sso_comparison_views(
             blocks: true,
             end_names: true,
             growth: false,
-        }),
-    )?;
+        })
+    })?;
     let growth_note = ctx
         .series
         .iter()
         .any(|s| s.history.growth_rate.iter().any(|v| !v.is_finite()))
         && ctx.shared_start.is_none();
-    push(
-        "GrowthRate",
-        ctx.history_view(HistoryView {
+    let growth_notes: Vec<String> = if growth_note {
+        vec![
+            "gaps: iterations without a recorded growth rate, such as consolidation iterations"
+                .into(),
+        ]
+    } else {
+        Vec::new()
+    };
+    push("GrowthRate", &|ctx| {
+        ctx.history_view(&HistoryView {
             ylabel: "growth rate".into(),
             values: Box::new(|s: &Series<'_>| s.history.growth_rate.clone()),
             allow_break: false,
             log_rule: false,
-            notes: if growth_note {
-                vec!["gaps: iterations without a recorded growth rate, such as consolidation iterations".into()]
-            } else {
-                Vec::new()
-            },
+            notes: growth_notes.clone(),
             blocks: true,
             end_names: false,
             growth: true,
-        }),
-    )?;
+        })
+    })?;
     if !constant_counts {
-        push(
-            "NumberSamples",
-            ctx.history_view(HistoryView {
+        push("NumberSamples", &|ctx| {
+            ctx.history_view(&HistoryView {
                 ylabel: "samples per iteration".into(),
                 values: Box::new(|s: &Series<'_>| {
                     s.history.evaluations.iter().map(|&e| e as f64).collect()
@@ -319,8 +337,8 @@ pub fn sso_comparison_views(
                 blocks: false,
                 end_names: false,
                 growth: false,
-            }),
-        )?;
+            })
+        })?;
     }
     let longest_time = finite_max(
         ctx.series
@@ -334,9 +352,8 @@ pub fn sso_comparison_views(
     if constant_counts {
         time_notes.extend(samples_note.clone());
     }
-    push(
-        "TotalTime",
-        ctx.history_view(HistoryView {
+    push("TotalTime", &|ctx| {
+        ctx.history_view(&HistoryView {
             ylabel: format!("cumulative time ({unit})"),
             values: Box::new(move |s: &Series<'_>| {
                 finite_or_nan(&s.history.cumulative_time)
@@ -346,18 +363,20 @@ pub fn sso_comparison_views(
             }),
             allow_break: false,
             log_rule: false,
-            notes: time_notes,
+            notes: time_notes.clone(),
             blocks: false,
             end_names: true,
             growth: false,
-        }),
-    )?;
-    push("MeasureRatioPurity", ctx.ratio_view())?;
-    push("PurityNormalizedMeasure", ctx.path_view())?;
+        })
+    })?;
+    push("MeasureRatioPurity", &|ctx| ctx.ratio_view())?;
+    push("PurityNormalizedMeasure", &|ctx| ctx.path_view())?;
     if varying {
-        push("EvaluationsPurityNormalizedMeasure", ctx.evaluations_view())?;
+        push("EvaluationsPurityNormalizedMeasure", &|ctx| {
+            ctx.evaluations_view()
+        })?;
     }
-    push("ComparisonFinal", ctx.final_view())?;
+    push("ComparisonFinal", &|ctx| ctx.final_view())?;
     Ok(views)
 }
 
@@ -1224,7 +1243,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// Return a history view over the iterations: one line per run.
-    fn history_view(&self, view: HistoryView<'_>) -> FigureSpec {
+    fn history_view(&self, view: &HistoryView<'_>) -> FigureSpec {
         let mut figure = figure(self.width);
         let curves: Vec<(Vec<f64>, Vec<f64>)> = self
             .series
@@ -1277,7 +1296,8 @@ impl<'a> Ctx<'a> {
             main.marks = shading;
             if view.end_names && members.len() <= 8 {
                 let range = [main.y.low, main.y.high];
-                let (marks, room) = self.end_names(&members, &curves, range, main_height, shared);
+                let drawn = main_height * self.height_scale;
+                let (marks, room) = self.end_names(&members, &curves, range, drawn, shared);
                 named |= self.series.iter().any(|s| s.open_end());
                 main.marks.extend(marks);
                 main.right_room = room;
@@ -1303,7 +1323,7 @@ impl<'a> Ctx<'a> {
         }
         self.block_rows(&mut figure, panel_blocks, &heights);
         figure.legend = self.legend(line_only);
-        figure.notes = view.notes;
+        figure.notes = view.notes.clone();
         figure.notes.extend(block_notes);
         if self.shared_start.is_some() {
             figure.notes.push("shaded: consolidation phase".into());
@@ -1400,7 +1420,8 @@ impl<'a> Ctx<'a> {
                         ((1..=y.len()).map(|k| k as f64).collect(), y)
                     })
                     .collect();
-                let (marks, room) = self.end_names(&members, &all, [0.0, 1.05], 120.0, shared);
+                let drawn = 120.0 * self.height_scale;
+                let (marks, room) = self.end_names(&members, &all, [0.0, 1.05], drawn, shared);
                 purity.marks.extend(marks);
                 purity.right_room = room;
                 main.right_room = room;

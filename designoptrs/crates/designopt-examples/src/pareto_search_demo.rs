@@ -44,7 +44,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
-use designopt_plotting::style::{NEUTRAL_COLOR, PHASE_COLOR, item_color};
+use designopt_plotting::style::{
+    FigureColumn, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, item_color,
+};
 use designopt_plotting::{
     CoordinateOrder, PlotOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
 };
@@ -388,7 +390,7 @@ pub fn front_check_svg(demo: &ParetoDemoResult) -> Result<SvgPlot> {
             x_label: "f1".into(),
             y_label: "f2".into(),
             equal_aspect: Some(true),
-            ..PlotOptions::default()
+            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },
     )
 }

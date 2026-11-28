@@ -12,7 +12,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_plotting::{
     GradientArrow, HistoryLine, HistoryOrder, LandscapeData, PlotOptions, PointHistoryData,
     PointResultData, PointResultPlotOptions, history_xy_svg, point_optimization_results_svg,
@@ -202,7 +202,12 @@ fn main() -> Result<()> {
                 design_variable_names: vec!["x1".into(), "x2".into()],
                 ..Default::default()
             },
-            &PlotOptions::default(),
+            // The result dashboard keeps its panel size: the panel count sets the frame.
+            &PlotOptions {
+                width: PANEL_SIZE[0],
+                height: PANEL_SIZE[1],
+                ..PlotOptions::default()
+            },
         )?;
         out.write_svg("dashboard.svg", &dashboard.figure)?;
         say!(

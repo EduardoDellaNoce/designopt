@@ -2081,7 +2081,8 @@ pub struct MovableNodeTrussFigure {
 /// hold geometry, the box whenever it is given. The axes stay hidden.
 ///
 /// Inputs: a catalogue entry and the layers. Output: the figure. The size is
-/// `PlotOptions::default()` width and height times `study.figure_size_multiplier`, and the
+/// [`crate::PANEL_SIZE`] (640 x 480 pixels; a truss drawing keeps its size) times
+/// `study.figure_size_multiplier`, and the
 /// primitive limit is at least the primitive count of the figure (members of every drawn layer,
 /// node markers, slice triangles, box edges, wall, and arrows), so a large figure draws completely
 /// and is never subsampled. A spatial study views the scene from [`movable_node_view_angles`], else
@@ -2246,7 +2247,11 @@ pub fn movable_node_truss_figure(
         camera: camera.clone(),
         ..TrussStructureOptions::default()
     };
-    let defaults = PlotOptions::default();
+    let defaults = PlotOptions {
+        width: crate::PANEL_SIZE[0],
+        height: crate::PANEL_SIZE[1],
+        ..PlotOptions::default()
+    };
     let multiplier = study.figure_size_multiplier;
     let trusses = sample_count
         + usize::from(layers.initial_design.is_some())

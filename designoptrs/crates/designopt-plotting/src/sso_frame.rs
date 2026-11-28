@@ -17,7 +17,10 @@
 //! as a NaN does.
 
 use crate::frame::{GlyphPaint, Ticks, glyph_svg, line_color, scale_by_power_of_ten, text_width};
-use crate::style::{AXIS, BACKGROUND, FONT_FAMILY, GRID, MUTED_TEXT, MarkerShape, TEXT, hex};
+use crate::style::{
+    AXIS, BACKGROUND, FONT_FAMILY, FigureColumn, FigureShape, GRID, MUTED_TEXT, MarkerShape, TEXT,
+    figure_size, hex,
+};
 use crate::{Axis, FigureText, Result, SvgPlot, TextInterpreter, escape, invalid, label_markup};
 use std::fmt::Write;
 
@@ -703,8 +706,9 @@ pub(crate) struct FigureSpec {
     pub(crate) plotted: usize,
     /// Records omitted as nonfinite.
     pub(crate) skipped: usize,
-    /// Total figure height in pixels; the data height of the first row grows or shrinks to
-    /// reach it (at least 60 pixels). `None` keeps the row heights.
+    /// Total figure height in pixels; the data heights of the rows grow or shrink in proportion
+    /// to their own heights to reach it, each to at least 60 pixels (so a figure whose text
+    /// leaves less room is taller than this height). `None` keeps the row heights.
     pub(crate) fixed_height: Option<f64>,
     /// Text sizes and interpreter of the figure. Views with [`crate::PlotOptions`] fill it from
     /// their options; the SSO run-history views use [`FigureText::STANDARD`].
@@ -999,6 +1003,47 @@ fn text_lines(
     }
 }
 
+/// Smallest data height of a row in a figure with a fixed height, in pixels.
+const MIN_FIXED_ROW_HEIGHT: f64 = 60.0;
+
+/// Return the golden landscape frame of a run-history figure, or `None` for a figure that keeps
+/// its row heights.
+///
+/// Input: a figure description built at its natural row heights, and the width class of its
+/// view. Output: `Some((height, factor))` for a figure of one or two rows of one panel each at the
+/// width of `column`; `None` for three or more rows (a height per row), a row of side-by-side
+/// panels, or a wider figure. `height` is the [`FigureShape::Landscape`] height of
+/// [`figure_size`] (396 pixels at full width, 280 in a single column). `factor` scales every row
+/// height so that the rows fill what the title, legend, row bands, and notes leave of `height`.
+/// The factor keeps every row at 60 pixels or more; when the text leaves less room, `height`
+/// grows to the height of the scaled rows.
+///
+/// A view builds its figure again with the row heights times `factor` and sets
+/// [`FigureSpec::fixed_height`] to `height`. Rebuilding, instead of only scaling the rows, keeps
+/// labels that a view spreads by pixel distances (line-end names, annotations) apart at the drawn
+/// height. The text bands do not depend on the row heights, so one rebuild reaches `height`.
+pub(crate) fn landscape_frame(figure: &FigureSpec, column: FigureColumn) -> Option<(f64, f64)> {
+    let [width, height] = figure_size(FigureShape::Landscape, column);
+    let stacked =
+        (1..=2).contains(&figure.rows.len()) && figure.rows.iter().all(|row| row.panels.len() == 1);
+    if !stacked || figure.width != f64::from(width) {
+        return None;
+    }
+    let data: f64 = figure.rows.iter().map(|row| row.height).sum();
+    let smallest = figure
+        .rows
+        .iter()
+        .map(|row| row.height)
+        .fold(f64::INFINITY, f64::min);
+    if !(data > 0.0 && smallest > 0.0) {
+        return None;
+    }
+    let bands = total_height(figure) - data;
+    let height = f64::from(height);
+    let factor = ((height - bands) / data).max(MIN_FIXED_ROW_HEIGHT / smallest);
+    Some((height.max((bands + factor * data).round()), factor))
+}
+
 /// Return the height in pixels that [`render`] gives a figure with its row heights.
 fn total_height(figure: &FigureSpec) -> f64 {
     let text = FrameText::of(figure.text);
@@ -1051,8 +1096,19 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
     {
         let mut adjusted = figure.clone();
         adjusted.fixed_height = None;
+        // The text bands do not depend on the data heights, so one proportional step reaches
+        // the fixed height unless a row stops at its minimum.
         let natural = total_height(&adjusted);
-        adjusted.rows[0].height = (adjusted.rows[0].height + total - natural).max(60.0);
+        let data = adjusted
+            .rows
+            .iter()
+            .map(|row| row.height)
+            .sum::<f64>()
+            .max(f64::MIN_POSITIVE);
+        for row in &mut adjusted.rows {
+            row.height =
+                (row.height + (total - natural) * row.height / data).max(MIN_FIXED_ROW_HEIGHT);
+        }
         return render(&adjusted);
     }
     let text = FrameText::of(figure.text);

@@ -46,7 +46,7 @@ use designopt_core::{DesignOptError, Result, format_general};
 use designopt_examples::progress_views::{
     constraint_replay, gradient_steps, line_search_replay, save_frames,
 };
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_plotting::animation::AnimationOptions;
 use designopt_plotting::{
     ConstraintProgressOptions, ConstraintSlice, ContourData, FieldLimits, GradientProgressData,
@@ -324,7 +324,13 @@ fn main() -> Result<()> {
     }
 
     if out.folder().is_some() {
-        let plot = PlotOptions::default();
+        // The progress views keep their panel size: the panel count sets the frame.
+        let [width, height] = PANEL_SIZE;
+        let plot = PlotOptions {
+            width,
+            height,
+            ..PlotOptions::default()
+        };
         // View 1: gradient progress of steepest descent on the Rosenbrock contours.
         let steps = gradient_steps(&descent)?;
         let path = descent.trajectory().points;

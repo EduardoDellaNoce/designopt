@@ -40,7 +40,7 @@ use designopt_core::{
     DesignBox, DesignOptError, Result, ellipse_2d, ellipsoid_3d, sample_latin_hypercube,
 };
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR, item_color};
+use designopt_plotting::style::{BAD_COLOR, FigureColumn, FigureShape, GOOD_COLOR, item_color};
 use designopt_plotting::{
     Camera3d, CoordinateOrder, FieldLimits, PlotOptions, Point3d, SceneLegendEntry, SceneSymbol,
     Series2d, SeriesStyle, diagnostic_svg, ellipsoid_scene, scene3d_svg,
@@ -293,8 +293,7 @@ fn ellipse_svg(
             x_limits: Some((bounds.lower()[0], bounds.upper()[0])),
             y_limits: Some((bounds.lower()[1], bounds.upper()[1])),
             equal_aspect: Some(true),
-            height: 540,
-            ..Default::default()
+            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },
     )
 }
@@ -357,9 +356,6 @@ fn ellipsoid_svg(
             axis_labels: ["x1".into(), "x2".into(), "x3".into()],
             ..Camera3d::default()
         },
-        &PlotOptions {
-            height: 600,
-            ..Default::default()
-        },
+        &PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full),
     )
 }

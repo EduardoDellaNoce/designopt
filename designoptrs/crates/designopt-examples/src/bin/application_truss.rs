@@ -9,7 +9,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_plotting::{PlotOptions, truss_svg};
 use designopt_truss::{
     TrussAnalysisOptions, TrussModel, analyze_truss_with_options, prepare_truss_geometry,
@@ -106,10 +106,13 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 Some(&result.axial_force.to_vec()),
                 Some(result.displacements.view()),
                 100.0,
+                // A truss drawing keeps its size: it is drawn to scale, and its geometry sets the frame.
                 &PlotOptions {
                     title: "Two-bar truss; deformation magnified 100 times".into(),
                     x_label: "x [m]".into(),
                     y_label: "y [m]".into(),
+                    width: PANEL_SIZE[0],
+                    height: PANEL_SIZE[1],
                     ..Default::default()
                 },
             )?,

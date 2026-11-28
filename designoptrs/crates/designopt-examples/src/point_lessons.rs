@@ -54,7 +54,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result, format_general};
-use designopt_plotting::style::{FIELD_LINE_COLOR, NEUTRAL_COLOR, item_color};
+use designopt_plotting::style::{
+    FIELD_LINE_COLOR, FigureColumn, FigureShape, NEUTRAL_COLOR, item_color,
+};
 use designopt_plotting::{
     AxisScale, ContourLayer, CoordinateOrder, FieldLimits, LinePattern, PlotOptions, Series2d,
     SeriesStyle, SvgPlot, contour_overlay_svg, contours_2d, diagnostic_svg,
@@ -799,7 +801,7 @@ pub fn lesson_figures(
             y_limits: Some((lesson.lower[1], lesson.upper[1])),
             equal_aspect: Some(true),
             max_points: FIGURE_MAX_POINTS,
-            ..PlotOptions::default()
+            ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },
     )?;
     let errors: Vec<Series2d> = summaries

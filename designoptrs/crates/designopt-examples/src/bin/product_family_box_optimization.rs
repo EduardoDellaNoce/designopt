@@ -42,7 +42,7 @@ use designopt_examples::product_family_demos::{
     pattern_mask, rectangle, scientific, stop_reason_name,
 };
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{GOOD_COLOR, item_color};
+use designopt_plotting::style::{FigureColumn, FigureShape, GOOD_COLOR, item_color};
 use designopt_plotting::{OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, overlay_svg};
 use designopt_sso::family::{
     AssignmentScheme, ContinuousSearchMethod, ContinuousSearchOptions, FamilyExecution,
@@ -443,6 +443,7 @@ fn main() -> Result<()> {
             .iter()
             .filter(|layer| !layer.label.is_empty())
             .count();
+        let square = PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full);
         let plot = overlay_svg(
             &layers,
             &OverlayOptions::default(),
@@ -453,8 +454,8 @@ fn main() -> Result<()> {
                 x_limits: Some((0.0, 1.0)),
                 y_limits: Some((0.0, 1.0)),
                 equal_aspect: Some(true),
-                height: legend_height(labeled, DEFAULT_LEGEND_ENTRIES),
-                ..Default::default()
+                height: legend_height(square.height, labeled, DEFAULT_LEGEND_ENTRIES),
+                ..square
             },
         )?;
         out.write_svg("box_family_designs.svg", &plot)?;

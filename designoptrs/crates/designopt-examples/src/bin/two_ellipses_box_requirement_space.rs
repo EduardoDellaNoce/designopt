@@ -61,7 +61,7 @@ use designopt_examples::lesson_records::{bounds_record, box_reason_text};
 use designopt_examples::run_results::{number, numbers};
 use designopt_examples::sso_figures::box_run_history;
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{BLUE, NEUTRAL_COLOR};
+use designopt_plotting::style::{BLUE, FigureColumn, FigureShape, NEUTRAL_COLOR};
 use designopt_plotting::{
     CoordinateOrder, PlotOptions, Series2d, SeriesStyle, SsoMetricOptions, diagnostic_svg,
     sso_metric_views,
@@ -392,7 +392,7 @@ fn main() -> Result<()> {
                 x_limits: Some((DESIGN_SPACE.0[0], DESIGN_SPACE.1[0])),
                 y_limits: Some((DESIGN_SPACE.0[1], DESIGN_SPACE.1[1])),
                 equal_aspect: Some(true),
-                ..Default::default()
+                ..PlotOptions::with_shape(FigureShape::Square, FigureColumn::Full)
             },
         )?;
         out.write_svg("ellipses_and_box.svg", &plot)?;

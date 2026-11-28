@@ -1,5 +1,13 @@
 # Python interface changes
 
+## Figure shapes
+
+- `PlotOptions` defaults to 640 by 396 pixels (was 640 by 480): the landscape shape of the native figures, whose width /
+  height is the golden ratio. The SSO metric, comparison, and batch views with one or two rows of panels are 640 by 396
+  pixels at `column="full"` and 453 by 280 at `"single"`, with the legend and notes inside the frame.
+- `top_down_iteration_progress_svg` draws its map and volume figures at 480 by 480 pixels by default (was 640 by 690),
+  and its options accept `slice_width` (default 640), the width of a slice figure, which `width` set before.
+
 ## Native figures, second pass
 
 - `scatter_matrix_svg` accepts `good` (Boolean per sample) and `box_lower`/`box_upper`.

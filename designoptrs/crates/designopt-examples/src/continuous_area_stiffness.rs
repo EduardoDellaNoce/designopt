@@ -1604,11 +1604,16 @@ fn bar_region_figure(
         columns: Some(slices.len()),
         ..ComponentPlotOptions::default()
     };
+    // The side-by-side region panels keep their panel size: the panel count sets the frame.
     component_regions_svg(
         &slices,
         &vec![names; slices.len()],
         &style,
-        &PlotOptions::default(),
+        &PlotOptions {
+            width: crate::PANEL_SIZE[0],
+            height: crate::PANEL_SIZE[1],
+            ..PlotOptions::default()
+        },
     )
 }
 
