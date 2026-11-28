@@ -36,6 +36,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.input_limits import InputLimits
+from designoptpy.core.io.outputs import rename_staged
 
 _INVALID_FOLDER_CHARACTER = re.compile(r'[<>:"|?*/\\]')
 _STREAM_REDIRECTION_LOCK = threading.RLock()
@@ -559,7 +560,7 @@ class RunArchive:
                 evidence_path = self.path / "Resource Policy.json"
                 temporary_path = self.path / ".resource-policy.tmp"
                 temporary_path.write_text(resource_evidence, encoding="utf-8")
-                temporary_path.replace(evidence_path)
+                rename_staged(temporary_path, evidence_path)
             if self.start_logging:
                 if self.capture_console:
                     _STREAM_REDIRECTION_LOCK.acquire()
@@ -943,7 +944,9 @@ def archive_files(
     folders are tried in order, and the first folder that contains the file supplies it. A
     missing file produces a logged warning and no destination path. ``shutil.copy2`` preserves
     source metadata. The function copies the prior archive and additions to a temporary tree
-    before replacing ``Files``.
+    before replacing ``Files``. Each folder rename goes through
+    :func:`designoptpy.core.io.rename_staged`, which retries a rename that Windows refuses for a
+    short time, for example while a virus scanner holds a copied file open.
     The lock serializes updates so concurrent additions cannot replace each other's state.
     Stored stage and backup trees permit recovery when the next update follows an interruption.
     """
@@ -1058,12 +1061,12 @@ def _archive_files_transaction(
 
         had_archive = archive_directory.exists()
         if had_archive:
-            archive_directory.replace(backup_directory)
+            rename_staged(archive_directory, backup_directory)
         try:
-            staging_directory.replace(archive_directory)
+            rename_staged(staging_directory, archive_directory)
         except BaseException:
             if had_archive and backup_directory.exists() and not archive_directory.exists():
-                backup_directory.replace(archive_directory)
+                rename_staged(backup_directory, archive_directory)
             raise
         if backup_directory.exists():
             try:
@@ -1135,7 +1138,7 @@ def _recover_interrupted_archive_transaction(
         if archive_directory.exists():
             shutil.rmtree(backup)
         else:
-            backup.replace(archive_directory)
+            rename_staged(backup, archive_directory)
     for stage in stages:
         shutil.rmtree(stage)
 

@@ -21,6 +21,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::{DesignOptError, Result, SvgPlot, invalid, invalid_xml_character};
+use designopt_core::rename_staged;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -363,7 +364,9 @@ where
 /// Replace `target` with the staged folder. An existing `target` moves into a temporary backup
 /// folder first and is removed after success, or moved back when the rename of the staged folder
 /// fails. When that restore also fails, the backup folder stays on disk and the error names it, so
-/// the earlier set is never deleted by a failed export.
+/// the earlier set is never deleted by a failed export. Each of the three renames goes through
+/// [`designopt_core::rename_staged`], which retries a rename that Windows refuses for up to 1.91 s,
+/// for example while a virus scanner or the search indexer holds a new frame file open.
 fn publish_folder(staging: tempfile::TempDir, target: &Path, parent: &Path) -> Result<()> {
     let backup = if fs::symlink_metadata(target).is_ok() {
         let holder = tempfile::Builder::new()
@@ -371,15 +374,15 @@ fn publish_folder(staging: tempfile::TempDir, target: &Path, parent: &Path) -> R
             .tempdir_in(parent)
             .map_err(|error| io_error("prepare the backup of", target, error))?;
         let moved = holder.path().join("previous");
-        fs::rename(target, &moved).map_err(|error| io_error("move aside", target, error))?;
+        rename_staged(target, &moved).map_err(|error| io_error("move aside", target, error))?;
         Some((holder, moved))
     } else {
         None
     };
-    if let Err(error) = fs::rename(staging.path(), target) {
+    if let Err(error) = rename_staged(staging.path(), target) {
         // Restore the earlier set; the staged folder is removed when `staging` drops.
         if let Some((holder, moved)) = backup
-            && fs::rename(&moved, target).is_err()
+            && rename_staged(&moved, target).is_err()
         {
             let kept = holder.keep().join("previous");
             return Err(DesignOptError::Io(format!(
@@ -702,7 +705,7 @@ mod gif_export {
                 .map_err(|error| io_error("finish GIF file", &path, error.error()))?;
             file.flush()
                 .map_err(|error| io_error("finish GIF file", &path, error))?;
-            file.persist(&path)
+            crate::persist_staged(file, &path)
                 .map_err(|error| io_error("publish GIF file", &path, error))?;
             Ok(GifSummary {
                 path,

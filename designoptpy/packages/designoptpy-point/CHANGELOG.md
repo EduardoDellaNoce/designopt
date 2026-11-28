@@ -654,6 +654,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Playback and exports also no longer request an extra canvas redraw per frame, and the slider synchronization no longer requests its own redraw.
   On the Agg canvas, an eight-frame six-panel animation rendered 11 instead of 27 times for the still images and 19 instead of 36 times for the GIF.
   The exported files were byte-identical. With the pause on, the GIF export took 2.9 s instead of 8.1 s.
+- Animations: `AnimationController.save` publishes the staged animation file through `designoptpy.core.io.rename_staged`.
+  On Windows, a rename that a virus scanner or the search indexer refuses for a short time is retried for up to 1.91 s.
+  Before, one such refusal made the export fail. Other systems and other errors keep the single rename.
 - Plots: `plot_results`, `plot_point_optimization_results` (without `constraint_function`), and `plot_constraint_optimization_progress`
   draw the constraint boundaries from the constraint values of the merit batch of the contour grid. Before, the merit evaluated the
   constraint callbacks on the grid, and the boundaries evaluated them again on the same rows. Each constraint callback now runs once

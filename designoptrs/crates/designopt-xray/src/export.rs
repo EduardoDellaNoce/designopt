@@ -591,7 +591,7 @@ impl BundleEvidence {
                 write_new(&staging.join(&name), &data)?;
                 created.push(path.join(name));
             }
-            publish_directory(&staging, path).map_err(io_error)?;
+            designopt_core::rename_staged(&staging, path).map_err(io_error)?;
             Ok(created)
         })();
         // The complete staging directory belongs to this call, including every failed writer path.
@@ -600,30 +600,6 @@ impl BundleEvidence {
         }
         let created = publish?;
         Ok(created)
-    }
-}
-
-/// Rename a complete staging directory to its final path, and retry a refused rename for a short time.
-///
-/// Input: a staging directory that this call owns, and a destination path that did not exist.
-/// Output: `Ok` after the rename, or the last rename error.
-/// On Windows, a file scanner or indexer can briefly hold a handle on a newly written file.
-/// The directory rename then fails with "access denied" (`PermissionDenied`), although a later attempt succeeds.
-/// The rename is tried at most 20 times, 50 milliseconds apart (about one second in total).
-/// Any other error, or a refusal that lasts longer, is returned at once or after the last attempt.
-fn publish_directory(staging: &Path, path: &Path) -> std::io::Result<()> {
-    const ATTEMPTS: u32 = 20;
-    let mut attempt = 1;
-    loop {
-        match fs::rename(staging, path) {
-            Err(error)
-                if error.kind() == std::io::ErrorKind::PermissionDenied && attempt < ATTEMPTS =>
-            {
-                attempt += 1;
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            result => return result,
-        }
     }
 }
 

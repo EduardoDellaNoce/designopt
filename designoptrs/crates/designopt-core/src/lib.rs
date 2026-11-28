@@ -133,6 +133,9 @@ pub use number_format::format_general;
 pub mod parallel;
 mod sampling;
 mod scoring_policy;
+// Rename staged output onto its destination, with a short retry of a rename that Windows refuses.
+mod staged_rename;
+pub use staged_rename::{rename_staged, retry_staged_rename};
 mod signal;
 mod stencil_differentiation;
 pub use mapping::{

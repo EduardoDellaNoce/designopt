@@ -173,6 +173,9 @@ The `designoptpy.sso.xray` engine of `designoptpy-sso` performs the calculations
   to a new timestamped folder. The images and the numeric files always describe the same samples.
   A save no longer fails with "the export render does not have the expected pixel size" when the export size lies a rounding error
   below a whole pixel; the check now rounds as Matplotlib does.
+  A save renames its complete staging folder onto the new folder through `designoptpy.core.io.rename_staged`. On Windows, a
+  rename that a virus scanner or the search indexer refuses for a short time is retried for up to 1.91 s. Before, one such
+  refusal made the save fail.
 - Rendering: `XRayRenderPolicy` sets the panel sizes and the window and export resolutions. `XRayRenderPlan` records one raster buffer size.
 - Requirements: Python 3.12 to 3.14, `designoptpy-core[io]`, `designoptpy-sso`, NumPy, Matplotlib 3.11 or later, and PySide6-Essentials 6.10 or later.
 - Limits: the in-process worker cannot interrupt model code that is running, so a hard deadline is not enforced.

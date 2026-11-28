@@ -869,7 +869,7 @@ impl RunOutput {
         let published = std::fs::write(&staged, text)
             .map_err(|error| DesignOptError::Io(format!("write {}: {error}", staged.display())))
             .and_then(|()| {
-                std::fs::rename(&staged, &path).map_err(|error| {
+                designopt_core::rename_staged(&staged, &path).map_err(|error| {
                     DesignOptError::Io(format!(
                         "replace {} with {}: {error}",
                         path.display(),

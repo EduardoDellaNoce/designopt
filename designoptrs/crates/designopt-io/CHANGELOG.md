@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Staged outputs retry a short Windows refusal
+
+- `staged_output_files` replaces each destination, and its rollback restores each backup, through
+  `designopt_core::rename_staged`. On Windows, a rename that fails with the access-denied error or the sharing
+  violation, for example while a virus scanner holds a staged file open, is tried again for up to 1.91 s; then the error
+  of the last attempt is returned as before. Other systems and other errors keep the single rename. Before, one such
+  refusal made the publication fail. `staged_output_files_with_replacer` keeps the injected replacement unchanged; only
+  its rollback retries. Limit: a refusal that lasts longer still fails, about 2 s later than before. Result signal: none.
+
 ### In-memory XLSX encoding
 
 - Add `workbook::encode_xlsx(data, limits) -> Result<Vec<u8>>`: the checks and the encoding of `write_xlsx`, without

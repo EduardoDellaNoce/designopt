@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 
 from designoptpy.core.configuration import ConfigurationCapture, capture_configuration
+from designoptpy.core.io.outputs import rename_staged
 
 from ._projection import SharedEvaluationMetadata
 from .models import (
@@ -474,7 +475,7 @@ def _export_npz(
     staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp.npz")
     try:
         save_archive(staged, **data)
-        staged.replace(path)
+        rename_staged(staged, path)
     finally:
         staged.unlink(missing_ok=True)
     return path
@@ -716,7 +717,7 @@ def _export_results_table(
             writer.writerow(header)
             for _, block in _iter_csv_blocks(session):
                 writer.writerows(block)
-        staged.replace(path)
+        rename_staged(staged, path)
     finally:
         staged.unlink(missing_ok=True)
     return path
@@ -870,7 +871,7 @@ def _export_results_workbook(
                 ]
             )
         workbook.save(staged)
-        staged.replace(path)
+        rename_staged(staged, path)
     finally:
         workbook.close()
         staged.unlink(missing_ok=True)

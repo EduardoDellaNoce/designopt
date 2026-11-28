@@ -777,12 +777,34 @@ impl SvgPlot {
         temporary
             .write_all(self.svg.as_bytes())
             .map_err(|error| DesignOptError::Io(format!("write SVG plot: {error}")))?;
-        // Publish only completed bytes. A persistence error still owns and removes the temporary file.
-        temporary
-            .persist(path)
-            .map(|_| ())
+        // Publish only completed bytes. A failed publication removes the temporary file.
+        persist_staged(temporary, path)
             .map_err(|error| DesignOptError::Io(format!("publish SVG plot: {error}")))
     }
+}
+
+/// Persist a complete temporary file at `path`, and retry a rename that Windows refuses for a short time.
+///
+/// Inputs: a temporary sibling of `path` that holds the complete bytes, and the destination path. An existing
+/// file at `path` is replaced. Output: `Ok(())` after the rename. Errors: the `std::io::Error` of the last
+/// `NamedTempFile::persist` attempt; the temporary file is removed when the call fails. The retry rule is the
+/// one of [`designopt_core::retry_staged_rename`]: on Windows, up to 1.91 s of waits after an access-denied
+/// error or a sharing violation; elsewhere one attempt.
+pub(crate) fn persist_staged(
+    temporary: tempfile::NamedTempFile,
+    path: &std::path::Path,
+) -> std::io::Result<()> {
+    // A failed persist returns the temporary file, so the next attempt can repeat the rename.
+    let mut staged = Some(temporary);
+    designopt_core::retry_staged_rename(|| {
+        let file = staged
+            .take()
+            .expect("each failed attempt returns the temporary file");
+        file.persist(path).map(|_| ()).map_err(|failure| {
+            staged = Some(failure.file);
+            failure.error
+        })
+    })
 }
 
 /// Return a typed invalid-input error for plotting contracts.

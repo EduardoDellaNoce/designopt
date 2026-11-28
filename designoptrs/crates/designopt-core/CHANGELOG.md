@@ -15,6 +15,18 @@
 
 ## Unreleased
 
+### Staged renames retry a short Windows refusal
+
+- Add `rename_staged(staged, destination)` and `retry_staged_rename(attempt)`. They rename staged output onto its
+  destination, with `std::fs::rename` or with any one rename attempt such as `tempfile::NamedTempFile::persist`. On
+  Windows, an attempt that fails with the access-denied error (Windows error 5) or the sharing violation (Windows error
+  32) is tried again after waits of 10, 20, 40, 80, 160, 320, 640, and 640 ms (1.91 s in all); then the error of the last
+  attempt is returned unchanged. On other systems, and for other errors, they make one attempt. Windows refuses the
+  rename while another process, such as a virus scanner or the search indexer, briefly holds a staged file open. The
+  functions use only the standard library, so the core crate gains no dependency. `designopt-io`, `designopt-plotting`,
+  `designopt-examples`, and `designopt-xray` publish their staged output through them. DesignOptPy
+  `designoptpy.core.io.rename_staged` has the same rule. Result signal: none.
+
 ### Step-mode and need-sized batch rule agree with DesignOptPy (breaking; result signal)
 
 - **Breaking:** `StencilDifferentiationOptions::relative_step` and `DifferentiationOptions::relative_step` are now

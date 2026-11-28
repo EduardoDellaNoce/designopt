@@ -840,6 +840,11 @@ A context manager controls setup and cleanup for a Python `with` block.
 - It rejects overlapping paths, directories, and symbolic-link destinations.
 - If recovery also fails, an exception group lists the retained backups for manual recovery.
 - The contract does not provide process-crash recovery, reader isolation, or locks.
+- Each replacement goes through `designoptpy.core.io.rename_staged`, which the run archive, the X-Ray exports, and the animation export also use.
+  Windows refuses a rename while another process, such as a virus scanner or the search indexer, briefly holds a staged file open.
+  On Windows, the function therefore retries a rename that fails with the access-denied error (5) or the sharing violation (32).
+  It waits 10, 20, 40, 80, 160, 320, 640, and 640 ms (1.91 s in all), and then it raises the error of the last attempt unchanged.
+  On other systems, and for other errors, it makes one attempt.
 
 ### Figure export
 
