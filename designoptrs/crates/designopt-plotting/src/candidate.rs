@@ -894,7 +894,9 @@ type IndexedSurfaceMesh = (Vec<[f64; 3]>, Vec<[usize; 3]>, bool);
 /// with the same front faces, unless a dropped face with area winds the other way. That happens
 /// when rounding joins the two sides of a region one grid layer thin into one plane: the returned
 /// faces are then one sheet with one winding, so the mark stays false and every face is drawn.
-/// Faces that the clamp folds onto an envelope edge have exactly zero area and do not count. A
+/// Faces that the clamp folds onto an envelope edge have no area: their vertices share the two
+/// exact coordinates of that edge, which the test compares without arithmetic, so it holds at
+/// any coordinate scale ([`has_area`]). Such faces do not count. A
 /// closed surface with one consistent winding has no hole: a viewing line that meets it enters the
 /// enclosed volume as often as it leaves it, so it meets at least one front face, and the renderer
 /// can skip the back faces.

@@ -12,7 +12,8 @@
   when its returned 3D faces form a closed surface: every edge belongs to exactly two faces, which traverse it in opposite
   directions. The check is exact and runs after the map to physical coordinates: the crossing triangles in grid-edge
   identity (the sorted pair of grid nodes of each crossing) must form a closed surface, and no face dropped as a repeat
-  of a returned face may have area and wind against it. So a planar sheet, 1D or 2D slices, and a region one grid layer
+  of a returned face may have area and wind against it (a face is flat only when its vertices share two coordinates
+  exactly, a comparison that holds at any coordinate scale). So a planar sheet, 1D or 2D slices, and a region one grid layer
   thin whose two sides round to one plane stay unmarked.
   `candidate_slice_scene`, `truss_structure_scene`, `component_evolution_scene`, and the 3D truss figure copy the mark to
   their triangles. Every other scene builder sets false. `isosurfaces_3d` now orders every triangle so that its normal

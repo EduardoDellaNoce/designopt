@@ -150,48 +150,62 @@ fn closed_region_scene_skips_and_counts_back_faces() {
 }
 
 /// A region that the map to physical coordinates collapses into one plane is not marked closed,
-/// so every one of its faces is drawn.
+/// so every one of its faces is drawn, at any coordinate scale.
 ///
-/// Fixture: bounds and envelope `[10, 11]^3` at the grid step 0.25, the score `z - 10`, and the
-/// acceptance `score <= 0`, so only the grid layer `z = 10` is accepted. The two sides of the
-/// extracted surface lie closer together than the rounding step of 10, so the physical map joins
-/// them into one open sheet. The scene is drawn at opacity 0.25 from above (elevation 90 degrees).
-/// Expected: the slice has faces, `closed_surface` is false, no back face is hidden, and the SVG
-/// writes one face path per face.
+/// Fixture: for each scale `s` of 1, 2^-600, and 2^600, bounds and envelope `[10 s, 11 s]^3` at the
+/// grid step 0.25, the score `(z - 10 s) / s`, and the acceptance `score <= 0`, so only the grid
+/// layer `z = 10 s` is accepted. The two sides of the extracted surface lie closer together than
+/// the rounding step of `10 s`, so the physical map joins them into one open sheet. The scene is
+/// drawn at opacity 0.25 from above (elevation 90 degrees). Expected for each scale: the slice has
+/// faces, `closed_surface` is false, no back face is hidden, and the SVG writes one face path per
+/// face.
 ///
 /// Regression: a mark set from the envelope shape alone, which marked this open sheet closed, so
-/// the renderer culled all of its faces and the region disappeared from above.
+/// the renderer culled all of its faces and the region disappeared from above; and an area test of
+/// the dropped faces whose physical cross products underflow at s = 2^-600 (or overflow at
+/// s = 2^600), which reported the sheet faces as flat and marked the sheet closed again.
 #[test]
 fn collapsed_region_is_unmarked_and_draws_every_face() {
-    let cube = DesignBox::new(array![10.0, 10.0, 10.0], array![11.0, 11.0, 11.0]).unwrap();
-    let mut classifier = |rows: ArrayView2<'_, f64>| -> Result<(Vec<bool>, Vec<f64>)> {
-        let scores: Vec<f64> = rows.rows().into_iter().map(|row| row[2] - 10.0).collect();
-        Ok((scores.iter().map(|&s| s <= 0.0).collect(), scores))
-    };
-    let options = CandidatePlotOptions {
-        step_size: Some(0.25),
-        ..CandidatePlotOptions::default()
-    };
-    let slice = candidate_slice(
-        &cube,
-        &cube,
-        &[0, 1, 2],
-        &[10.0, 10.0, 10.0],
-        &mut classifier,
-        &options,
-    )
-    .unwrap();
-    let faces = slice.faces.len();
-    assert!(faces > 0);
-    assert!(!slice.closed_surface);
-    let scene = candidate_slice_scene(&slice, 0.25).unwrap();
-    let camera = Camera3d {
-        elevation: 90.0,
-        ..Camera3d::default()
-    };
-    let plot = scene3d_svg(&scene, &camera, &PlotOptions::default()).unwrap();
-    assert_eq!(plot.hidden_back_faces, 0);
-    assert_eq!(plot.svg.matches("<path color=\"").count(), faces);
+    for s in [1.0, 2f64.powi(-600), 2f64.powi(600)] {
+        let cube =
+            DesignBox::new(array![10.0, 10.0, 10.0] * s, array![11.0, 11.0, 11.0] * s).unwrap();
+        let mut classifier = |rows: ArrayView2<'_, f64>| -> Result<(Vec<bool>, Vec<f64>)> {
+            let scores: Vec<f64> = rows
+                .rows()
+                .into_iter()
+                .map(|row| (row[2] - 10.0 * s) / s)
+                .collect();
+            Ok((scores.iter().map(|&score| score <= 0.0).collect(), scores))
+        };
+        let options = CandidatePlotOptions {
+            step_size: Some(0.25),
+            ..CandidatePlotOptions::default()
+        };
+        let slice = candidate_slice(
+            &cube,
+            &cube,
+            &[0, 1, 2],
+            &[10.0 * s, 10.0 * s, 10.0 * s],
+            &mut classifier,
+            &options,
+        )
+        .unwrap();
+        let faces = slice.faces.len();
+        assert!(faces > 0, "s = {s:e}");
+        assert!(!slice.closed_surface, "s = {s:e}");
+        let scene = candidate_slice_scene(&slice, 0.25).unwrap();
+        let camera = Camera3d {
+            elevation: 90.0,
+            ..Camera3d::default()
+        };
+        let plot = scene3d_svg(&scene, &camera, &PlotOptions::default()).unwrap();
+        assert_eq!(plot.hidden_back_faces, 0, "s = {s:e}");
+        assert_eq!(
+            plot.svg.matches("<path color=\"").count(),
+            faces,
+            "s = {s:e}"
+        );
+    }
 }
 
 /// Marching tetrahedra wind every triangle toward the values above the level, also on huge and

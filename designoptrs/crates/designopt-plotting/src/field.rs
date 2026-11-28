@@ -657,19 +657,19 @@ pub(crate) fn odd_order<T: Ord>(keys: &[T; 3]) -> bool {
     inversions % 2 == 1
 }
 
-/// Return true when the triangle has area: its cross product `(p1 - p0) × (p2 - p0)` is not
-/// exactly zero (a nonfinite product also counts as area).
+/// Return true unless the triangle is certainly flat: false only when its three vertices share two
+/// coordinates exactly, so that they lie on one line parallel to an axis.
 ///
-/// Collinear vertices that share two exact coordinates, such as the crossings that the clamp of a
-/// candidate slice moves onto one edge of its envelope, give exactly zero.
+/// Input: three distinct finite vertices. The test only compares coordinates and computes no
+/// product, so no rounding, overflow, or underflow at any coordinate scale can report a triangle
+/// with area as flat. It is conservative: other collinear vertices also count as area. The flat
+/// faces that matter are those that the clamp of a candidate slice folds onto one edge of its
+/// envelope: their vertices share the two exact coordinates of that edge.
 pub(crate) fn has_area(p: &[[f64; 3]; 3]) -> bool {
-    let u: [f64; 3] = std::array::from_fn(|i| p[1][i] - p[0][i]);
-    let v: [f64; 3] = std::array::from_fn(|i| p[2][i] - p[0][i]);
-    [
-        u[1] * v[2] - u[2] * v[1],
-        u[2] * v[0] - u[0] * v[2],
-        u[0] * v[1] - u[1] * v[0],
-    ] != [0.0; 3]
+    let shared = (0..3)
+        .filter(|&axis| p[0][axis] == p[1][axis] && p[1][axis] == p[2][axis])
+        .count();
+    shared < 2
 }
 
 /// Bound retained boundary geometry before adding the next primitive.
