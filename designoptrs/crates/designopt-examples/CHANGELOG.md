@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Results files retry a short Windows refusal
+
+- `RunOutput::write_results` and `RunOutput::write_results_as` rename the staged results file through
+  `designopt_core::rename_staged`. On Windows, a rename that fails with the access-denied error or the sharing
+  violation, for example while a virus scanner holds the staged file open, is tried again for up to 1.91 s. Before, one
+  such refusal made the run fail. Other systems and other errors keep the single rename. Result signal: none.
+
 ### Run-time tables (documentation)
 
 - Documentation: the run-time tables use new measurements of 2026-11-27 and 2026-11-28. A new release-build table

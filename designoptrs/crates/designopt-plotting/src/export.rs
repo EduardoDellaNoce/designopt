@@ -214,10 +214,7 @@ mod raster {
             temporary
                 .write_all(&bytes)
                 .map_err(|error| io("write PNG file", &error))?;
-            temporary
-                .persist(path)
-                .map(|_| ())
-                .map_err(|error| io("publish PNG file", &error))
+            crate::persist_staged(temporary, path).map_err(|error| io("publish PNG file", &error))
         }
     }
 }

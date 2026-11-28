@@ -31,7 +31,7 @@ from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.widgets import Slider
 
 from designoptpy.core.arrays import ImmutableArrayRecord
-from designoptpy.core.io.outputs import staged_output_files
+from designoptpy.core.io.outputs import rename_staged, staged_output_files
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR
 from designoptpy.point.problem import _as_real_scalar
 
@@ -505,7 +505,7 @@ class AnimationController:
                 ),
                 dpi=int(dpi),
             )
-            staged.replace(target)
+            rename_staged(staged, target)
         finally:
             staged.unlink(missing_ok=True)
             self._show_frame(selected_frame)

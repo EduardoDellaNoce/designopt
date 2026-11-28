@@ -62,6 +62,20 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   designopt-examples, not a library component. Their docstrings and the README sections "Run archives" and
   "Run results files" carry the marker, and their contract can change in DesignOptPy alone. The workspace README section
   "Stability labels" defines the labels.
+  `archive_files` are Experimental. Their DesignOptRs counterpart is incomplete: it is lesson code in designopt-examples,
+  not a library component. Their docstrings and the README sections "Run archives" and "Run results files" carry the
+  marker, and their contract can change in DesignOptPy alone. The workspace README section "Stability labels" defines
+  the labels.
+- New `designoptpy.core.io.rename_staged(staged, destination)` renames a staged file or folder onto its destination. On
+  Windows, a rename that fails with the access-denied error (Windows error 5) or the sharing violation (Windows error 32)
+  is tried again after waits of 10, 20, 40, 80, 160, 320, 640, and 640 ms (1.91 s in all); then the error of the last attempt
+  propagates unchanged. On other systems, and for other errors, it is a single `Path.replace`. Windows refuses the rename
+  while another process, such as a virus scanner or the search indexer, briefly holds a staged file open. Before, one such
+  refusal made the publication fail. `staged_output_files` (and so `save_figure`, `save_print_figure`, the GIF and video
+  export, and `write_run_results`), the resource policy file of `RunArchive`, and the `Files` folder commit and recovery of
+  `archive_files` now publish through it. The keywords `rename`, `is_windows`, and `wait` replace the rename, the system
+  test, and the wait for controlled failure tests. DesignOptRs `designopt_core::rename_staged` has the same rule.
+  Limit: a refusal that lasts longer than the bound still fails, about 2 s later than before.
 - New module `designoptpy.core.plotting.style`: `figure_style()` (Computer Modern via mathtext, Tol item-color cycle,
   constrained layout, 6.4 x 4.8 in), the color roles `GOOD_COLOR`, `BAD_COLOR`, `ITEM_COLORS`, `NEUTRAL_COLOR`,
   `PHASE_COLOR`, `TOL_BRIGHT`, and the helpers `item_color`, `darker_color`, `is_light_color`.

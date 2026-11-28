@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Staged figure files retry a short Windows refusal
+
+- `SvgPlot::write`, the PNG export, the GIF export, and `write_frame_sequence` (its backup move, its publication, and
+  its restore) rename their staged file or folder through `designopt_core::retry_staged_rename` and
+  `designopt_core::rename_staged`. On Windows, a rename that fails with the access-denied error or the sharing
+  violation, for example while a virus scanner or the search indexer holds a new frame file open, is tried again for
+  up to 1.91 s. Before, one such refusal made the export fail: a release run of `population_progress_views` once stopped
+  with "publish ... genetic_algorithm_progress: Access is denied. (os error 5)". Other systems and other errors keep the
+  single rename. The error text of a failed publication is unchanged. Limit: a refusal that lasts longer still fails,
+  about 2 s later than before. Result signal: none.
+
 ### Truthful labels of the Bayesian progress views under modeled feasibility (P60; breaking for struct literals)
 
 - Add `BayesianScoreKind` (`Acquisition`, the default, `FeasibilityWeighted`, `Feasibility`; `as_str` and `from_name` with

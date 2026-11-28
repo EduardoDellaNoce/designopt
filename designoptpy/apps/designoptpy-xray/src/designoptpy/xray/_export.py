@@ -16,6 +16,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from designoptpy.core.io.outputs import rename_staged
+
 
 @contextmanager
 def _staged_export(folder: Path) -> Iterator[Path]:
@@ -55,7 +57,7 @@ def _staged_export(folder: Path) -> Iterator[Path]:
     staging.mkdir()
     try:
         yield staging
-        staging.replace(folder)
+        rename_staged(staging, folder)
     finally:
         if staging.exists() and staging.resolve().parent == root.resolve():
             shutil.rmtree(staging)

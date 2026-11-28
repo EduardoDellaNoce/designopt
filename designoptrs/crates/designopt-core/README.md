@@ -670,6 +670,19 @@ so a digest identifies a message in practice. A digest is not a signature: anyon
 X-Ray identifies stored observations with it, and `designopt_plotting::batch::export_component` shortens long folder names with it.
 `tests/sha256_digest.rs` checks the published FIPS 180-2 test vectors.
 
+## Staged renames
+
+`rename_staged(staged, destination)` renames a complete staged file or folder onto its destination with `std::fs::rename`.
+`retry_staged_rename(attempt)` applies the same rule to any one rename attempt, such as `tempfile::NamedTempFile::persist`.
+On Windows, an attempt that fails with the access-denied error (Windows error 5) or the sharing violation (Windows error 32)
+is tried again after waits of 10, 20, 40, 80, 160, 320, 640, and 640 ms (1.91 s in all).
+Then the error of the last attempt is returned unchanged. On other systems, and for other errors, the functions make one attempt.
+Windows refuses to rename a file, or a folder that holds a file, while another process holds that file open without permission to delete it.
+Virus scanners and the search indexer open new files for a short time, so a short retry usually succeeds.
+The bound keeps a lasting refusal from stalling the caller. `designopt-io`, `designopt-plotting`, `designopt-examples`, and `designopt-xray`
+publish their staged output through these functions; on other systems than Windows, the X-Ray bundle export keeps its earlier retry of `PermissionDenied`.
+DesignOptPy `designoptpy.core.io.rename_staged` has the same rule.
+
 ## Qualification
 
 Run `cargo test -p designopt-core` from `designoptrs` with the toolchain environment in `../../PORTING.md`.
