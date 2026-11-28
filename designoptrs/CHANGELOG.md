@@ -167,6 +167,29 @@
 
 ## Unreleased
 
+### Follow-up round: figures, choice names, and staged renames (breaking)
+
+- `designopt-core`: `rename_staged` and `retry_staged_rename` retry a staged rename that Windows refuses for a short time
+  (access denied or sharing violation; waits of 1.91 s in all). `designopt-io`, `designopt-plotting`, `designopt-examples`,
+  and `designopt-xray` publish their staged output through them; on other systems the X-Ray bundle export keeps its
+  earlier retry. The new `choice_names` module states one rule for choice names: ASCII letter case and `-` against `_` do
+  not count, and nothing else changes. Every choice parser of the native crates, the Python binding, and the bridge uses
+  it; records keep the canonical names, and errors list them. Results do not change for a spelling that was accepted before.
+- `designopt-plotting` (breaking): figure shapes with the golden ratio (`FigureShape`, `figure_size`; the default figure is
+  640 by 396 pixels), PNG copies at twice the SVG size, and end-name stacks that stay inside the figure. 3D figures write
+  the style of a surface group once, skip the hidden back faces of closed surfaces (`SvgPlot::hidden_back_faces`; the
+  triangle counts keep their meaning), and give the axis names beside the box the room of their width. A static region
+  figure of the 36-coordinate truss study shrinks from 16.8 MB to 3.9 MB.
+- `designopt-examples` (breaking): `gif-export` is a default feature. A spatial rotation writes one GIF of 150 frames at
+  half size; figures without region layers also keep their 150 SVG frames. Figure sizes follow the shapes, and
+  `PANEL_SIZE` keeps the size of the figures that keep theirs. The smallest UAV figure size is 384 by 320 pixels.
+- `designopt-point` (breaking for the callback type): a custom Bayesian acquisition receives the shared model of its
+  record (`&Rc<dyn SurrogateModel>`). The Python binding therefore runs the built-in fit, with its warm start, for a
+  callable acquisition, and no longer rejects that combination.
+- `designopt-xray`: the choice values of an X-Ray configuration follow the choice-name rule when they are read.
+- `designopt-python`, the Python package, the bridge, C++, and Julia follow these changes; the Python binding exposes
+  `hidden_back_faces` and `closed_surface`. See the crate CHANGELOGs for every entry.
+
 ### Truss figure names and the wave-2 Python figures (breaking)
 
 - `designopt-plotting`: the `TrussData` and `TrussPlotOptions` fields take the DesignOptPy names (`node_positions`,
