@@ -29,6 +29,7 @@ from designoptpy.core.arrays import (
     as_float_array,
     read_only_array,
 )
+from designoptpy.core.choices import parse_choice
 
 
 def _samples(value: FloatArray, dimensions: int | None = None) -> FloatArray:
@@ -1837,8 +1838,16 @@ class BenchmarkDefinition(ImmutableArrayRecord):
                 "regime",
                 "all-good-shape-only" if unlimited else "requirement-classification",
             )
-        elif self.regime not in {"requirement-classification", "all-good-shape-only"}:
-            raise ValueError("regime must describe classification or an all-good response shape")
+        else:
+            object.__setattr__(
+                self,
+                "regime",
+                parse_choice(
+                    self.regime,
+                    ("requirement-classification", "all-good-shape-only"),
+                    name="regime",
+                ),
+            )
         for field_name, values, default in (
             (
                 "output_names",

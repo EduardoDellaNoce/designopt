@@ -8,6 +8,13 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
 
 - **Breaking:** the distribution is `designoptpy-surrogate` and the import namespace is `designoptpy.surrogate`. Before, they were
   `designopt-surrogate` and `designopt.surrogate`. No alias keeps the old names.
+- Surrogate choice names follow the choice-name rule of `designoptpy.core.choices` (ASCII letter case and `_` against `-`
+  do not count; nothing else changes): Gaussian-process kernel, basis, candidate, `optimize_hyperparameters`, uncertainty,
+  fit-failure, and SciPy optimizer method names, cascade activation and nonconvergence policies, stepwise `upper` and
+  `screening`, search methods, top-down `model_type`, acquisition nonconvergence policies, and plot choices. SciPy method
+  names are stored in their SciPy spelling, such as `"L-BFGS-B"`. Records store the canonical name; a sequence given
+  to `optimize_hyperparameters` is stored as a tuple. Results do not change for a spelling that was accepted before.
+  `measure_choice` keeps its wider rule, which also ignores `-` and `_` and accepts `"solution"`.
 - Plots follow the shared DesignOptPy figure style (`designoptpy.core.plotting.style`). Green marks only accepted or good
   designs and red only rejected or bad designs, always with a cross or hatch as a second cue; predictions and boundaries
   use dark grey or the item colors. Default display names are `$x_{i}$` and `$f_{i}$`. Figure-creating functions draw

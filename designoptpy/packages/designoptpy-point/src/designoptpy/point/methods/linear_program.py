@@ -40,6 +40,7 @@ import numpy as np
 from scipy.optimize import linprog
 
 from designoptpy.core.arrays import ImmutableArrayRecord
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.program_models import LinearProgram, _constraints, typed_program_to_problem
 from designoptpy.point.results import (
@@ -142,8 +143,11 @@ class LPBackendOptions(ImmutableArrayRecord):
                 "max_iterations",
                 validate_integer(self.max_iterations, "max_iterations", minimum=0),
             )
-        if self.method not in {"highs", "highs-ds", "highs-ipm"}:
-            raise ValueError("method must select a HiGHS backend")
+        object.__setattr__(
+            self,
+            "method",
+            parse_choice(self.method, ("highs", "highs-ds", "highs-ipm"), name="method"),
+        )
         if not isinstance(self.backend_options, Mapping):
             raise TypeError("backend_options must be a mapping")
         booleans = {"presolve", "disp"}

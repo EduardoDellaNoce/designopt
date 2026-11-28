@@ -33,6 +33,7 @@ from matplotlib.text import Annotation, Text
 from matplotlib.transforms import Bbox
 from matplotlib.typing import LineStyleType
 
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     COLUMN_LAYOUTS,
@@ -1498,7 +1499,8 @@ def _resolve_population_stage(
     ----------
     stage : PopulationStage
         ``"auto"``, ``"none"``, ``"differential_evolution"``, ``"genetic_algorithm"``, or
-        ``"particle_swarm"``.
+        ``"particle_swarm"``, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`.
     frames : Sequence[PopulationIteration]
         Nonempty retained generation records.
 
@@ -1514,15 +1516,14 @@ def _resolve_population_stage(
     TypeError
         An explicit stage does not match the record type.
     """
-    supported = {
+    supported: tuple[PopulationStage, ...] = (
         "auto",
         "none",
         "differential_evolution",
         "genetic_algorithm",
         "particle_swarm",
-    }
-    if stage not in supported:
-        raise ValueError(f"stage must be one of {sorted(supported)}.")
+    )
+    stage = parse_choice(stage, supported, name="stage")
     record = frames[0]
     if stage == "auto":
         if isinstance(record, DifferentialEvolutionIteration):

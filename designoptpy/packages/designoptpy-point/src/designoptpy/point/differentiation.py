@@ -40,6 +40,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core import numdiff
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, expand_row
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.problem import Bounds, _as_real_scalar
@@ -277,8 +278,15 @@ class DerivativePolicy(ImmutableArrayRecord):
         for name in ("use_relative_step_size", "two_probe_mixed_derivatives"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
-        if self.first_derivative_stencil not in ("three-point", "two-point"):
-            raise ValueError('first_derivative_stencil must be "three-point" or "two-point".')
+        object.__setattr__(
+            self,
+            "first_derivative_stencil",
+            parse_choice(
+                self.first_derivative_stencil,
+                ("three-point", "two-point"),
+                name="first_derivative_stencil",
+            ),
+        )
         object.__setattr__(
             self, "typical_x", _positive_coordinate_control(self.typical_x, "typical_x")
         )
@@ -1215,8 +1223,7 @@ def _jacobian_sweep(
     """
     if not isinstance(batched, bool):
         raise TypeError("batched must be a boolean.")
-    if stencil not in ("three-point", "two-point"):
-        raise ValueError('stencil must be "three-point" or "two-point".')
+    stencil = parse_choice(stencil, ("three-point", "two-point"), name="stencil")
     evaluation_point = as_float_array(point, name="point").reshape(-1)
     steps, typical = _coordinate_controls(base_step, typical_x, evaluation_point.size)
     if not np.all(np.isfinite(evaluation_point)):
@@ -2132,8 +2139,7 @@ def bfgs_inverse_update_with_record(
     (False, 'curvature', -1.0)
     """
     curvature_tolerance = _validated_curvature_tolerance(curvature_tolerance)
-    if form not in ("product", "rank-two"):
-        raise ValueError('form must be "product" or "rank-two".')
+    form = parse_choice(form, ("product", "rank-two"), name="form")
     if not isinstance(include_terms, bool):
         raise TypeError("include_terms must be a boolean.")
     matrix = as_float_array(inverse_hessian, name="inverse_hessian")

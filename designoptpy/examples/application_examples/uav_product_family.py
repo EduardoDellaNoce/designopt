@@ -84,6 +84,7 @@ from numpy.typing import NDArray
 
 from designoptpy.core import coerce_evaluation
 from designoptpy.core.arrays import ImmutableArrayRecord
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.input_limits import InputLimits
 from designoptpy.core.io import RunArchive
@@ -619,8 +620,15 @@ class UavFamilyOptions:
             value = getattr(self, name)
             if not np.isfinite(value) or value < 0.0:
                 raise ValueError(f"{name} must be finite and nonnegative")
-        if self.shape_definition not in ("none", "extremes", "extremes-and-anchors"):
-            raise ValueError("shape_definition must be none, extremes, or extremes-and-anchors")
+        object.__setattr__(
+            self,
+            "shape_definition",
+            parse_choice(
+                self.shape_definition,
+                ("none", "extremes", "extremes-and-anchors"),
+                name="shape_definition",
+            ),
+        )
 
 
 #: Small settings of a fast first run: one iteration per SSO phase with ten samples, two

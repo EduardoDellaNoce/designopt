@@ -39,6 +39,7 @@ from designoptpy.core.arrays import (
     as_samples,
     as_vector,
 )
+from designoptpy.core.choices import parse_choice
 
 type ConditionMethod = Literal["exact", "hager-higham-estimate"]
 """Method of the one-norm condition numbers of one analysis.
@@ -505,7 +506,7 @@ def analyze_truss(
     coordinate scales, so orthogonal bars with very different moduli can still pass. The result
     reports the condition number before equilibration.
     """
-    _validate_condition_method(condition_method)
+    condition_method = _validate_condition_method(condition_method)
     prepared = prepare_truss_geometry(model) if geometry is None else geometry
     if not np.array_equal(prepared.node_positions, model.node_positions) or not np.array_equal(
         prepared.connectivity, model.connectivity
@@ -1391,8 +1392,8 @@ def _estimate_one_norm(apply: Callable[[FloatArray], FloatArray], dimension: int
     return estimate
 
 
-def _validate_condition_method(condition_method: str) -> None:
-    """Raise ValueError unless ``condition_method`` names a condition method.
+def _validate_condition_method(condition_method: str) -> ConditionMethod:
+    """Return the canonical condition method that ``condition_method`` names.
 
     Parameters
     ----------
@@ -1401,16 +1402,16 @@ def _validate_condition_method(condition_method: str) -> None:
 
     Returns
     -------
-    None
-        No return value.
+    ConditionMethod
+        The canonical method. Names follow the choice-name rule of
+        :mod:`designoptpy.core.choices`.
 
     Raises
     ------
     ValueError
         If the value is not ``"exact"`` or ``"hager-higham-estimate"``.
     """
-    if condition_method not in CONDITION_METHODS:
-        raise ValueError("condition_method must be 'exact' or 'hager-higham-estimate'")
+    return parse_choice(condition_method, CONDITION_METHODS, name="condition_method")
 
 
 def _relative_residual(residual: FloatArray, denominator: FloatArray) -> FloatArray:

@@ -36,6 +36,7 @@ from designoptpy.core import (
     coerce_mapping_result,
 )
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import choice_key, parse_choice
 from designoptpy.core.evaluation import (
     ScoreFunction,
     ScoreOptions,
@@ -673,7 +674,7 @@ def optimize_quantities_of_interest_pareto(
         evaluations=tuple(cache.history),
         final_evaluation=final_evaluation,
         number_of_evaluations=cache.number_of_evaluations,
-        response_retention=response_retention,
+        response_retention=cache.retention,
         responses_truncated=cache.responses_truncated,
     )
 
@@ -934,7 +935,7 @@ def _optimize_mapped_quantities(
         optimization=optimization,
         evaluations=tuple(cache.history),
         number_of_evaluations=cache.number_of_evaluations,
-        response_retention=response_retention,
+        response_retention=cache.retention,
         responses_truncated=cache.responses_truncated,
         final_evaluation=final_evaluation,
     )
@@ -1170,14 +1171,14 @@ def optimize_performance_score(
         """
         return finite_solver_residuals(physical, physical_feasibility_weight)
 
-    # The name rule of solve: case and underscores do not change the selected solver.
+    # The name rule of solve: the choice-name rule of designoptpy.core.choices.
     default_gradient_solver = (
-        isinstance(solver, str) and solver.casefold().replace("_", "-") == "scipy-minimize"
+        isinstance(solver, str) and choice_key(solver) == "scipy-minimize"
     ) and (
         options is None
         or (
             isinstance(options, ScipyMinimizeOptions)
-            and options.method.casefold() in ("slsqp", "trust-constr")
+            and options.method in ("SLSQP", "trust-constr")
         )
     )
     return _optimize_mapped_quantities(
@@ -1269,8 +1270,7 @@ class _ResponseCache:
             ``retention`` is not a known policy, or ``maximum_records`` or ``cache_size`` is not
             a positive integer.
         """
-        if retention not in ("none", "metrics", "all"):
-            raise ValueError("response_retention must be none, metrics, or all")
+        retention = parse_choice(retention, ("none", "metrics", "all"), name="response_retention")
         if maximum_records is not None and (
             isinstance(maximum_records, bool)
             or not isinstance(maximum_records, int)

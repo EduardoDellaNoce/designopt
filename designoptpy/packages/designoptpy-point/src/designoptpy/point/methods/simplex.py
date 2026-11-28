@@ -129,6 +129,7 @@ from designoptpy.core.arrays import (
     IntArray,
     as_float_array,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.problem import (
     Bounds,
@@ -233,8 +234,11 @@ class SimplexOptions(ImmutableArrayRecord):
             raise ValueError("tolerance must be finite and positive.")
         if not isinstance(self.pivot_rule, str):
             raise TypeError("pivot_rule must be 'dantzig' or 'bland'.")
-        if self.pivot_rule not in ("dantzig", "bland"):
-            raise ValueError("pivot_rule must be 'dantzig' or 'bland'.")
+        object.__setattr__(
+            self,
+            "pivot_rule",
+            parse_choice(self.pivot_rule, ("dantzig", "bland"), name="pivot_rule"),
+        )
         if not isinstance(self.retain_tableau, bool):
             raise TypeError("retain_tableau must be a boolean.")
         if self.history_limit is not None:

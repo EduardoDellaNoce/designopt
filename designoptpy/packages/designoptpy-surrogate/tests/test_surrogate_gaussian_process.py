@@ -2426,9 +2426,9 @@ def test_rational_quadratic_fit_optimizes_its_shape() -> None:
     assert fixed_shape.fitted_rational_quadratic_alpha == (2.5,)
 
 
-@pytest.mark.parametrize("value", ["kernelscale", "sigma", "lengthscale", "Length-Scale", "NOISE"])
+@pytest.mark.parametrize("value", ["kernelscale", "sigma", "lengthscale", "length scale"])
 def test_optimization_names_have_no_aliases(value: str) -> None:
-    """Only the exact names ``length_scale``, ``signal``, ``noise``, and ``shape`` are accepted.
+    """Only the names ``length_scale``, ``signal``, ``noise``, and ``shape`` are accepted; no alias.
 
     Parameters
     ----------
@@ -2442,7 +2442,12 @@ def test_optimization_names_have_no_aliases(value: str) -> None:
 
     Notes
     -----
-    Regression: Case folding and the aliases ``kernelscale`` and ``sigma`` kept a second spelling.
+    The names follow the choice-name rule, so ``Length-Scale`` names ``length_scale``, and the
+    record stores the canonical name; ``lengthscale`` and ``length scale`` keep their difference.
+
+    Regression: The aliases ``kernelscale`` and ``sigma`` kept a second spelling.
     """
     with pytest.raises(ValueError, match="optimize_hyperparameters"):
         GaussianProcessSurrogate(optimize_hyperparameters=value)
+    folded = GaussianProcessSurrogate(optimize_hyperparameters="Length-Scale")
+    assert folded.optimize_hyperparameters == "length_scale"

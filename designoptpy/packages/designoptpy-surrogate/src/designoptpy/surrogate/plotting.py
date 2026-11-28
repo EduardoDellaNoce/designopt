@@ -50,6 +50,7 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -671,8 +672,7 @@ def plot_data_scatter_full(
         raise ValueError("design samples and measures must have matching rows")
     x_names = _names(design_variable_names, designs.shape[1], "x", "design variable")
     y_names = _names(measure_names, outputs.shape[1], "f", "measure")
-    if pairs not in {"all", "measure_variable"}:
-        raise ValueError("pairs must be all or measure_variable")
+    pairs = parse_choice(pairs, ("all", "measure_variable"), name="pairs")
     if pairs == "measure_variable":
         return _measure_variable_matrix(designs, outputs, x_names, y_names, scatter_options)
     data = np.column_stack((designs, outputs))
@@ -984,8 +984,7 @@ def plot_cross_validation_predictions(
     count = truth.shape[1]
     names = _names(measure_names, count, "f", "measure")
     column_limit = validate_integer(max_columns, "max_columns", minimum=1)
-    if panels not in ("pooled", "per-fold"):
-        raise ValueError("panels must be pooled or per-fold")
+    panels = parse_choice(panels, ("pooled", "per-fold"), name="panels")
     fold_index = np.asarray(result.fold_index).reshape(-1)
     folds = np.unique(fold_index)
     per_fold = panels == "per-fold"
@@ -2517,8 +2516,7 @@ def plot_top_down_iteration_progress(
         raise TypeError("figure_options must be a mapping or None")
     if result.design_space is None:
         raise ValueError("result does not contain its design space")
-    if plot_domain not in {"training", "design_space"}:
-        raise ValueError("plot_domain must be training or design_space")
+    plot_domain = parse_choice(plot_domain, ("training", "design_space"), name="plot_domain")
     dimension = result.design_space.dimension
     if dimension not in (2, 3):
         raise ValueError("top-down progress plots require two or three design variables")

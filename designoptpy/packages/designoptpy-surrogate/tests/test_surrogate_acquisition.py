@@ -137,10 +137,12 @@ def test_acquisition_rejects_nontext_named_uncertainty_option() -> None:
 
     Notes
     -----
+    A value that is not text is the wrong kind of value, so it raises ``TypeError``.
+
     Regression: Prevent nontext uncertainty requests from bypassing option validation.
     """
     prediction = Prediction(np.array([[0.0]]), np.array([[0.5]]), "latent")
-    with pytest.raises(ValueError, match="uncertainty_kind"):
+    with pytest.raises(TypeError, match="uncertainty_kind"):
         gaussian_straddle_acquisition(
             prediction,
             np.array([0.0]),

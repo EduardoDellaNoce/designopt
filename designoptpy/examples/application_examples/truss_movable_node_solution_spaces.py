@@ -75,6 +75,7 @@ from numpy.typing import NDArray
 
 from designoptpy.core import coerce_mapping_result
 from designoptpy.core.arrays import ImmutableArrayRecord
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, TOL_BRIGHT
@@ -811,17 +812,14 @@ def _checked_settings(
             f"topology must be one of {', '.join(MOVABLE_NODE_TRUSS_STUDY_NAMES)}, not {topology!r}"
         )
     study = movable_node_truss_study(topology)
-    selected_studies = tuple(studies)
-    if (
-        not selected_studies
-        or any(kind not in STUDY_KINDS for kind in selected_studies)
-        or len(set(selected_studies)) != len(selected_studies)
-    ):
+    selected_studies = tuple(parse_choice(kind, STUDY_KINDS, name="studies") for kind in studies)
+    if not selected_studies or len(set(selected_studies)) != len(selected_studies):
         raise ValueError(f"studies must be a nonempty selection of unique {', '.join(STUDY_KINDS)}")
-    selected_methods = tuple(component_methods)
-    if any(method not in COMPONENT_METHODS for method in selected_methods) or len(
-        set(selected_methods)
-    ) != len(selected_methods):
+    selected_methods = tuple(
+        parse_choice(method, COMPONENT_METHODS, name="component_methods")
+        for method in component_methods
+    )
+    if len(set(selected_methods)) != len(selected_methods):
         raise ValueError("component_methods must be a selection of unique 'planar' and 'corner'")
     if growth_rate is not None and (
         isinstance(growth_rate, bool)
@@ -831,8 +829,7 @@ def _checked_settings(
     ):
         raise ValueError("growth_rate must be None or finite and nonnegative")
     passes = study.trimming_passes if trimming_passes is None else trimming_passes
-    if passes not in ("single", "reduced", "full"):
-        raise ValueError("trimming_passes must be None, 'single', 'reduced', or 'full'")
+    passes = parse_choice(passes, ("single", "reduced", "full"), name="trimming_passes")
     padding = (
         count("minimum_padding", minimum_padding, 0),
         count("maximum_padding", maximum_padding, 0),

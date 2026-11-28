@@ -48,6 +48,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core import DesignEvaluator, RequirementSpace
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.input_limits import InputLimits
 from designoptpy.core.io import (
@@ -1701,7 +1702,7 @@ _ENUMERATED_OPTIONS: Mapping[str, type[StrEnum]] = {
     "leanness_order": TrimmingOrderMode,
 }
 
-# Exact text values of growth_adaptation and the built-in policy that each one names. The
+# Canonical text values of growth_adaptation and the built-in policy that each one names. The
 # texts are the DesignOptRs GrowthAdaptation names, so one table cell selects the same policy
 # in both implementations.
 _GROWTH_ADAPTATION_POLICIES: Mapping[str, GrowthAdaptationStrategy] = {
@@ -1893,9 +1894,10 @@ def _enum_value(name: str, value: object) -> object:
     """Convert table-style option values to the typed values of the option records.
 
     An infinite value of a work cap in :data:`_UNLIMITED_WHEN_INFINITE` becomes ``None``, which
-    means "no limit" in the option records. Text of an enumerated option becomes the member with
-    exactly that value. The text ``linear``, ``volume``, or ``volume-conservative`` of
+    means "no limit" in the option records. Text of an enumerated option becomes the member that
+    it names. The text ``linear``, ``volume``, or ``volume-conservative`` of
     ``growth_adaptation`` becomes the built-in policy of :data:`_GROWTH_ADAPTATION_POLICIES`.
+    Text matches under the choice-name rule of :mod:`designoptpy.core.choices`.
 
     Parameters
     ----------
@@ -1912,9 +1914,9 @@ def _enum_value(name: str, value: object) -> object:
     Raises
     ------
     ValueError
-        If a text value is not exactly the value of a member of its enumeration, or a
-        ``growth_adaptation`` text is not exactly one of the three policy names. Letter case
-        counts, so ``"omega1"`` does not name ``Omega1`` and ``"Volume"`` names no policy.
+        If a text value names no member of its enumeration, or a ``growth_adaptation`` text
+        names none of the three policies. ``"omega1"`` names ``Omega1`` and ``"Volume"`` names
+        ``volume``, but ``"volume conservative"`` names no policy.
     TypeError
         If a ``growth_adaptation`` value is neither text, a callable, nor ``None``, such as a
         number, a Boolean, or a cell.
@@ -1929,19 +1931,14 @@ def _enum_value(name: str, value: object) -> object:
         return None
     enumeration = _ENUMERATED_OPTIONS.get(name)
     if enumeration is not None and isinstance(value, str):
-        try:
-            return enumeration(value)
-        except ValueError as error:
-            choices = ", ".join(repr(member.value) for member in enumeration)
-            raise ValueError(f"{name} must be the exact text {choices}; got {value!r}") from error
+        return parse_choice(value, enumeration, name=name)
     if name == "growth_adaptation" and not (value is None or callable(value)):
-        names = "'linear', 'volume', or 'volume-conservative'"
         if not isinstance(value, str):
+            names = "'linear', 'volume', or 'volume-conservative'"
             raise TypeError(f"growth_adaptation must be callable, None, or the text {names}")
-        policy = _GROWTH_ADAPTATION_POLICIES.get(value)
-        if policy is None:
-            raise ValueError(f"growth_adaptation must be the exact text {names}; got {value!r}")
-        return policy
+        return _GROWTH_ADAPTATION_POLICIES[
+            parse_choice(value, _GROWTH_ADAPTATION_POLICIES, name="growth_adaptation")
+        ]
     return value
 
 
@@ -2097,7 +2094,8 @@ def sso_stochastic_options(
     ignored option cells. ``candidate_factories`` accepts a domain-to-region factory or a tuple
     of component factories. Bind geometric configuration on those factories; each returned
     candidate owns its initialization and trimming methods. ``growth_adaptation`` accepts a
-    callable or the exact text ``linear``, ``volume``, or ``volume-conservative``. The text
+    callable or the text ``linear``, ``volume``, or ``volume-conservative``. Choice values
+    follow the choice-name rule of :mod:`designoptpy.core.choices`. The text
     selects :func:`~designoptpy.sso.growth_rate_adaptation_linear`,
     :func:`~designoptpy.sso.growth_rate_adaptation_volume`, or
     :func:`~designoptpy.sso.growth_rate_adaptation_volume_conservative`, the same policies as
@@ -2109,7 +2107,8 @@ def sso_stochastic_options(
     Parameters
     ----------
     solution_space_type : {"box", "component"}
-        Option subclass to construct, case insensitive.
+        Option subclass to construct, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`.
     options : mapping, optional
         Base option names and values. A ``None`` value is blank and keeps the option
         default, as an empty batch cell does. Use ``"off"``, not ``None``, to disable
@@ -2136,14 +2135,12 @@ def sso_stochastic_options(
     """
 
     supplied = {**dict(options or {}), **keywords}
-    mode = solution_space_type.casefold()
+    mode = parse_choice(solution_space_type, ("box", "component"), name="solution_space_type")
     if mode == "box":
         return _build_options(BoxSsoOptions, {}, _options_from_table(supplied, BoxSsoOptions))
-    if mode == "component":
-        return _build_options(
-            ComponentSsoOptions, {}, _options_from_table(supplied, ComponentSsoOptions)
-        )
-    raise ValueError("solution_space_type must be 'box' or 'component'")
+    return _build_options(
+        ComponentSsoOptions, {}, _options_from_table(supplied, ComponentSsoOptions)
+    )
 
 
 def _callback_keywords(
@@ -2229,9 +2226,9 @@ def _callback_keywords(
                 f"callback; set {_WORKFLOW_CALLBACK_VALUES[name]} instead"
             )
         if name == "passes" and isinstance(value, str):
-            value = TrimmingPasses(value)
+            value = parse_choice(value, TrimmingPasses, name=f"{callback_name} options passes")
         elif name == "mode" and isinstance(value, str):
-            value = TrimmingOrderMode(value)
+            value = parse_choice(value, TrimmingOrderMode, name=f"{callback_name} options mode")
         elif callback_name == "candidate_sampler" and name == "maximum_batches":
             if value is None or (isinstance(value, Real) and math.isinf(float(value))):
                 raise ValueError(
@@ -2865,7 +2862,7 @@ class BatchPlotFamily(StrEnum):
       ``OptionSensitivity/<option>/<reference ID>/Sensitivity``.
 
     The plotters of :mod:`designoptpy.sso.batch_plotting` take a collection of these values,
-    or their exact text, in ``plot_families``.
+    or their text (choice-name rule of :mod:`designoptpy.core.choices`), in ``plot_families``.
     """
 
     INDIVIDUAL = "individual"
@@ -3232,8 +3229,9 @@ def _box_measure_normalization(
         If the stage is unknown (checked first, also with an explicit value), the selected
         box measure is unavailable, or the divisor is not finite and positive.
     """
-    if box_measure_stage not in {"last_sampled_before_trim", "final_returned"}:
-        raise ValueError("box_measure_stage must select sampled or returned geometry")
+    box_measure_stage = parse_choice(
+        box_measure_stage, ("last_sampled_before_trim", "final_returned"), name="box_measure_stage"
+    )
     if box_measure_comparison is not None:
         normalization = float(box_measure_comparison)
     elif box_metrics is None:

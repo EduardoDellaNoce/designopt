@@ -72,6 +72,7 @@ from scipy.integrate import trapezoid
 from scipy.interpolate import PchipInterpolator
 
 from designoptpy.core.arrays import ImmutableArrayRecord, as_samples, as_vector
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.core.plotting.colors import color_palette_tol
@@ -1159,12 +1160,8 @@ def _checked_settings(
             raise ValueError(
                 f"{name} must be finite and {'positive' if positive else 'nonnegative'}"
             )
-    checked_methods = tuple(methods)
-    if (
-        not checked_methods
-        or len(set(checked_methods)) != len(checked_methods)
-        or any(method not in METHODS for method in checked_methods)
-    ):
+    checked_methods = tuple(parse_choice(method, METHODS, name="methods") for method in methods)
+    if not checked_methods or len(set(checked_methods)) != len(checked_methods):
         raise ValueError("methods must be a nonempty selection of unique 'box', 'planar', 'corner'")
     padding = (
         count("minimum_padding", minimum_padding, 0),

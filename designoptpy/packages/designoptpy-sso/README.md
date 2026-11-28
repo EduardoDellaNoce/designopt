@@ -538,7 +538,7 @@ Corner membership and growth use `membership_box`, the envelope before corner re
 An exact face search finds each bound when its slice fits `sampling_box_maximum_points`, default 100000.
 A stopped face keeps a wider safe bound. This changes seeded sample paths without changing membership.
 
-Planar and corner regions accept `shape_definition`: `"none"`, `"extremes"`, or `"extremes-and-anchors"`, ignoring letter case.
+Planar and corner regions accept `shape_definition`: `"none"`, `"extremes"`, or `"extremes-and-anchors"`, matched under the choice-name rule of `designoptpy.core.choices`.
 It selects the boundary rows supplied as shape evidence without model evaluations.
 Planar regions default to `"none"`; corner regions default to `"extremes-and-anchors"`.
 Shape evidence can preserve a larger region and costs context-sampling work. Its benefit depends on the problem.
@@ -1012,7 +1012,7 @@ Default volume policy:
 - The policy interpolates a growth exponent using that fraction, then converts accepted-to-rejected volume ratios into a rate factor.
 - The public growth-policy functions explain the formula and the linear and conservative alternatives. Their fraction input lies in [0, 1].
   All three have the `GrowthAdaptationStrategy` call, so each can serve as `growth_adaptation`. The linear policy ignores the dimension and the added-volume fraction.
-- Batch tables, `sso_stochastic_options`, and the X-Ray `optimization_options` cell select the three policies with the exact text `linear`, `volume`, or `volume-conservative`, the DesignOptRs names.
+- Batch tables, `sso_stochastic_options`, and the X-Ray `optimization_options` cell select the three policies with the text `linear`, `volume`, or `volume-conservative`, the DesignOptRs names, matched under the choice-name rule of `designoptpy.core.choices`.
   `CommonSsoOptions` itself holds the function, and a `growth_adaptation` that is neither callable nor `None` raises `TypeError`.
 - A custom `growth_adaptation` receives clipped purity, target purity, dimension, and the estimated acceptable fraction of added volume.
 - Finite samples and this model do not guarantee search quality or unsampled feasibility.
@@ -1209,7 +1209,7 @@ WARNING records report three conditions:
 
 A severity is the importance number of a record, such as `logging.INFO` (20).
 `logging_level` is a severity threshold: the run writes a record only when its severity is at least this value.
-The option accepts a standard integer severity (used as given), a case-insensitive standard level name such as `"debug"` or `"warning"`, `"off"`, or `None`.
+The option accepts a standard integer severity (used as given), a standard level name such as `"debug"` or `"warning"` (matched under the choice-name rule of `designoptpy.core.choices`), `"off"`, or `None`.
 A Boolean raises `TypeError`, and an unknown name raises `ValueError`.
 `None` and `"off"` disable every record, including warnings. The default is `"info"`.
 `batch_sso_stochastic_analysis`, `iter_batch_sso_stochastic_analysis`, and `sso_stochastic_options` treat a `None` option value as blank: it keeps the inherited or default value, as for every option there.
@@ -1339,7 +1339,8 @@ The reader does not check the other sheets, because it never loads them.
 An SSO batch table names its options with the field names of the selected option record, `BoxSsoOptions` or `ComponentSsoOptions`.
 `<field>_options` holds the keywords of a configured function, such as `trimmer_options` for `trimmer`.
 A name that is a field of the options record is always that field: the component field `measure_options` holds a `MeasureOptions`, while `measure_options` in a box table holds the keywords of the box `measure` function.
-Names are exact: letter case, spaces, and punctuation count, and no name has an alias.
+Column names are exact: letter case, spaces, and punctuation count, and no name has an alias.
+Enumerated cell values are choice names and follow the choice-name rule of `designoptpy.core.choices`.
 A column that names no option of the selected record raises `ValueError` before any model work, also when its cells are blank.
 For example, a box table rejects the component field `use_padding`.
 Column order does not change the result.
@@ -1912,7 +1913,7 @@ The `GrowthRate` view of `plot_box_metrics` and `plot_component_metrics` draws t
 The batch comparison and sensitivity views are unmanaged `Figure` objects: pyplot does not register them, so they need no closing.
 The per-run views of `plot_batch_box_metrics` and `plot_batch_component_metrics` are pyplot figures; their `close_after_saving` closes them after saving.
 Each run adds about ten such figures.
-`plot_families` selects the figure families: `"individual"` (the per-run views), `"comparison"`, and `"sensitivity"`, as `BatchPlotFamily` members or their exact texts; the default draws all three.
+`plot_families` selects the figure families: `"individual"` (the per-run views), `"comparison"`, and `"sensitivity"`, as `BatchPlotFamily` members or their texts (the choice-name rule of `designoptpy.core.choices`); the default draws all three.
 Pass `plot_families=("comparison", "sensitivity")` to draw only the cross-run views, for example to inspect a large batch without saving. An empty collection draws nothing, and an unknown name raises `ValueError` before any figure is drawn.
 `case_ids` draws only the cases with these exact IDs, in case order; `None` (the default) draws every case. An empty or unknown selection raises `ValueError`. The other checks run on the full batch first, so a selection does not repair a misaligned batch.
 `batch_box_metric_series` and `batch_component_metric_series`, exported from `designoptpy.sso`, return the drawn data without a figure: per case, the measure before trimming (divided by the box measure when one applies), the sample purity, and the cumulative evaluations of each retained iteration as float64 arrays.
@@ -2094,7 +2095,7 @@ The reader builds these options once while it reads the workbook. An unknown nam
 The name `requirement_space` (`Omega0` to `Omega3`) selects the rule that labels samples acceptable and useful during the box optimization. It matters only with physical feasibility requirements: without them, the four rules give the same labels.
 The plots do not use the requirement space. Their categories come from the performance and physical feasibility labels alone.
 A Boolean value is a Boolean cell, `true` or `false` in any ASCII letter case, also when quoted, or the number 1 or 0.
-`marker_colors_criterion` (`worst` or `random`) and `initial_view` (`normal` or `matrix`) ignore surrounding white space and ASCII letter case.
+`marker_colors_criterion` (`worst` or `random`) and `initial_view` (`normal` or `matrix`) ignore surrounding white space of the cell; the trimmed name follows the choice-name rule of `designoptpy.core.choices`.
 The optional Stored Samples sheet opens a stored-data session. A `physical_feasibility_columns` row in Other Options names its physical columns: one quoted name, such as `'mass'`, or a one-row or one-column cell of names, such as `{'mass','cost'}`.
 A blank physical-column row means none; a malformed row raises a clear error.
 Passing `sample_data=` replaces the sheet and ignores the sheet's physical-column declaration. Supplying a model together with stored rows raises an error.

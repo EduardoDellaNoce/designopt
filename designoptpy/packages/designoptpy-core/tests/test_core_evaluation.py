@@ -1291,8 +1291,8 @@ def test_design_evaluator_protocol_is_checked_at_run_time() -> None:
     assert not isinstance(object(), DesignEvaluator)
 
 
-def test_scoring_rule_names_are_exact_and_belong_to_their_group() -> None:
-    """Each named rule selects the rule that it names, and no other spelling is accepted.
+def test_scoring_rule_names_follow_the_choice_name_rule_and_their_group() -> None:
+    """Each named rule selects the rule that it names under the choice-name rule, and nothing else.
 
     Returns
     -------
@@ -1301,7 +1301,9 @@ def test_scoring_rule_names_are_exact_and_belong_to_their_group() -> None:
 
     Notes
     -----
-    Regression: ``max`` and letter-case variants were accepted, and the default rules had no name.
+    ``WORST_CASE`` names ``worst-case``; ``max`` and ``worst case`` name no rule.
+
+    Regression: ``max`` and near misses were accepted, and the default rules had no name.
     """
     deficits = [[-1.0, -4.0], [3.0, 4.0]]
     _, default = deficit_to_label_score(deficits)
@@ -1310,7 +1312,11 @@ def test_scoring_rule_names_are_exact_and_belong_to_their_group() -> None:
     )
     assert_array_equal(named, default)
     for scorer in ("score_good", "score_bad"):
-        for name in ("max", "WORST-CASE"):
+        assert_array_equal(
+            deficit_to_label_score(deficits, **{scorer: "WORST_CASE"})[1],
+            deficit_to_label_score(deficits, **{scorer: "worst-case"})[1],
+        )
+        for name in ("max", "worst case"):
             with pytest.raises(ValueError, match=scorer):
                 deficit_to_label_score(deficits, **{scorer: name})
     with pytest.raises(ValueError, match="score_good"):

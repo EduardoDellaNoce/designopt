@@ -18,6 +18,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_vector
+from designoptpy.core.choices import parse_choice
 
 OdeFunction = Callable[..., object]
 
@@ -39,12 +40,13 @@ class RungeKuttaMethod(StrEnum):
 
     @classmethod
     def parse(cls, value: RungeKuttaMethod | str) -> RungeKuttaMethod:
-        """Accept a Runge--Kutta enumeration or a case-insensitive method name.
+        """Accept a Runge--Kutta enumeration or a method name.
 
         Parameters
         ----------
         value : RungeKuttaMethod or str
-            Enum member or case-insensitive member value.
+            Enum member or member value, matched under the choice-name rule of
+            :mod:`designoptpy.core.choices`.
 
         Returns
         -------
@@ -65,10 +67,7 @@ class RungeKuttaMethod(StrEnum):
             raise TypeError(
                 f"Runge-Kutta method must be RungeKuttaMethod or str, not {type(value).__name__}"
             )
-        for member in cls:
-            if member.value.casefold() == value.casefold():
-                return member
-        raise ValueError(f"unknown Runge-Kutta method {value!r}")
+        return parse_choice(value, cls, name="Runge-Kutta method")
 
 
 @dataclass(frozen=True, slots=True, eq=False)

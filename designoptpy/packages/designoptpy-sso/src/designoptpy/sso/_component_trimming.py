@@ -23,6 +23,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.choices import parse_choice
 
 from ._component_regions import (
     _component_measures,
@@ -2598,7 +2599,7 @@ def trim_components(
     if removal.ndim == 1:
         removal = removal[:, None]
     if isinstance(passes, str):
-        passes = TrimmingPasses(passes.casefold().replace("-", "_"))
+        passes = parse_choice(passes, TrimmingPasses, name="passes")
     if len(regions) != len(layout.indices):
         raise ValueError("regions and layout must have equal component counts")
     for region in regions:

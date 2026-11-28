@@ -26,6 +26,7 @@ from designoptpy.core.arrays import (
     as_samples,
     as_vector,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.evaluation import DeficitScoringPolicy
 from designoptpy.core.validation import validate_integer
 
@@ -1008,7 +1009,8 @@ def _face_point_preference(value: str) -> FacePointPreference:
     Parameters
     ----------
     value : str
-        ``"center"`` or ``"vertex"``. Letter case is folded and ``_`` reads as ``-``.
+        ``"center"`` or ``"vertex"``, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`.
 
     Returns
     -------
@@ -1018,15 +1020,10 @@ def _face_point_preference(value: str) -> FacePointPreference:
     Raises
     ------
     ValueError
-        If the folded value is neither ``"center"`` nor ``"vertex"``.
+        If the value names neither ``"center"`` nor ``"vertex"``.
     """
 
-    preference = value.casefold().replace("_", "-")
-    if preference == "center":
-        return "center"
-    if preference == "vertex":
-        return "vertex"
-    raise ValueError("face_point_preference must be 'center' or 'vertex'")
+    return parse_choice(value, ("center", "vertex"), name="face_point_preference")
 
 
 def find_facet_reference_point_normal(

@@ -869,7 +869,7 @@ def test_witness_rule_drops_an_older_unwitnessed_cut_that_still_bounds_the_regio
     assert region.contains([[0.1, 0.5]]).tolist() == [True]
     assert PlanarRegion(domain).redundancy_rule == "exact"
     assert PlanarRegion(domain, redundancy_rule="Witness").redundancy_rule == "witness"
-    with pytest.raises(ValueError, match="redundancy_rule must be exact or witness"):
+    with pytest.raises(ValueError, match="redundancy_rule must be one of 'exact', 'witness'"):
         PlanarRegion(domain, redundancy_rule="linear-program")
     with pytest.raises(TypeError, match="redundancy_rule must be a string"):
         PlanarRegion(domain, redundancy_rule=1)  # type: ignore[arg-type]
@@ -1033,7 +1033,7 @@ def test_witness_rule_removal_discards_stale_sampling_box_optima() -> None:
         updated = region.updated((new,))
         assert updated.cuts == kept_cuts
         np.testing.assert_allclose(updated.sampling_box.as_array(), box, rtol=0.0, atol=1e-12)
-    with pytest.raises(ValueError, match="witness_source must be evidence or anchors"):
+    with pytest.raises(ValueError, match="witness_source must be one of 'evidence', 'anchors'"):
         PlanarRegion(domain, witness_source="rows")
     with pytest.raises(TypeError, match="witness_source must be a string"):
         PlanarRegion(domain, witness_source=None)  # type: ignore[arg-type]

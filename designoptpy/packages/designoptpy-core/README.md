@@ -47,7 +47,7 @@ A Boolean mask over a full list selects a subset: its true entries, in their ord
 - `index_query` holds positions (shape, order, and repetitions stay) or a Boolean mask over the source list.
   Each column of a two-dimensional query is one query. Boolean columns of different true counts end with `NaN` padding.
 - The function also returns a Boolean destination mask per query column. A mask cannot show order or repetition.
-- `IndexBaseDirection` names the two directions. Their text is exact, without letter-case folding.
+- `IndexBaseDirection` names the two directions. Their text follows the choice-name rule of `designoptpy.core.choices`.
 
 For the mask `[True, False, True, False, True]`, the subset positions `[0, 2]` map to the full positions `[0, 4]`,
 and the full positions `[0, 1, 4]` map to the subset positions `[0, NaN, 2]`.
@@ -78,7 +78,7 @@ It does not label every design as rejected by the model.
 A row is good when every deficit is at or below zero.
 By default, a good row scores the negative weighted geometric mean of its margins.
 A bad row scores the weighted Euclidean norm of its positive violations.
-The rule names are compared exactly: `score_good` accepts `"geometric-mean"` and `"worst-case"`, and `score_bad` accepts `"euclidean-norm"` and `"worst-case"`.
+The rule names follow the choice-name rule of `designoptpy.core.choices`: `score_good` accepts `"geometric-mean"` and `"worst-case"`, and `score_bad` accepts `"euclidean-norm"` and `"worst-case"`.
 None selects the default rule of the group.
 The `"worst-case"` scorer uses the largest weighted active deficit.
 It weights like `measure_to_deficit`: a positive deficit is multiplied by its weight, and a non-positive margin is divided by it.

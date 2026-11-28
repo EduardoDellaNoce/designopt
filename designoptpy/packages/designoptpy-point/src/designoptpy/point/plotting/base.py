@@ -44,6 +44,7 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.io.outputs import staged_output_files
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -392,8 +393,10 @@ class PlotOptions(ImmutableArrayRecord):
             raise TypeError("close_after_saving must be a boolean.")
         if not isinstance(self.show_grid, (bool, str)):
             raise TypeError("show_grid must be a boolean or 'minor'.")
-        if isinstance(self.show_grid, str) and self.show_grid.casefold() != "minor":
-            raise ValueError("string show_grid must be 'minor'.")
+        if isinstance(self.show_grid, str):
+            object.__setattr__(
+                self, "show_grid", parse_choice(self.show_grid, ("minor",), name="show_grid")
+            )
         for name in (
             "figure_options",
             "save_options",
@@ -581,8 +584,8 @@ def _set_grid(axis: Axes, show_grid: bool | str) -> None:
     axis : Axes
         Axes whose grid and optional minor ticks are changed.
     show_grid : bool | str
-        True enables the major grid; false disables it. Case-insensitive 'minor' enables both tick
-        grids.
+        True enables the major grid; false disables it. ``"minor"`` (choice-name rule of
+        :mod:`designoptpy.core.choices`) enables both tick grids.
 
     Returns
     -------
@@ -592,8 +595,7 @@ def _set_grid(axis: Axes, show_grid: bool | str) -> None:
     if isinstance(show_grid, bool):
         axis.grid(show_grid)
         return
-    if show_grid.casefold() != "minor":
-        raise ValueError("show_grid must be a boolean or 'minor'.")
+    parse_choice(show_grid, ("minor",), name="show_grid")
     axis.minorticks_on()
     axis.grid(True, which="both")
 
@@ -3010,7 +3012,8 @@ def plot_constraint_boundaries_2d(
 def _history_renderer(renderer: str) -> HistoryRenderer:
     """Validate and normalize a history-drawing routine name.
 
-    The function normalizes the drawing routine name with case-insensitive matching.
+    The function matches the drawing routine name under the choice-name rule of
+    :mod:`designoptpy.core.choices`.
     It rejects names outside the supported line, step, stem, and logarithmic drawing routines.
 
     A renderer is the drawing routine used for a data series.
@@ -3021,23 +3024,27 @@ def _history_renderer(renderer: str) -> HistoryRenderer:
     ----------
     renderer : str
         ``"line"``, ``"stairs"``, ``"stem"``, ``"semilogx"``, ``"semilogy"``, or ``"loglog"``,
-        in any letter case.
+        matched under the choice-name rule of :mod:`designoptpy.core.choices`.
 
     Returns
     -------
     HistoryRenderer
-        Lowercase renderer name.
+        Canonical renderer name.
 
     Raises
     ------
     ValueError
         The name is not supported.
     """
-    normalized = renderer.casefold()
-    supported = {"line", "stairs", "stem", "semilogx", "semilogy", "loglog"}
-    if normalized not in supported:
-        raise ValueError(f"line_type must be one of {sorted(supported)}.")
-    return cast(HistoryRenderer, normalized)
+    supported: tuple[HistoryRenderer, ...] = (
+        "line",
+        "stairs",
+        "stem",
+        "semilogx",
+        "semilogy",
+        "loglog",
+    )
+    return parse_choice(renderer, supported, name="line_type")
 
 
 def _plot_history(

@@ -158,6 +158,7 @@ from scipy.optimize import OptimizeResult, minimize
 from scipy.special import ndtr
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.options import _validate_rng
@@ -506,10 +507,24 @@ class BayesianOptions(ImmutableArrayRecord):
             self.hyperparameter_max_iterations, "hyperparameter_max_iterations", minimum=1
         )
         validate_integer(self.acquisition_max_iterations, "acquisition_max_iterations", minimum=1)
-        if self.likelihood_gradient not in ("finite_difference", "analytic"):
-            raise ValueError("likelihood_gradient must be 'finite_difference' or 'analytic'.")
-        if self.acquisition_gradient not in ("finite_difference", "analytic"):
-            raise ValueError("acquisition_gradient must be 'finite_difference' or 'analytic'.")
+        object.__setattr__(
+            self,
+            "likelihood_gradient",
+            parse_choice(
+                self.likelihood_gradient,
+                ("finite_difference", "analytic"),
+                name="likelihood_gradient",
+            ),
+        )
+        object.__setattr__(
+            self,
+            "acquisition_gradient",
+            parse_choice(
+                self.acquisition_gradient,
+                ("finite_difference", "analytic"),
+                name="acquisition_gradient",
+            ),
+        )
         if self.max_training_samples is not None:
             validate_integer(self.max_training_samples, "max_training_samples", minimum=1)
         if self.evaluate_from_batch > self.trial_batch_size:
@@ -544,7 +559,9 @@ class BayesianOptions(ImmutableArrayRecord):
             raise TypeError("use_surrogate_constraints and fit_hyperparameters must be booleans.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
-        _resolved_family(self.kernel, self.basis, self.rational_quadratic_alpha)
+        kernel, basis, _ = _resolved_family(self.kernel, self.basis, self.rational_quadratic_alpha)
+        object.__setattr__(self, "kernel", kernel)
+        object.__setattr__(self, "basis", basis)
         default_family = self.kernel == "squared_exponential" and self.basis == "constant"
         if self.likelihood_gradient == "analytic" and not default_family:
             raise ValueError(f"likelihood_gradient='analytic' requires {_ANALYTIC_FAMILY_TEXT}.")
@@ -1667,8 +1684,11 @@ class GaussianProcessPrediction(ImmutableArrayRecord):
             or np.any(deviation < 0)
         ):
             raise ValueError("mean and standard_deviation must be aligned finite vectors")
-        if self.uncertainty_kind not in {"response", "latent"}:
-            raise ValueError("uncertainty_kind must be 'response' or 'latent'")
+        object.__setattr__(
+            self,
+            "uncertainty_kind",
+            parse_choice(self.uncertainty_kind, ("response", "latent"), name="uncertainty_kind"),
+        )
         object.__setattr__(self, "mean", mean)
         object.__setattr__(self, "standard_deviation", deviation)
         ImmutableArrayRecord.__post_init__(self)
@@ -1837,7 +1857,11 @@ class GaussianProcess(ImmutableArrayRecord):
             raise ValueError(
                 "length_scale and signal_variance must be positive and noise nonnegative."
             )
-        shape = _resolved_family(self.kernel, self.basis, self.rational_quadratic_alpha)
+        kernel, basis, shape = _resolved_family(
+            self.kernel, self.basis, self.rational_quadratic_alpha
+        )
+        object.__setattr__(self, "kernel", kernel)
+        object.__setattr__(self, "basis", basis)
         input_center, input_scale = _input_standardization(points)
         response_center, response_scale, _ = _family_response_standardization(values, self.basis)
         standardized_points = (points - input_center) / input_scale
@@ -1971,8 +1995,9 @@ class GaussianProcess(ImmutableArrayRecord):
             Predictive mean and standard deviation at each query point.
         """
 
-        if uncertainty_kind not in {"response", "latent"}:
-            raise ValueError("uncertainty_kind must be 'response' or 'latent'.")
+        uncertainty_kind = parse_choice(
+            uncertainty_kind, ("response", "latent"), name="uncertainty_kind"
+        )
         query = as_float_array(points, name="points")
         if query.ndim == 1:
             query = query.reshape(1, -1)
@@ -2304,9 +2329,10 @@ class GaussianProcess(ImmutableArrayRecord):
         """
 
         points, values = _training_data(training_points, training_values)
-        shape = _resolved_family(kernel, basis, rational_quadratic_alpha)
-        if likelihood_gradient not in ("finite_difference", "analytic"):
-            raise ValueError("likelihood_gradient must be 'finite_difference' or 'analytic'.")
+        kernel, basis, shape = _resolved_family(kernel, basis, rational_quadratic_alpha)
+        likelihood_gradient = parse_choice(
+            likelihood_gradient, ("finite_difference", "analytic"), name="likelihood_gradient"
+        )
         if likelihood_gradient == "analytic" and (
             kernel != "squared_exponential" or basis != "constant"
         ):
@@ -2596,13 +2622,14 @@ def _family_response_standardization(
 
 def _resolved_family(
     kernel: object, basis: object, rational_quadratic_alpha: float | None
-) -> float | None:
-    """Check one kernel and basis family and return the rational-quadratic shape it uses.
+) -> tuple[GaussianKernelName, GaussianBasisName, float | None]:
+    """Check one kernel and basis family and return its canonical names and shape.
 
     Behavior. The kernel must be one of the five kernel names and the basis one of the four
-    basis names. For ``kernel="rational_quadratic"``, a shape of None resolves to 1 and a
-    supplied shape must be finite and positive. Another kernel has no shape, so a supplied
-    shape raises instead of being ignored.
+    basis names, matched under the choice-name rule of :mod:`designoptpy.core.choices`. For
+    ``kernel="rational_quadratic"``, a shape of None resolves to 1 and a supplied shape must
+    be finite and positive. Another kernel has no shape, so a supplied shape raises instead of
+    being ignored.
 
     Parameters
     ----------
@@ -2615,37 +2642,32 @@ def _resolved_family(
 
     Returns
     -------
-    float | None
-        The positive finite shape for the rational-quadratic kernel, None for every other
-        kernel.
+    tuple
+        ``(kernel, basis, shape)``: the canonical kernel and basis names, and the positive
+        finite shape for the rational-quadratic kernel or None for every other kernel.
 
     Raises
     ------
-    TypeError, ValueError
-        The shape is not a real scalar.
+    TypeError
+        The kernel or the basis is not a string, or the shape is not a real scalar.
     ValueError
         The kernel or the basis name is unknown, the shape is not finite and positive, or a
         shape is supplied with another kernel.
     """
-    if not isinstance(kernel, str) or kernel not in _KERNEL_NAMES:
-        raise ValueError(
-            "kernel must be one of 'squared_exponential', 'exponential', 'matern32', "
-            "'matern52', or 'rational_quadratic'."
-        )
-    if not isinstance(basis, str) or basis not in _BASIS_NAMES:
-        raise ValueError("basis must be one of 'zero', 'constant', 'linear', or 'quadratic'.")
-    if kernel != "rational_quadratic":
+    kernel_name = parse_choice(kernel, _KERNEL_NAMES, name="kernel")
+    basis_name = parse_choice(basis, _BASIS_NAMES, name="basis")
+    if kernel_name != "rational_quadratic":
         if rational_quadratic_alpha is not None:
             raise ValueError(
                 "rational_quadratic_alpha applies only to kernel='rational_quadratic'."
             )
-        return None
+        return kernel_name, basis_name, None
     if rational_quadratic_alpha is None:
-        return 1.0
+        return kernel_name, basis_name, 1.0
     shape = _as_real_scalar(rational_quadratic_alpha, name="rational_quadratic_alpha")
     if not np.isfinite(shape) or shape <= 0.0:
         raise ValueError("rational_quadratic_alpha must be finite and positive.")
-    return shape
+    return kernel_name, basis_name, shape
 
 
 def _hyperparameter_start_values(

@@ -27,6 +27,7 @@ from designoptpy.core.arrays import (
     as_integer_array,
     as_samples,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry.box import Box
 
 RegionCriterion = Callable[[FloatArray], object]
@@ -947,10 +948,7 @@ def region_limit_line_search(
         raise ValueError("initial points must lie inside the design space")
     if max_iterations < 1:
         raise ValueError("max_iterations must be positive")
-    if not isinstance(first_search, str):
-        raise TypeError(f"first_search must be a string, not {type(first_search).__name__}")
-    if first_search.casefold() not in {"bracketing", "linear", "none"}:
-        raise ValueError("first_search must be 'bracketing', 'linear', or 'none'")
+    first_search = parse_choice(first_search, ("bracketing", "linear", "none"), name="first_search")
     if tolerance is not None and (not np.isfinite(tolerance) or tolerance <= 0.0):
         raise ValueError("tolerance must be positive and finite")
     known_state = None
@@ -985,7 +983,7 @@ def region_limit_line_search(
     initial_state = (
         _criterion_state(region_criterion, initial) if known_state is None else known_state
     )
-    mode = first_search.casefold()
+    mode = first_search
     if mode == "bracketing":
         # At most 52 halvings: smaller steps are not resolvable relative to the boundary step.
         first_probe = np.ldexp(maximum, -min(max_iterations, 52))

@@ -60,6 +60,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array, as_vector
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.evaluation import finite_solver_residuals
 from designoptpy.sso.family.assignments import AssignmentScheme
 from designoptpy.sso.family.polyhedral import DEFAULT_FEASIBILITY_TOLERANCE
@@ -217,12 +218,8 @@ def scipy_bounded_optimizer(
         isinstance(tolerance, bool) or not np.isfinite(tolerance) or tolerance <= 0
     ):
         raise ValueError("tolerance must be finite and positive or None")
-    if (
-        jacobian is not None
-        and not callable(jacobian)
-        and jacobian not in {"2-point", "3-point", "cs"}
-    ):
-        raise ValueError("jacobian must be a callable or supported differentiation mode")
+    if jacobian is not None and not callable(jacobian):
+        jacobian = parse_choice(jacobian, ("2-point", "3-point", "cs"), name="jacobian")
     scipy_constraints: list[dict[str, object]] = []
     if constraint is not None:
 

@@ -34,6 +34,7 @@ from designoptpy.core.arrays import (
     as_vector,
     read_only_array,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.evaluation import DeficitScoringPolicy
 from designoptpy.core.geometry import Box, grow_box
 from designoptpy.core.validation import validate_integer
@@ -351,8 +352,9 @@ def prune_planar_cuts(
 
     if not np.isfinite(redundancy_margin) or redundancy_margin < 0:
         raise ValueError("redundancy_margin must be finite and nonnegative")
-    if redundancy_proof not in ("screened", "per-cut"):
-        raise ValueError("redundancy_proof must be 'screened' or 'per-cut'")
+    redundancy_proof = parse_choice(
+        redundancy_proof, ("screened", "per-cut"), name="redundancy_proof"
+    )
     supplied = (None,) * len(cuts) if witnesses is None else tuple(witnesses)
     if len(supplied) != len(cuts):
         raise ValueError("witnesses must have one entry per cut")
@@ -1171,7 +1173,8 @@ class PlanarRegion(ImmutableArrayRecord):
         Number of cut-adding update checks since the detailed-check cadence restarted.
     shape_definition : str
         Rows marked as shape evidence: ``none`` (default), ``extremes``, or
-        ``extremes-and-anchors``. Matching ignores letter case. Shape rows are completed into
+        ``extremes-and-anchors``. Names follow the choice-name rule of
+        :mod:`designoptpy.core.choices`. Shape rows are completed into
         full designs that component trimming tries to retain. More shape rows can keep larger
         regions and require more sampling work. This choice changes seeded search paths but
         does not change the represented geometry. The value ``extremes-and-anchors`` selects the
@@ -1204,9 +1207,10 @@ class PlanarRegion(ImmutableArrayRecord):
         evidence, proposal boxes, measure samples, and seeded later iterations can then differ
         at rounding level.
     redundancy_rule : str
-        Rule of the detailed check for the cuts without a valid stored witness. Matching
-        ignores letter case. ``"exact"``, the default, removes a cut only when a linear-program
-        proof shows that the domain and the other cuts imply it by at least the
+        Rule of the detailed check for the cuts without a valid stored witness. Names follow
+        the choice-name rule of :mod:`designoptpy.core.choices`. ``"exact"``, the default,
+        removes a cut only when a linear-program proof shows that the domain and the other
+        cuts imply it by at least the
         ``redundancy_margin`` of :meth:`updated`. The region then never changes. ``"witness"``
         (opt-in) solves no linear program: it projects the witness rows of ``witness_source``
         onto the plane of each cut and keeps a cut whose projected row is a witness. It removes,
@@ -1223,7 +1227,8 @@ class PlanarRegion(ImmutableArrayRecord):
     witness_source : str
         Rows that the ``"witness"`` rule projects onto each plane. It has an effect only when
         ``redundancy_rule="witness"``; the exact rule finds its witnesses with linear programs
-        and reads no projected rows. Matching ignores letter case. ``"evidence"``, the default,
+        and reads no projected rows. Names follow the choice-name rule of
+        :mod:`designoptpy.core.choices`. ``"evidence"``, the default,
         uses every row of the stored definition before the update, then the new rows of the
         update, then the anchors of the cuts that remain after the equal-normal rule.
         ``"anchors"`` uses only those anchors, in cut order, including the anchor of each new
@@ -1362,27 +1367,25 @@ class PlanarRegion(ImmutableArrayRecord):
             "extended_update_proof_reuse",
         ):
             object.__setattr__(self, name, _binary_logical(getattr(self, name), name))
-        normalized_growth = self.growth_direction_type.casefold().replace("_", "-")
-        if normalized_growth not in {"plane-direction", "away-from-center"}:
-            raise ValueError("growth_direction_type must be plane-direction or away-from-center")
+        normalized_growth = parse_choice(
+            self.growth_direction_type,
+            ("plane-direction", "away-from-center"),
+            name="growth_direction_type",
+        )
         object.__setattr__(self, "growth_direction_type", normalized_growth)
-        if not isinstance(self.shape_definition, str):
-            raise TypeError("shape_definition must be a string")
-        shape_definition = self.shape_definition.casefold()
-        if shape_definition not in {"none", "extremes", "extremes-and-anchors"}:
-            raise ValueError("shape_definition must be none, extremes, or extremes-and-anchors")
+        shape_definition = parse_choice(
+            self.shape_definition,
+            ("none", "extremes", "extremes-and-anchors"),
+            name="shape_definition",
+        )
         object.__setattr__(self, "shape_definition", shape_definition)
-        if not isinstance(self.redundancy_rule, str):
-            raise TypeError("redundancy_rule must be a string")
-        redundancy_rule = self.redundancy_rule.casefold()
-        if redundancy_rule not in {"exact", "witness"}:
-            raise ValueError("redundancy_rule must be exact or witness")
+        redundancy_rule = parse_choice(
+            self.redundancy_rule, ("exact", "witness"), name="redundancy_rule"
+        )
         object.__setattr__(self, "redundancy_rule", redundancy_rule)
-        if not isinstance(self.witness_source, str):
-            raise TypeError("witness_source must be a string")
-        witness_source = self.witness_source.casefold()
-        if witness_source not in {"evidence", "anchors"}:
-            raise ValueError("witness_source must be evidence or anchors")
+        witness_source = parse_choice(
+            self.witness_source, ("evidence", "anchors"), name="witness_source"
+        )
         object.__setattr__(self, "witness_source", witness_source)
         if self.sampling_bounds is not None:
             _validate_contained_box(self.bounds, self.sampling_bounds, "sampling_bounds")

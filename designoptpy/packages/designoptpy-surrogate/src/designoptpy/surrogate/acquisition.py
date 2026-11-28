@@ -24,6 +24,7 @@ from typing import Literal
 import numpy as np
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.surrogate.model_protocols import _real_numeric_array
 
@@ -386,8 +387,7 @@ def accepted_optimizer_designs(
     A finite coordinate contains neither NaN (not a number) nor infinity. Bounds include
     their endpoints.
     """
-    if nonconvergence not in {"use_candidate", "error"}:
-        raise ValueError("nonconvergence must be use_candidate or error")
+    nonconvergence = parse_choice(nonconvergence, ("use_candidate", "error"), name="nonconvergence")
     designs = (
         result.designs
         if isinstance(result, AcquisitionOptimizationResult)
@@ -409,6 +409,27 @@ def accepted_optimizer_designs(
     return designs
 
 
+# The scipy.optimize.minimize methods in the spelling of the SciPy documentation. SciPy itself
+# ignores letter case. The surrogate optimizers match a supplied method name to one of these
+# canonical names under the choice-name rule of designoptpy.core.choices.
+_SCIPY_MINIMIZE_METHOD_NAMES = (
+    "Nelder-Mead",
+    "Powell",
+    "CG",
+    "BFGS",
+    "Newton-CG",
+    "L-BFGS-B",
+    "TNC",
+    "COBYLA",
+    "COBYQA",
+    "SLSQP",
+    "trust-constr",
+    "dogleg",
+    "trust-ncg",
+    "trust-exact",
+    "trust-krylov",
+)
+
 # SciPy's default absolute forward-difference step of each method that the batched gradient
 # supports. Both methods estimate a missing gradient with the same bound-aware forward rule.
 _FORWARD_DIFFERENCE_STEPS = {
@@ -425,8 +446,8 @@ def _batched_gradient_step(
     Parameters
     ----------
     method : str
-        SciPy ``minimize`` method name, in any letter case. The batched gradient supports
-        L-BFGS-B and SLSQP.
+        Canonical SciPy ``minimize`` method name (see ``_SCIPY_MINIMIZE_METHOD_NAMES``). The
+        batched gradient supports L-BFGS-B and SLSQP.
     minimize_options : mapping or None
         Nested SciPy ``options`` mapping. Its ``eps`` entry, a real scalar or a vector of
         length ``dimension``, replaces the default step of the method.

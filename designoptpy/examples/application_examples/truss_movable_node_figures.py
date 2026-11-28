@@ -50,6 +50,7 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core import CallableMapping
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.plotting.figures import (
     save_gif_video_3d_azimuth_rotation,
@@ -282,8 +283,7 @@ def movable_node_requirement_limits(
         raise ValueError("initial_performance must be a row of at least two responses")
     if not all(math.isfinite(value) and value > 0.0 for value in row[:2]):
         raise ValueError("the initial displacement and mass must be finite and positive")
-    if kind not in STUDY_KINDS:
-        raise ValueError(f"kind must be one of {', '.join(STUDY_KINDS)}, not {kind!r}")
+    kind = parse_choice(kind, STUDY_KINDS, name="kind")
     lower = np.full(row.size, -np.inf)
     lower[:2] = 0.0
     upper = np.full(row.size, np.inf)

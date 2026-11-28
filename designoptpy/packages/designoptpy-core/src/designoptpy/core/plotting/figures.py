@@ -27,6 +27,7 @@ from matplotlib.text import Text
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.arrays import FloatArray
+from designoptpy.core.choices import choice_key, parse_choice
 from designoptpy.core.io.outputs import staged_output_files
 from designoptpy.core.plotting.style import figure_style
 
@@ -157,7 +158,8 @@ def format_figure_text(
     figure : matplotlib.figure.Figure
         Figure whose existing text objects are modified.
     interpreter : {"tex", "latex", "none"}, default="tex"
-        How the markup of each text is processed, in any letter case:
+        How the markup of each text is processed. The name follows the choice-name rule of
+        :mod:`designoptpy.core.choices`:
 
         - ``"tex"``: Matplotlib math text draws text between ``$`` signs; other characters
           are literal.
@@ -240,9 +242,7 @@ def format_figure_text(
     )
     if np.any(~np.isfinite(sizes)) or np.any(sizes <= 0):
         raise ValueError("font sizes must be finite and positive")
-    normalized_interpreter = interpreter.casefold()
-    if normalized_interpreter not in {"latex", "tex", "none"}:
-        raise ValueError("interpreter must be 'latex', 'tex', or 'none'")
+    normalized_interpreter = parse_choice(interpreter, ("latex", "tex", "none"), name="interpreter")
 
     def apply(text: Text, size: float) -> None:
         """Apply the selected text-category size and the switches of the interpreter.
@@ -372,6 +372,34 @@ _SCREEN_RELATIVE_UNITS: Final[Mapping[str, str]] = MappingProxyType(
 _SUPPORTED_LENGTH_UNITS_TEXT: Final = "use inches, centimeters, millimeters, points, or pixels"
 
 
+def _figure_format(item: object, supported: tuple[str, ...]) -> str:
+    """Return the canonical name of one requested figure format.
+
+    Parameters
+    ----------
+    item : object
+        Requested format, such as ``"PNG"`` or ``".png"``. One leading run of dots, as in a
+        file suffix, is removed before the name is matched.
+    supported : tuple of str
+        Canonical format names.
+
+    Returns
+    -------
+    str
+        The element of ``supported`` that ``item`` matches under the choice-name rule of
+        :mod:`designoptpy.core.choices`.
+
+    Raises
+    ------
+    TypeError
+        If ``item`` is not a string.
+    ValueError
+        If ``item`` matches no supported format. The message lists the supported names.
+    """
+    text = item.lstrip(".") if isinstance(item, str) else item
+    return parse_choice(text, supported, name="figure format")
+
+
 def _units_per_inch(figure: Figure, units: str) -> float:
     """Return how many of the requested length units make one inch on this figure.
 
@@ -380,8 +408,8 @@ def _units_per_inch(figure: Figure, units: str) -> float:
     figure : matplotlib.figure.Figure
         Figure whose resolution (``figure.dpi``, pixels per inch) defines a pixel.
     units : str
-        One accepted spelling of inches, centimeters, millimeters, points, or pixels, in any
-        letter case.
+        One accepted spelling of inches, centimeters, millimeters, points, or pixels, matched
+        under the choice-name rule of :mod:`designoptpy.core.choices`.
 
     Returns
     -------
@@ -395,17 +423,19 @@ def _units_per_inch(figure: Figure, units: str) -> float:
         If ``units`` is screen-relative (``"normalized"``, ``"characters"``) or unknown. Every
         message contains the word "units".
     """
-    unit = units.casefold()
-    if unit in _PIXEL_UNIT_NAMES:
-        return float(figure.dpi)
-    if unit in _LENGTH_UNITS_PER_INCH:
-        return _LENGTH_UNITS_PER_INCH[unit]
+    unit = parse_choice(
+        units,
+        (*_LENGTH_UNITS_PER_INCH, *sorted(_PIXEL_UNIT_NAMES), *_SCREEN_RELATIVE_UNITS),
+        name="figure-size units",
+    )
     if unit in _SCREEN_RELATIVE_UNITS:
         raise ValueError(
             f"figure-size units {unit!r} are relative to {_SCREEN_RELATIVE_UNITS[unit]} "
             f"and are not supported; {_SUPPORTED_LENGTH_UNITS_TEXT}"
         )
-    raise ValueError(f"unsupported figure-size units {units!r}; {_SUPPORTED_LENGTH_UNITS_TEXT}")
+    if unit in _PIXEL_UNIT_NAMES:
+        return float(figure.dpi)
+    return _LENGTH_UNITS_PER_INCH[unit]
 
 
 def set_figure_size(
@@ -430,7 +460,8 @@ def set_figure_size(
         Two positive finite values: width and height in ``units``. ``None`` keeps the
         current size.
     units : str, default="inches"
-        Length unit of ``size`` and ``position``, in any letter case:
+        Length unit of ``size`` and ``position``, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`:
 
         - inches: ``"inch"``, ``"inches"``, ``"in"``;
         - centimeters: ``"centimeter(s)"``, ``"centimetre(s)"``, ``"cm"`` (2.54 per inch);
@@ -545,7 +576,10 @@ def save_figure(
     formats : iterable of str, default=("png",)
         Any of Portable Network Graphics (PNG), Portable Document Format (PDF), Scalable
         Vector Graphics (SVG), Encapsulated PostScript (EPS), Joint Photographic Experts
-        Group (JPEG), or Tagged Image File Format (TIFF) spellings.
+        Group (JPEG), or Tagged Image File Format (TIFF) spellings: ``"png"``, ``"pdf"``,
+        ``"svg"``, ``"eps"``, ``"jpg"``, ``"jpeg"``, ``"tif"``, or ``"tiff"``. The names follow
+        the choice-name rule of :mod:`designoptpy.core.choices`; a leading dot, as in a file
+        suffix, is ignored.
     dpi : int, default=150
         Pixel-image resolution passed to Matplotlib.
     transparent : bool, default=False
@@ -576,12 +610,9 @@ def save_figure(
     figure remains under the caller's control and is neither closed nor reformatted.
     """
     destination = Path(path)
-    supported = {"png", "pdf", "svg", "eps", "jpg", "jpeg", "tif", "tiff"}
+    supported = ("png", "pdf", "svg", "eps", "jpg", "jpeg", "tif", "tiff")
     format_values = (formats,) if isinstance(formats, str) else tuple(formats)
-    normalized = tuple(item.lower().lstrip(".") for item in format_values)
-    invalid = set(normalized) - supported
-    if invalid:
-        raise ValueError(f"unsupported figure formats: {sorted(invalid)}")
+    normalized = tuple(_figure_format(item, supported) for item in format_values)
     destination.parent.mkdir(parents=True, exist_ok=True)
     created = tuple(destination.with_suffix(f".{name}") for name in normalized)
     render_formats = tuple(dict.fromkeys(normalized))
@@ -641,11 +672,13 @@ def save_print_figure(
     paper_type : str, default="A4"
         Nonempty paper name used for oriented Encapsulated PostScript (EPS) output.
     paper_orientation : {"current", "portrait", "landscape"}, default="current"
-        Orientation used for EPS output when not ``"current"``.
+        Orientation used for EPS output when not ``"current"``. The name follows the
+        choice-name rule of :mod:`designoptpy.core.choices`.
     print_format : iterable of str, default=("png",)
         Requested formats: ``"jpg"`` (or ``"jpeg"``), ``"png"``, ``"tif"`` (or ``"tiff"``),
-        ``"tif-compressed"``, ``"pdf"``, ``"eps"``, and ``"svg"``. Case and leading dots are
-        ignored.
+        ``"tif-compressed"`` (or ``"tiff-compressed"``), ``"pdf"``, ``"eps"``, and ``"svg"``.
+        The names follow the choice-name rule of :mod:`designoptpy.core.choices`; a leading
+        dot, as in a file suffix, is ignored.
     resolution : int, optional
         Pixel-image dots per inch (DPI); ``None`` or zero uses the current figure DPI.
     eps_bounding_box : {"tight", "loose"}, default="tight"
@@ -686,18 +719,16 @@ def save_print_figure(
     window movement can remain after an export failure.
     """
 
-    normalized_orientation = paper_orientation.casefold()
-    if normalized_orientation not in {"current", "portrait", "landscape"}:
-        raise ValueError("paper_orientation must be 'current', 'portrait', or 'landscape'")
+    normalized_orientation = parse_choice(
+        paper_orientation, ("current", "portrait", "landscape"), name="paper_orientation"
+    )
     if not isinstance(paper_type, str) or not paper_type:
         raise ValueError("paper_type must be nonempty text")
     if resolution is not None and (
         isinstance(resolution, bool) or not isinstance(resolution, int) or resolution < 0
     ):
         raise ValueError("resolution must be a nonnegative integer or None")
-    normalized_bbox = eps_bounding_box.casefold()
-    if normalized_bbox not in {"tight", "loose"}:
-        raise ValueError("eps_bounding_box must be 'tight' or 'loose'")
+    normalized_bbox = parse_choice(eps_bounding_box, ("tight", "loose"), name="eps_bounding_box")
 
     format_aliases = {
         "jpeg": "jpg",
@@ -705,12 +736,11 @@ def save_print_figure(
         "tiff-compressed": "tif-compressed",
     }
     print_values = (print_format,) if isinstance(print_format, str) else tuple(print_format)
-    normalized_formats = tuple(str(item).casefold().lstrip(".") for item in print_values)
+    supported = ("jpg", "png", "tif", "tif-compressed", "pdf", "eps", "svg")
+    normalized_formats = tuple(
+        _figure_format(item, (*supported, *format_aliases)) for item in print_values
+    )
     requested = tuple(format_aliases.get(item, item) for item in normalized_formats)
-    supported = {"jpg", "png", "tif", "tif-compressed", "pdf", "eps", "svg"}
-    invalid = set(requested) - supported
-    if invalid:
-        raise ValueError(f"unsupported figure formats: {sorted(invalid)}")
     requested = tuple(dict.fromkeys(requested))
     if normalized_bbox != "tight" and "eps" not in requested:
         raise ValueError("EPS-specific options require EPS output")
@@ -760,7 +790,8 @@ def save_print_figure(
             save_options["pil_kwargs"] = {"compression": "tiff_lzw"}
         if output_format == "eps" and normalized_orientation != "current":
             save_options["orientation"] = normalized_orientation
-            save_options["papertype"] = paper_type.casefold()
+            # Matplotlib reads lowercase paper names; the choice key lowers ASCII letters.
+            save_options["papertype"] = choice_key(paper_type)
         render_plans.append((output, save_options))
     created = tuple(output for output, _ in render_plans)
     try:
@@ -896,7 +927,10 @@ def save_gif_video_3d_azimuth_rotation(
 
         Any other key raises ``ValueError``.
     video_writer_profile : str, default="Motion JPEG 2000"
-        Compatibility profile determining extension and default codec. Motion JPEG 2000
+        Compatibility profile determining extension and default codec: ``"MPEG-4"``,
+        ``"Motion JPEG AVI"``, ``"Motion JPEG 2000"``, ``"Uncompressed AVI"``, or
+        ``"Archival"``. The canonical names are the lowercase forms; the name follows the
+        choice-name rule of :mod:`designoptpy.core.choices`. Motion JPEG 2000
         retains the ``.mj2`` suffix and uses an explicit QuickTime movie (MOV) container
         with the ``mjp2`` format brand. Explicit extra_args can override these encoder options.
     video_writer_options : mapping or name/value sequence, optional
@@ -1032,9 +1066,7 @@ def save_gif_video_3d_azimuth_rotation(
             "uncompressed avi": (".avi", "rawvideo"),
             "archival": (".avi", "ffv1"),
         }
-        profile = video_writer_profile.casefold()
-        if profile not in profiles:
-            raise ValueError(f"unsupported video_writer_profile {video_writer_profile!r}")
+        profile = parse_choice(video_writer_profile, profiles, name="video_writer_profile")
         extension, default_codec = profiles[profile]
         codec = str(video_options.pop("codec", default_codec))
         bitrate_value = video_options.pop("bitrate", -1)

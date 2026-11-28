@@ -24,6 +24,8 @@ from typing import Any, SupportsIndex, cast
 import numpy as np
 from numpy.typing import ArrayLike, DTypeLike, NDArray
 
+from designoptpy.core.choices import parse_choice
+
 __all__ = [
     "BoolArray",
     "FloatArray",
@@ -844,7 +846,8 @@ def convert_index_base(
         - A Boolean mask over the source list, with ``n_source`` rows. Each column selects
           the source positions of its true entries, in increasing order.
     direction : IndexBaseDirection or str
-        ``"subset-to-full"`` or ``"full-to-subset"``, exact text. The source length
+        ``"subset-to-full"`` or ``"full-to-subset"``, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`. The source length
         ``n_source`` is ``n_subset`` for ``"subset-to-full"`` and ``n_full`` for
         ``"full-to-subset"``. The destination length ``n_destination`` is the other length.
 
@@ -867,7 +870,7 @@ def convert_index_base(
         If ``direction`` is not text.
     ValueError
         If ``is_in_subset`` is not a nonempty one-dimensional Boolean array, ``direction`` is
-        not one of the two exact names, or ``index_query`` does not have one or two axes. Also
+        names neither direction, or ``index_query`` does not have one or two axes. Also
         if a Boolean query does not have ``n_source`` rows, a position query holds a value
         that is not a nonnegative integer, or a position is at or above ``n_source``.
 
@@ -903,10 +906,7 @@ def convert_index_base(
             "direction must be an IndexBaseDirection or its text; "
             f"received {type(direction).__name__}"
         )
-    try:
-        conversion = IndexBaseDirection(direction)
-    except ValueError:
-        raise ValueError("direction must be 'subset-to-full' or 'full-to-subset'") from None
+    conversion = parse_choice(direction, IndexBaseDirection, name="direction")
     if conversion is IndexBaseDirection.SUBSET_TO_FULL:
         # Lookup table: entry k is the full position of the k-th selected entry.
         table = np.flatnonzero(mask).astype(np.float64)

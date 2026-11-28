@@ -2036,7 +2036,8 @@ def test_gradient_options_require_the_reference_policy() -> None:
     Notes
     -----
     Only the reference policy computes a derivative, so controls for another policy would have
-    no effect. Policy names are exact, so a capitalized name is unknown.
+    no effect. Policy names follow the choice-name rule, so the near miss ``"retain"`` is
+    unknown.
 
     Regression: accepted inputs without effect, or an unknown policy that silently draws.
     """
@@ -2050,7 +2051,7 @@ def test_gradient_options_require_the_reference_policy() -> None:
     with pytest.raises(ValueError, match="gradient_policy must be"):
         plot_point_optimization_results(
             gradient_trace_result(),
-            gradient_policy="Retained",  # type: ignore[arg-type]
+            gradient_policy="retain",  # type: ignore[arg-type]
             show_surface=False,
         )
 

@@ -29,10 +29,12 @@ from scipy.optimize import minimize
 
 from designoptpy.core import DeficitConversionPolicy, measure_normalization_factor
 from designoptpy.core.arrays import BoolArray, FloatArray, IntArray
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.regions import region_limit_line_search, select_max_distance
 from designoptpy.core.validation import validate_integer
 from designoptpy.surrogate.acquisition import (
+    _SCIPY_MINIMIZE_METHOD_NAMES,
     AcquisitionOptimizationResult,
     CandidateSelection,
     _batched_gradient_step,
@@ -452,7 +454,9 @@ def scipy_internal_acquisition_optimizer(
             raise ValueError("acquisition must return one finite value per candidate")
         return -float(value.reshape(-1)[0])
 
-    method = str(options.pop("method", "SLSQP"))
+    method = parse_choice(
+        options.pop("method", "SLSQP"), _SCIPY_MINIMIZE_METHOD_NAMES, name="optimizer method"
+    )
     tolerance = options.pop("tol", None)
     minimize_options = options.pop("options", None)
     batched_gradient = options.pop("batched_gradient", False)
