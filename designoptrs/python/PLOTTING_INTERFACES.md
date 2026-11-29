@@ -813,6 +813,7 @@ class RotationGifOptions(TypedDict, total=False):
     comment: str | None
     scale: float
     quantization_speed: int
+    workers: int | None
 
 def azimuth_rotation_frame_count(rotation: AzimuthRotationOptions | None=None) -> int:
     ...
