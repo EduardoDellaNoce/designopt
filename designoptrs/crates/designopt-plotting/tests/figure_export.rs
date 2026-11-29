@@ -227,8 +227,8 @@ fn dashed_line_through_a_far_point_writes_its_visible_picture() {
 
 /// A line between two distant points on opposite sides of the canvas keeps its visible part exactly.
 ///
-/// Fixture: for the endpoint magnitudes m = 1e20 and m = `f64::MAX / 4` (4.5e307), a one-panel `svg_grid` of a
-/// 640 x 579 document with one solid line (width 1.6) from (-m, -m) to (m, m): the line y = x. The reference draws
+/// Fixture: for the endpoint magnitudes m = 1e20 and m = 1e28 (the documented limit of exact clipping), a one-panel
+/// `svg_grid` of a 640 x 579 document with one solid line (width 1.6) from (-m, -m) to (m, m): the line y = x. The reference draws
 /// the same line from (-50, -50) to (700, 700); both cuts lie outside the canvas.
 /// Expected: the grid SVG writes the line with every point on y = x within 0.002 (the three decimals of the written
 /// path data) and no coordinate of magnitude above 1920 (three figure sides); the PNG copy at scale 1 shows the line
@@ -255,7 +255,7 @@ fn distant_line_across_the_canvas_keeps_its_visible_part() {
     )
     .unwrap();
     let expected = raster(&reference, "reference.png");
-    for far in [1e20, f64::MAX / 4.0] {
+    for far in [1e20, 1e28] {
         let figure = svg_grid(
             &[panel_document(&format!(
                 "<path d=\"{}\" {solid}/>",

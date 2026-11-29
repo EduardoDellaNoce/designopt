@@ -22,7 +22,8 @@ A value far outside the axes can map to a pixel coordinate far outside the figur
 Renderers that compute in 32-bit floats, such as `resvg`, cannot draw such a line, so every figure keeps its drawn
 coordinates near the canvas. An element with a coordinate more than twice the larger figure side outside the canvas
 is clipped to the band one figure side around the canvas. The clipping keeps the visible part of each line and fill
-exactly, and the dash phase of each dashed line. It removes markers and texts that cannot reach that band.
+exactly (within 0.01 px for endpoints up to about 1e28 px; beyond that, the output stays finite and its position is
+best effort), and the dash phase of each dashed line. It removes markers and texts that cannot reach that band.
 A figure without such a coordinate keeps its exact SVG text.
 `skipped` counts omitted nonfinite items. Invalid dimensions and limits return errors.
 Every figure ends with a grey count note that names its items, for example
