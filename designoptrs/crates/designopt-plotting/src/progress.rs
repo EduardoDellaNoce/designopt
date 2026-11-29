@@ -685,7 +685,7 @@ pub(crate) fn compose_with_notes(
     }
     svg.push_str("</svg>");
     Ok(SvgPlot {
-        svg,
+        svg: crate::coordinate_band::bound_coordinates(svg),
         plotted,
         skipped,
         hidden_back_faces: 0,

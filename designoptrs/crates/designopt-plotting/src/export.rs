@@ -224,7 +224,12 @@ mod raster {
         /// Errors: `InvalidInput("png scale must be finite in (0, 8]")`; the `InvalidInput` errors of
         /// [`SvgPlot::size`] for a plot that is not a generated SVG document; `InvalidInput` for a plot that needs a
         /// raster side above 16384 pixels or more than 16,777,216 pixels (the check of [`crate::png_raster_size`]);
-        /// `Io`, naming the path, when the SVG cannot be parsed or the PNG cannot be encoded, staged, or published.
+        /// `Io`, naming the path, when the SVG cannot be parsed or the PNG cannot be encoded, staged, or published;
+        /// and `Io("render PNG file {path}: the renderer panicked: {message}")` when `resvg` or `tiny-skia` panics.
+        /// The figures of this crate keep their drawn coordinates near the canvas, which removes the known cause
+        /// of such a panic (see [`crate::SvgPlot`]); the error covers a document from elsewhere and any other
+        /// defect of the renderer. The panic hook still prints the panic message to standard error, and no file
+        /// is written.
         pub fn write_png(&self, plot: &SvgPlot, path: impl AsRef<Path>, scale: f64) -> Result<()> {
             let path = path.as_ref();
             super::check_png_scale(scale)?;
@@ -232,20 +237,39 @@ mod raster {
             let io = |action: &str, error: &dyn std::fmt::Display| {
                 DesignOptError::Io(format!("{action} {}: {error}", path.display()))
             };
-            let tree = usvg::Tree::from_str(&plot.svg, &self.parser)
-                .map_err(|error| io("parse the SVG of PNG file", &error))?;
-            let mut pixmap = tiny_skia::Pixmap::new(raster[0], raster[1])
-                .ok_or_else(|| io("allocate PNG file", &"no pixmap of this size"))?;
-            // An opaque white background makes the premultiplied pixels equal plain RGBA values.
-            pixmap.fill(tiny_skia::Color::WHITE);
-            resvg::render(
-                &tree,
-                tiny_skia::Transform::from_scale(scale as f32, scale as f32),
-                &mut pixmap.as_mut(),
-            );
-            let bytes = pixmap
-                .encode_png()
-                .map_err(|error| io("encode PNG file", &error))?;
+            // A panic of the renderer becomes an error of this file, so one failed copy does not stop the caller.
+            // The closure only reads the plot and the font database, and it owns the tree and the pixmap, which a
+            // panic drops: no state that the exporter keeps is left half changed (hence `AssertUnwindSafe`).
+            let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let tree = usvg::Tree::from_str(&plot.svg, &self.parser)
+                    .map_err(|error| io("parse the SVG of PNG file", &error))?;
+                let mut pixmap = tiny_skia::Pixmap::new(raster[0], raster[1])
+                    .ok_or_else(|| io("allocate PNG file", &"no pixmap of this size"))?;
+                // An opaque white background makes the premultiplied pixels equal plain RGBA values.
+                pixmap.fill(tiny_skia::Color::WHITE);
+                resvg::render(
+                    &tree,
+                    tiny_skia::Transform::from_scale(scale as f32, scale as f32),
+                    &mut pixmap.as_mut(),
+                );
+                pixmap
+                    .encode_png()
+                    .map_err(|error| io("encode PNG file", &error))
+            }));
+            let bytes = match rendered {
+                Ok(bytes) => bytes?,
+                Err(payload) => {
+                    let message = payload
+                        .downcast_ref::<&str>()
+                        .map(|text| text.to_string())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "no message".into());
+                    return Err(io(
+                        "render PNG file",
+                        &format!("the renderer panicked: {message}"),
+                    ));
+                }
+            };
             let parent = path
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())

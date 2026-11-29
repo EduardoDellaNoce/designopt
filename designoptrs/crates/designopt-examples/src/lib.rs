@@ -791,9 +791,11 @@ impl RunOutput {
     /// `PNG: PATH (WxH pixels, scale S: the raster limit)`, for example
     /// `(4890x3429 pixels, scale 1.91: the raster limit)` for a 2560 x 1795 figure. A very large figure can get a
     /// scale below 1, so its copy has fewer pixels than the SVG. The figure index keeps listing the SVG files.
+    /// A failed PNG copy does not stop the run: the function prints `PNG: PATH not written: ERROR` with the error of
+    /// `FigureExporter::write_png` (for example a renderer panic, which that function returns as an I/O error) and
+    /// returns `Ok`, because the SVG file, the figure itself, is written.
     /// Errors: an input error when the lesson does not declare figures, or when `file_name` is not a
-    /// relative `.svg` path inside the run folder. An I/O error when writing fails; the errors of
-    /// `FigureExporter::write_png` for the PNG copy.
+    /// relative `.svg` path inside the run folder. An I/O error when writing the SVG file fails.
     pub fn write_svg(&self, file_name: &str, plot: &SvgPlot) -> Result<()> {
         if !self.figures {
             return Err(DesignOptError::InvalidInput(format!(
@@ -839,17 +841,24 @@ impl RunOutput {
         if let Some(exporter) = &self.exporter {
             let png = path.with_extension(FigureFormat::Png.as_str());
             // A figure beyond the raster limits at PNG_SCALE gets the largest scale that fits, and the line says so.
-            let size = plot.size()?;
-            let scale = designopt_plotting::png_fitting_scale(size, PNG_SCALE)?;
-            exporter.write_png(plot, &png, scale)?;
-            if scale < PNG_SCALE {
-                let [width, height] = designopt_plotting::png_raster_size(size, scale)?;
-                self.say(format_args!(
-                    "PNG: {} ({width}x{height} pixels, scale {scale:.2}: the raster limit)",
-                    png.display()
-                ));
-            } else {
-                self.say(format_args!("PNG: {}", png.display()));
+            let copy = || -> Result<String> {
+                let size = plot.size()?;
+                let scale = designopt_plotting::png_fitting_scale(size, PNG_SCALE)?;
+                exporter.write_png(plot, &png, scale)?;
+                Ok(if scale < PNG_SCALE {
+                    let [width, height] = designopt_plotting::png_raster_size(size, scale)?;
+                    format!(
+                        "PNG: {} ({width}x{height} pixels, scale {scale:.2}: the raster limit)",
+                        png.display()
+                    )
+                } else {
+                    format!("PNG: {}", png.display())
+                })
+            };
+            // The SVG file, the figure itself, is written, so a failed copy is reported and the run goes on.
+            match copy() {
+                Ok(line) => self.say(line),
+                Err(error) => self.say(format_args!("PNG: {} not written: {error}", png.display())),
             }
         }
         Ok(())

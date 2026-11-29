@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### A failed PNG copy no longer stops a run
+
+- With `--figure-formats svg,png`, `RunOutput::write_svg` reports a PNG copy that cannot be written as
+  `PNG: <path> not written: <error>` and returns `Ok`, because the SVG file, the figure itself, is written. Before,
+  the error stopped the run. `application_truss_movable_node_solution_spaces --fast-first-run --topology
+  36-coordinate-spatial --figure-formats svg,png` stopped this way with a renderer panic at
+  `PerformanceComparisonDisplacement/MeasureRatioPurity.svg`, whose measure ratios reach 1.93e10 (the measure before
+  trimming of the 36-coordinate box grows 1.93e10 times from iteration 1 to 2, about 1.93 times per coordinate). `designopt-plotting` now
+  clips such far-out coordinates, so that run now writes all 31 PNG copies (26 at scale 2, the five 2560 x 1920 truss
+  figures at scale 1.84). In that run, `MeasureRatioPurity.svg` and `PerformanceBoxDisplacement/TotalMeasure.svg` (a
+  dashed measure line through y = -16618.75 px) hold clipped coordinates and draw the same picture; 172 of the 181
+  SVG files are byte-identical to those of the previous version, and the other 7 differ only in their measured
+  times. Result signal: console lines only.
+
 ### GIF turns build their frames on several threads
 
 - The GIF turns of `write_movable_node_figure` build, rasterize, and quantize their frames on every available thread

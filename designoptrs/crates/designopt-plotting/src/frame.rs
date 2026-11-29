@@ -1232,7 +1232,7 @@ impl Canvas {
         )
         .unwrap();
         SvgPlot {
-            svg: self.svg,
+            svg: crate::coordinate_band::bound_coordinates(self.svg),
             plotted,
             skipped,
             hidden_back_faces: 0,
