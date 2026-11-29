@@ -40,6 +40,25 @@
   figure keeps its requested size (see "Equal-scale figures keep their requested size"). Views whose text fits keep their first layout and their exact SVG. Result signal: none (counts and notes
   do not change).
 
+### GIF frames build on several threads
+
+- `animation::write_gif` and `azimuth_rotation_gif` (feature `gif-export`) build, rasterize, and quantize the frames on
+  several threads and write them in frame order. The new field `GifOptions::workers` sets the thread count (default
+  `WorkerCount::available()`, every thread that the system reports; `WorkerCount::ONE` keeps the frame-by-frame loop
+  on the calling thread). The new method `GifWriter::write_frames(count, render)` does this work for a writer;
+  `write_gif` uses it. The threads take one batch of 4 frames per thread; the calling thread writes the batch, and
+  the next batch starts. The written file is byte-identical for every thread count, because each frame depends only
+  on its index and the renderer and the NeuQuant quantizer are deterministic. Memory holds one batch of quantized
+  frames and one frame in work per thread: it grows with the thread count, not with the frame count. An export that
+  fails returns the error of the first failing frame in frame order, as before; with several threads, `render` can
+  run for later frames of the same batch first. Measured: the four 150-frame GIF turns of region figures in a release
+  run of the movable-node truss study took 34 to 45 s each on 12 threads instead of 128 to 212 s one frame after the
+  other, with byte-identical files, on a computer shared with other work (see the `designopt-examples` changelog).
+  Result signal: none.
+- **Breaking:** the `render` closure of `write_gif` must be `Fn(usize) -> Result<SvgPlot> + Sync` (was `FnMut`). A
+  renderer that changes its own state, or that cannot be shared between threads, writes its frames through
+  `GifWriter::write_frame`. A `GifOptions` literal without `..GifOptions::default()` must name `workers`.
+
 ### Room for the axis names beside a 3D box
 
 - `scene3d_svg` and the other 3D views keep the box tick labels and axis names beside the box inside the figure. The

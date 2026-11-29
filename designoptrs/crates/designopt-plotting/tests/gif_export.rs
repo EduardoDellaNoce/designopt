@@ -10,6 +10,7 @@ use designopt_plotting::animation::{GifOptions, write_gif};
 use designopt_plotting::{DesignOptError, PlotOptions, Result, SvgPlot, history_svg};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Return frame `k` of a growing history on a 640 by 480 pixel figure. The size is explicit, so
 /// the frame sizes that the tests expect do not depend on the default figure size.
@@ -100,13 +101,13 @@ fn gif_export_streams_every_frame_with_the_requested_delay() {
     assert!(decoded.delays.iter().all(|&delay| delay == 25));
     assert_eq!(decoded.repeat, gif::Repeat::Finite(2));
 
-    let mut calls = 0;
+    let calls = AtomicUsize::new(0);
     let slow = write_gif(&path, 3, 0.001, &GifOptions::default(), |k| {
-        calls += 1;
+        calls.fetch_add(1, Ordering::Relaxed);
         history_frame(k)
     });
     assert!(matches!(slow, Err(DesignOptError::InvalidInput(_))));
-    assert_eq!(calls, 0);
+    assert_eq!(calls.into_inner(), 0);
 }
 
 /// A render error at frame 2 leaves an existing GIF file byte-identical and no temporary file in

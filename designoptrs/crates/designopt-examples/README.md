@@ -255,9 +255,9 @@ Process start and the run folder dominate the short lessons: the shortest runs t
 This series did not time the `--preview` run of `application_uav_product_family` or any debug-build run.
 Another computer or another load changes the times, so read the values as rough ratios.
 The default `application_truss_movable_node_solution_spaces` row was timed when its region figures wrote 30 SVG frames per
-turn. It now writes a 150-frame half-size GIF turn per spatial figure, which adds several minutes per region figure (221 to
-346 s each in a measured run on a loaded computer, see "Additional engineering studies") and 10 s to 39 s per figure
-without region layers; `--no-rotating-views` skips the turns.
+turn. It now writes a 150-frame half-size GIF turn per spatial figure, which adds 34 to 45 s per region figure and 5 to
+9 s per figure without region layers in measured runs on a computer shared with other work (see "Additional engineering
+studies"); `--no-rotating-views` skips the turns.
 
 | Binary | Release build |
 | --- | --- |
@@ -968,8 +968,10 @@ The GIF format is a tradeoff: SVG frames of a figure with region surfaces hold e
 so its size does not grow with the triangle count. A GIF frame holds at most 256 colors, so in measured frames 0.15 % to
 0.19 % of the pixels of the half-size raster changed by more than 8 of 255 levels against the lossless raster of the same
 size (0.06 % at the full size); its raster has half the resolution of the figure; it cannot be stepped with a slider; and
-its frames take long to render (see the measurement). The GIF needs the Cargo feature `gif-export`, a default feature of this
-crate (pure Rust dependencies: `resvg` renders, `gif` encodes). A build with `--no-default-features` saves no GIF: no
+its frames take time to render (see the measurement). The GIF writer builds the frames on every available thread
+(`GifOptions::workers` of `designopt-plotting`) and writes them in frame order, so the file is the same for every thread
+count. The GIF needs the Cargo feature `gif-export`, a default feature of this crate (pure Rust dependencies: `resvg`
+renders, `gif` encodes). A build with `--no-default-features` saves no GIF: no
 turn of the figures with region layers, and only the SVG frames of the other spatial figures. The solution-space study
 and the optimization lesson print one note that names the feature. `--no-rotating-views` skips the turns.
 
@@ -977,13 +979,18 @@ Measurement (release build, `--fast-first-run --topology 36-coordinate-spatial -
 the box and planar regions, 10 iterations per phase, three sampled trusses, four region figures; one run each on one
 computer shared with other work, 1 MB = 10^6 bytes). Before these changes, one static region figure took 16.8 MB, each
 of the four 30-frame SVG turns about 505 MB, the run folder 2090 MB, and the run 49 s. Now one static region figure
-takes 3.9 MB (53759 of its 119880 surface triangles are culled back faces), each 150-frame GIF turn 9.4 to 11.4 MB, the
-run folder 61 MB, and the run 1112 s: each GIF turn took 221 to 346 s, about 1.5 to 2.3 s per frame for the scene
-renderer, `resvg`, and the color quantization. The 150-frame SVG turn of `InitialTruss`, without regions, takes 1.9 MB.
-A figure without region layers adds one half-size GIF to its SVG turn. Measured in a release run of
+takes 3.9 MB (53759 of its 119880 surface triangles are culled back faces), each 150-frame GIF turn 9.4 to 11.4 MB, and
+the run folder 61 MB. The 150-frame SVG turn of `InitialTruss`, without regions, takes 1.9 MB. Run time, measured on
+2026-11-28 with the same options (one run each, one after the other, on one computer with 12 hardware threads shared with
+other work): the run took 189 s with the GIF frames built on all 12 threads, the default, and 781 s with the previous
+writer, which built the frames one after the other on one thread; both runs wrote byte-identical GIF files. Each GIF
+turn of a region figure took 34 to 45 s (128 to 212 s on one thread, about 0.9 to 1.4 s of work per frame for the scene
+renderer, `resvg`, and the color quantization), and the GIF of `InitialTruss` took 7 s (22 s on one thread).
+A figure without region layers adds one half-size GIF to its SVG turn. Measured in release runs of
 `application_truss_movable_node_optimization --fast-first-run --topology 36-coordinate-spatial --no-show` (eight spatial
-figures without region layers, one run on a computer shared with other work): 10 s to 39 s and 2.1 MB to 8.4 MB per GIF,
-the run 174 s, and its folder 76 MB. Pass `--no-rotating-views` for a short run.
+figures without region layers, the same computer and session): 5.3 s to 8.8 s and 2.1 MB to 8.4 MB per GIF, the run 73 s,
+and its folder 76 MB; with the previous writer, 9.7 s to 24.9 s per GIF and the run 140 s. Pass `--no-rotating-views`
+for a short run.
 The optimization lesson runs at the run-logger threshold `Info`, and the solution-space study keeps `Warn` (see "Saved
 results and figures").
 

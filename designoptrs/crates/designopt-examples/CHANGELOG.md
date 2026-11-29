@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### GIF turns build their frames on several threads
+
+- The GIF turns of `write_movable_node_figure` build, rasterize, and quantize their frames on every available thread
+  through the new default of `designopt_plotting::animation::GifOptions::workers`, and write them in frame order. The
+  GIF files are byte-identical to those of the previous writer, which built the frames one after the other. The
+  `Rotation:` and `GIF:` lines keep their text and order. Measured on 2026-11-28 in release runs of
+  `--fast-first-run --topology 36-coordinate-spatial --no-show`, one run each, one after the other, on one computer
+  with 12 hardware threads shared with other work: `application_truss_movable_node_solution_spaces` took 189 s
+  instead of 781 s (34 to 45 s instead of 128 to 212 s per GIF turn of a region figure, 7 s instead of 22 s for
+  `InitialTruss`), and `application_truss_movable_node_optimization` took 73 s instead of 140 s (5.3 to 8.8 s instead
+  of 9.7 to 24.9 s per GIF). Both pairs of runs wrote byte-identical GIF files. Tradeoff: a GIF turn holds a batch of
+  frames per thread in memory instead of one frame. Result signal: none.
+
 ### Results files retry a short Windows refusal
 
 - `RunOutput::write_results` and `RunOutput::write_results_as` rename the staged results file through
@@ -58,14 +71,15 @@
   covers `InitialTruss` of the solution-space study and every spatial figure of the optimization lesson. Cost: one more
   half-size GIF per spatial figure without region layers. Measured in a release run of
   `application_truss_movable_node_optimization --fast-first-run --topology 36-coordinate-spatial --no-show` (eight such
-  figures, one run on a computer shared with other work): 10 s to 39 s and 2.1 MB to 8.4 MB per GIF; the run took
-  174 s and its folder 76 MB. **Breaking:** remove `ROTATION_REGION_FRAME_STEP`, and the line
+  figures, one run on a computer shared with other work): 5.3 s to 8.8 s and 2.1 MB to 8.4 MB per GIF; the run took
+  73 s and its folder 76 MB. **Breaking:** remove `ROTATION_REGION_FRAME_STEP`, and the line
   `Frames: <folder> (30 of 150 frames)` no longer occurs.
 - Tradeoff: a GIF frame holds at most 256 colors (0.15 % to 0.19 % of the pixels of measured half-size frames changed
   by more than 8 of 255 levels against the lossless raster of the same size; 0.06 % at the full size), has half the
-  resolution of the figure, and plays by itself without a slider. The frames render one after the other, so the run
-  takes much longer: the release run `--fast-first-run --topology 36-coordinate-spatial --no-show` took 1112 s instead
-  of 49 s (221 to 346 s per GIF turn, on a computer shared with other work). In exchange, its run folder takes 61 MB
+  resolution of the figure, and plays by itself without a slider. The frames take time to render, so the run takes
+  longer: the release run `--fast-first-run --topology 36-coordinate-spatial --no-show` took 189 s instead of 49 s (34
+  to 45 s per GIF turn, with the frames built on 12 threads of a computer shared with other work; see the section
+  above). In exchange, its run folder takes 61 MB
   instead of 2090 MB, a region turn takes 9.4 to 11.4 MB instead of about 505 MB of SVG frames, and the turn shows all
   150 views instead of 30. `--no-rotating-views` skips the turns.
 - Make `gif-export` a default feature of this crate. It adds pure Rust dependencies (`resvg`, `gif`, and their

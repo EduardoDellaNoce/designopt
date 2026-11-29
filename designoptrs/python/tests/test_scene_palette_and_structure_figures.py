@@ -12,7 +12,7 @@ from designoptrs import (
     DesignBox, Scene3d, TrussApplicationDefinition, azimuth_rotation_frame, azimuth_rotation_frame_count,
     azimuth_rotation_gif, candidate_slice, color_palette_ibm, color_palette_okabe_ito, color_palette_tol,
     component_boxes_svg, component_regions_svg, convex_hull_scene, convex_hull_svg, movable_node_positions,
-    truss_structure_svg,
+    truss_structure_svg, write_gif,
 )
 from designoptrs.contracts import FloatArray
 
@@ -103,6 +103,31 @@ class SceneAndPaletteBehavior(unittest.TestCase):
             self.assertEqual((summary["frame_count"], summary["delay_centiseconds"]), (4, 10))
             with self.assertRaisesRegex(ValueError, "unknown GIF option: fps"):
                 azimuth_rotation_gif(scene, None, Path(directory) / "other.gif", gif_options={"fps": 4})  # type: ignore[typeddict-unknown-key]
+
+    def test_gif_thread_count_keeps_the_file_bytes(self) -> None:
+        """Protect the `workers` keyword of `write_gif` and the `workers` GIF option of `azimuth_rotation_gif`.
+
+        A six-frame turn written with `workers=1` has the bytes of the default export on every available thread,
+        through both functions, and `workers=0` raises ValueError. Regression: a thread count that changes the file,
+        or a `workers` value that does not reach the native writer.
+        """
+        scene = Scene3d(lines=[{"points": [[0.0, 0.0, 0.0], [1.0, 1.0, 0.5]]}])
+        rotation = {"duration": 1.0, "frames_per_second": 6.0}
+        options = {"width": 240, "height": 200}
+        plots = [azimuth_rotation_frame(scene, None, k, rotation=rotation, options=options)["plot"] for k in range(6)]
+        with tempfile.TemporaryDirectory(prefix="designopt-gif-workers-") as directory:
+            folder = Path(directory)
+            azimuth_rotation_gif(scene, None, folder / "turn.gif", rotation=rotation, options=options)
+            azimuth_rotation_gif(scene, None, folder / "turn-1.gif", rotation=rotation, options=options,
+                                 gif_options={"workers": 1})
+            write_gif(folder / "list.gif", plots, frames_per_second=6.0)
+            write_gif(folder / "list-1.gif", plots, frames_per_second=6.0, workers=1)
+            self.assertEqual((folder / "turn-1.gif").read_bytes(), (folder / "turn.gif").read_bytes())
+            self.assertEqual((folder / "list-1.gif").read_bytes(), (folder / "list.gif").read_bytes())
+            with self.assertRaisesRegex(ValueError, "workers must be at least one"):
+                write_gif(folder / "zero.gif", plots, workers=0)
+            with self.assertRaisesRegex(ValueError, "workers must be at least one"):
+                azimuth_rotation_gif(scene, None, folder / "zero.gif", gif_options={"workers": 0})
 
 
 class StructureAndComponentFigureBehavior(unittest.TestCase):

@@ -354,7 +354,7 @@ saved `Results.json`.
 | `contour_overlay_svg` | Contour layers (`ContourLayer`: the segments of one `ContourData` with a label, a color, a `LinePattern`, and a line width) beneath labeled `Series2d` curves and scatters with the `diagnostic_svg` rules, on shared linear axes. The legend lists the labeled layers, then the series. Only the series records are counted. See "Sampled boundaries and spatial scenes". |
 | `scene3d_svg` | Inspectable points, lines, triangles, and labels under an orthographic camera, with tick values on the edges of the data bounding box. |
 | `azimuth_rotation_frame` | Frame k of one full azimuth turn of a 3D scene; every frame has one scale and size. |
-| `azimuth_rotation_gif` | One full azimuth turn of a 3D scene as a looping GIF file, written one frame at a time (feature `gif-export`). |
+| `azimuth_rotation_gif` | One full azimuth turn of a 3D scene as a looping GIF file, with its frames built on several threads in small batches (feature `gif-export`). |
 | `truss_diagnostic_svg` | Undeformed/deformed overlays, area widths with smallest and largest area keys, member response colors, scalar key, and optional member numbers. Optional layer line styles and a member-number text style override the defaults in a fixed precedence. A plane truss without a camera uses Cartesian axes like `truss_svg`; other trusses are 3D scenes. |
 | `truss_structure_svg` | A movable-node truss (`TrussStructureData`: base nodes with NaN at the movable coordinates, members, loads, supports, areas, designs, and displacements) and `TrussStructureOptions`: the initial, optimized, and sampled trusses with their magnified deformed copies, the support wall, load arrows, optional support triangles, and a legend. Two-column nodes use 2D axes with one scale; three-column nodes are 3D scenes. See "Truss structure figure". |
 | `truss_structure_with_regions_svg` | The structure figure of `truss_structure_svg` with `TrussRegionLayer` values below the trusses: per movable node, a box outline or a precomputed region slice in the coordinates of that node, with one legend entry per labeled layer. `truss_structure_scene` returns the 3D scene of such a figure for other cameras, such as the frames of an azimuth turn. See "Truss structure figure". |
@@ -1004,9 +1004,10 @@ on the frame count. `animation::write_frame_sequence` writes the frames with the
 index plays the folder with a frame slider.
 
 With the `gif-export` feature, `azimuth_rotation_gif(scene, camera, rotation, options, gif, path)` writes the whole
-turn as a looping GIF file through `animation::write_gif`, one frame at a time, so the frame count has no limit. The
-playback rate is `rotation.frames_per_second`; by default every frame has the delay `round(1000 / frames_per_second)`
-milliseconds, stored in hundredths of a second, and the animation repeats forever, as in DesignOptPy.
+turn as a looping GIF file through `animation::write_gif`, in small batches of frames on several threads, so the frame
+count has no limit. The playback rate is `rotation.frames_per_second`; by default every frame has the delay
+`round(1000 / frames_per_second)` milliseconds, stored in hundredths of a second, and the animation repeats forever, as
+in DesignOptPy.
 `GifOptions::frame_delay_milliseconds` and `loop_count` replace them. The rustdoc of `azimuth_rotation_gif` has an
 example.
 
@@ -1704,10 +1705,20 @@ GIF files need the optional Cargo feature `gif-export`, which adds `resvg` (SVG 
 `cargo build -p designopt-plotting --features gif-export`. Default builds of this crate have neither dependency;
 `designopt-examples` turns the feature on by default for the GIF turns of its spatial truss figures.
 `animation::write_gif(path, frame_count, frames_per_second, &GifOptions, render)` and the streaming
-`animation::GifWriter::{create, write_frame, finish}` render each frame on white at `scale` raster pixels per SVG pixel
-(default 1, at most 8), quantize it to at most 256 colors (NeuQuant, `quantization_speed` 1 to 30, default 10), and
-write it before the next frame arrives, so at most one raster frame is in memory and the frame count has no limit.
-Each raster side is at most 16384 pixels and each frame at most 16,777,216 pixels.
+`animation::GifWriter::{create, write_frame, write_frames, finish}` render each frame on white at `scale` raster pixels
+per SVG pixel (default 1, at most 8), quantize it to at most 256 colors (NeuQuant, `quantization_speed` 1 to 30,
+default 10), and write the frames in frame order. Each raster side is at most 16384 pixels and each frame at most
+16,777,216 pixels.
+
+- Threads: `write_gif` and `GifWriter::write_frames` build, rasterize, and quantize the frames on
+  `GifOptions::workers` threads (default `WorkerCount::available()`, every thread that the system reports), so their
+  `render` closure must be `Fn + Sync`. The threads work on one batch of 4 frames per thread; the calling thread then
+  writes the batch in frame order, and the next batch starts. Each frame depends only on its index, and rendering and
+  quantization are deterministic, so the file is byte-identical for every thread count (determinism under
+  scheduling). Memory holds one batch of quantized frames (one byte per pixel) and one frame in work per thread, so
+  it grows with the thread count, not with the frame count. `WorkerCount::ONE` and `GifWriter::write_frame` work on
+  the calling thread and hold one raster frame. A failed frame returns the error of the first failing frame in frame
+  order, as the plain loop does; with several threads, later frames of its batch can be rendered first.
 
 - Delay: `frame_delay_milliseconds`, or else `round_ties_even(1000 / frames_per_second)` milliseconds, stored as
   `floor(ms / 10)` hundredths of a second (the Pillow rule): 5 frames per second give 20, 30 give 3, 60 give 1. A

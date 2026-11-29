@@ -412,8 +412,11 @@ fn py_azimuth_rotation_frame<'py>(
 
 /// Parse the GIF options of `azimuth_rotation_gif`: the shared keys `loop` (repeats after the
 /// first play; 0 repeats forever), `duration` (delay of every frame in milliseconds, or None for
-/// `round(1000 / frames_per_second)`), and `comment`, and the native keys `scale` and
-/// `quantization_speed` of `write_gif`. Unknown keys raise `ValueError("unknown GIF option: {name}")`.
+/// `round(1000 / frames_per_second)`), and `comment`, and the native keys `scale`,
+/// `quantization_speed`, and `workers` of `write_gif` (`workers`: the thread count, at least one;
+/// None or an omitted key uses every available thread). Unknown keys raise
+/// `ValueError("unknown GIF option: {name}")`, and `workers=0` raises
+/// `ValueError("workers must be at least one")`.
 fn rotation_gif_options(
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<designopt_plotting::animation::GifOptions> {
@@ -425,6 +428,11 @@ fn rotation_gif_options(
             "comment" => result.comment = value.extract()?,
             "scale" => result.scale = checked_extract(&value)?,
             "quantization_speed" => result.quantization_speed = checked_extract(&value)?,
+            "workers" => {
+                if let Some(workers) = checked_extract::<Option<usize>>(&value)? {
+                    result.workers = super::distance::worker_count(workers)?;
+                }
+            }
             name => {
                 return Err(PyValueError::new_err(format!("unknown GIF option: {name}")));
             }
@@ -433,14 +441,17 @@ fn rotation_gif_options(
     Ok(result)
 }
 
-/// Write one full azimuth turn of a scene as a looping GIF file, one frame at a time.
+/// Write one full azimuth turn of a scene as a looping GIF file.
 ///
 /// Inputs: the scene, the start `camera`, and the target `path` (its folder must exist), and the
 /// `rotation` and `options` of `azimuth_rotation_frame`. `gif_options` takes `loop`, `duration`,
-/// `comment`, `scale`, and `quantization_speed` (see `rotation_gif_options`). Output: the
-/// `write_gif` summary with `azimuth_rotation_frame_count(rotation)` frames. Memory does not grow
-/// with the frame count. Errors: `ValueError` for invalid values before any file work, and
-/// `OSError` when the file cannot be written; a failed export keeps an existing file at `path`.
+/// `comment`, `scale`, `quantization_speed`, and `workers` (see `rotation_gif_options`). Output: the
+/// `write_gif` summary with `azimuth_rotation_frame_count(rotation)` frames. The `workers` threads
+/// (default every available thread) render frames in small batches, which are written in frame
+/// order, so the file does not depend on the thread count and memory does not grow with the frame
+/// count. Errors:
+/// `ValueError` for invalid values before any file work, and `OSError` when the file cannot be
+/// written; a failed export keeps an existing file at `path`.
 #[pyfunction(name="azimuth_rotation_gif",signature=(scene,camera,path,*,rotation=None,options=None,gif_options=None))]
 fn py_azimuth_rotation_gif<'py>(
     py: Python<'py>,

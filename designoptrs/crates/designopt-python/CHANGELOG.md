@@ -25,6 +25,13 @@
   Its predictions still come from the native model without a Python call. Result signal: none. Runs without a trainer,
   and trainer runs without warm starts, keep their results; a same-seed comparison of six runs before and after the
   change found no bit difference.
+- `write_gif` copies the frames of its list into native `SvgPlot` values before the export, because the native GIF
+  writer now builds frames on several threads (`GifOptions::workers`, default every available thread), and those
+  threads cannot read Python objects. The copy holds the SVG text of every frame once more during the export. The
+  file does not change. `write_gif` takes the keyword `workers=None` and `azimuth_rotation_gif` the `gif_options` key
+  `workers`, both into `GifOptions::workers`: None or an omitted key keeps the native default (every available thread),
+  and a positive count sets the threads; 0 raises `ValueError("workers must be at least one")` through
+  `distance::worker_count`, as `pairwise_distances` does. Result signal: none.
 - `bayesian_optimization` installs its trainer callback only for a caller `model_trainer`. A callable
   `acquisition_function` without `model_trainer` now runs the native built-in fit: the native solver passes a shared
   model handle (`&Rc<dyn SurrogateModel>`), and the binding wraps it as a `BayesianSurrogate`, or gives the caller's

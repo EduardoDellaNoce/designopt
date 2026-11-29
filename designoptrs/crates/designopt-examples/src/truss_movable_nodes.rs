@@ -2342,13 +2342,15 @@ pub fn movable_node_truss_figure(
 /// `designopt_plotting::animation`), its raster has half the resolution of the figure, and it
 /// cannot be stepped with a slider. In measured frames of a movable-node study figure, 0.15 % to
 /// 0.19 % of the pixels of the half-size raster changed by more than 8 of 255 levels against the
-/// lossless raster of the same size (0.06 % at the full size). Each GIF frame is rendered and
-/// quantized one after the other, so a turn of a figure with large region surfaces takes minutes:
-/// 221 s to 346 s per figure in a measured release run on a computer shared with other work. The
-/// GIF of a figure without region layers, whose frames hold only the truss, took 10 s to 39 s in
-/// a measured release run of the optimization lesson on `36-coordinate-spatial`; it comes in
-/// addition to the SVG frames. Pass `rotating_views: false` (`--no-rotating-views`) to skip the
-/// turns.
+/// lossless raster of the same size (0.06 % at the full size). The GIF writer builds, rasterizes,
+/// and quantizes the frames on every available thread (`GifOptions::workers` of
+/// `designopt_plotting::animation`) and writes them in frame order, so the file does not depend on
+/// the thread count. A turn of a figure with large region surfaces took 34 s to 45 s per figure in
+/// a measured release run on a computer with 12 hardware threads shared with other work (128 s to
+/// 212 s when the frames were built one after the other). The GIF of a figure without region
+/// layers, whose frames hold only the truss, took 5 s to 9 s in a measured release run of the
+/// optimization lesson on `36-coordinate-spatial`; it comes in addition to the SVG frames. Pass
+/// `rotating_views: false` (`--no-rotating-views`) to skip the turns.
 pub fn write_movable_node_figure(
     out: &RunOutput,
     stem: &str,

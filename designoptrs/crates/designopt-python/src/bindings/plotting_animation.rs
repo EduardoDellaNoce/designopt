@@ -7,6 +7,7 @@
 use super::native_error;
 use super::plotting::PySvgPlot;
 use super::scalars::checked_extract;
+use designopt_plotting::SvgPlot;
 use designopt_plotting::animation::{
     AnimationOptions, FRAME_MANIFEST_FILE, FRAME_SEQUENCE_SCHEMA, GifOptions, GifSummary,
     write_frame_sequence, write_gif,
@@ -70,17 +71,20 @@ fn py_write_frame_sequence<'py>(
 }
 
 /// Write a list of SVG frames as one GIF file: `resvg` renders each frame and the `gif` crate
-/// encodes it.
+/// encodes it. `workers` threads render and quantize the frames, and the frames are written in
+/// list order, so the file does not depend on the thread count.
 ///
 /// Inputs: the target `path` (its folder must exist), at least one frame, and the GIF options:
 /// `frames_per_second` (rate of the default delay), `frame_delay_milliseconds` (finite, positive,
 /// at most 655350; None is `round(1000 / frames_per_second)`), `loop_count` (repeats after the
 /// first play; 0 repeats forever), `comment`, `scale` (raster pixels per SVG pixel in `(0, 8]`),
-/// and `quantization_speed` (1 to 30; 1 gives the best colors and is the slowest). Output:
-/// `{"path", "frame_count", "width", "height", "delay_centiseconds", "font_faces", "plotted",
-/// "skipped"}`; `font_faces=0` means that no text was rendered. A failed export keeps an existing
-/// file at `path`.
-#[pyfunction(name = "write_gif", signature = (path, plots, *, frames_per_second=5.0, frame_delay_milliseconds=None, loop_count=0, comment=None, scale=1.0, quantization_speed=10))]
+/// `quantization_speed` (1 to 30; 1 gives the best colors and is the slowest), and `workers` (the
+/// thread count, at least one; None, the default, uses every available thread; 1 renders one frame
+/// after the other). Output: `{"path", "frame_count", "width", "height", "delay_centiseconds",
+/// "font_faces", "plotted", "skipped"}`; `font_faces=0` means that no text was rendered. Errors:
+/// `ValueError("workers must be at least one")` for `workers=0`, before any file work. A failed
+/// export keeps an existing file at `path`.
+#[pyfunction(name = "write_gif", signature = (path, plots, *, frames_per_second=5.0, frame_delay_milliseconds=None, loop_count=0, comment=None, scale=1.0, quantization_speed=10, workers=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "The path, the frames, and each GIF option are distinct public keywords."
@@ -95,16 +99,23 @@ fn py_write_gif<'py>(
     comment: Option<String>,
     #[pyo3(from_py_with = checked_extract)] scale: f64,
     #[pyo3(from_py_with = checked_extract)] quantization_speed: i32,
+    #[pyo3(from_py_with = checked_extract)] workers: Option<usize>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let options = GifOptions {
+    let mut options = GifOptions {
         frame_delay_milliseconds,
         loop_count,
         comment,
         scale,
         quantization_speed,
+        ..GifOptions::default()
     };
+    if let Some(workers) = workers {
+        options.workers = super::distance::worker_count(workers)?;
+    }
+    // The worker threads of the writer cannot touch Python objects, so they read native copies.
+    let plots: Vec<SvgPlot> = plots.iter().map(|plot| plot.inner.clone()).collect();
     let summary = write_gif(&path, plots.len(), frames_per_second, &options, |index| {
-        Ok(plots[index].inner.clone())
+        Ok(plots[index].clone())
     })
     .map_err(native_error)?;
     gif_summary(py, &summary)
