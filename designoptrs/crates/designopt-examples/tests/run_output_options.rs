@@ -290,11 +290,12 @@ fn saved_run_writes_a_png_copy_of_each_figure() {
 /// line names the raster size and the scale.
 ///
 /// Fixture: a lesson with figures, `--figure-formats svg,png --no-show`, saving `large.svg`, a scatter plot of
-/// 2560 x 1920 pixels (the size of the movable-node truss figures), into a scratch folder. Built only with the
-/// feature `figure-export`. At scale 2, the copy would need 5120 x 3840 = 19,660,800 pixels, more than the
-/// 16,777,216 pixels of the raster limits. Expected: `large.png` is 4711 x 3533 pixels (scale 1.84; 16,643,963
-/// pixels, each side at most 16384), while scale 1.85 (4736 x 3552 = 16,822,272 pixels) exceeds the limits;
-/// `Console Output.txt` holds `PNG: <path> (4711x3533 pixels, scale 1.84: the raster limit)`.
+/// 2560 x 1795 pixels (the size of the spatial truss figures of the 36-coordinate movable-node study), into a
+/// scratch folder. Built only with the feature `figure-export`. At scale 2, the copy would need 5120 x 3590 =
+/// 18,380,800 pixels, more than the 16,777,216 pixels of the raster limits. Expected: `large.png` is 4890 x 3429
+/// pixels (scale 1.91; 16,767,810 pixels, each side at most 16384), while scale 1.92 (4916 x 3447 = 16,945,452
+/// pixels) exceeds the limits; `Console Output.txt` holds
+/// `PNG: <path> (4890x3429 pixels, scale 1.91: the raster limit)`.
 /// Regression: a run with PNG copies that fails at a large figure, a copy beyond the raster limits, a scale below
 /// the largest that fits, or a smaller scale that the console line does not report.
 #[cfg(feature = "figure-export")]
@@ -314,7 +315,7 @@ fn large_figure_gets_the_largest_png_scale_within_the_raster_limits() {
         None,
         &PlotOptions {
             width: 2560,
-            height: 1920,
+            height: 1795,
             ..PlotOptions::default()
         },
     )
@@ -325,14 +326,14 @@ fn large_figure_gets_the_largest_png_scale_within_the_raster_limits() {
     let bytes = fs::read(&png).unwrap();
     let side = |offset: usize| u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
     let (width, height) = (side(16), side(20));
-    assert_eq!((width, height), (4711, 3533));
+    assert_eq!((width, height), (4890, 3429));
     assert!(
         width <= 16_384 && height <= 16_384 && u64::from(width) * u64::from(height) <= 16_777_216
     );
-    assert!(designopt_plotting::png_raster_size([2560, 1920], 1.85).is_err());
+    assert!(designopt_plotting::png_raster_size([2560, 1795], 1.92).is_err());
     let record = fs::read_to_string(folder.join(CONSOLE_OUTPUT_FILE)).unwrap();
     let line = format!(
-        "PNG: {} (4711x3533 pixels, scale 1.84: the raster limit)",
+        "PNG: {} (4890x3429 pixels, scale 1.91: the raster limit)",
         png.display()
     );
     assert!(record.lines().any(|text| text == line), "{record}");

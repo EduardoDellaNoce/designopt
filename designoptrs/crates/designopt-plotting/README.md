@@ -287,7 +287,7 @@ error of `write_png` for a copy beyond the limits, in every build; `write_png` c
 caller can check a figure size before it draws, for example with the size of `svg_grid_size`. `write_png` writes
 exactly the requested scale. `png_fitting_scale(size, scale)` returns `scale` when the copy fits, and otherwise the
 largest multiple of 0.01 below it that fits, so a caller can write a large figure at a lower resolution instead of
-failing: a 2560 x 1920 figure at scale 2 would need 19,660,800 pixels and gets 1.84 (4711 x 3533 pixels). The result
+failing: a 2560 x 1795 figure at scale 2 would need 18,380,800 pixels and gets 1.91 (4890 x 3429 pixels). The result
 can be below 1 for a very large figure. The sides never shrink when the scale grows, so the first multiple that fits,
 counted down from `scale`, is the largest. `SvgPlot::size()` reads the figure size from the root `width` and `height`,
 as `write_png` does. The example programs use both for their PNG copies. The file is written
@@ -935,7 +935,7 @@ faces of a closed surface take a 0.8-pixel seam stroke instead, because the back
 the silhouette grows by 0.2 pixel. About half of the faces are back faces, so a figure with large region surfaces
 becomes about half as large, and it renders faster. Open surfaces, unmarked faces, and opaque faces keep both sides.
 `plotted` still counts every surface triangle, and `SvgPlot::hidden_back_faces` counts the culled faces. The count
-note adds them, as in `shown: 64 points, 163 segments, 119880 surface triangles (53759 hidden back faces not drawn);
+note adds them, as in `shown: 64 points, 163 segments, 119880 surface triangles (48218 hidden back faces not drawn);
 omitted as nonfinite: 0`; a figure with its own count note, such as the truss figures, appends
 `; hidden back faces not drawn: N`.
 `ellipsoid_scene` builds a bounded surface from a center and three semi-axis vectors.

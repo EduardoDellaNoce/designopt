@@ -173,7 +173,7 @@ Options after the Cargo argument separator `--` change one default each:
 | `--no-save` | Every lesson | Write no file. Without files, nothing opens. |
 | `--output DIRECTORY` | Every lesson | Create the run folder below `DIRECTORY` instead of `RESULTS`. |
 | `--fast-first-run` | Tutorials 03, 04, 05, 07, 08, 09, and 10, and the continuous-area, bead-slide, movable-node truss, and UAV product-family studies | Run the smaller budget of a first run; `--help` of each binary states it. |
-| `--figure-formats LIST` | Lessons with figures | Save each figure in the comma-separated formats of LIST: `svg` (default), or `svg,png` in a build with the Cargo feature `figure-export`, which adds a PNG copy at 2 raster pixels per SVG pixel (200 pixels per inch of the figure sizes, the 200 DPI resolution of DesignOptPy; a 640 x 396 figure gives a 1280 x 792 PNG). A PNG copy holds at most 16384 pixels per side and 16,777,216 pixels in total, so a larger figure gets the largest scale that fits (a multiple of 0.01, below 1 for a very large figure), and its line says so: `PNG: <path> (4711x3533 pixels, scale 1.84: the raster limit)` for a 2560 x 1920 truss figure. The SVG keeps its nominal size, because a vector figure has no resolution. The list must include `svg`, because the figure index shows the SVG files. `pdf` is a known name that no build writes: no PDF converter matches the SVG renderer, so it is an input error that names the missing PDF backend. |
+| `--figure-formats LIST` | Lessons with figures | Save each figure in the comma-separated formats of LIST: `svg` (default), or `svg,png` in a build with the Cargo feature `figure-export`, which adds a PNG copy at 2 raster pixels per SVG pixel (200 pixels per inch of the figure sizes, the 200 DPI resolution of DesignOptPy; a 640 x 396 figure gives a 1280 x 792 PNG). A PNG copy holds at most 16384 pixels per side and 16,777,216 pixels in total, so a larger figure gets the largest scale that fits (a multiple of 0.01, below 1 for a very large figure), and its line says so: `PNG: <path> (4890x3429 pixels, scale 1.91: the raster limit)` for a 2560 x 1795 truss figure of `36-coordinate-spatial`. The SVG keeps its nominal size, because a vector figure has no resolution. The list must include `svg`, because the figure index shows the SVG files. `pdf` is a known name that no build writes: no PDF converter matches the SVG renderer, so it is an input error that names the missing PDF backend. |
 | `--help`, `-h` | Every lesson | Print the usage text and the accepted options, and start no run. |
 
 For example, this command creates `RESULTS/my-box/tutorial_02_box_solution_space/YYYY-MM-DD_HH-MM-SS`:
@@ -960,8 +960,8 @@ writes SVG frames in `<figure>-rotation/`, which the figure index plays with a s
 only the GIF. The frames show the bounding-box axes of the
 scene renderer, which the static view hides. Region surfaces draw only their front faces (back-face culling, see the
 `designopt-plotting` README); the console line of a figure adds the hidden faces, as in
-`SVG: <path> (119956 items; 0 skipped; 53759 hidden back faces not drawn)`, and its count note ends with
-`; hidden back faces not drawn: 53759`.
+`SVG: <path> (119956 items; 0 skipped; 48218 hidden back faces not drawn)`, and its count note ends with
+`; hidden back faces not drawn: 48218`.
 
 The GIF format is a tradeoff: SVG frames of a figure with region surfaces hold every surface triangle, so each frame took
 16.9 MB and the 30 frames that earlier versions wrote took about 505 MB per figure (measured below); a GIF stores pixels,
@@ -977,8 +977,8 @@ Measurement (release build, `--fast-first-run --topology 36-coordinate-spatial -
 the box and planar regions, 10 iterations per phase, three sampled trusses, four region figures; one run each on one
 computer shared with other work, 1 MB = 10^6 bytes). Before these changes, one static region figure took 16.8 MB, each
 of the four 30-frame SVG turns about 505 MB, the run folder 2090 MB, and the run 49 s. Now one static region figure
-takes 3.9 MB (53759 of its 119880 surface triangles are culled back faces), each 150-frame GIF turn 9.4 to 11.4 MB, the
-run folder 61 MB, and the run 1112 s: each GIF turn took 221 to 346 s, about 1.5 to 2.3 s per frame for the scene
+takes 5.4 MB (48218 of its 119880 surface triangles are culled back faces), each 150-frame GIF turn 9.4 to 11.4 MB, the
+run folder 72 MB, and the run 1112 s: each GIF turn took 221 to 346 s, about 1.5 to 2.3 s per frame for the scene
 renderer, `resvg`, and the color quantization. The 150-frame SVG turn of `InitialTruss`, without regions, takes 1.9 MB.
 A figure without region layers adds one half-size GIF to its SVG turn. Measured in a release run of
 `application_truss_movable_node_optimization --fast-first-run --topology 36-coordinate-spatial --no-show` (eight spatial

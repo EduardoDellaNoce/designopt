@@ -789,7 +789,7 @@ impl RunOutput {
     /// copy at scale 2 exceeds these limits, the function takes the largest smaller scale that fits
     /// (`designopt_plotting::png_fitting_scale`, a multiple of 0.01) and prints
     /// `PNG: PATH (WxH pixels, scale S: the raster limit)`, for example
-    /// `(4711x3533 pixels, scale 1.84: the raster limit)` for a 2560 x 1920 figure. A very large figure can get a
+    /// `(4890x3429 pixels, scale 1.91: the raster limit)` for a 2560 x 1795 figure. A very large figure can get a
     /// scale below 1, so its copy has fewer pixels than the SVG. The figure index keeps listing the SVG files.
     /// Errors: an input error when the lesson does not declare figures, or when `file_name` is not a
     /// relative `.svg` path inside the run folder. An I/O error when writing fails; the errors of

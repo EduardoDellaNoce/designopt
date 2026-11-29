@@ -119,8 +119,8 @@ pub fn png_raster_size(size: [u32; 2], scale: f64) -> crate::Result<[u32; 2]> {
 ///
 /// Behavior: when [`png_raster_size`] accepts `scale`, the function returns `scale` unchanged, so a figure that
 /// fits keeps the requested resolution. Otherwise it returns the largest multiple of 0.01 below `scale` that
-/// [`png_raster_size`] accepts. For example, a 2560 x 1920 figure at scale 2 needs 5120 x 3840 = 19,660,800 pixels;
-/// the function returns 1.84, which gives a 4711 x 3533 copy of 16,643,963 pixels. The result can be below 1 for a
+/// [`png_raster_size`] accepts. For example, a 2560 x 1795 figure at scale 2 needs 5120 x 3590 = 18,380,800 pixels;
+/// the function returns 1.91, which gives a 4890 x 3429 copy of 16,767,810 pixels. The result can be below 1 for a
 /// very large figure; the copy then has fewer raster pixels than the SVG has pixels.
 ///
 /// Theory: the raster sides `ceil(width * s)` and `ceil(height * s)` never decrease when the scale `s` grows, so a

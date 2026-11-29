@@ -7,9 +7,9 @@
 - With `--figure-formats svg,png`, `RunOutput::write_svg` writes a figure whose PNG copy at 2 raster pixels per SVG
   pixel exceeds the raster limits (each side at most 16384, the area at most 16,777,216 pixels) at the largest scale
   that fits (`designopt_plotting::png_fitting_scale`, a multiple of 0.01), and its line becomes
-  `PNG: <path> (WxH pixels, scale S: the raster limit)`. Before, the run failed at that figure: the 2560 x 1920
-  figures of the movable-node truss studies need 5120 x 3840 = 19,660,800 pixels at scale 2; they now get
-  4711 x 3533 pixels at scale 1.84. A very large figure can get a scale below 1, so its copy has fewer pixels than the
+  `PNG: <path> (WxH pixels, scale S: the raster limit)`. Before, the run failed at that figure: the 2560 x 1795
+  spatial truss figures of `application_truss_movable_node_solution_spaces --topology 36-coordinate-spatial` need
+  5120 x 3590 = 18,380,800 pixels at scale 2; they now get 4890 x 3429 pixels at scale 1.91. A very large figure can get a scale below 1, so its copy has fewer pixels than the
   SVG. Figures that fit keep scale 2, their PNG files, and the line `PNG: <path>`. Result signal: console lines only.
 - UAV product family: remove `UavFigureOptions::validate_formats` and `UavFigureOptions::largest_figure_sizes`, which
   this unreleased version added to reject a `figure_size` whose largest figure needed a PNG copy beyond the raster
@@ -80,7 +80,7 @@
   by more than 8 of 255 levels against the lossless raster of the same size; 0.06 % at the full size), has half the
   resolution of the figure, and plays by itself without a slider. The frames render one after the other, so the run
   takes much longer: the release run `--fast-first-run --topology 36-coordinate-spatial --no-show` took 1112 s instead
-  of 49 s (221 to 346 s per GIF turn, on a computer shared with other work). In exchange, its run folder takes 61 MB
+  of 49 s (221 to 346 s per GIF turn, on a computer shared with other work). In exchange, its run folder takes 72 MB
   instead of 2090 MB, a region turn takes 9.4 to 11.4 MB instead of about 505 MB of SVG frames, and the turn shows all
   150 views instead of 30. `--no-rotating-views` skips the turns.
 - Make `gif-export` a default feature of this crate. It adds pure Rust dependencies (`resvg`, `gif`, and their

@@ -395,7 +395,7 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 ///
 /// Counts: `plotted` counts every finite primitive, written or culled, and
 /// [`SvgPlot::hidden_back_faces`] counts the culled faces. The count note names the kinds, such as
-/// "shown: 64 points, 163 segments, 119880 surface triangles (53759 hidden back faces not drawn);
+/// "shown: 64 points, 163 segments, 119880 surface triangles (48218 hidden back faces not drawn);
 /// omitted as nonfinite: 0"; without culled faces the parenthesis is left out.
 pub fn scene3d_svg(scene: &Scene3d, camera: &Camera3d, options: &PlotOptions) -> Result<SvgPlot> {
     render_scene(scene, camera, options, SceneRenderExtras::default())
