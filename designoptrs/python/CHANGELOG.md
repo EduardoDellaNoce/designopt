@@ -2,9 +2,13 @@
 
 ## GIF frames on several threads
 
-- `write_gif` and `azimuth_rotation_gif` render and quantize their frames on every available thread and write them in
-  frame order, so the same GIF file is written in a shorter time. The file is byte-identical to the file of one thread.
-  Memory holds a small batch of frames per thread and does not grow with the frame count. No keyword changes.
+- `write_gif` and `azimuth_rotation_gif` render and quantize their frames on several threads and write them in frame
+  order, so the same GIF file is written in a shorter time. The file is byte-identical to the file of one thread.
+  Memory holds a small batch of frames per thread and does not grow with the frame count.
+- New keyword `write_gif(..., workers=None)` and new `gif_options` key `workers` of `azimuth_rotation_gif`
+  (`RotationGifOptions.workers`): the thread count, at least one. None (the default) uses every available thread, and 1
+  renders one frame after the other. `workers=0` raises `ValueError("workers must be at least one")`, the message of
+  `pairwise_distances`.
 
 ## Figure shapes
 

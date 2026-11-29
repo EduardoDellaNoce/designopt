@@ -726,7 +726,7 @@ FRAME_SEQUENCE_SCHEMA: str
 def write_frame_sequence(parent: str | PathLike[str], name: str, plots: Sequence[SvgPlot], *, frames_per_second: float=5.0, initial_frame: int | None=None, selected_frames: Sequence[int] | None=None, slider_label: str='frame', title: str='') -> FrameSequence:
     ...
 
-def write_gif(path: str | PathLike[str], plots: Sequence[SvgPlot], *, frames_per_second: float=5.0, frame_delay_milliseconds: float | None=None, loop_count: int=0, comment: str | None=None, scale: float=1.0, quantization_speed: int=10) -> GifSummary:
+def write_gif(path: str | PathLike[str], plots: Sequence[SvgPlot], *, frames_per_second: float=5.0, frame_delay_milliseconds: float | None=None, loop_count: int=0, comment: str | None=None, scale: float=1.0, quantization_speed: int=10, workers: int | None=None) -> GifSummary:
     ...
 ```
 
@@ -736,10 +736,12 @@ Every frame must have the size of the first frame.
 schema `FRAME_SEQUENCE_SCHEMA`. It writes into a temporary sibling folder first and replaces an existing folder only
 after every frame is written, so a failure leaves the old folder unchanged. `selected_frames` writes a subset; the
 slider of the run-folder index page then moves over the written frames. `initial_frame=None` shows the last frame.
-`write_gif` renders each frame with `resvg` and encodes it with the `gif` crate. Every available thread renders and
-quantizes frames, and the frames are written in list order, so the file does not depend on the thread count.
-`frame_delay_milliseconds=None` takes
-`round(1000 / frames_per_second)`; the file stores hundredths of a second. `loop_count=0` repeats forever.
+`write_gif` renders each frame with `resvg` and encodes it with the `gif` crate. `workers` threads render and quantize
+the frames, and the frames are written in list order, so the file does not depend on the thread count. `workers=None`
+(the default) uses every available thread, `workers=1` renders one frame after the other, and `workers=0` raises
+`ValueError("workers must be at least one")`. More threads hold more frames in memory at once.
+`frame_delay_milliseconds=None` takes `round(1000 / frames_per_second)`; the file stores hundredths of a second.
+`loop_count=0` repeats forever.
 `quantization_speed` trades color quality for time: 1 gives the best colors and is the slowest, 30 the fastest.
 `font_faces=0` in the summary means that no font was found, so text was not rendered.
 A failed export keeps an existing file at `path`.
@@ -831,11 +833,12 @@ Every frame of one turn uses one fixed projected window, the circumscribed spher
 the same scale and the same SVG size, as a GIF or a frame slider needs. Explicit `x_limits` and `y_limits` replace it.
 Use `azimuth_rotation_frame` with `write_frame_sequence` for numbered SVG frames: build the list with
 `[azimuth_rotation_frame(scene, camera, k, rotation=rotation)["plot"] for k in range(azimuth_rotation_frame_count(rotation))]`.
-`azimuth_rotation_gif` renders and quantizes the frames in small batches on every available thread and writes them in
-frame order, so its memory does not grow with the frame count and the file does not depend on the thread count.
+`azimuth_rotation_gif` renders and quantizes the frames in small batches on `workers` threads and writes them in frame
+order, so its memory does not grow with the frame count and the file does not depend on the thread count.
 `gif_options` takes the shared keys `loop` (repeats after the first play; 0, the default, repeats forever), `duration`
 (the delay of every frame in milliseconds; None takes `round(1000 / frames_per_second)`), and `comment`, and the native
-keys `scale` and `quantization_speed` of `write_gif`. An unknown key raises `ValueError("unknown GIF option: <name>")`.
+keys `scale`, `quantization_speed`, and `workers` of `write_gif` (an omitted `workers` or None uses every available
+thread). An unknown key raises `ValueError("unknown GIF option: <name>")`.
 A frame outside the turn and invalid rotation values raise `ValueError` before any rendering or file work.
 
 ## Truss structure figures

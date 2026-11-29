@@ -5833,12 +5833,13 @@ class AzimuthRotationFrame(TypedDict):
     plot: SvgPlot
 
 class RotationGifOptions(TypedDict, total=False):
-    """Describe the GIF options of an azimuth turn: loop count, frame delay in milliseconds, comment, raster scale, and quantization speed."""
+    """Describe the GIF options of an azimuth turn: loop count, frame delay in milliseconds, comment, raster scale, quantization speed, and thread count (None uses every available thread)."""
     loop: int
     duration: float | None
     comment: str | None
     scale: float
     quantization_speed: int
+    workers: int | None
 
 class TrussDeformationOptions(TypedDict, total=False):
     """Describe the drawing choices of one truss of the structure figure; truss_options merges over the default shared style."""
