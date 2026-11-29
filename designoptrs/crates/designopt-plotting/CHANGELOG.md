@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### The largest PNG scale within the raster limits
+
+- Add `png_fitting_scale(size, scale)`, compiled in every build: `scale` when the PNG copy of a figure of `size` holds
+  the raster limits (each side at most 16384 pixels, the area at most 16,777,216 pixels), else the largest multiple of
+  0.01 below `scale` whose copy holds them. A 2560 x 1920 figure at scale 2 would need 19,660,800 pixels and gets 1.84
+  (4711 x 3533 pixels). The result can be below 1 for a very large figure. Errors (`InvalidInput`): the scale error of
+  `png_raster_size`, and `a {w}x{h} figure has no PNG copy within the raster limits at a scale of at least 0.01` for a
+  zero side or a figure far larger than any figure of this crate.
+- Add `SvgPlot::size()`, the figure size from the root `width` and `height` attributes. `FigureExporter::write_png`
+  reads the size with it, so its error for a text that does not start with an `<svg ` element now reads `the plot is
+  not a generated SVG document` (was `a PNG copy needs a generated SVG document`). `write_png` still writes exactly the
+  requested scale and rejects a copy beyond the limits. Result signal: none; every figure and every PNG copy that
+  `write_png` accepted stay the same.
+
 ### A 3D view laid out again keeps its figure size
 
 - A 3D view that is laid out again with a smaller box, so that its axis names fit, now keeps the figure size of its

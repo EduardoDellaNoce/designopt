@@ -173,7 +173,7 @@ Options after the Cargo argument separator `--` change one default each:
 | `--no-save` | Every lesson | Write no file. Without files, nothing opens. |
 | `--output DIRECTORY` | Every lesson | Create the run folder below `DIRECTORY` instead of `RESULTS`. |
 | `--fast-first-run` | Tutorials 03, 04, 05, 07, 08, 09, and 10, and the continuous-area, bead-slide, movable-node truss, and UAV product-family studies | Run the smaller budget of a first run; `--help` of each binary states it. |
-| `--figure-formats LIST` | Lessons with figures | Save each figure in the comma-separated formats of LIST: `svg` (default), or `svg,png` in a build with the Cargo feature `figure-export`, which adds a PNG copy at 2 raster pixels per SVG pixel (200 pixels per inch of the figure sizes, the 200 DPI resolution of DesignOptPy; a 640 x 396 figure gives a 1280 x 792 PNG). The SVG keeps its nominal size, because a vector figure has no resolution. The list must include `svg`, because the figure index shows the SVG files. `pdf` is a known name that no build writes: no PDF converter matches the SVG renderer, so it is an input error that names the missing PDF backend. |
+| `--figure-formats LIST` | Lessons with figures | Save each figure in the comma-separated formats of LIST: `svg` (default), or `svg,png` in a build with the Cargo feature `figure-export`, which adds a PNG copy at 2 raster pixels per SVG pixel (200 pixels per inch of the figure sizes, the 200 DPI resolution of DesignOptPy; a 640 x 396 figure gives a 1280 x 792 PNG). A PNG copy holds at most 16384 pixels per side and 16,777,216 pixels in total, so a larger figure gets the largest scale that fits (a multiple of 0.01, below 1 for a very large figure), and its line says so: `PNG: <path> (4711x3533 pixels, scale 1.84: the raster limit)` for a 2560 x 1920 truss figure. The SVG keeps its nominal size, because a vector figure has no resolution. The list must include `svg`, because the figure index shows the SVG files. `pdf` is a known name that no build writes: no PDF converter matches the SVG renderer, so it is an input error that names the missing PDF backend. |
 | `--help`, `-h` | Every lesson | Print the usage text and the accepted options, and start no run. |
 
 For example, this command creates `RESULTS/my-box/tutorial_02_box_solution_space/YYYY-MM-DD_HH-MM-SS`:
@@ -1077,12 +1077,11 @@ each figure (DesignOptPy saves PNG and PDF copies; no DesignOptRs build writes P
 ```powershell
 cargo run --release --manifest-path designoptrs/Cargo.toml -p designopt-examples --features figure-export --bin application_uav_product_family -- --figure-formats svg,png
 ```
-A PNG copy holds at most 16384 pixels per side and 16,777,216 pixels in total, at 2 raster pixels per SVG pixel.
-The composed figures are larger than the cost figure: at 640x396, the 3D solution-space figure is 840 x 1414 pixels.
-So with `png` in `--figure-formats`, the run computes the largest size of each figure from the grid layout of the
-figures (`UavFigureOptions::largest_figure_sizes`) before it starts, and a figure size whose figures a PNG copy
-cannot hold is an input error that names the largest size of the same proportions, for example `1206x746` for
-`--figure-size 1920x1188`. An SVG-only run accepts every size from 384x320 up to the panel limit.
+A PNG copy holds at most 16384 pixels per side and 16,777,216 pixels in total. The composed figures are larger than
+the cost figure: at 640x396, the 3D solution-space figure is 840 x 1414 pixels. A figure whose copy at 2 raster pixels
+per SVG pixel exceeds these limits is written at the largest scale that fits, and its `PNG:` line names the size and
+the scale; at the default proportions, this starts above `--figure-size 1206x746`, with the 3D solution-space figure.
+So runs with and without PNG copies accept every size from 384x320 up to the panel limit.
 
 DesignOptPy also saves each figure as `<name>.pickle.gz`, a pickled Matplotlib figure that its `load_figure` opens
 again for editing and 3D rotation. DesignOptRs has no Matplotlib and writes no such file: edit the SVG files in a

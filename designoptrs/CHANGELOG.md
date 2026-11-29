@@ -183,6 +183,8 @@
 - `designopt-examples` (breaking): `gif-export` is a default feature. A spatial rotation writes one GIF of 150 frames at
   half size; figures without region layers also keep their 150 SVG frames. Figure sizes follow the shapes, and
   `PANEL_SIZE` keeps the size of the figures that keep theirs. The smallest UAV figure size is 384 by 320 pixels.
+  A figure whose PNG copy at twice the SVG size exceeds the raster limits gets the largest scale that fits
+  (`designopt_plotting::png_fitting_scale`), so every UAV figure size also works with PNG copies.
 - `designopt-point` (breaking for the callback type): a custom Bayesian acquisition receives the shared model of its
   record (`&Rc<dyn SurrogateModel>`). The Python binding therefore runs the built-in fit, with its warm start, for a
   callable acquisition, and no longer rejects that combination.

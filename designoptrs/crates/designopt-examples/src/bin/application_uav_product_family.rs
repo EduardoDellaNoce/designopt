@@ -57,11 +57,10 @@
 //! `--no-metaheuristic-runtime`, and `--no-cost-parameters-in-title` leave out the median lines, the runtime panel,
 //! and the cost parameters of the cost-figure titles. Built with the Cargo feature `figure-export`,
 //! `--figure-formats svg,png` also saves a PNG copy of each figure: `cargo run --release -p designopt-examples
-//! --features figure-export --bin application_uav_product_family -- --figure-formats svg,png`. With PNG copies, a
-//! figure size whose largest figure exceeds the PNG raster limits is an input error before the run starts; the
-//! message names the largest size of the same proportions for PNG (1206x746 at the default proportions).
-//! SVG-only runs keep the full size range. No build writes PDF files: `pdf` is an input error that names the
-//! missing PDF backend.
+//! --features figure-export --bin application_uav_product_family -- --figure-formats svg,png`. PNG copies accept the
+//! full size range: a figure whose PNG copy at 2 raster pixels per SVG pixel exceeds the raster limits is written at
+//! the largest scale that fits, and its `PNG:` line names that scale (above 1206x746 at the default proportions).
+//! No build writes PDF files: `pdf` is an input error that names the missing PDF backend.
 //!
 //! `--threads N` runs the products of steps 2 and 7 and the GA runs of step 6 on up to N threads.
 //! Each product and each GA run draws from its own random stream, so the results are the same with
@@ -375,12 +374,9 @@ fn arguments() -> Result<Arguments, Error> {
 /// The file is read and its figure data decoded before the run folder exists, so a bad file creates no folder. The
 /// figures follow the figure flags of this call, not the saved settings. The call prints `Redrawing the figures of
 /// <file>.` before it draws and `Redrew <n> figures from <file>.` after it, writes no results file, and ends with the
-/// figure index. Errors: the errors of `read_uav_figure_data`, of the figure options, of the figures, and of saving.
+/// figure index. Errors: the errors of `read_uav_figure_data`, of the figures, and of saving.
 fn redraw(file: &Path, options: &UavStudyOptions, run: RunOptions) -> Result<(), Error> {
     let data = read_uav_figure_data(file)?;
-    options
-        .figures
-        .validate_formats(&run.figure_formats, data.products.len())?;
     let out = run.start()?;
     say!(out, "Redrawing the figures of {}.", file.display());
     let count = write_family_figures(
@@ -553,7 +549,6 @@ fn print_metaheuristic(
 
 /// Run the seven steps for the five products and print the evidence of each step as it occurs.
 /// The options and the catalogues are read before the run folder is created, so invalid input creates no folder.
-/// This includes a figure size whose largest figure a PNG copy of `--figure-formats svg,png` cannot hold.
 /// `--preview` stops after the stored-design lines. A saved run writes the figures of each component at its end,
 /// unless `--no-figures` is given.
 fn main() -> Result<(), Error> {
@@ -570,10 +565,6 @@ fn main() -> Result<(), Error> {
     let problem = uav_problem()?;
     let products = problem.variant_names.len();
     let mut run = arguments.run;
-    // The figures are drawn after the whole study, so a size that a PNG copy cannot hold must fail here.
-    options
-        .figures
-        .validate_formats(&run.figure_formats, products)?;
     // The study prints its own ordered iteration lines, so INFO records would repeat them. Records from worker
     // threads would also break the item order of the progress blocks, so more workers show no record.
     if !options.workers.is_serial() {

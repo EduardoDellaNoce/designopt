@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### PNG copies of large figures
+
+- With `--figure-formats svg,png`, `RunOutput::write_svg` writes a figure whose PNG copy at 2 raster pixels per SVG
+  pixel exceeds the raster limits (each side at most 16384, the area at most 16,777,216 pixels) at the largest scale
+  that fits (`designopt_plotting::png_fitting_scale`, a multiple of 0.01), and its line becomes
+  `PNG: <path> (WxH pixels, scale S: the raster limit)`. Before, the run failed at that figure: the 2560 x 1920
+  figures of the movable-node truss studies need 5120 x 3840 = 19,660,800 pixels at scale 2; they now get
+  4711 x 3533 pixels at scale 1.84. A very large figure can get a scale below 1, so its copy has fewer pixels than the
+  SVG. Figures that fit keep scale 2, their PNG files, and the line `PNG: <path>`. Result signal: console lines only.
+- UAV product family: remove `UavFigureOptions::validate_formats` and `UavFigureOptions::largest_figure_sizes`, which
+  this unreleased version added to reject a `figure_size` whose largest figure needed a PNG copy beyond the raster
+  limits. With the smaller scale, PNG copies accept every size that `UavFigureOptions::validate` accepts, as SVG-only
+  runs do: `application_uav_product_family --figure-formats svg,png` no longer rejects a `--figure-size` above 1206x746
+  at the default proportions. **Breaking:** callers of the two methods call `UavFigureOptions::validate`.
+
 ### Results files retry a short Windows refusal
 
 - `RunOutput::write_results` and `RunOutput::write_results_as` rename the staged results file through

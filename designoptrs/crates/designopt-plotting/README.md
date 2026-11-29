@@ -284,7 +284,13 @@ white at `scale` raster pixels per SVG pixel (finite in `(0, 8]`; 2 gives 200 pi
 raster resolution of DesignOptPy, and is the scale of the example programs) into a PNG of `ceil(width * scale)` by `ceil(height * scale)` pixels, each side at most
 16384 pixels and the area at most 16,777,216 pixels. `png_raster_size(size, scale)` returns that raster size, or the
 error of `write_png` for a copy beyond the limits, in every build; `write_png` checks each figure with it, so a
-caller can check a figure size before it draws, for example with the size of `svg_grid_size`. The file is written
+caller can check a figure size before it draws, for example with the size of `svg_grid_size`. `write_png` writes
+exactly the requested scale. `png_fitting_scale(size, scale)` returns `scale` when the copy fits, and otherwise the
+largest multiple of 0.01 below it that fits, so a caller can write a large figure at a lower resolution instead of
+failing: a 2560 x 1920 figure at scale 2 would need 19,660,800 pixels and gets 1.84 (4711 x 3533 pixels). The result
+can be below 1 for a very large figure. The sides never shrink when the scale grows, so the first multiple that fits,
+counted down from `scale`, is the largest. `SvgPlot::size()` reads the figure size from the root `width` and `height`,
+as `write_png` does. The example programs use both for their PNG copies. The file is written
 to a temporary sibling and published by rename, so a failed export keeps the old file. Text uses the system fonts: a machine without the font stack of the
 figures renders a substitute font, and a machine without any font renders no text, which `font_faces() == 0` reports.
 Raster pixels differ from the Matplotlib pixels of DesignOptPy; the file kind, the pixel size, and the content compare.
@@ -298,11 +304,13 @@ until a matching `svg2pdf` release exists. DesignOptPy saves PNG and PDF.
 ```rust,no_run
 # #[cfg(feature = "figure-export")]
 # {
-use designopt_plotting::{FigureExporter, PlotOptions, history_svg};
+use designopt_plotting::{FigureExporter, PlotOptions, history_svg, png_fitting_scale};
 
 let plot = history_svg(&[4.0, 2.0, 1.5], &PlotOptions::default())?;
 plot.write("history.svg")?;
-FigureExporter::new().write_png(&plot, "history.png", 2.0)?;
+// 2 for this 640 x 396 figure; a smaller scale only for a figure beyond the raster limits.
+let scale = png_fitting_scale(plot.size()?, 2.0)?;
+FigureExporter::new().write_png(&plot, "history.png", scale)?;
 # }
 # Ok::<(), designopt_core::DesignOptError>(())
 ```

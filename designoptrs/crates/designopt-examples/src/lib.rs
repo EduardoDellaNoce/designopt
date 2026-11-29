@@ -89,9 +89,10 @@ pub const ARCHIVE_FOLDER: &str = "Files";
 
 /// Raster pixels per SVG pixel of the PNG copies: 200 pixels per inch at the 100 SVG pixels per inch of the
 /// figure sizes, the 200 DPI raster resolution of DesignOptPy. A 640-pixel figure gives a 1280-pixel PNG. The SVG
-/// keeps its nominal size, because a vector figure has no resolution. The UAV figure-size check (`uav_figures`) uses
-/// it in every build.
-pub(crate) const PNG_SCALE: f64 = 2.0;
+/// keeps its nominal size, because a vector figure has no resolution. A figure whose copy at this scale exceeds the
+/// raster limits gets the largest scale that fits ([`RunOutput::write_svg`]).
+#[cfg(feature = "figure-export")]
+const PNG_SCALE: f64 = 2.0;
 
 /// Panel size in pixels, `[width, height]`, of the figures that keep their size: 640 x 480.
 ///
@@ -192,7 +193,8 @@ pub struct RunOptions {
     /// The list holds distinct formats and always SVG, because the figure index shows the SVG files. With the
     /// Cargo feature `figure-export`, `Png` adds a PNG copy of each SVG at 2 raster pixels per SVG pixel (200
     /// pixels per inch at the 100 SVG pixels per inch of the figure sizes, the 200 DPI resolution of DesignOptPy),
-    /// written next to the SVG with the same stem. No build writes `Pdf`: no PDF converter matches the SVG renderer of
+    /// written next to the SVG with the same stem; a figure beyond the raster limits at that scale gets the largest
+    /// scale that fits ([`RunOutput::write_svg`]). No build writes `Pdf`: no PDF converter matches the SVG renderer of
     /// `designopt-plotting` (see `FigureFormat::is_available`). DesignOptPy saves PNG and PDF by default
     /// (`UavFigureOptions.formats`); SVG stays the default here, because PNG needs an optional renderer and the
     /// system fonts.
@@ -782,8 +784,13 @@ impl RunOutput {
     /// When the figure culls back faces of closed surfaces, which `N` counts, the line adds
     /// `; K hidden back faces not drawn` (`SvgPlot::hidden_back_faces`) before the parenthesis closes.
     /// With PNG in [`RunOptions::figure_formats`] (feature `figure-export`), the function then writes the PNG copy
-    /// with the same stem, at 2 raster pixels per SVG pixel, and prints `PNG: PATH`. The figure index keeps
-    /// listing the SVG files.
+    /// with the same stem, at 2 raster pixels per SVG pixel, and prints `PNG: PATH`. A PNG copy holds at most 16384
+    /// pixels per side and 16,777,216 pixels in total (`designopt_plotting::png_raster_size`). For a figure whose
+    /// copy at scale 2 exceeds these limits, the function takes the largest smaller scale that fits
+    /// (`designopt_plotting::png_fitting_scale`, a multiple of 0.01) and prints
+    /// `PNG: PATH (WxH pixels, scale S: the raster limit)`, for example
+    /// `(4711x3533 pixels, scale 1.84: the raster limit)` for a 2560 x 1920 figure. A very large figure can get a
+    /// scale below 1, so its copy has fewer pixels than the SVG. The figure index keeps listing the SVG files.
     /// Errors: an input error when the lesson does not declare figures, or when `file_name` is not a
     /// relative `.svg` path inside the run folder. An I/O error when writing fails; the errors of
     /// `FigureExporter::write_png` for the PNG copy.
@@ -831,8 +838,19 @@ impl RunOutput {
         #[cfg(feature = "figure-export")]
         if let Some(exporter) = &self.exporter {
             let png = path.with_extension(FigureFormat::Png.as_str());
-            exporter.write_png(plot, &png, PNG_SCALE)?;
-            self.say(format_args!("PNG: {}", png.display()));
+            // A figure beyond the raster limits at PNG_SCALE gets the largest scale that fits, and the line says so.
+            let size = plot.size()?;
+            let scale = designopt_plotting::png_fitting_scale(size, PNG_SCALE)?;
+            exporter.write_png(plot, &png, scale)?;
+            if scale < PNG_SCALE {
+                let [width, height] = designopt_plotting::png_raster_size(size, scale)?;
+                self.say(format_args!(
+                    "PNG: {} ({width}x{height} pixels, scale {scale:.2}: the raster limit)",
+                    png.display()
+                ));
+            } else {
+                self.say(format_args!("PNG: {}", png.display()));
+            }
         }
         Ok(())
     }
