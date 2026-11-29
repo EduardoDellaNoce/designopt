@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Far-out coordinates stay near the canvas
+
+- Every figure now keeps its drawn coordinates near the canvas. A data value far outside explicit or fitted axis
+  limits mapped to a pixel coordinate far outside the figure, for example y = -3.3e11 px for the measure ratio 1.93e10
+  of the first iterations of a 36-coordinate box run in `MeasureRatioPurity` (the main panel spans 0 to 10.85). The
+  clip path hid that part, but `resvg` and `tiny-skia` compute in 32-bit floats: they gave up the dashes of such a
+  line ("path dashing failed") and then panicked, so `FigureExporter::write_png` stopped the program. Now an element
+  with a coordinate more than twice the larger figure side outside the canvas is clipped to the band one figure side
+  around the canvas (Sutherland-Hodgman clipping). Visible lines keep their exact geometry, fills keep their area, and
+  dashed lines keep their dash phase (a turn on the band edge restores the stroked length modulo the dash period).
+  Markers and texts that cannot reach the band are removed. A figure without such a coordinate is byte-identical; a
+  changed path is written with absolute `M`, `L`, and `Z` commands and three decimals. The pass costs one scan of the
+  document: 17 ms for a 5.4 MB truss scene of 119,956 items in one release-build measurement. Each crossing of a
+  segment with a band edge is computed in double-double arithmetic (about 106 significant bits: error-free two-sum and
+  Dekker's two-product), because in 64-bit floats the terms of far endpoints cancel: the line y = 3x from (-1e20,
+  -3e20) to (1e22, 3e22) would miss the canvas. For endpoints up to about 1e28 px, also far apart on opposite sides of
+  the canvas, the visible part lies within 0.01 px of the exact line (measured: at most 4e-5 px up to 1e28); beyond
+  that, the output stays finite and bounded, but its position is best effort. No written number is infinite or NaN: a
+  dash correction that cannot be computed is left out. Result signal: none (`plotted` and `skipped` keep their values;
+  only the SVG text of such figures changes).
+- `FigureExporter::write_png` returns `Io("render PNG file {path}: the renderer panicked: {message}")` when `resvg`
+  or `tiny-skia` panics, and writes no file, instead of letting the panic stop the caller. The clipping above removes
+  the known cause; the error covers documents from elsewhere and other renderer defects. The panic hook still prints
+  the panic message to standard error.
+
 ### Equal-scale figures keep their requested size
 
 - A figure with one screen scale on both axes (3D views such as `scene3d_svg` and `truss_diagnostic_svg`, `truss_svg`,

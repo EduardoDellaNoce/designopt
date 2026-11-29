@@ -27,6 +27,8 @@ mod candidate;
 mod chart;
 // Contour lines of sampled fields beneath labeled series (P32 G243).
 mod contour_overlay;
+// Drawn coordinates of finished documents, kept in a band around the canvas.
+mod coordinate_band;
 mod diagnostic;
 mod engineering;
 // Region-state evolution figures of component SSO runs (G017).
@@ -767,6 +769,10 @@ impl AxisScale {
 }
 
 /// SVG text with truthful counts of finite plotted items and omitted nonfinite items.
+///
+/// In a figure of this crate, every drawn coordinate lies near the canvas: an element with a coordinate more than
+/// twice the larger figure side outside the canvas is clipped to the band one figure side around it, with the same
+/// visible picture (see the crate README). A renderer that computes in 32-bit floats can therefore draw every figure.
 #[derive(Clone, Debug)]
 pub struct SvgPlot {
     /// A self-contained XML document with inline presentation attributes.

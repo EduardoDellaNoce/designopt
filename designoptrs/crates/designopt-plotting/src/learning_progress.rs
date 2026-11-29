@@ -1788,7 +1788,7 @@ fn slice_figure(
         count_note: count_note("designs", plotted, 0),
     });
     Ok(SvgPlot {
-        svg,
+        svg: crate::coordinate_band::bound_coordinates(svg),
         plotted,
         skipped: 0,
         hidden_back_faces: 0,

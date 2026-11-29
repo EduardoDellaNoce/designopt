@@ -781,7 +781,7 @@ fn section_grid(
     )
     .unwrap();
     Ok(SvgPlot {
-        svg,
+        svg: crate::coordinate_band::bound_coordinates(svg),
         plotted,
         skipped: 0,
         hidden_back_faces: 0,
@@ -2001,7 +2001,7 @@ pub fn cross_validation_svg(
         count_note: count_note(items, plotted, skipped),
     });
     Ok(SvgPlot {
-        svg,
+        svg: crate::coordinate_band::bound_coordinates(svg),
         plotted,
         skipped,
         hidden_back_faces: 0,

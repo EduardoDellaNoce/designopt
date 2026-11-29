@@ -1438,7 +1438,7 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
     )
     .unwrap();
     Ok(SvgPlot {
-        svg,
+        svg: crate::coordinate_band::bound_coordinates(svg),
         plotted: figure.plotted,
         skipped: figure.skipped,
         hidden_back_faces: 0,

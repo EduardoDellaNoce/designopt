@@ -137,7 +137,7 @@ pub fn svg_grid_with_title(
     }
     svg.push_str("</svg>");
     Ok(SvgPlot {
-        svg,
+        svg: crate::coordinate_band::bound_coordinates(svg),
         plotted,
         skipped,
         hidden_back_faces,
@@ -621,7 +621,7 @@ pub fn scatter_matrix_svg(
     )
     .unwrap();
     Ok(SvgPlot {
-        svg,
+        svg: crate::coordinate_band::bound_coordinates(svg),
         plotted,
         skipped,
         hidden_back_faces: 0,
@@ -935,7 +935,7 @@ pub fn box_history_svg(
     )
     .unwrap();
     Ok(SvgPlot {
-        svg,
+        svg: crate::coordinate_band::bound_coordinates(svg),
         plotted: shown,
         skipped: omitted,
         hidden_back_faces: 0,

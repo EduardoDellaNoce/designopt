@@ -248,7 +248,7 @@ pub fn histogram_svg(
         )
         .unwrap();
         return Ok(SvgPlot {
-            svg,
+            svg: crate::coordinate_band::bound_coordinates(svg),
             plotted: 0,
             skipped: histogram.skipped,
             hidden_back_faces: 0,

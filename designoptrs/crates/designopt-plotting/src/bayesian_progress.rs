@@ -804,7 +804,7 @@ pub fn bayesian_frame_svg(
         &crate::frame::count_note("curve points and designs", plotted, skipped),
     )?;
     Ok(SvgPlot {
-        svg,
+        svg: crate::coordinate_band::bound_coordinates(svg),
         plotted,
         skipped,
         hidden_back_faces: 0,
@@ -1363,7 +1363,7 @@ pub fn bayesian_history_svg(
         &crate::frame::count_note("points", plotted, skipped),
     )?;
     Ok(SvgPlot {
-        svg,
+        svg: crate::coordinate_band::bound_coordinates(svg),
         plotted,
         skipped,
         hidden_back_faces: 0,

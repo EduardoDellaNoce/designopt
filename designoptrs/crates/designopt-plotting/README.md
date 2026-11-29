@@ -18,6 +18,13 @@ On Unix, the published file keeps the temporary file's owner-only mode (0600).
 Replacement does not preserve the previous destination's permissions.
 Counts describe emitted finite data, including data outside explicit axes.
 Explicit axes clip the data group. They do not change the input data.
+A value far outside the axes can map to a pixel coordinate far outside the figure, such as y = -3.3e11.
+Renderers that compute in 32-bit floats, such as `resvg`, cannot draw such a line, so every figure keeps its drawn
+coordinates near the canvas. An element with a coordinate more than twice the larger figure side outside the canvas
+is clipped to the band one figure side around the canvas. The clipping keeps the visible part of each line and fill
+exactly (within 0.01 px for endpoints up to about 1e28 px; beyond that, the output stays finite and its position is
+best effort), and the dash phase of each dashed line. It removes markers and texts that cannot reach that band.
+A figure without such a coordinate keeps its exact SVG text.
 `skipped` counts omitted nonfinite items. Invalid dimensions and limits return errors.
 Every figure ends with a grey count note that names its items, for example
 `samples shown: 2000; omitted as nonfinite: 0`.
@@ -297,7 +304,8 @@ failing: a 2560 x 1795 figure at scale 2 would need 18,380,800 pixels and gets 1
 can be below 1 for a very large figure. The sides never shrink when the scale grows, so the first multiple that fits,
 counted down from `scale`, is the largest. `SvgPlot::size()` reads the figure size from the root `width` and `height`,
 as `write_png` does. The example programs use both for their PNG copies. The file is written
-to a temporary sibling and published by rename, so a failed export keeps the old file. Text uses the system fonts: a machine without the font stack of the
+to a temporary sibling and published by rename, so a failed export keeps the old file. A panic of the renderer
+becomes the error `Io("render PNG file <path>: the renderer panicked: <message>")` and writes no file. Text uses the system fonts: a machine without the font stack of the
 figures renders a substitute font, and a machine without any font renders no text, which `font_faces() == 0` reports.
 Raster pixels differ from the Matplotlib pixels of DesignOptPy; the file kind, the pixel size, and the content compare.
 
