@@ -255,8 +255,10 @@ fn figure_formats_option_requires_svg_and_known_names() {
 /// Fixture: a lesson with figures, `--figure-formats svg,png --no-show`, saving `cases/figure.svg` (a scatter plot
 /// at the default 640 x 396 pixels) into a scratch folder. Built only with the feature `figure-export`. Expected:
 /// `cases/figure.png` starts with the PNG signature and is 1280 x 792 pixels (scale 2, 200 pixels per inch); `Console Output.txt` holds the line
-/// `PNG: <path of cases/figure.png>` after the SVG line; the figure index still links the SVG file.
-/// Regression: a requested format that is not written, or a PNG at another resolution.
+/// `PNG: <path of cases/figure.png>`, without a scale note, after the SVG line; the figure index still links the
+/// SVG file.
+/// Regression: a requested format that is not written, or a PNG at another resolution, such as a figure within the
+/// raster limits that gets a smaller scale.
 #[cfg(feature = "figure-export")]
 #[test]
 fn saved_run_writes_a_png_copy_of_each_figure() {
@@ -278,12 +280,63 @@ fn saved_run_writes_a_png_copy_of_each_figure() {
     let side = |offset: usize| u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
     assert_eq!((side(16), side(20)), (1280, 792));
     let record = fs::read_to_string(folder.join(CONSOLE_OUTPUT_FILE)).unwrap();
-    assert!(
-        record.contains(&format!("PNG: {}", png.display())),
-        "{record}"
-    );
+    let line = format!("PNG: {}", png.display());
+    assert!(record.lines().any(|text| text == line), "{record}");
     let index = fs::read_to_string(folder.join("index.html")).unwrap();
     assert!(index.contains("src=\"cases/figure.svg\""));
+}
+
+/// A figure whose PNG copy at scale 2 exceeds the raster limits gets the largest scale that fits, and its console
+/// line names the raster size and the scale.
+///
+/// Fixture: a lesson with figures, `--figure-formats svg,png --no-show`, saving `large.svg`, a scatter plot of
+/// 2560 x 1795 pixels (the size of the spatial truss figures of the 36-coordinate movable-node study), into a
+/// scratch folder. Built only with the feature `figure-export`. At scale 2, the copy would need 5120 x 3590 =
+/// 18,380,800 pixels, more than the 16,777,216 pixels of the raster limits. Expected: `large.png` is 4890 x 3429
+/// pixels (scale 1.91; 16,767,810 pixels, each side at most 16384), while scale 1.92 (4916 x 3447 = 16,945,452
+/// pixels) exceeds the limits; `Console Output.txt` holds
+/// `PNG: <path> (4890x3429 pixels, scale 1.91: the raster limit)`.
+/// Regression: a run with PNG copies that fails at a large figure, a copy beyond the raster limits, a scale below
+/// the largest that fits, or a smaller scale that the console line does not report.
+#[cfg(feature = "figure-export")]
+#[test]
+fn large_figure_gets_the_largest_png_scale_within_the_raster_limits() {
+    let parent = ScratchFolder::new("large-png");
+    let mut options = RunOptions::new("lesson", FULL);
+    options.results_folder = Some(parent.0.clone());
+    let out = options
+        .parse(["--figure-formats", "svg,png", "--no-show"])
+        .unwrap()
+        .start()
+        .unwrap();
+    let folder = out.folder().unwrap().to_path_buf();
+    let plot = scatter_svg(
+        array![[0.0, 1.0], [1.0, 2.0]].view(),
+        None,
+        &PlotOptions {
+            width: 2560,
+            height: 1795,
+            ..PlotOptions::default()
+        },
+    )
+    .unwrap();
+    out.write_svg("large.svg", &plot).unwrap();
+    out.finish().unwrap();
+    let png = folder.join("large.png");
+    let bytes = fs::read(&png).unwrap();
+    let side = |offset: usize| u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    let (width, height) = (side(16), side(20));
+    assert_eq!((width, height), (4890, 3429));
+    assert!(
+        width <= 16_384 && height <= 16_384 && u64::from(width) * u64::from(height) <= 16_777_216
+    );
+    assert!(designopt_plotting::png_raster_size([2560, 1795], 1.92).is_err());
+    let record = fs::read_to_string(folder.join(CONSOLE_OUTPUT_FILE)).unwrap();
+    let line = format!(
+        "PNG: {} (4890x3429 pixels, scale 1.91: the raster limit)",
+        png.display()
+    );
+    assert!(record.lines().any(|text| text == line), "{record}");
 }
 
 /// A text-only lesson saves its console record and writes no figure index.

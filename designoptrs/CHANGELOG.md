@@ -179,10 +179,12 @@
   640 by 396 pixels), PNG copies at twice the SVG size, and end-name stacks that stay inside the figure. 3D figures write
   the style of a surface group once, skip the hidden back faces of closed surfaces (`SvgPlot::hidden_back_faces`; the
   triangle counts keep their meaning), and give the axis names beside the box the room of their width. A static region
-  figure of the 36-coordinate truss study shrinks from 16.8 MB to 3.9 MB.
+  figure of the 36-coordinate truss study shrinks from 16.8 MB to 5.4 MB.
 - `designopt-examples` (breaking): `gif-export` is a default feature. A spatial rotation writes one GIF of 150 frames at
   half size; figures without region layers also keep their 150 SVG frames. Figure sizes follow the shapes, and
   `PANEL_SIZE` keeps the size of the figures that keep theirs. The smallest UAV figure size is 384 by 320 pixels.
+  A figure whose PNG copy at twice the SVG size exceeds the raster limits gets the largest scale that fits
+  (`designopt_plotting::png_fitting_scale`), so every UAV figure size also works with PNG copies.
 - `designopt-point` (breaking for the callback type): a custom Bayesian acquisition receives the shared model of its
   record (`&Rc<dyn SurrogateModel>`). The Python binding therefore runs the built-in fit, with its warm start, for a
   callable acquisition, and no longer rejects that combination.

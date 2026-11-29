@@ -101,7 +101,7 @@ pub use evolution::{
     RegionStyle, component_evolution_legend_height, component_evolution_scene,
     component_evolution_svg,
 };
-pub use export::{FigureFormat, png_raster_size};
+pub use export::{FigureFormat, png_fitting_scale, png_raster_size};
 // The PNG writer needs the renderer of the `figure-export` feature.
 #[cfg(feature = "figure-export")]
 pub use export::FigureExporter;
@@ -806,6 +806,26 @@ impl SvgPlot {
         // Publish only completed bytes. A failed publication removes the temporary file.
         persist_staged(temporary, path)
             .map_err(|error| DesignOptError::Io(format!("publish SVG plot: {error}")))
+    }
+
+    /// Return the figure size `[width, height]` in SVG pixels, read from the root `width` and `height` attributes.
+    ///
+    /// Input: a generated SVG document of this crate: the text starts with the root `<svg ` element, whose `width`
+    /// and `height` are integers. Output: the two integers. `FigureExporter::write_png` reads the size with this
+    /// method, so a caller can choose a PNG scale with [`png_fitting_scale`] before it writes the copy.
+    /// Errors (`InvalidInput`): `the plot is not a generated SVG document` when the text does not start with an
+    /// `<svg ` element; `SVG panel has invalid dimensions` for a missing or nonnumeric `width` or `height`.
+    pub fn size(&self) -> Result<[u32; 2]> {
+        let end = self
+            .svg
+            .find('>')
+            .filter(|_| self.svg.starts_with("<svg "))
+            .ok_or_else(|| invalid("the plot is not a generated SVG document"))?;
+        let root = &self.svg[..end];
+        Ok([
+            panels::dimension(root, "width")?,
+            panels::dimension(root, "height")?,
+        ])
     }
 }
 

@@ -5,7 +5,9 @@
 //! Graphics (SVG), the native format of every figure of this crate, is always available. With the feature
 //! `figure-export`, `FigureExporter::write_png` rasterizes a [`crate::SvgPlot`] on white and publishes a Portable Network
 //! Graphics (PNG) file. [`png_raster_size`] gives the raster size of a PNG copy, or the error of a copy beyond the
-//! raster limits, in every build, so a caller can check a figure size before it draws. No build writes a Portable
+//! raster limits, in every build, so a caller can check a figure size before it draws. [`png_fitting_scale`] gives
+//! the largest scale, up to a requested one, at which a copy holds those limits, so a caller can write a large figure
+//! at a lower resolution instead of failing. No build writes a Portable
 //! Document Format (PDF) file: the vector converter `svg2pdf` converts the parse tree of the `usvg` crate, and no
 //! released `svg2pdf` reads the `usvg` 0.50 tree of the `resvg` 0.50 renderer that this crate uses (the newest
 //! `svg2pdf`, 0.13, reads `usvg` 0.45). A second `usvg` and `resvg` stack would load a second font database and could
@@ -75,6 +77,16 @@ const MAX_SIDE: u64 = 16_384;
 /// Largest raster area of a PNG copy, in pixels: 64 MiB of RGBA (the limit of the GIF frames).
 const MAX_PIXELS: u64 = 16_777_216;
 
+/// Reject a PNG scale outside `(0, 8]`: `InvalidInput("png scale must be finite in (0, 8]")` for a scale that is
+/// not finite, not positive, or above 8 raster pixels per SVG pixel; `Ok(())` otherwise.
+fn check_png_scale(scale: f64) -> crate::Result<()> {
+    if scale.is_finite() && scale > 0.0 && scale <= 8.0 {
+        Ok(())
+    } else {
+        Err(crate::invalid("png scale must be finite in (0, 8]"))
+    }
+}
+
 /// Return the raster size of a PNG copy of an SVG figure, or the error of `FigureExporter::write_png` for a copy
 /// beyond the raster limits.
 ///
@@ -88,9 +100,7 @@ const MAX_PIXELS: u64 = 16_777_216;
 /// Errors (`InvalidInput`): `png scale must be finite in (0, 8]`; `a PNG copy of {w}x{h} pixels exceeds the raster
 /// limits: each side at most 16384 and the area at most 16777216 pixels` for a zero side or a copy beyond the limits.
 pub fn png_raster_size(size: [u32; 2], scale: f64) -> crate::Result<[u32; 2]> {
-    if !(scale.is_finite() && scale > 0.0 && scale <= 8.0) {
-        return Err(crate::invalid("png scale must be finite in (0, 8]"));
-    }
+    check_png_scale(scale)?;
     let raster = size.map(|side| (f64::from(side) * scale).ceil() as u64);
     if raster.contains(&0)
         || raster.iter().any(|side| *side > MAX_SIDE)
@@ -105,13 +115,56 @@ pub fn png_raster_size(size: [u32; 2], scale: f64) -> crate::Result<[u32; 2]> {
     Ok(raster.map(|side| side as u32))
 }
 
+/// Return the largest PNG scale, up to `scale`, at which a copy of an SVG figure of `size` holds the raster limits.
+///
+/// Behavior: when [`png_raster_size`] accepts `scale`, the function returns `scale` unchanged, so a figure that
+/// fits keeps the requested resolution. Otherwise it returns the largest multiple of 0.01 below `scale` that
+/// [`png_raster_size`] accepts. For example, a 2560 x 1795 figure at scale 2 needs 5120 x 3590 = 18,380,800 pixels;
+/// the function returns 1.91, which gives a 4890 x 3429 copy of 16,767,810 pixels. The result can be below 1 for a
+/// very large figure; the copy then has fewer raster pixels than the SVG has pixels.
+///
+/// Theory: the raster sides `ceil(width * s)` and `ceil(height * s)` never decrease when the scale `s` grows, so a
+/// smaller scale fits whenever a larger one fits. The function tries the multiples of 0.01 from the requested scale
+/// down and returns the first one that fits, which is therefore the largest. The area limit bounds the result by
+/// `sqrt(16777216 / (width * height))` and the side limit by `16384 / max(width, height)`. The round-up of each side
+/// to whole pixels can push a scale just below these bounds over the limits, so the check of [`png_raster_size`]
+/// decides each candidate exactly. A multiple of
+/// 0.01 prints exactly with two decimals, so a message can state the scale of the copy. The search takes at most
+/// 800 checks, because `scale` is at most 8.
+///
+/// Inputs: `size`, the SVG `[width, height]` in pixels (for example [`crate::SvgPlot::size`]); `scale`, the
+/// requested raster pixels per SVG pixel, finite in `(0, 8]`.
+/// Output: `scale` itself, or a multiple of 0.01 in `[0.01, scale)`; [`png_raster_size`] accepts the result.
+/// Errors (`InvalidInput`): `png scale must be finite in (0, 8]`; `a {w}x{h} figure has no PNG copy within the
+/// raster limits at a scale of at least 0.01` when no multiple of 0.01 fits: for a zero side, a side above
+/// 1,638,400 pixels, or an area above about 1.7 * 10^11 pixels. No figure of this crate is that large: a figure
+/// grid holds at most 64 panels of at most 8192 x 8192 pixels.
+pub fn png_fitting_scale(size: [u32; 2], scale: f64) -> crate::Result<f64> {
+    check_png_scale(scale)?;
+    if png_raster_size(size, scale).is_ok() {
+        return Ok(scale);
+    }
+    // The hundredths from the requested scale down; `scale` is at most 8, so at most 800 candidates.
+    let hundredths = (scale * 100.0).floor() as u32;
+    (1..=hundredths)
+        .rev()
+        .map(|hundredth| f64::from(hundredth) / 100.0)
+        .find(|&candidate| png_raster_size(size, candidate).is_ok())
+        .ok_or_else(|| {
+            crate::invalid(&format!(
+                "a {}x{} figure has no PNG copy within the raster limits at a scale of at least 0.01",
+                size[0], size[1]
+            ))
+        })
+}
+
 #[cfg(feature = "figure-export")]
 pub use raster::FigureExporter;
 
 /// PNG copies of SVG figures: `resvg` renders, `tiny-skia` encodes.
 #[cfg(feature = "figure-export")]
 mod raster {
-    use crate::{DesignOptError, Result, SvgPlot, invalid};
+    use crate::{DesignOptError, Result, SvgPlot};
     use resvg::{tiny_skia, usvg};
     use std::io::Write as _;
     use std::path::Path;
@@ -166,26 +219,16 @@ mod raster {
         /// Output: a PNG file of `ceil(width * scale)` by `ceil(height * scale)` pixels (8-bit RGBA, opaque). The
         /// file is written to a temporary sibling and published by rename, as [`SvgPlot::write`] does, so a failed
         /// export keeps an existing file at `path`.
-        /// Errors: `InvalidInput("png scale must be finite in (0, 8]")`; `InvalidInput` for a plot that is not a
-        /// generated SVG document, or that needs a raster side above 16384 pixels or more than 16,777,216 pixels
-        /// (the check of [`crate::png_raster_size`]);
+        /// The function writes exactly the requested scale; [`crate::png_fitting_scale`] chooses a smaller scale for
+        /// a figure beyond the raster limits.
+        /// Errors: `InvalidInput("png scale must be finite in (0, 8]")`; the `InvalidInput` errors of
+        /// [`SvgPlot::size`] for a plot that is not a generated SVG document; `InvalidInput` for a plot that needs a
+        /// raster side above 16384 pixels or more than 16,777,216 pixels (the check of [`crate::png_raster_size`]);
         /// `Io`, naming the path, when the SVG cannot be parsed or the PNG cannot be encoded, staged, or published.
         pub fn write_png(&self, plot: &SvgPlot, path: impl AsRef<Path>, scale: f64) -> Result<()> {
             let path = path.as_ref();
-            if !(scale.is_finite() && scale > 0.0 && scale <= 8.0) {
-                return Err(invalid("png scale must be finite in (0, 8]"));
-            }
-            let end = plot
-                .svg
-                .find('>')
-                .filter(|_| plot.svg.starts_with("<svg "))
-                .ok_or_else(|| invalid("a PNG copy needs a generated SVG document"))?;
-            let root = &plot.svg[..end];
-            let size = [
-                crate::panels::dimension(root, "width")?,
-                crate::panels::dimension(root, "height")?,
-            ];
-            let raster = super::png_raster_size(size, scale)?;
+            super::check_png_scale(scale)?;
+            let raster = super::png_raster_size(plot.size()?, scale)?;
             let io = |action: &str, error: &dyn std::fmt::Display| {
                 DesignOptError::Io(format!("{action} {}: {error}", path.display()))
             };

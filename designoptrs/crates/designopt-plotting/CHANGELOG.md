@@ -26,6 +26,20 @@
   up. The other figures of both runs keep their exact SVG (the run-time figures differ from run to run anyway). The
   frames of a camera turn keep one size, the requested size. Result signal: none (counts and notes do not change).
 
+### The largest PNG scale within the raster limits
+
+- Add `png_fitting_scale(size, scale)`, compiled in every build: `scale` when the PNG copy of a figure of `size` holds
+  the raster limits (each side at most 16384 pixels, the area at most 16,777,216 pixels), else the largest multiple of
+  0.01 below `scale` whose copy holds them. A 2560 x 1795 figure at scale 2 would need 18,380,800 pixels and gets 1.91
+  (4890 x 3429 pixels). The result can be below 1 for a very large figure. Errors (`InvalidInput`): the scale error of
+  `png_raster_size`, and `a {w}x{h} figure has no PNG copy within the raster limits at a scale of at least 0.01` for a
+  zero side or a figure far larger than any figure of this crate.
+- Add `SvgPlot::size()`, the figure size from the root `width` and `height` attributes. `FigureExporter::write_png`
+  reads the size with it, so its error for a text that does not start with an `<svg ` element now reads `the plot is
+  not a generated SVG document` (was `a PNG copy needs a generated SVG document`). `write_png` still writes exactly the
+  requested scale and rejects a copy beyond the limits. Result signal: none; every figure and every PNG copy that
+  `write_png` accepted stay the same.
+
 ### A 3D view laid out again keeps its figure size
 
 - A 3D view that is laid out again with a smaller box, so that its axis names fit, now keeps the figure size of its
@@ -180,13 +194,13 @@
 - Back-face culling: a translucent marked face whose outward normal points away from the viewer is not written, because
   a nearer front face of the same closed surface always covers it. The written faces of a closed surface take a
   0.8-pixel seam stroke instead of 0.4, so no triangle seam shows; the silhouette grows by 0.2 pixel. Open surfaces,
-  unmarked faces, and opaque faces keep both sides. About half of the faces of a closed surface are culled (53759 of
-  119880 in a measured movable-node study figure). With both changes, that static figure takes 3.9 MB instead of 16.8 MB,
+  unmarked faces, and opaque faces keep both sides. About half of the faces of a closed surface are culled (48218 of
+  119880 in a measured movable-node study figure). With both changes, that static figure takes 5.4 MB instead of 16.8 MB,
   and it renders faster. The picture does not change visibly: rendered with resvg at 2560 by 1795 pixels, 538 of the
   4.6 million pixels of the drawing changed by more than 8 of 255 levels (at most 33), at surface silhouettes.
 - Result signal: counts keep their meaning and only gain a count. `plotted` still counts every surface triangle. Add
   `SvgPlot::hidden_back_faces` (the culled faces; zero for figures without closed surfaces, summed by `svg_grid`). The
-  scene count note adds them in parentheses, "119880 surface triangles (53759 hidden back faces not drawn)"; a figure
+  scene count note adds them in parentheses, "119880 surface triangles (48218 hidden back faces not drawn)"; a figure
   with its own count note, such as the truss figures, appends "; hidden back faces not drawn: N". **Breaking:** struct
   literals of `SvgPlot`, `Triangle3d`, and `CandidateSliceData` need the new field.
 
