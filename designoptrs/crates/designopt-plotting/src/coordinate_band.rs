@@ -58,8 +58,16 @@
 //! the path commands M, L, H, V, and Z (absolute and relative), the commands of this crate. It copies
 //! unchanged: a path with another command, an element under a `transform` (texts with translations
 //! and rotations excepted), the content of a nested `<svg>` that scales its view box, a dash pattern
-//! with units, a rounded rectangle that reaches the inner band, and a circle or ellipse that reaches
-//! the inner band from outside the outer band. No figure of this crate draws one of these.
+//! with units, a rounded rectangle that reaches the inner band, a circle or ellipse that reaches
+//! the inner band from outside the outer band, and path data with a number beyond the finite range of
+//! 64-bit floats (such as `1e400`). No figure of this crate draws one of these.
+//!
+//! Numeric domain: coordinates are finite 64-bit floats of any magnitude up to `f64::MAX`. A crossing
+//! point with the band lies within a few rounding units of its own size from the exact segment, also
+//! for endpoints at 1e20 or near `f64::MAX / 4` on opposite sides of the canvas (see
+//! `HalfPlane::crossing`). The dash phase after an excursion has the precision of its stroked length
+//! in 64-bit floats, about 1.1e-16 times that length: 0.001 px up to an excursion of 9e12 px. An
+//! excursion whose stroked length exceeds the largest finite float gets no dash correction.
 
 use std::fmt::Write as _;
 
@@ -674,14 +682,53 @@ impl HalfPlane {
         }
     }
 
-    /// Return the point where the segment from the inner point `inner` to the outer point `outer` crosses the
-    /// boundary line. The point is computed from the inner end, so a far outer end loses no precision near the band.
+    /// Return the point where the segment from `inner` (in the half-plane) to `outer` (outside it) crosses the
+    /// boundary line: exactly the bound on the clipped axis, and on the other axis the coordinate of the segment
+    /// there, within a few rounding units of that coordinate.
+    ///
+    /// Input: two finite points on either side of the boundary line, any magnitude up to `f64::MAX`.
+    ///
+    /// Theory: the direct interpolation `p + s (q - p)` adds and subtracts terms of the size of the endpoints. With
+    /// both endpoints far away, the terms cancel, and the result loses every digit below the rounding unit of the
+    /// endpoints. For the line from (-1e20, -1e20) to (1e20, 1e20), whose rounding unit is 16384, the crossing with
+    /// x = -640 comes out at y = 0 instead of y = -640 (catastrophic cancellation). The function therefore first
+    /// halves the segment (bisection) and keeps the half that still crosses the boundary. The midpoint
+    /// `p / 2 + q / 2` is the exact midpoint of two floating-point points rounded once, because halving is exact and a
+    /// sum rounds correctly; it cannot overflow. A midpoint near the crossing therefore holds a rounding error of the
+    /// size of its own coordinates, and the larger errors of the earlier, farther points halve at every step.
+    /// Halving stops when the segment is no longer than half of its largest coordinate (or half of 1 near the
+    /// origin), at most about 2100 steps from `f64::MAX`. Then the endpoints have the size of the crossing, and the
+    /// interpolation from the endpoint nearer to the boundary cannot cancel.
     fn crossing(self, inner: [f64; 2], outer: [f64; 2]) -> [f64; 2] {
         let (a, o) = (self.axis, 1 - self.axis);
-        let fraction = (self.bound - inner[a]) / (outer[a] - inner[a]);
+        let (mut near, mut far) = (inner, outer);
+        loop {
+            // The difference can overflow to infinity for opposite coordinates beyond f64::MAX / 2; halving goes on.
+            let span = (far[0] - near[0]).abs().max((far[1] - near[1]).abs());
+            let size = [near[0], near[1], far[0], far[1], self.bound]
+                .iter()
+                .fold(1.0_f64, |largest, value| largest.max(value.abs()));
+            if span <= 0.5 * size {
+                break;
+            }
+            let middle = [near[0] / 2.0 + far[0] / 2.0, near[1] / 2.0 + far[1] / 2.0];
+            if middle == near || middle == far {
+                break;
+            }
+            if self.inside(middle) {
+                near = middle;
+            } else {
+                far = middle;
+            }
+        }
+        // Interpolate from the endpoint nearer to the boundary line.
+        if (far[a] - self.bound).abs() < (near[a] - self.bound).abs() {
+            (near, far) = (far, near);
+        }
+        let fraction = (self.bound - near[a]) / (far[a] - near[a]);
         let mut point = [0.0; 2];
         point[a] = self.bound;
-        point[o] = inner[o] + fraction * (outer[o] - inner[o]);
+        point[o] = near[o] + fraction * (far[o] - near[o]);
         point
     }
 

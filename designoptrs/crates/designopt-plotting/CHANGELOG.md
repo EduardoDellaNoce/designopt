@@ -10,8 +10,9 @@
   10.85). The clip path hid that part, but `resvg` and `tiny-skia` compute in 32-bit floats: they gave up the dashes
   of such a line ("path dashing failed") and then panicked, so `FigureExporter::write_png` stopped the program. Now
   an element with a coordinate more than twice the larger figure side outside the canvas is clipped to the band one
-  figure side around the canvas (Sutherland-Hodgman clipping). Visible lines keep their exact geometry, fills keep
-  their area, and dashed lines keep their dash phase (a turn on the band edge restores the stroked length modulo
+  figure side around the canvas (Sutherland-Hodgman clipping). Visible lines keep their exact geometry, also between endpoints at 1e20 or
+  near `f64::MAX / 4` on opposite sides of the canvas (each band crossing is found by halving the segment first, so
+  its terms cannot cancel), fills keep their area, and dashed lines keep their dash phase (a turn on the band edge restores the stroked length modulo
   the dash period). Markers and texts that cannot reach the band are removed. A figure without such a coordinate is
   byte-identical; a changed path is written with absolute `M`, `L`, and `Z` commands and three decimals. The pass
   costs one scan of the document: 17 ms for a 5.4 MB truss scene of 119,956 items in one release-build measurement. Result

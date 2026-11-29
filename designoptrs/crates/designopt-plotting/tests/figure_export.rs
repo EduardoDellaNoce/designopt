@@ -224,3 +224,74 @@ fn dashed_line_through_a_far_point_writes_its_visible_picture() {
         "pixel differences {differences:?}"
     );
 }
+
+/// A line between two distant points on opposite sides of the canvas keeps its visible part exactly.
+///
+/// Fixture: for the endpoint magnitudes m = 1e20 and m = `f64::MAX / 4` (4.5e307), a one-panel `svg_grid` of a
+/// 640 x 579 document with one solid line (width 1.6) from (-m, -m) to (m, m): the line y = x. The reference draws
+/// the same line from (-50, -50) to (700, 700); both cuts lie outside the canvas.
+/// Expected: the grid SVG writes the line with every point on y = x within 0.002 (the three decimals of the written
+/// path data) and no coordinate of magnitude above 1920 (three figure sides); the PNG copy at scale 1 shows the line
+/// (more than 500 pixels darker than 128 in red); and no color channel of a pixel differs from the reference by more
+/// than 2 of 255. Tolerance: the renderer computes the edges of the stroke in 32-bit floats from the drawn endpoints,
+/// which differ between the two documents.
+/// Regression: the crossing with a band edge was interpolated from the far endpoints, whose terms cancelled: the
+/// line was clipped to `M-640,0L579,1219` instead of a piece of y = x, and the PNG copy showed none of it.
+#[test]
+fn distant_line_across_the_canvas_keeps_its_visible_part() {
+    let solid = "fill=\"none\" stroke=\"#444444\" stroke-width=\"1.6\"";
+    let folder = tempfile::tempdir().unwrap();
+    let exporter = FigureExporter::new();
+    let raster = |plot: &designopt_plotting::SvgPlot, name: &str| {
+        let path = folder.path().join(name);
+        exporter.write_png(plot, &path, 1.0).unwrap();
+        resvg::tiny_skia::Pixmap::load_png(&path).unwrap()
+    };
+    let reference = svg_grid(
+        &[panel_document(&format!(
+            "<path d=\"M-50,-50L700,700\" {solid}/>"
+        ))],
+        1,
+    )
+    .unwrap();
+    let expected = raster(&reference, "reference.png");
+    for far in [1e20, f64::MAX / 4.0] {
+        let figure = svg_grid(
+            &[panel_document(&format!(
+                "<path d=\"{}\" {solid}/>",
+                line_data(&[[-far, -far], [far, far]])
+            ))],
+            1,
+        )
+        .unwrap();
+        let data = figure.svg.split(" d=\"").nth(1).unwrap();
+        let data = &data[..data.find('"').unwrap()];
+        let numbers: Vec<f64> = data
+            .split(|c: char| c.is_ascii_alphabetic() || c == ',' || c == ' ')
+            .filter(|token| !token.is_empty())
+            .map(|token| token.parse().unwrap())
+            .collect();
+        assert!(numbers.len() >= 4, "{far}: {data}");
+        for point in numbers.chunks(2) {
+            assert!(
+                (point[0] - point[1]).abs() <= 0.002,
+                "{far}: point off y = x in {data}"
+            );
+            assert!(point[0].abs() <= 1920.0, "{far}: far coordinate in {data}");
+        }
+        let drawn = raster(&figure, "figure.png");
+        let dark = (0..drawn.height())
+            .flat_map(|y| (0..drawn.width()).map(move |x| (x, y)))
+            .filter(|&(x, y)| drawn.pixel(x, y).unwrap().red() < 128)
+            .count();
+        assert!(dark > 500, "{far}: {dark} dark pixels");
+        let largest = drawn
+            .data()
+            .iter()
+            .zip(expected.data())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(largest <= 2, "{far}: largest channel difference {largest}");
+    }
+}
