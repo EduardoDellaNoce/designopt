@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+# The designopt distribution is a metadata-only meta-package. Its wheel holds no module.
+# Installing it installs both implementations: DesignOptPy through its umbrella distribution
+# and the Python interface of DesignOptRs. Each keeps its own import name (designoptpy, designoptrs).
+[project]
+name = "designopt"
+version = "0.1.0.dev0"
+description = "Installs both DesignOpt implementations: DesignOptPy and the DesignOptRs Python interface"
+readme = "README.md"
+# The intersection of the Python versions that designoptpy (3.12 to 3.14) and designoptrs (3.11 and later) support.
+requires-python = ">=3.12,<3.15"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+authors = [{ name = "Eduardo Rodrigues Della Noce" }]
+dependencies = [
+    "designoptpy>=0.1.0.dev0,<0.2",
+    "designoptrs>=0.1.0,<0.2",
+]
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/README.md",
+    "/LICENSE-MIT", "/LICENSE-APACHE",
+    "/NOTICE",
+    "/CHANGELOG.md",
+    "/pyproject.toml",
+]

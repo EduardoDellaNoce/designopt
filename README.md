@@ -27,6 +27,8 @@ LICENSE-MIT, LICENSE-APACHE, NOTICE, and quality checks.
   the PySide6 X-Ray application.
 - Use DesignOptRs for native speed, for use from Julia or C++, or for a Python interface
   over native kernels.
+- Use `pip install designopt` to install both Python distributions, `designoptpy` and
+  `designoptrs`, with one command. The [`designopt`](designopt/README.md) meta-package holds no code.
 
 The two implementations use the same option names and status names where both support a
 feature. SSO batch tables and Box X-Ray workbooks use the same column names, option
@@ -39,7 +41,8 @@ samples.
 
 ```text
 designoptpy/   DesignOptPy: packages/, apps/designoptpy-xray, examples/, tooling/
-designoptrs/   DesignOptRs: crates/, python/designoptrs, julia/DesignOptRsWrapper, cpp/
+designoptrs/   DesignOptRs: crates/, examples/, python/designoptrs, julia/DesignOptRsWrapper, cpp/
+designopt/     The designopt meta-package: installs designoptpy and designoptrs
 AGENTS.md      Rules for documentation, tests, quality assurance, and terminology
 ```
 

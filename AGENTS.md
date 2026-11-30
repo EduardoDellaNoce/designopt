@@ -126,6 +126,7 @@ Unless the user explicitly says otherwise, do not read files in `.agent-docs` yo
   Each implementation has its own README, CHANGELOG, LICENSE-MIT, LICENSE-APACHE, NOTICE, and quality checks.
 - Name packages after the convention of each ecosystem.
   PyPI distributions carry the implementation marker: `designoptpy`, `designoptpy-core`, and `designoptrs` (the Rust binding).
+  The only exception is `designopt` in the `designopt` folder: a metadata-only meta-package that installs both implementations.
   Rust crates do not use an `-rs` suffix (Rust API Guidelines, C-CASE): `designopt-core`, `designopt-sso`, and so on.
 
 # Python-specific Instructions
