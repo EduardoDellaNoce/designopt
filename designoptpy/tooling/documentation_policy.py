@@ -5,8 +5,8 @@
 
 These source consistency rules run in the local static-policy session.
 The documentation is the authored Markdown in the workspace, such as READMEs and changelogs.
-Links and heading fragments follow the GitLab rendering of repository Markdown, because the
-repository is hosted on GitLab (gitlab.lrz.de).
+Links and heading fragments follow the GitHub rendering of repository Markdown, because the
+repository is hosted on GitHub.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
 
 
 def _slug_base(heading: str) -> str:
-    """Return the GitLab heading anchor of rendered heading text, before duplicate numbering.
+    """Return the GitHub heading anchor of rendered heading text, before duplicate numbering.
 
     Parameters
     ----------
@@ -62,21 +62,19 @@ def _slug_base(heading: str) -> str:
     Returns
     -------
     str
-        Anchor text. ``"Inputs & outputs"`` gives ``"inputs-outputs"``.
+        Anchor text. ``"Inputs & outputs"`` gives ``"inputs--outputs"``.
 
     Notes
     -----
     An anchor identifies a location within a document. A fragment after # in a link selects that
-    location. GitLab documents these steps ("Heading IDs and links"). It converts the text to
-    lowercase and removes every character that is not a word character (letter, digit, or
-    underscore), a hyphen, or a space. It replaces each space with a hyphen and merges repeated
-    hyphens into one. GitLab also prefixes an anchor of digits only with ``anchor-``, so it cannot
-    collide with an issue reference.
+    location. GitHub builds the anchor in these steps. It converts the text to lowercase and
+    removes every character that is not a word character (letter, digit, or underscore), a
+    hyphen, or a space. It then replaces each space with a hyphen. It does not merge repeated
+    hyphens, so a removed symbol between two spaces leaves two hyphens.
     """
 
     value = re.sub(r"[^\w\- ]", "", heading.strip().lower())
-    value = re.sub(r"-+", "-", value.replace(" ", "-"))
-    return re.sub(r"\A(\d+)\Z", r"anchor-\1", value)
+    return value.replace(" ", "-")
 
 
 class _RenderedMarkdown(HTMLParser):
@@ -209,9 +207,9 @@ def _render_markdown(markdown: Path) -> _RenderedMarkdown:
 
 
 def _anchors(markdown: Path) -> set[str]:
-    """Return the GitLab heading anchors of one document, with duplicate suffixes.
+    """Return the GitHub heading anchors of one document, with duplicate suffixes.
 
-    GitLab counts each anchor text. The first heading keeps the text; the n-th repeat gets
+    GitHub counts each anchor text. The first heading keeps the text; the n-th repeat gets
     the suffix ``-n``, starting at 1. Raw attribute syntax, such as ``{#custom}``, stays
     literal heading text.
 

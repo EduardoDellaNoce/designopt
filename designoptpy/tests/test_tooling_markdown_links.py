@@ -18,8 +18,8 @@ from tooling.documentation_policy import check_python_markdown_local_links_and_a
 from tooling.repository import copy_workspace_source
 
 
-def test_repository_headings_get_gitlab_duplicate_suffixes(tmp_path: Path) -> None:
-    """Verify GitLab heading targets without certifying literal attribute syntax.
+def test_repository_headings_get_github_duplicate_suffixes(tmp_path: Path) -> None:
+    """Verify GitHub heading targets without certifying literal attribute syntax.
 
     Parameters
     ----------
@@ -33,9 +33,9 @@ def test_repository_headings_get_gitlab_duplicate_suffixes(tmp_path: Path) -> No
 
     Notes
     -----
-    GitLab numbers a repeated heading and keeps ``{#custom}`` as heading text.
+    GitHub numbers a repeated heading and keeps ``{#custom}`` as heading text.
 
-    Regression: duplicate GitLab headings resolving to incorrect anchor names.
+    Regression: duplicate GitHub headings resolving to incorrect anchor names.
     """
     headings = "# Setup\n# Setup\n# Input {#custom}\n\n"
     document = tmp_path / "guide.md"
@@ -48,8 +48,8 @@ def test_repository_headings_get_gitlab_duplicate_suffixes(tmp_path: Path) -> No
         check_python_markdown_local_links_and_anchors_resolve(tmp_path)
 
 
-def test_heading_anchor_drops_symbols_and_merges_hyphens_as_gitlab_does(tmp_path: Path) -> None:
-    """Verify GitLab's anchor steps on a heading with a symbol, inline code, and spaced hyphen.
+def test_heading_anchor_drops_symbols_and_keeps_hyphen_runs_as_github_does(tmp_path: Path) -> None:
+    """Verify GitHub's anchor steps on a heading with a symbol, inline code, and spaced hyphen.
 
     Parameters
     ----------
@@ -64,16 +64,17 @@ def test_heading_anchor_drops_symbols_and_merges_hyphens_as_gitlab_does(tmp_path
     Notes
     -----
     Manual derivation: lowercase "inputs - outputs + x"; remove "+"; replace each space with
-    a hyphen, "inputs---outputs--x"; merge the hyphen runs, "inputs-outputs-x".
+    a hyphen, "inputs---outputs--x". GitHub keeps the hyphen runs. The merged form
+    "inputs-outputs-x" is the GitLab anchor and does not resolve on GitHub.
 
-    Regression: heading punctuation producing anchors that differ from GitLab.
+    Regression: heading punctuation producing anchors that differ from GitHub.
     """
     heading = "# Inputs - outputs + `x`\n\n"
     document = tmp_path / "guide.md"
-    document.write_text(heading + "[jump](#inputs-outputs-x)\n", encoding="utf-8")
+    document.write_text(heading + "[jump](#inputs---outputs--x)\n", encoding="utf-8")
     check_python_markdown_local_links_and_anchors_resolve(tmp_path)
-    document.write_text(heading + "[jump](#inputs---outputs-+-x)\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="inputs---outputs"):
+    document.write_text(heading + "[jump](#inputs-outputs-x)\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="inputs-outputs-x"):
         check_python_markdown_local_links_and_anchors_resolve(tmp_path)
 
 

@@ -194,16 +194,15 @@ Each component README explains its method first: equations, a worked example, op
 result signals, and the supported numeric domain. State each contract once and link to it.
 The repository policy stage renders every authored Markdown file and checks local links and heading fragments.
 A fragment is the `#...` part of a link that selects a heading.
-It must match the GitLab heading identifier, because the repository is hosted on GitLab (gitlab.lrz.de).
+It must match the GitHub heading identifier, because the repository is hosted on GitHub.
 The identifier includes the numeric suffix of a repeated heading.
-GitLab builds the identifier in these steps:
+GitHub builds the identifier in these steps:
 
 1. Lowercase the heading.
 2. Remove characters other than letters, digits, underscores, hyphens, and spaces.
-3. Replace each space with a hyphen.
-4. Merge repeated hyphens.
+3. Replace each space with a hyphen. Repeated hyphens stay.
 
-For example, `Inputs & outputs` becomes `#inputs-outputs`.
+For example, `Inputs & outputs` becomes `#inputs--outputs`.
 
 Each component owns `packages/<distribution>/CHANGELOG.md`, and the app owns `apps/designoptpy-xray/CHANGELOG.md`.
 The root `CHANGELOG.md` covers the umbrella, the examples, and the workspace tooling.

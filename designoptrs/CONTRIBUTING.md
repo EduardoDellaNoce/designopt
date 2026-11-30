@@ -283,7 +283,7 @@ An alias would add a second spelling that one implementation accepts and the oth
 - Update the crate README: method, options, result signals, and numeric domain.
   Remove or correct any statement that DesignOptRs lacks the behavior.
 - No `xtask` group checks the targets of Markdown links. Check each changed link and heading fragment yourself.
-  A fragment is the `#...` part of a link. It must match the GitLab heading anchor of its target
+  A fragment is the `#...` part of a link. It must match the GitHub heading anchor of its target
   (`designoptpy/CONTRIBUTING.md`, section "Documentation", gives the steps that build an anchor).
 - Add an entry under `## Unreleased` of each changed crate and interface changelog. Follow the entry style of each file.
   Start the entry with "Result signal:" when an existing status, flag, or default changes.
