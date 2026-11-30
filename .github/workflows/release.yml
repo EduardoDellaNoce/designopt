@@ -68,6 +68,19 @@ jobs:
           # manylinux "auto" builds in a container whose glibc is old enough for most Linux distributions.
           manylinux: auto
           args: --release --out dist --find-interpreter
+      # --find-interpreter also finds interpreters that the project does not support, such as a pre-release CPython,
+      # the free-threaded builds, and PyPy. A wheel for a pre-release CPython can break when its ABI changes before
+      # the final release. Keep only the CPython 3.11 to 3.14 wheels.
+      - name: Keep only the supported wheels
+        shell: bash
+        run: |
+          for wheel in designoptrs/dist/*.whl; do
+            case "$(basename "$wheel")" in
+              *-cp311-cp311-*|*-cp312-cp312-*|*-cp313-cp313-*|*-cp314-cp314-*) ;;
+              *) echo "removing $wheel"; rm "$wheel" ;;
+            esac
+          done
+          ls designoptrs/dist
       - uses: actions/upload-artifact@v4
         with:
           name: dist-designoptrs-${{ matrix.os }}-${{ matrix.target }}
