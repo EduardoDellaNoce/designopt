@@ -1,0 +1,120 @@
+# Build every Python distribution of the repository and upload it to PyPI with trusted publishing.
+#
+# Triggers:
+# - A pushed tag such as v0.1.0 builds and uploads to PyPI (environment "pypi").
+# - A manual run (Actions -> Release -> Run workflow) builds and uploads to TestPyPI (environment "testpypi").
+#
+# Trusted publishing: PyPI accepts the upload because it trusts this workflow file in this repository. No token
+# is stored. Before the first run, add a pending publisher on PyPI (and on TestPyPI) for each project name:
+# owner EduardoDellaNoce, repository designopt, workflow release.yml, environment pypi (or testpypi).
+#
+# Quality checks and tests run locally before a release (AGENTS.md, "Quality Assurance"); this workflow only builds
+# and uploads. The crates are published to crates.io from a local checkout with `cargo publish`.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # DesignOptPy (the umbrella and its six distributions) and the designopt meta-package are pure Python:
+  # one wheel and one source distribution each, built on one runner.
+  python-distributions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Build DesignOptPy distributions
+        working-directory: designoptpy
+        # --all-packages builds every workspace member; the examples member has package = false and is skipped.
+        run: uv build --all-packages -o ../dist
+      - name: Build the designopt meta-package
+        run: uv build designopt -o dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-python
+          path: dist/*
+
+  # The designoptrs binding is a native extension built with maturin. It does not use the stable ABI of CPython,
+  # so each platform needs one wheel per supported Python version (3.11 to 3.14).
+  designoptrs-wheels:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64 }
+          - { os: ubuntu-latest, target: aarch64 }
+          - { os: windows-latest, target: x64 }
+          # One universal2 wheel runs on Intel and Apple-silicon Macs.
+          - { os: macos-latest, target: universal2-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.11
+            3.12
+            3.13
+            3.14
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: designoptrs
+          target: ${{ matrix.target }}
+          # manylinux "auto" builds in a container whose glibc is old enough for most Linux distributions.
+          manylinux: auto
+          args: --release --out dist --find-interpreter
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-designoptrs-${{ matrix.os }}-${{ matrix.target }}
+          path: designoptrs/dist/*
+
+  designoptrs-sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: designoptrs
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-designoptrs-sdist
+          path: designoptrs/dist/*
+
+  publish-pypi:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [python-distributions, designoptrs-wheels, designoptrs-sdist]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-testpypi:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [python-distributions, designoptrs-wheels, designoptrs-sdist]
+    runs-on: ubuntu-latest
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
