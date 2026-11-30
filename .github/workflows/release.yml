@@ -70,21 +70,23 @@ jobs:
           args: --release --out dist --find-interpreter
       # --find-interpreter also finds interpreters that the project does not support, such as a pre-release CPython,
       # the free-threaded builds, and PyPy. A wheel for a pre-release CPython can break when its ABI changes before
-      # the final release. Keep only the CPython 3.11 to 3.14 wheels.
+      # the final release. Copy only the CPython 3.11 to 3.14 wheels to wheelhouse/ and upload that folder.
+      # (Copy, not delete: on Linux, maturin builds in a container as root, so the runner user cannot delete them.)
       - name: Keep only the supported wheels
         shell: bash
         run: |
+          mkdir -p wheelhouse
           for wheel in designoptrs/dist/*.whl; do
             case "$(basename "$wheel")" in
-              *-cp311-cp311-*|*-cp312-cp312-*|*-cp313-cp313-*|*-cp314-cp314-*) ;;
-              *) echo "removing $wheel"; rm "$wheel" ;;
+              *-cp311-cp311-*|*-cp312-cp312-*|*-cp313-cp313-*|*-cp314-cp314-*) cp "$wheel" wheelhouse/ ;;
+              *) echo "skipping $wheel" ;;
             esac
           done
-          ls designoptrs/dist
+          ls wheelhouse
       - uses: actions/upload-artifact@v4
         with:
           name: dist-designoptrs-${{ matrix.os }}-${{ matrix.target }}
-          path: designoptrs/dist/*
+          path: wheelhouse/*
 
   designoptrs-sdist:
     runs-on: ubuntu-latest
