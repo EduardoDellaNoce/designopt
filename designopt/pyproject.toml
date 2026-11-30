@@ -7,7 +7,7 @@ build-backend = "hatchling.build"
 # and the Python interface of DesignOptRs. Each keeps its own import name (designoptpy, designoptrs).
 [project]
 name = "designopt"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Installs both DesignOpt implementations: DesignOptPy and the DesignOptRs Python interface"
 readme = "README.md"
 # The intersection of the Python versions that designoptpy (3.12 to 3.14) and designoptrs (3.11 and later) support.
@@ -16,7 +16,7 @@ license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 authors = [{ name = "Eduardo Rodrigues Della Noce" }]
 dependencies = [
-    "designoptpy>=0.1.0.dev0,<0.2",
+    "designoptpy>=0.1.0,<0.2",
     "designoptrs>=0.1.0,<0.2",
 ]
 

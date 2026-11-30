@@ -412,7 +412,7 @@ wheels = [
 
 [[package]]
 name = "designoptpy"
-version = "0.1.0.dev0"
+version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "designoptpy-core", extra = ["all"] },
@@ -471,7 +471,7 @@ test = [{ name = "pytest", specifier = ">=9.0.3,<10" }]
 
 [[package]]
 name = "designoptpy-core"
-version = "0.1.0.dev0"
+version = "0.1.0"
 source = { editable = "packages/designoptpy-core" }
 dependencies = [
     { name = "matplotlib" },
@@ -515,7 +515,7 @@ provides-extras = ["io", "colors", "all"]
 
 [[package]]
 name = "designoptpy-examples"
-version = "0.1.0.dev0"
+version = "0.1.0"
 source = { virtual = "examples" }
 dependencies = [
     { name = "designoptpy" },
@@ -530,7 +530,7 @@ requires-dist = [
 
 [[package]]
 name = "designoptpy-point"
-version = "0.1.0.dev0"
+version = "0.1.0"
 source = { editable = "packages/designoptpy-point" }
 dependencies = [
     { name = "designoptpy-core" },
@@ -560,7 +560,7 @@ provides-extras = ["symbolic", "all"]
 
 [[package]]
 name = "designoptpy-sso"
-version = "0.1.0.dev0"
+version = "0.1.0"
 source = { editable = "packages/designoptpy-sso" }
 dependencies = [
     { name = "designoptpy-core" },
@@ -590,7 +590,7 @@ provides-extras = ["io", "all"]
 
 [[package]]
 name = "designoptpy-surrogate"
-version = "0.1.0.dev0"
+version = "0.1.0"
 source = { editable = "packages/designoptpy-surrogate" }
 dependencies = [
     { name = "designoptpy-core" },
@@ -611,7 +611,7 @@ requires-dist = [
 
 [[package]]
 name = "designoptpy-truss"
-version = "0.1.0.dev0"
+version = "0.1.0"
 source = { editable = "packages/designoptpy-truss" }
 dependencies = [
     { name = "designoptpy-core" },
@@ -630,7 +630,7 @@ requires-dist = [
 
 [[package]]
 name = "designoptpy-xray"
-version = "0.1.0.dev0"
+version = "0.1.0"
 source = { editable = "apps/designoptpy-xray" }
 dependencies = [
     { name = "designoptpy-core", extra = ["io"] },

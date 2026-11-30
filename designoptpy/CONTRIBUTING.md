@@ -461,7 +461,7 @@ Every component, the X-Ray application, and the metadata-only umbrella has an in
 A library change requires a release of its owning distribution.
 Release a consumer only when its implementation or compatible dependency range changes.
 Release the umbrella when its dependency ranges or metadata change.
-Sibling requirements use compatible version ranges, such as `>=0.1.0.dev0,<0.2`.
+Sibling requirements use compatible version ranges, such as `>=0.1.0,<0.2`.
 A release at or above an upper range limit requires updating and qualifying every affected consumer range, including the umbrella.
 
 Use canonical PEP 440 versions, such as `1.4.0.dev0`, `1.4.0a1`, `1.4.0rc1`, `1.4.0`, and `1.4.1`.
