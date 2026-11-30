@@ -6,7 +6,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorComponent};
+use designopt_examples::applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorComponent};
 use designopt_examples::uav_product_family::component_columns;
 use designopt_examples::uav_seed_search::UavProblem;
 use ndarray::{Array1, Array2, Axis};

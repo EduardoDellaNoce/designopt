@@ -2,17 +2,17 @@
 //!
 //! Without an argument, the example uses the bundled catalogue (`bundled_quadrotor_catalogues`).
 //! With one folder argument, it reads the five component facet files `motor_facets.csv`, `frame_facets.csv`,
-//! `esc_facets.csv`, `battery_facets.csv`, and `propeller_facets.csv` of that folder. The crate README
-//! describes their columns.
+//! `esc_facets.csv`, `battery_facets.csv`, and `propeller_facets.csv` of that folder.
+//! `quadrotor_applications.md` describes their columns.
 //!
-//! Run with `cargo run -p designopt-applications --features catalogue-io --example quadrotor_catalogue`,
+//! Run with `cargo run -p designopt-examples --example quadrotor_catalogue`,
 //! or add `-- <folder>`. Source designs use rpm/V, amperes, grams, inches, and milliampere-hours.
 //! Physical outputs retain documented units. No inferred feasibility region is supplied by this example.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_applications::{
+use designopt_examples::applications::{
     FleetConfig, QUADROTOR_COMPONENT_NAMES, QUADROTOR_PERFORMANCE_NAMES, QuadrotorOptions,
     bundled_quadrotor_catalogues, drone_individual_design_model_with_options,
     load_quadrotor_catalogues, reference_quadrotor_design,

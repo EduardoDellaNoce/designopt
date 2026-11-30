@@ -3,7 +3,7 @@
 Start with a physical model, define requirements, then choose a point or a design region.
 These lessons run with the Rust compiler and native DesignOptRs crates.
 The basic lessons require no Python, external catalogue, display server, or network service at runtime.
-The UAV applications use the quadrotor catalogue that `designopt-applications` bundles, or a caller catalogue folder.
+The UAV applications use the quadrotor catalogue that the `applications` module bundles, or a caller catalogue folder.
 The workbook applications, the data-to-model lesson, and the workbook lesson `surrogate_workbook_layouts` use the
 data packaged in this crate.
 
@@ -1001,8 +1001,8 @@ The `CrashGoodGeometry` result contains the polygon and box. It does not choose 
 The acceleration bound must exceed `E/(stroke1+stroke2)`; equality leaves zero area and is rejected.
 The sampled crash search and analytic geometry remain separate evidence.
 
-`application_uav_seed_search` uses the quadrotor catalogue that `designopt-applications` bundles (`bundled_quadrotor_catalogues`).
-`--catalogue-folder DIRECTORY` reads the five component facet files that the `designopt-applications` README describes
+`application_uav_seed_search` uses the quadrotor catalogue that the `applications` module bundles (`bundled_quadrotor_catalogues`).
+`--catalogue-folder DIRECTORY` reads the five component facet files that [`quadrotor_applications.md`](quadrotor_applications.md) describes
 from DIRECTORY instead. The first line after the run folder names the source: `Catalogue: bundled quadrotor catalogue.`
 or `Catalogue: files of DIRECTORY.`
 Stored starts are candidates. Every accepted seed receives a fresh finite-coordinate, exact-bound, and original-deficit check.

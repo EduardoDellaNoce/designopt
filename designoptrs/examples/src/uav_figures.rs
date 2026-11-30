@@ -62,7 +62,7 @@
 
 use std::time::Instant;
 
-use designopt_applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorComponent};
+use crate::applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorComponent};
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use designopt_plotting::style::{BLUE, CYAN, MarkerShape, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{

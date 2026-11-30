@@ -14,7 +14,7 @@ use designopt_core::{DesignOptError, MappingResponse, Result};
 use ndarray::{Array1, Array2, ArrayView2, Axis, Slice};
 use serde::Serialize;
 
-use crate::{CatalogueBoundarySource, CatalogueTolerance, QuadrotorCatalogues, QuadrotorComponent};
+use crate::applications::{CatalogueBoundarySource, CatalogueTolerance, QuadrotorCatalogues, QuadrotorComponent};
 
 /// Performance column names for the model's five physical responses.
 pub const QUADROTOR_PERFORMANCE_NAMES: [&str; 5] = [

@@ -14,7 +14,7 @@ use std::time::Instant;
 use designopt_core::{DesignOptError, Result};
 use designopt_io::csv::{CsvOptions, read_csv};
 
-use crate::{
+use crate::applications::{
     CatalogueHull, QuadrotorCatalogues, QuadrotorComponent, catalogue_hull_from_csv_records,
 };
 

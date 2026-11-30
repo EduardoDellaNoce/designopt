@@ -1,18 +1,15 @@
 //! Native engineering models with explicit units, a bundled quadrotor component catalogue, and
-//! caller-supplied component boundaries.
+//! caller-supplied component boundaries. The UAV lessons of this crate use them.
 
-#![doc = include_str!("../README.md")]
+#![doc = include_str!("../../quadrotor_applications.md")]
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 mod catalogue;
+mod catalogue_io;
 mod quadrotor;
 
-#[cfg(feature = "catalogue-io")]
-mod catalogue_io;
-
 pub use catalogue::*;
-#[cfg(feature = "catalogue-io")]
 pub use catalogue_io::*;
 pub use quadrotor::*;

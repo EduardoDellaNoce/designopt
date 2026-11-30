@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use designopt_applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
+use designopt_examples::applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
 use designopt_core::DesignBox;
 use designopt_core::parallel::WorkerCount;
 use designopt_examples::uav_product_family::{

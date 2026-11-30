@@ -4,7 +4,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_applications::{
+use designopt_examples::applications::{
     CatalogueHull, CatalogueTolerance, FleetConfig, QuadrotorCatalogues, QuadrotorComponent,
     QuadrotorConfig, QuadrotorModel, QuadrotorOptions, battery_cost, drone_individual_design_model,
     drone_individual_design_model_with_options, esc_cost, frame_cost, motor_cost, propeller_cost,
@@ -378,9 +378,8 @@ fn checked_inputs_and_numeric_failures_never_become_fake_feasibility() {
 
 /// Write one facet file in the catalogue CSV format: the exact header, then one row per facet.
 /// Values use Rust's shortest round-trip text, which a reader turns back into the same binary64 value.
-#[cfg(feature = "catalogue-io")]
 fn write_facet_file(folder: &std::path::Path, component: QuadrotorComponent, hull: &CatalogueHull) {
-    let mut text = designopt_applications::catalogue_csv_header(component).join(",");
+    let mut text = designopt_examples::applications::catalogue_csv_header(component).join(",");
     text.push('\n');
     for (point, normal) in hull
         .facet_points()
@@ -401,10 +400,9 @@ fn write_facet_file(folder: &std::path::Path, component: QuadrotorComponent, hul
 
 /// Protects the catalogue file format: a folder of five facet files loads with exact values and per-file counts.
 /// The regression is a lost or rounded value, a swapped point/normal half, or a wrong file or column name.
-#[cfg(feature = "catalogue-io")]
 #[test]
 fn catalogue_folder_loads_exact_facets_from_the_five_files() {
-    use designopt_applications::load_quadrotor_catalogues;
+    use designopt_examples::applications::load_quadrotor_catalogues;
     use designopt_io::csv::CsvOptions;
     let folder = tempfile::tempdir().unwrap();
     for component in QuadrotorComponent::all() {
@@ -455,10 +453,9 @@ fn catalogue_folder_loads_exact_facets_from_the_five_files() {
 
 /// Protects the format checks: a wrong header, a bad value, a zero normal, or a missing file fails with a typed error.
 /// The regression is a file that loads with columns in the wrong place or with a silent default value.
-#[cfg(feature = "catalogue-io")]
 #[test]
 fn catalogue_files_reject_wrong_headers_values_and_missing_files() {
-    use designopt_applications::{catalogue_hull_from_csv_records, load_quadrotor_catalogues};
+    use designopt_examples::applications::{catalogue_hull_from_csv_records, load_quadrotor_catalogues};
     use designopt_io::csv::CsvOptions;
     let records = |rows: &[&str]| -> Vec<Vec<String>> {
         rows.iter()

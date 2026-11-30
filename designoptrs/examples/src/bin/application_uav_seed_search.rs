@@ -1,6 +1,6 @@
 //! Independently qualify and repair stored quadrotor product starts with the component catalogues.
 //! From designoptrs, run `cargo run --release -p designopt-examples --bin application_uav_seed_search`.
-//! The example uses the bundled quadrotor catalogue of `designopt-applications`. `--catalogue-folder DIRECTORY`
+//! The example uses the bundled quadrotor catalogue of the `applications` module. `--catalogue-folder DIRECTORY`
 //! reads the five component facet files of DIRECTORY instead.
 //!
 //! A plain run saves `Console Output.txt` into a new run folder
@@ -13,7 +13,7 @@
 
 use std::ffi::OsString;
 
-use designopt_applications::{bundled_quadrotor_catalogues, load_quadrotor_catalogues};
+use designopt_examples::applications::{bundled_quadrotor_catalogues, load_quadrotor_catalogues};
 use designopt_examples::uav_seed_search::{
     UavSeedSearchOptions, UavSeedStarts, uav_problem, uav_seed_search, uav_variant_evaluator,
 };

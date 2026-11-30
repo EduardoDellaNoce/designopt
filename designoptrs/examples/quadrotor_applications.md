@@ -1,6 +1,7 @@
 # Native quadrotor applications
 
-`designopt-applications` evaluates quadrotor physical responses and empirical component costs in native Rust.
+The module `designopt_examples::applications` evaluates quadrotor physical responses and empirical component costs
+in native Rust. The UAV lessons of this crate use it.
 The model has 13 design variables, five responses, and fleet quantity rules.
 Every evaluation requires five catalogue boundaries: the bundled catalogue (`bundled_quadrotor_catalogues`)
 or caller-supplied boundaries. No missing boundary is inferred.
@@ -188,7 +189,7 @@ Costs keep the monetary units of the cost fits. No currency is invented.
 | `propeller_cost` | `4.6038*exp(0.1687*diameter_inches)/4` |
 
 ```rust
-use designopt_applications::battery_cost;
+use designopt_examples::applications::battery_cost;
 use ndarray::array;
 let cost = battery_cost(array![[1000.0, 10.0, 100.0]].view())?;
 assert!((cost[0] - 42.0971).abs() < 1e-10);
@@ -206,9 +207,9 @@ then the five system performance columns. Physical-feasibility scores and hover 
 Every row represents an alternative design for the configured fleet. This function does not aggregate a heterogeneous fleet.
 The `_with_options` variant retains quantity multipliers and the system model's physical diagnostics.
 
-## Optional catalogue folder input
+## Catalogue folder input
 
-Enable feature `catalogue-io` to use `load_quadrotor_catalogues(folder, &CsvOptions)`.
+`load_quadrotor_catalogues(folder, &CsvOptions)` reads a caller-owned catalogue folder.
 The caller explicitly supplies a folder with one comma-separated value (CSV) file per component.
 `QuadrotorComponent::catalogue_filename` and `property_names` return the names below:
 
@@ -246,15 +247,15 @@ The loader reads only the given folder; it has no default folder and no fallback
 
 ## Bundled quadrotor catalogue
 
-`bundled_quadrotor_catalogues()` returns the five catalogue hulls of `data/quadrotor_catalogues`, without any feature.
+`bundled_quadrotor_catalogues()` returns the five catalogue hulls of `data/quadrotor_catalogues`.
 The five facet files are embedded at compile time, so the call reads no file at run time.
 They have the format of the table above, with 40, 6, 10, 26, and 32 facets.
 They are the same files as the DesignOptPy catalogue in `designoptpy/examples/application_examples/data/quadrotor_catalogues`.
 The result equals `load_quadrotor_catalogues` on a folder that holds the same five files.
-`catalogue_csv_header` and `catalogue_hull_from_csv_records` read records, not files, so they also need no feature.
+`catalogue_csv_header` and `catalogue_hull_from_csv_records` read records, not files.
 
 ```rust
-use designopt_applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
+use designopt_examples::applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
 let catalogues = bundled_quadrotor_catalogues()?;
 assert_eq!(catalogues.hull(QuadrotorComponent::Motor).facet_count(), 40);
 # Ok::<(), designopt_core::DesignOptError>(())
@@ -270,16 +271,16 @@ Hull membership does not prove that a sold component has the listed properties.
 From `designoptrs`, run the example with the bundled catalogue, or add a caller-owned catalogue folder:
 
 ```text
-cargo run -p designopt-applications --features catalogue-io --example quadrotor_catalogue
-cargo run -p designopt-applications --features catalogue-io --example quadrotor_catalogue -- <caller-owned-catalogue-folder>
-cargo test -p designopt-applications --all-features --tests
-cargo test -p designopt-applications --all-features --doc
-cargo clippy -p designopt-applications --all-features --all-targets -- -D warnings
+cargo run -p designopt-examples --example quadrotor_catalogue
+cargo run -p designopt-examples --example quadrotor_catalogue -- <caller-owned-catalogue-folder>
+cargo test -p designopt-examples --test applications_bundled_catalogue --test applications_quadrotor_behaviour
+cargo test -p designopt-examples --doc
+cargo clippy -p designopt-examples --all-targets -- -D warnings
 ```
 
 Without a folder, the example uses the bundled catalogue. It reports conditional hover support and signed catalogue scores.
 It does not substitute fabricated catalogue points when data are missing.
-Use the existing compiler and paths in `../../PORTING.md` for qualification.
+Use the existing compiler and paths in `../PORTING.md` for qualification.
 Tests compare model-formula constants, mass/energy scaling, conditional hover behavior, costs, fleet scaling,
 caller-facet geometry, native point hulls, invalid inputs, and numerical range errors.
 Artificial test boxes are clearly marked test geometry. They are not product catalogue evidence.

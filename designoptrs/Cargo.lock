@@ -491,18 +491,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "930c7171c8df9fb1782bdf9b918ed9ed2d33d1d22300abb754f9085bc48bf8e8"
 
 [[package]]
-name = "designopt-applications"
-version = "0.1.0"
-dependencies = [
- "designopt-core",
- "designopt-io",
- "designopt-regions",
- "ndarray",
- "serde",
- "tempfile",
-]
-
-[[package]]
 name = "designopt-bridge"
 version = "0.1.0"
 dependencies = [
@@ -544,7 +532,6 @@ dependencies = [
 name = "designopt-examples"
 version = "0.1.0"
 dependencies = [
- "designopt-applications",
  "designopt-core",
  "designopt-io",
  "designopt-plotting",
@@ -559,7 +546,9 @@ dependencies = [
  "quick-xml 0.39.4",
  "rand",
  "rand_chacha",
+ "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

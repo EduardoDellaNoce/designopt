@@ -99,7 +99,7 @@ pub(super) fn validate_dependencies(inventory: &[PackageInventory]) -> Result<()
                 "designopt-python",
                 "designopt-plotting",
                 "designopt-xray",
-                "designopt-applications",
+                "designopt-examples",
             ]
             .contains(&dependency.name.as_str())
                 || gui_dependency(&dependency.name)

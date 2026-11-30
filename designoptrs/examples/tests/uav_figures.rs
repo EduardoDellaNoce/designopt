@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use designopt_applications::{
+use designopt_examples::applications::{
     QuadrotorCatalogues, QuadrotorComponent, bundled_quadrotor_catalogues,
 };
 use designopt_core::{DesignBox, DesignOptError};

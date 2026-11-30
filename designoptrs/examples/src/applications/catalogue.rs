@@ -72,8 +72,8 @@ impl QuadrotorComponent {
 
     /// Return the facet file name of this component in a catalogue folder.
     ///
-    /// The optional `catalogue-io` loader reads this name in a caller folder, and the bundled catalogue
-    /// (`bundled_quadrotor_catalogues`) holds a file of this name in `data/quadrotor_catalogues`.
+    /// The catalogue loader (`load_quadrotor_catalogues`) reads this name in a caller folder, and the bundled
+    /// catalogue (`bundled_quadrotor_catalogues`) holds a file of this name in `data/quadrotor_catalogues`.
     /// No file is opened implicitly: the bundled files are embedded at compile time.
     pub const fn catalogue_filename(self) -> &'static str {
         match self {
@@ -465,11 +465,11 @@ pub fn catalogue_hull_from_csv_records(
 
 /// Text of the five bundled facet files, in component order (`QuadrotorComponent::all`).
 const BUNDLED_FACET_FILES: [&str; 5] = [
-    include_str!("../data/quadrotor_catalogues/motor_facets.csv"),
-    include_str!("../data/quadrotor_catalogues/frame_facets.csv"),
-    include_str!("../data/quadrotor_catalogues/esc_facets.csv"),
-    include_str!("../data/quadrotor_catalogues/battery_facets.csv"),
-    include_str!("../data/quadrotor_catalogues/propeller_facets.csv"),
+    include_str!("../../data/quadrotor_catalogues/motor_facets.csv"),
+    include_str!("../../data/quadrotor_catalogues/frame_facets.csv"),
+    include_str!("../../data/quadrotor_catalogues/esc_facets.csv"),
+    include_str!("../../data/quadrotor_catalogues/battery_facets.csv"),
+    include_str!("../../data/quadrotor_catalogues/propeller_facets.csv"),
 ];
 
 /// Return the bundled quadrotor catalogue: the five component facet tables of `data/quadrotor_catalogues`.

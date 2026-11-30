@@ -5,7 +5,7 @@ The examples support design exploration. Their simplified physics do not establi
 
 ## Quadrotor voltage and speed evidence
 
-`designopt-applications` evaluates thirteen component properties per design row.
+The `applications` module (`quadrotor_applications.md`) evaluates thirteen component properties per design row.
 The source units are revolutions per minute per volt, amperes, grams, inches, and milliampere-hours.
 The model converts physical formulas to consistent metre, kilogram, second units.
 
@@ -170,7 +170,7 @@ An unmanned aerial vehicle (UAV) seed is a starting design that satisfies one pr
 `uav_problem` returns five products, their design bounds, payloads, requirements, and stored starts.
 It reads no files and runs no search.
 `uav_variant_evaluator` takes the component catalogues explicitly: the bundled catalogue
-(`bundled_quadrotor_catalogues` of `designopt-applications`) or caller-supplied boundaries.
+(`bundled_quadrotor_catalogues` of the `applications` module) or caller-supplied boundaries.
 Stored starts remain unqualified until the search checks them.
 
 `uav_seed_search` checks each start before repair.
@@ -327,7 +327,7 @@ From `designoptrs`, run the continuous-area example with:
 cargo run --release -p designopt-examples --bin application_continuous_area_stiffness
 ```
 
-The UAV examples use the bundled quadrotor catalogue of `designopt-applications`:
+The UAV examples use the bundled quadrotor catalogue of the `applications` module:
 
 ```text
 cargo run --release -p designopt-examples --bin application_uav_seed_search

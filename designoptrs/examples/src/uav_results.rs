@@ -25,7 +25,7 @@
 
 use std::path::Path;
 
-use designopt_applications::QuadrotorComponent;
+use crate::applications::QuadrotorComponent;
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_plotting::{GrowthTarget, SsoPhase, SsoRunHistory, SsoRunKind, StageTimeSeries};
 use designopt_point::CoordinateControl;

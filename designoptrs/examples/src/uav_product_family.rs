@@ -57,7 +57,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use designopt_applications::{
+use crate::applications::{
     CatalogueHull, CatalogueTolerance, FleetConfig, QuadrotorCatalogues, QuadrotorComponent,
     QuadrotorConfig, QuadrotorModel, QuadrotorOptions, battery_cost, esc_cost, frame_cost,
     motor_cost, propeller_cost, quadrotor_uav_model,

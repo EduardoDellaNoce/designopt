@@ -37,6 +37,8 @@ use designopt_plotting::output::{create_run_folder, open_in_default_viewer, writ
 use designopt_plotting::{FigureFormat, SvgPlot};
 use ndarray::{Array2, ArrayView2};
 
+// Quadrotor model, fleet costs, and the bundled component catalogue of the UAV lessons.
+pub mod applications;
 // Per-run, comparison, and sensitivity figures of SSO batches (P21).
 pub mod batch_figures;
 // Progress frames of retained one-variable runs of `designopt_point::bayesian`.

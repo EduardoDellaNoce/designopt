@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
+use designopt_examples::applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
 
 /// The bundled catalogue holds the five component facet tables with their facet counts, widths, and
 /// exact first motor facet.

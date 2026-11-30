@@ -1,7 +1,7 @@
 //! Design a family of five quadrotor products with solution spaces, in seven steps.
 //! From designoptrs, run
 //! `cargo run --release -p designopt-examples --bin application_uav_product_family`.
-//! The study uses the bundled quadrotor catalogue of `designopt-applications`. `--catalogue-folder DIRECTORY`
+//! The study uses the bundled quadrotor catalogue of the `applications` module. `--catalogue-folder DIRECTORY`
 //! reads the five component facet files of DIRECTORY instead.
 //! `--preview` evaluates the stored design of each product with the model, prints the responses, and runs no step.
 //!
@@ -80,7 +80,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use designopt_applications::{
+use designopt_examples::applications::{
     QuadrotorComponent, bundled_quadrotor_catalogues, load_quadrotor_catalogues,
 };
 use designopt_core::DesignOptError;

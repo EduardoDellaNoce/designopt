@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use designopt_applications::{
+use crate::applications::{
     QuadrotorCatalogues, QuadrotorConfig, QuadrotorModel, QuadrotorOptions,
 };
 use designopt_core::{

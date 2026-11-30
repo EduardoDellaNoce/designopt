@@ -4,6 +4,8 @@
 
 - `designopt-examples` moved from `crates/designopt-examples` to `examples` and has `publish = false`.
   The workspace members are `crates/*` and `examples`. See `examples/CHANGELOG.md`.
+- **Breaking:** `designopt-applications` is now the module `designopt_examples::applications` of the examples crate.
+  It is example material for the UAV lessons and is not published. See `examples/CHANGELOG.md`.
 
 ## Native SVG figures, second pass
 

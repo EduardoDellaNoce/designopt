@@ -300,7 +300,7 @@ An alias would add a second spelling that one implementation accepts and the oth
   - Python exposes native workflows, plotting, X-Ray, and scientific file and table input and output.
   - C++ and Julia expose core numerics, point optimization, regions, solution-space workflows, surrogate models,
     and truss analysis.
-  - No interface exposes `designopt-applications`.
+  - No interface exposes the quadrotor applications of the examples crate (`designopt_examples::applications`).
 - A new option of a function that an interface already exposes must reach that interface.
 - The Python interface is `crates/designopt-python`, the package in `python`, its stubs, its guides, and its tests.
   The foreign interfaces are `crates/designopt-bridge`, `crates/designopt-capi`, `cpp`, and `julia`.

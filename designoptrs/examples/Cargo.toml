@@ -36,9 +36,6 @@ gif-export = ["designopt-plotting/gif-export"]
 figure-export = ["designopt-plotting/figure-export"]
 
 [dependencies]
-# The UAV binaries read a caller catalogue folder with --catalogue-folder; designopt-io is already in the
-# graph through designopt-sso, so the feature adds no crate.
-designopt-applications = { path = "../crates/designopt-applications", version = "0.1.0", features = ["catalogue-io"] }
 designopt-core = { path = "../crates/designopt-core", version = "0.1.0" }
 # The workbook lesson and the data-to-model lesson read their workbooks with designopt_io::model_data.
 designopt-io = { path = "../crates/designopt-io", version = "0.1.0" }
@@ -50,7 +47,8 @@ designopt-truss = { path = "../crates/designopt-truss", version = "0.1.0" }
 designopt-xray = { path = "../crates/designopt-xray", version = "0.1.0" }
 designopt-plotting = { path = "../crates/designopt-plotting", version = "0.1.0" }
 log.workspace = true
-ndarray = "0.17"
+# The quadrotor model of `applications` derives serde for its records, including array fields.
+ndarray = { version = "0.17", features = ["serde"] }
 rand = "0.9"
 rand_chacha = "0.9"
 # The lessons write `coefficients.json`, the structured results file `Results.json`, and the data-to-model record
@@ -58,10 +56,13 @@ rand_chacha = "0.9"
 # reasons. `float_roundtrip` makes the parser return the exact `f64` of a shortest round-trip text, so a parsed
 # document and a DesignOptPy reference vector compare exactly.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 # The lesson-figure tests parse the SVG documents, as the plotting tests do.
 quick-xml = "0.39"
+# The catalogue-loader tests write caller catalogue folders into temporary directories.
+tempfile = "3"
 
 [lints]
 workspace = true
