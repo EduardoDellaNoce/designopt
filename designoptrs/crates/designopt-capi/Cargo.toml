@@ -16,7 +16,7 @@ name = "designopt-describe"
 path = "src/bin/designopt-describe.rs"
 
 [dependencies]
-designopt-bridge = { path = "../designopt-bridge" }
+designopt-bridge = { path = "../designopt-bridge", version = "0.1.0" }
 
 [lints.rust]
 unsafe_code = "deny"

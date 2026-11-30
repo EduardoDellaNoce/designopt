@@ -16,7 +16,7 @@ gif-export = ["dep:resvg", "dep:gif"]
 figure-export = ["dep:resvg"]
 
 [dependencies]
-designopt-core = { path = "../designopt-core" }
+designopt-core = { path = "../designopt-core", version = "0.1.0" }
 gif = { version = "0.14", optional = true }
 ndarray.workspace = true
 # The default feature raster-images decodes images embedded in an SVG with JPEG and WebP
