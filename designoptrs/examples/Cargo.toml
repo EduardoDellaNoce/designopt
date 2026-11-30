@@ -3,6 +3,7 @@ name = "designopt-examples"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 authors.workspace = true
 description = "Native Rust lessons and small physical applications for DesignOptRs"
 # The lessons and applications run from the repository; they are not a library for other crates.

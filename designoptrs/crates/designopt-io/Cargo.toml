@@ -4,6 +4,7 @@ description = "Bounded native run archives, workbooks, and delimited numerical d
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 authors.workspace = true
 
 [dependencies]

@@ -3,6 +3,7 @@ name = "designopt-truss"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 authors.workspace = true
 description = "Native sparse linear truss analysis and parametric engineering models"
 

@@ -4,6 +4,7 @@ description = "Safe typed operation bridge for the DesignOptRs bindings"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 authors.workspace = true
 
 [dependencies]

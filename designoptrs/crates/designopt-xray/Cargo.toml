@@ -4,6 +4,7 @@ description = "Standalone Box X-Ray engine and optional native desktop applicati
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 authors.workspace = true
 
 [package.metadata.qualification]

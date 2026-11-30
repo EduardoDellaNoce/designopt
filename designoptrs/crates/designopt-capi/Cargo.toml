@@ -4,6 +4,7 @@ description = "Stable C ABI for the safe DesignOptRs operation bridge"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 authors.workspace = true
 
 [lib]

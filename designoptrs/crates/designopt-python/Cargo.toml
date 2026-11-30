@@ -4,7 +4,11 @@ description = "Optional NumPy bindings for DesignOptRs workflows"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 authors.workspace = true
+# Python users get this binding through the designoptrs wheel (maturin builds it from this crate), so the
+# crate is not published on crates.io.
+publish = false
 
 [lib]
 name = "_native"
