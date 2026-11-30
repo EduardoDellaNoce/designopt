@@ -49,7 +49,7 @@ Native exact geometry and checked numerical kernels remain separate from NumPy-s
 | [Julia interfaces](julia/DesignOptRsWrapper/README.md) | Native numerical calls, Julia arrays, scoped callbacks, and copied diagnostic evidence. |
 | [Operation bridge](crates/designopt-bridge/README.md) | Shared native dispatch, typed values, and truthful result/error transport. |
 
-Start with the [native tutorials and applications](crates/designopt-examples/README.md).
+Start with the [native tutorials and applications](examples/README.md).
 Each component owns its numerical tests and states its remaining limits.
 
 ## Learn Rust through the core crate

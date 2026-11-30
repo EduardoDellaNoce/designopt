@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### The crate moved to `designoptrs/examples` and is not published
+
+- The crate folder is `designoptrs/examples` instead of `designoptrs/crates/designopt-examples`. The crate name, the
+  binaries, and the commands (`cargo run -p designopt-examples --bin NAME`) do not change.
+- `publish = false`: the lessons and applications run from the repository, so `cargo publish` refuses the crate.
+  The library crates do not depend on it.
+
 ### A failed PNG copy no longer stops a run
 
 - With `--figure-formats svg,png`, `RunOutput::write_svg` reports a PNG copy that cannot be written as

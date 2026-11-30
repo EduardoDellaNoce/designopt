@@ -19,7 +19,7 @@ LICENSE-MIT, LICENSE-APACHE, NOTICE, and quality checks.
 | Other languages | Python only | Python through PyO3; Julia and C++17 through one C application binary interface (ABI) |
 | Box X-Ray | Desktop application with PySide6 and Matplotlib | Headless engine and an optional native desktop interface |
 | Status | Reference implementation for names, defaults, and result signals; public items without a DesignOptRs counterpart are marked Not yet in DesignOptRs, and SciPy, scikit-learn, and SymPy adapters are marked Python only | Under active development; ports confirmed DesignOptPy behavior through the [promotion checklist](designoptrs/CONTRIBUTING.md#promote-a-designoptpy-behavior) |
-| Start here | [Example navigation guide](designoptpy/examples/README.md) | [Native tutorials and applications](designoptrs/crates/designopt-examples/README.md) |
+| Start here | [Example navigation guide](designoptpy/examples/README.md) | [Native tutorials and applications](designoptrs/examples/README.md) |
 
 ## Choose an implementation
 

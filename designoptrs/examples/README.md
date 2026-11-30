@@ -19,7 +19,7 @@ The binary `steepest_descent` shows steepest descent: it moves along the negativ
 ## Run the first lesson
 
 Run these PowerShell commands from the repository root.
-Use the existing compiler described in [the development contract](../../PORTING.md#local-toolchain).
+Use the existing compiler described in [the development contract](../PORTING.md#local-toolchain).
 
 ```powershell
 $env:PATH = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:PATH
@@ -92,7 +92,7 @@ When the folder of that second exists already, the run adds the suffix `_001`, t
 The time in the folder name is Coordinated Universal Time (UTC), because the Rust standard library cannot read the local time zone.
 DesignOptPy uses the local time, so the folder names of the two implementations can differ by the UTC offset.
 
-The libraries write progress records through the `log` facade (see "Native conventions" in [the workspace README](../../README.md)).
+The libraries write progress records through the `log` facade (see "Native conventions" in [the workspace README](../README.md)).
 `RunOptions::start` installs the run logger of this crate, also with `--no-save`.
 The run logger prints each record at or above the run threshold as one line `LEVEL target: message`, for example
 `INFO designopt_sso::workflow: box SSO exploration iteration 1: purity=P measure=M`.
@@ -234,7 +234,7 @@ The two movable-node truss studies, `application_truss_movable_node_optimization
 up to 100 SQP iterations per problem, and the default solution-space study is very long. They therefore run with
 `--no-save --fast-first-run`.
 That group requires that each such run writes no file and needs no interaction.
-See [the qualification guide](../../qualification.md) for the metadata keys.
+See [the qualification guide](../qualification.md) for the metadata keys.
 
 ### Relative run time
 

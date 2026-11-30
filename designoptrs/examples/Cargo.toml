@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 description = "Native Rust lessons and small physical applications for DesignOptRs"
+# The lessons and applications run from the repository; they are not a library for other crates.
+# `cargo publish` refuses this crate, so a release publishes only the library crates.
+publish = false
 
 [package.metadata.qualification]
 binary_runtime = "headless"
@@ -34,17 +37,17 @@ figure-export = ["designopt-plotting/figure-export"]
 [dependencies]
 # The UAV binaries read a caller catalogue folder with --catalogue-folder; designopt-io is already in the
 # graph through designopt-sso, so the feature adds no crate.
-designopt-applications = { path = "../designopt-applications", version = "0.1.0", features = ["catalogue-io"] }
-designopt-core = { path = "../designopt-core", version = "0.1.0" }
+designopt-applications = { path = "../crates/designopt-applications", version = "0.1.0", features = ["catalogue-io"] }
+designopt-core = { path = "../crates/designopt-core", version = "0.1.0" }
 # The workbook lesson and the data-to-model lesson read their workbooks with designopt_io::model_data.
-designopt-io = { path = "../designopt-io", version = "0.1.0" }
-designopt-point = { path = "../designopt-point", version = "0.1.0" }
-designopt-sso = { path = "../designopt-sso", version = "0.1.0" }
-designopt-regions = { path = "../designopt-regions", version = "0.1.0" }
-designopt-surrogate = { path = "../designopt-surrogate", version = "0.1.0" }
-designopt-truss = { path = "../designopt-truss", version = "0.1.0" }
-designopt-xray = { path = "../designopt-xray", version = "0.1.0" }
-designopt-plotting = { path = "../designopt-plotting", version = "0.1.0" }
+designopt-io = { path = "../crates/designopt-io", version = "0.1.0" }
+designopt-point = { path = "../crates/designopt-point", version = "0.1.0" }
+designopt-sso = { path = "../crates/designopt-sso", version = "0.1.0" }
+designopt-regions = { path = "../crates/designopt-regions", version = "0.1.0" }
+designopt-surrogate = { path = "../crates/designopt-surrogate", version = "0.1.0" }
+designopt-truss = { path = "../crates/designopt-truss", version = "0.1.0" }
+designopt-xray = { path = "../crates/designopt-xray", version = "0.1.0" }
+designopt-plotting = { path = "../crates/designopt-plotting", version = "0.1.0" }
 log.workspace = true
 ndarray = "0.17"
 rand = "0.9"

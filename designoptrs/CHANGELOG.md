@@ -1,5 +1,10 @@
 # Changelog
 
+## Examples crate location
+
+- `designopt-examples` moved from `crates/designopt-examples` to `examples` and has `publish = false`.
+  The workspace members are `crates/*` and `examples`. See `examples/CHANGELOG.md`.
+
 ## Native SVG figures, second pass
 
 - `designopt-plotting`: default figure size 640 by 480 pixels; new `box_history_svg` and
@@ -564,7 +569,7 @@ These changes are in `designopt-regions` and `designopt-sso`. The bindings keep 
 
 - Positive infinity always rejects a row in X-Ray, also without an upper limit. Add `XRayDomain::from_stored_data`, a stored-data GUI, layered display categories,
   and the sampler ID `latin-hypercube`. `XRayConfig::optimization_options` is now optional. See `crates/designopt-xray/CHANGELOG.md`.
-- Add six examples, teach steepest descent in tutorial 06, and reject unused lesson options. See `crates/designopt-examples/CHANGELOG.md`.
+- Add six examples, teach steepest descent in tutorial 06, and reject unused lesson options. See `examples/CHANGELOG.md`.
 - Add `designopt_io::workbook::read_xlsx_without_sheets`.
 
 ### Rust audit remediation: SSO
