@@ -5,6 +5,9 @@ RESULTS/
 .artifacts/
 # Separate reports
 .agent-docs/
+# Personal configuration of coding agents, such as skills. AGENTS.md holds the shared project rules.
+.claude/
+.agents/
 # Rust workspace build products and local dependency cache
 designoptrs/target/
 designoptrs/.cargo-home/
