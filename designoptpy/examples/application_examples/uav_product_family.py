@@ -986,6 +986,9 @@ def assignment_cost(
         for group in range(assignment.number_of_groups)
     ]
     priced = [group for group, demand in enumerate(demands) if demand > 0.0]
+    # The cost fit reads one column, but every coordinate of a priced design must be valid.
+    if not np.all(np.isfinite(blocks[priced])) or np.any(blocks[priced] <= 0.0):
+        raise ValueError("component designs must contain positive finite values")
     unit_costs = component.cost(blocks[priced, component.cost_column])
     total = complexity_cost * assignment.number_of_groups
     for group, unit_cost in zip(priced, unit_costs, strict=True):

@@ -514,10 +514,25 @@ pub fn demand_scale(component: QuadrotorComponent) -> f64 {
 
 /// Return the unit cost of one component design, in the source monetary units.
 /// The design holds positive finite component coordinates in component order.
+///
+/// # Errors
+///
+/// `InvalidInput` for a wrong design length or a nonpositive or nonfinite coordinate, also one that the cost fit
+/// does not read.
 pub fn component_unit_cost(
     component: QuadrotorComponent,
     design: ArrayView1<'_, f64>,
 ) -> Result<f64> {
+    if design.len() != component.dimension()
+        || design
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 0.0)
+    {
+        return Err(DesignOptError::InvalidInput(format!(
+            "a {component:?} design needs {} positive finite coordinates",
+            component.dimension()
+        )));
+    }
     let value = design.slice_axis(
         Axis(0),
         Slice::from(component.cost_column()..component.cost_column() + 1),

@@ -134,6 +134,20 @@ def test_assignment_cost_scales_motor_demand_and_adds_one_complexity_cost_per_de
     assert_allclose(cost, expected, rtol=1e-14)
 
 
+@pytest.mark.parametrize("mass", [np.nan, 0.0, -1.0])
+def test_assignment_cost_rejects_an_invalid_coordinate_outside_the_cost_column(mass: float) -> None:
+    """Assignment cost rejects a priced design with an invalid coordinate outside its cost column."""
+    with pytest.raises(ValueError, match="positive finite"):
+        assignment_cost(
+            np.array([2600.0, 48.0, mass]),
+            AssignmentScheme((0,)),
+            component=QUADROTOR_COMPONENTS["motor"],
+            units=np.array([100.0]),
+            exponent=-0.01,
+            complexity_cost=1000.0,
+        )
+
+
 def test_hull_rows_hold_at_every_accepted_design() -> None:
     """Hull rows hold at every accepted frame design, so they give no false emptiness proof."""
     problem = uav_problem()

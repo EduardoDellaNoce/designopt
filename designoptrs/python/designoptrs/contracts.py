@@ -1675,7 +1675,7 @@ class LocalGoldenSectionOptions(GoldenSectionOptions, total=False):
 
 class LocalBacktrackingOptions(BacktrackingOptions):
     """Select nested Armijo controls with the required native policy discriminator."""
-    kind: Literal['backtracking_search']
+    kind: Literal['backtracking-search']
 
 class LocalOptions(TypedDict, total=False):
     """Control bounded local gradient work, native line policy, and optional diagnostic retention; evaluation applies only to optimize_gradient with constraints."""
