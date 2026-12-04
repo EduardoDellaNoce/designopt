@@ -1701,3 +1701,7 @@ pub(crate) fn retained_numeric_bytes(
         .checked_mul(rows)
         .ok_or_else(|| XRayError::InvalidInput("retained numeric byte count overflows".into()))
 }
+
+#[cfg(test)]
+#[path = "../tests/private/earlier_pair_after_a_later_panic.rs"]
+mod earlier_pair_after_a_later_panic;
