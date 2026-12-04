@@ -620,7 +620,9 @@ class StoredProjectionEvaluation(ImmutableArrayRecord):
     The panel holds no row values of its own. Its properties select the rows of
     ``source_row_indices`` from the shared ``rows`` record, so the panels of one request store
     each observation once. The properties have the names and the meanings of the fields of
-    :class:`ProjectionEvaluation`, so a reader of one projection reads both kinds alike.
+    :class:`ProjectionEvaluation`. The panel has no ``performance_measure``,
+    ``physical_feasibility_measure``, or ``samples_are_projected``: its raw measures are in
+    :attr:`evaluation_metadata`, and its rows are always full-dimensional.
 
     Attributes
     ----------
@@ -706,21 +708,6 @@ class StoredProjectionEvaluation(ImmutableArrayRecord):
     def performance_active(self) -> BoolArray:
         """Read-only performance activation mask of ``rows``, one entry per performance column."""
         return self.rows.performance_active
-
-    @property
-    def performance_measure(self) -> None:
-        """Always None: the raw measures are in :attr:`evaluation_metadata`."""
-        return None
-
-    @property
-    def physical_feasibility_measure(self) -> None:
-        """Always None: the raw measures are in :attr:`evaluation_metadata`."""
-        return None
-
-    @property
-    def samples_are_projected(self) -> bool:
-        """Always False: a stored panel selects full-dimensional rows."""
-        return False
 
     @property
     def physical_feasibility_required(self) -> bool:

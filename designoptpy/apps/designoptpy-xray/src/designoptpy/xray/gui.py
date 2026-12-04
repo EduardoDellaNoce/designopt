@@ -3024,7 +3024,12 @@ class XRayController:
         kind shows it.
         """
         x, y = projection.dimensions
-        sample_x, sample_y = (0, 1) if projection.samples_are_projected else (x, y)
+        # A stored panel holds full-dimensional rows; a sampled projection can hold its pair only.
+        projected = (
+            not isinstance(projection, StoredProjectionEvaluation)
+            and projection.samples_are_projected
+        )
+        sample_x, sample_y = (0, 1) if projected else (x, y)
         points = projection.samples
         variables = self.domain.variables
         box = projection.solution_box
@@ -6632,7 +6637,11 @@ def _box_counts(projection: ProjectionPanel) -> tuple[int, int, bool]:
     stored data, the projection shows only such rows.
     """
     x, y = projection.dimensions
-    sample_x, sample_y = (0, 1) if projection.samples_are_projected else (x, y)
+    # A stored panel holds full-dimensional rows; a sampled projection can hold its pair only.
+    projected = (
+        not isinstance(projection, StoredProjectionEvaluation) and projection.samples_are_projected
+    )
+    sample_x, sample_y = (0, 1) if projected else (x, y)
     box = projection.solution_box
     points = projection.samples
     inside = (
