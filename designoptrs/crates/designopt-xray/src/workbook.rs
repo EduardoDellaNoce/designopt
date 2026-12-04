@@ -2,8 +2,6 @@
 //!
 //! A workbook lets a person set up an X-Ray session in a spreadsheet program.
 //! DesignOptPy reads and writes the same five shared sheets, so one workbook serves both implementations.
-//! The exception: this reader rejects the DesignOptPy option rows `reuse_unchanged_projections` and
-//! `batch_across_pairs`.
 //! The file suffix selects the format: `.ods` in any letter case is an OpenDocument spreadsheet (ODS).
 //! Every other path is an Office Open XML workbook (XLSX).
 //! The reader of [`designopt_io::workbook`] bounds the file structure before it parses a value.
@@ -91,14 +89,16 @@ const STORED_SAMPLES_SHEET: &str = "Stored Samples";
 const QUANTITIES_SHEET: &str = "Quantities of Interest";
 
 /// Other Options names that this reader implements, compared exactly. Any other name fails, even with a blank value.
-/// The first 24 names belong to the shared sheets. `retain_raw_measures` exists only in DesignOptRs workbooks.
-const OTHER_OPTION_NAMES: [&str; 25] = [
+/// The first 26 names belong to the shared sheets. `retain_raw_measures` exists only in DesignOptRs workbooks.
+const OTHER_OPTION_NAMES: [&str; 27] = [
     "number_samples_per_plot",
     "monitor",
     "maximum_number_of_plots_per_row",
     "marker_colors_criterion",
     "initial_view",
     "reuse_transposed_pair_samples",
+    "reuse_unchanged_projections",
+    "batch_across_pairs",
     "physical_feasibility_columns",
     "optimization_options",
     "maximum_evaluation_batch_size",
@@ -771,6 +771,10 @@ fn apply_other_option(
         "reuse_transposed_pair_samples" => {
             config.reuse_samples_of_equivalent_pairs = literal_bool(&literal)?
         }
+        "reuse_unchanged_projections" => {
+            config.reuse_unchanged_projections = literal_bool(&literal)?
+        }
+        "batch_across_pairs" => config.batch_across_pairs = literal_bool(&literal)?,
         "retain_raw_measures" => config.retain_raw_measures = literal_bool(&literal)?,
         _ => {
             return Err(invalid(format!(
@@ -1515,7 +1519,8 @@ fn optimization_options_text(options: &BoxSsoOptions) -> Result<String> {
 /// The `Other Options` sheet holds, in this order:
 ///
 /// 1. the rows `monitor`, `maximum_number_of_plots_per_row`, `number_samples_per_plot`,
-///    `marker_colors_criterion` (when set), `initial_view`, and `reuse_transposed_pair_samples`;
+///    `marker_colors_criterion` (when set), `initial_view`, `reuse_transposed_pair_samples`,
+///    `reuse_unchanged_projections`, and `batch_across_pairs`;
 /// 2. `optimization_options`, when the configuration holds optimization options or a requirement space other than
 ///    `Omega2`;
 /// 3. `maximum_evaluation_batch_size`;
@@ -1661,6 +1666,14 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
         text("reuse_transposed_pair_samples"),
         CellValue::Bool(config.reuse_samples_of_equivalent_pairs),
     ]);
+    options.rows.push(vec![
+        text("reuse_unchanged_projections"),
+        CellValue::Bool(config.reuse_unchanged_projections),
+    ]);
+    options.rows.push(vec![
+        text("batch_across_pairs"),
+        CellValue::Bool(config.batch_across_pairs),
+    ]);
     // The row gives the portable optimization fields. The native sheet keeps the others.
     // The row is the only workbook source of the requirement space, so a configuration without options but with
     // another requirement space writes its effective options. They read back with the same effect.
@@ -1696,6 +1709,8 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
         maximum_number_of_plots_per_row: config.maximum_number_of_plots_per_row,
         projection_view: config.projection_view,
         reuse_samples_of_equivalent_pairs: config.reuse_samples_of_equivalent_pairs,
+        reuse_unchanged_projections: config.reuse_unchanged_projections,
+        batch_across_pairs: config.batch_across_pairs,
         samples_per_pair: config.samples_per_pair,
         batch_size: config.batch_size,
         requirement_space: config.requirement_space,

@@ -819,7 +819,9 @@ fn update_plot_keeps_unchanged_projections_only_with_the_option() {
     assert!(app.session.projection_result().unwrap().reused.is_none());
 
     let mut app = app_with_current_samples();
-    app.set_reuse_unchanged_projections(true);
+    let mut config = app.session.domain.config().clone();
+    config.reuse_unchanged_projections = true;
+    app.session.domain.replace_config(config).unwrap();
     let shown = app.session.projection_result().unwrap().projections[0]
         .arrays()
         .samples

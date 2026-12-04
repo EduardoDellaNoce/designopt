@@ -4,6 +4,16 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- New `XRayConfig::batch_across_pairs` option (default false), from DesignOptPy: a projection run
+  draws every pair first and calls the model with batches of `batch_size` rows that span pairs, so
+  the calls drop to `ceil(drawn pairs * samples_per_pair / batch_size)`. The samples and labels do
+  not change, and the run is serial. The Python `XRayDomain` takes `batch_across_pairs`.
+- New `XRayConfig::reuse_unchanged_projections` option (default false), from DesignOptPy. It
+  replaces `XRayApp::set_reuse_unchanged_projections`: `reusable_pairs` and
+  `compute_projections_reusing` copy no pair while it is false, and they copy only from a run with
+  the same `batch_across_pairs`. The window sets both options in Settings.
+- X-Ray workbooks read and write the `reuse_unchanged_projections` and `batch_across_pairs` rows
+  of `Other Options`, which the reader rejected before.
 - `FigureShape::from_name` follows the choice-name rule, so `"Square"` selects `Square`, as
   `FigureColumn::from_name` does.
 - `truss_diagnostic_svg` numbers every drawn member in 3D, also a member without a finite
