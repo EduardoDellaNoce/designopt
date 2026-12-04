@@ -255,10 +255,10 @@ fn validation_fits_on_three_workers_match_the_serial_validation() {
 
     // Unshuffled folds put the origin in the first validation fold, so "fails" fits fold 0 and fails at fold 1.
     let selection = |validation: CrossValidationOptions| ModelSelectionOptions {
-        validation: CrossValidationOptions {
-            shuffle: false,
-            retain_folds: false,
-            ..validation
+        validation: ModelSelectionValidation {
+            folds: validation.folds,
+            workers: validation.workers,
+            ..Default::default()
         },
         ..Default::default()
     };

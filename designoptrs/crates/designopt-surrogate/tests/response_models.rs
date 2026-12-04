@@ -327,7 +327,13 @@ fn cross_validation_preserves_rows_and_selects_the_better_model() {
         x.view(),
         y.view(),
         &ModelSelectionOptions {
-            validation: options,
+            validation: ModelSelectionValidation {
+                folds: 3,
+                shuffle: true,
+                training_weights: options.training_weights,
+                diagnostic_weights: options.diagnostic_weights,
+                ..ModelSelectionValidation::default()
+            },
             ..ModelSelectionOptions::default()
         },
         None,
@@ -520,10 +526,9 @@ fn model_selection_excludes_numerical_scoring_failures_with_evidence() {
         ModelCandidate::new("constant response", || Box::new(LinearSurrogate::default())),
     ];
     let options = ModelSelectionOptions {
-        validation: CrossValidationOptions {
+        validation: ModelSelectionValidation {
             folds: 2,
-            shuffle: false,
-            ..CrossValidationOptions::default()
+            ..ModelSelectionValidation::default()
         },
         ..ModelSelectionOptions::default()
     };

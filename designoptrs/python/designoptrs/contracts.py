@@ -5026,9 +5026,18 @@ class CrossValidationResult(TypedDict):
     model_fits: int
     elapsed_seconds: float
 
+class ModelSelectionValidation(TypedDict, total=False):
+    """Folds and weights of `select_model`: the cross-validation options without `retain_folds` and `refit_all_rows`."""
+    folds: int
+    partition: list[int] | None
+    shuffle: bool
+    seed: int
+    training_weights: ArrayLike | None
+    diagnostic_weights: ArrayLike | None
+
 class ModelSelectionOptions(TypedDict, total=False):
     """Options of `select_model`."""
-    validation: CrossValidationOptions
+    validation: ModelSelectionValidation
     output_weights: ArrayLike | None
     plan: ValidationPlan | None
 

@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from designoptrs import CallbackSurrogate, Prediction, Surrogate, cross_validate, regression_metrics, select_model
-from designoptrs.contracts import CrossValidationOptions, CrossValidationResult, SurrogateKind, SurrogateOptions, TreeGrowthOptions
+from designoptrs.contracts import CrossValidationOptions, CrossValidationResult, ModelSelectionValidation, SurrogateKind, SurrogateOptions, TreeGrowthOptions
 
 FloatArray = NDArray[np.float64]
 
@@ -527,6 +527,11 @@ class ModelSelectionWorkflows(unittest.TestCase):
         with self.assertRaises(ValueError):
             select_model([("linear", Surrogate())], [[0.0], [1.0]], [[0.0], [1.0]],
                          options={"plan": plan}, loss=infinite_loss)
+        # Selection keeps no fold evidence and always refits on all rows, so these options do not exist.
+        for name in ("retain_folds", "refit_all_rows"):
+            with self.assertRaisesRegex(ValueError, f"unknown model-selection validation option: {name}"):
+                select_model([("linear", Surrogate())], [[0.0], [1.0]], [[0.0], [1.0]],
+                             options={"validation": cast(ModelSelectionValidation, {name: True})})
 
     def test_new_native_families_fit_multiple_outputs_without_fabricated_uncertainty(self) -> None:
         """Every additional family trains native multi-output responses and retains its previous fit after invalid replacement data."""

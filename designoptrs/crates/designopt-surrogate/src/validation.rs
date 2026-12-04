@@ -38,14 +38,13 @@ pub struct CrossValidationOptions {
     /// Fit one final model on all accepted rows after the folds. Default: `true`.
     /// With `false`, `cross_validate` skips that fit and saves its cost. The predictions and metrics keep their
     /// values, except the adjusted R-squared (see [`CrossValidationResult::metrics`]).
-    /// Model selection always fits the selected candidate on all rows, so it rejects `false` with an input error.
     pub refit_all_rows: bool,
     /// Threads for the model fits. Default: one, every fit on the calling thread in the serial order.
     ///
-    /// `cross_validate` and `select_model` call `FnMut` factories, which only the calling thread can call. They
-    /// reject more than one worker with an input error. `cross_validate_parallel` and `select_model_parallel` take
-    /// `Fn + Sync` factories and fit on `workers` threads. Their results, counts, and first errors do not depend
-    /// on the worker count. Each running fit holds its own model and fold arrays.
+    /// `cross_validate` calls `FnMut` factories, which only the calling thread can call. It rejects more than one
+    /// worker with an input error. `cross_validate_parallel` takes `Fn + Sync` factories and fits on `workers`
+    /// threads. Its results, counts, and first errors do not depend on the worker count. The same holds for
+    /// `select_model` and `select_model_parallel`. Each running fit holds its own model and fold arrays.
     pub workers: WorkerCount,
 }
 
@@ -349,11 +348,18 @@ where
         measures,
         options.diagnostic_weights.as_ref().map(|w| w.view()),
     )?;
-    let groups = validation_groups(&data, samples.nrows(), options)?;
+    let groups = validation_groups(
+        &data,
+        samples.nrows(),
+        options.partition.as_deref(),
+        options.folds,
+        options.shuffle.then_some(options.seed),
+    )?;
     let mut labels = groups.clone();
     labels.sort_unstable();
     labels.dedup();
-    let training_weights = prepare_training_weights(&data, samples.nrows(), options)?;
+    let training_weights =
+        prepare_training_weights(&data, samples.nrows(), options.training_weights.as_ref())?;
     let setup = CrossValidationSetup {
         data,
         groups,
@@ -488,9 +494,8 @@ impl ParallelModelCandidate {
 /// Settings of [`select_model`] and [`select_model_parallel`].
 #[derive(Debug, Clone)]
 pub struct ModelSelectionOptions {
-    /// Folds, weights, and workers. Default: [`CrossValidationOptions::default`] with `shuffle` and `retain_folds`
-    /// false. Selection keeps no fold evidence, so it ignores `retain_folds`.
-    pub validation: CrossValidationOptions,
+    /// Folds, weights, and workers. Default: [`ModelSelectionValidation::default`].
+    pub validation: ModelSelectionValidation,
     /// Nonnegative weight of each response output in the mean squared error (MSE), with positive finite total.
     /// Default: `None`, equal weights. A custom loss owns its output weighting, so setting both is an input error.
     pub output_weights: Option<Array1<f64>>,
@@ -502,13 +507,47 @@ pub struct ModelSelectionOptions {
 impl Default for ModelSelectionOptions {
     fn default() -> Self {
         Self {
-            validation: CrossValidationOptions {
-                shuffle: false,
-                retain_folds: false,
-                ..CrossValidationOptions::default()
-            },
+            validation: ModelSelectionValidation::default(),
             output_weights: None,
             plan: None,
+        }
+    }
+}
+
+/// Folds, weights, and workers of [`select_model`].
+///
+/// Each field has the meaning of the field of the same name in [`CrossValidationOptions`]. Selection keeps no fold
+/// evidence and always fits the selected candidate on all rows, so it has no `retain_folds` or `refit_all_rows`.
+#[derive(Debug, Clone)]
+pub struct ModelSelectionValidation {
+    /// Number of folds, from 2 to the accepted row count. Default: `5`. Ignored when `partition` is set.
+    pub folds: usize,
+    /// Group label of each raw row; each group is one fold. Default: `None`, which deals the rows to `folds` folds.
+    pub partition: Option<Vec<usize>>,
+    /// Shuffle the accepted rows before they are dealt to the folds. Default: `false`, row `i` goes to fold
+    /// `i % folds`. Ignored when `partition` is set.
+    pub shuffle: bool,
+    /// Seed of the shuffle. Default: `0`.
+    pub seed: u64,
+    /// Fitting weights: an observation vector or a quadratic matrix. Default: `None`, fits without weights.
+    pub training_weights: Option<ValidationTrainingWeights>,
+    /// Nonnegative scoring weight of each raw row in the default loss. Default: `None`, equal weights.
+    pub diagnostic_weights: Option<Array1<f64>>,
+    /// Threads for the model fits. Default: one. [`select_model`] rejects more than one worker, and
+    /// [`select_model_parallel`] fits on `workers` threads.
+    pub workers: WorkerCount,
+}
+
+impl Default for ModelSelectionValidation {
+    fn default() -> Self {
+        Self {
+            folds: 5,
+            partition: None,
+            shuffle: false,
+            seed: 0,
+            training_weights: None,
+            diagnostic_weights: None,
+            workers: WorkerCount::ONE,
         }
     }
 }
@@ -667,8 +706,7 @@ pub type ModelSelectionLoss<'a> = dyn for<'truth, 'prediction> FnMut(
 ///
 /// # Errors
 ///
-/// - `InvalidInput`, before any fit, for no candidate, `options.validation.refit_all_rows` false, a custom loss
-///   together with `output_weights` or `diagnostic_weights`, a plan together with `validation.partition`, a plan
+/// - `InvalidInput`, before any fit, for no candidate, a custom loss together with `output_weights` or `diagnostic_weights`, a plan together with `validation.partition`, a plan
 ///   for another row count, invalid rows, folds, or weights, or more than one worker. Also when the loss callback
 ///   returns a nonfinite value.
 /// - `Numerical` when every candidate fails numerically ([`ModelSelectionScore`] describes a failure).
@@ -678,7 +716,7 @@ pub type ModelSelectionLoss<'a> = dyn for<'truth, 'prediction> FnMut(
 ///
 /// ```
 /// use designopt_surrogate::{
-///     CrossValidationOptions, LinearSurrogate, ModelCandidate, ModelSelectionOptions,
+///     LinearSurrogate, ModelCandidate, ModelSelectionOptions, ModelSelectionValidation,
 ///     PolynomialSurrogate, Result, select_model,
 /// };
 /// use ndarray::{ArrayView2, array};
@@ -690,7 +728,7 @@ pub type ModelSelectionLoss<'a> = dyn for<'truth, 'prediction> FnMut(
 ///     ModelCandidate::new("quadratic", || Box::new(PolynomialSurrogate::default())),
 /// ];
 /// let options = ModelSelectionOptions {
-///     validation: CrossValidationOptions { folds: 2, ..Default::default() },
+///     validation: ModelSelectionValidation { folds: 2, ..Default::default() },
 ///     ..Default::default()
 /// };
 /// // A custom loss owns its weighting. It is first checked on (truth, truth) before any fit.
@@ -825,12 +863,6 @@ impl<'a> SelectionSetup<'a> {
                 "model selection requires at least one candidate".into(),
             ));
         }
-        if !options.validation.refit_all_rows {
-            return Err(DesignOptError::InvalidInput(
-                "model selection fits the selected candidate on all rows: keep validation.refit_all_rows true"
-                    .into(),
-            ));
-        }
         if loss.is_some()
             && (options.output_weights.is_some() || options.validation.diagnostic_weights.is_some())
         {
@@ -867,7 +899,14 @@ impl<'a> SelectionSetup<'a> {
         let plan = match &options.plan {
             Some(plan) => Cow::Borrowed(plan),
             None => {
-                let groups = validation_groups(&data, samples.nrows(), &options.validation)?;
+                let validation = &options.validation;
+                let groups = validation_groups(
+                    &data,
+                    samples.nrows(),
+                    validation.partition.as_deref(),
+                    validation.folds,
+                    validation.shuffle.then_some(validation.seed),
+                )?;
                 let mut labels = groups.clone();
                 labels.sort_unstable();
                 labels.dedup();
@@ -887,8 +926,11 @@ impl<'a> SelectionSetup<'a> {
                 )?)
             }
         };
-        let training_weights =
-            prepare_training_weights(&data, samples.nrows(), &options.validation)?;
+        let training_weights = prepare_training_weights(
+            &data,
+            samples.nrows(),
+            options.validation.training_weights.as_ref(),
+        )?;
         if let Some(scorer) = loss.as_mut() {
             finite_selection_loss(scorer(data.measures.view(), data.measures.view())?)?;
         }
@@ -1033,9 +1075,9 @@ fn finite_selection_loss(value: f64) -> Result<f64> {
 fn prepare_training_weights(
     data: &TrainingData,
     raw_rows: usize,
-    options: &CrossValidationOptions,
+    training_weights: Option<&ValidationTrainingWeights>,
 ) -> Result<Option<ValidationTrainingWeights>> {
-    match &options.training_weights {
+    match training_weights {
         None => Ok(None),
         Some(ValidationTrainingWeights::Observation(source)) => {
             validate_weights(source.view(), raw_rows)?;
@@ -1167,13 +1209,16 @@ pub fn weighted_mse(
     Ok(loss)
 }
 
-/// Build complete nonoverlapping groups after filtering. Default balanced folds use a deterministic seed.
+/// Build complete nonoverlapping groups after filtering: the raw-row `partition`, or `folds` dealt folds, after a
+/// shuffle with the seed `shuffle_seed` when it is set.
 fn validation_groups(
     data: &TrainingData,
     raw_rows: usize,
-    options: &CrossValidationOptions,
+    partition: Option<&[usize]>,
+    folds: usize,
+    shuffle_seed: Option<u64>,
 ) -> Result<Vec<usize>> {
-    let groups = if let Some(partition) = &options.partition {
+    let groups = if let Some(partition) = partition {
         if partition.len() != raw_rows {
             return Err(DesignOptError::InvalidInput(
                 "validation partition must have one label per raw training row".into(),
@@ -1184,18 +1229,18 @@ fn validation_groups(
             .map(|&i| partition[i])
             .collect::<Vec<_>>()
     } else {
-        if options.folds < 2 || options.folds > data.samples.nrows() {
+        if folds < 2 || folds > data.samples.nrows() {
             return Err(DesignOptError::InvalidInput(
                 "validation folds must be between two and the accepted observation count".into(),
             ));
         }
         let mut rows: Vec<usize> = (0..data.samples.nrows()).collect();
-        if options.shuffle {
-            rows.shuffle(&mut ChaCha8Rng::seed_from_u64(options.seed));
+        if let Some(seed) = shuffle_seed {
+            rows.shuffle(&mut ChaCha8Rng::seed_from_u64(seed));
         }
         let mut groups = vec![0; rows.len()];
         for (position, &row) in rows.iter().enumerate() {
-            groups[row] = position % options.folds;
+            groups[row] = position % folds;
         }
         groups
     };
