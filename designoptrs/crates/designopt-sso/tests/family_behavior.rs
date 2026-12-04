@@ -523,3 +523,17 @@ fn restricted_state_budget_is_shared_and_reports_the_next_unadmitted_search() ->
     assert_eq!(shared.visited_states, 8);
     Ok(())
 }
+
+/// Restricted enumeration of zero variants returns the empty partition, as unrestricted enumeration does.
+#[test]
+fn restricted_search_of_zero_variants_returns_the_empty_partition() -> Result<()> {
+    let unrestricted = enumerate_assignment_schemes(0, AssignmentOrder::ByGroups, None)?;
+    for rows in [vec![], vec![vec![]]] {
+        let result = restricted_assignment_schemes(&[0], &[rows], AssignmentOrder::ByGroups, None)?;
+        assert_eq!(result.schemes_by_component, vec![unrestricted.schemes.clone()]);
+        assert_eq!(unrestricted.schemes.len(), 1);
+        assert!(result.complete);
+        assert_eq!(result.visited_states, 1);
+    }
+    Ok(())
+}

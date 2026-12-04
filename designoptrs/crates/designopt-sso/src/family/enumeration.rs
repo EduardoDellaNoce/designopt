@@ -139,8 +139,9 @@ pub struct RestrictedAssignmentEnumeration {
 /// Enumerate, for each component type, the assignments whose groups are all allowed patterns.
 ///
 /// Component `c` has `n_variants[c]` variants and the allowed rows `patterns_by_component[c]`. Rows
-/// without a `true` entry and repeated rows are ignored. A component whose rows leave a variant
-/// uncovered, or that has no row, gets no assignment. The search prunes a partial group that no allowed
+/// without a `true` entry and repeated rows are ignored. A component with zero variants gets the empty
+/// assignment after one state, as [`enumerate_assignment_schemes`] does. Another component whose rows
+/// leave a variant uncovered, or that has no row, gets no assignment. The search prunes a partial group that no allowed
 /// row can extend. One optional budget of search states covers all components. After a stop, the stopped
 /// component keeps the assignments found, and every later component gets an empty list.
 /// [`AssignmentOrder::ByGroups`] sorts each list by group count, then lexicographically.
@@ -180,6 +181,18 @@ pub fn restricted_assignment_schemes(
             }
         }
         let mut schemes = Vec::new();
+        // Zero variants have one assignment, the empty one, whatever the rows hold (vacuous truth).
+        if width == 0 && result.complete {
+            if evaluation_budget.is_some_and(|limit| result.visited_states >= limit) {
+                result.complete = false;
+                result.stop_reason = FamilyStopReason::EvaluationBudget;
+            } else {
+                add_count(&mut result.visited_states, 1)?;
+                schemes.push(AssignmentScheme::new(Vec::new())?);
+            }
+            result.schemes_by_component.push(schemes);
+            continue;
+        }
         if !result.complete
             || patterns.is_empty()
             || (0..width).any(|i| !patterns.iter().any(|row| row[i]))

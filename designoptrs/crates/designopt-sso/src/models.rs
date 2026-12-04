@@ -713,8 +713,10 @@ pub struct BoxSsoOptions {
     pub fixed_exploration_iterations: bool,
     /// Run every consolidation iteration without the purity convergence stop. Default: `true`.
     pub fixed_consolidation_iterations: bool,
-    /// Compute and keep the exploration geometry change also with fixed exploration iterations.
-    /// Default: `false`.
+    /// Compute and keep the geometry change of every accepted exploration batch, also with fixed
+    /// exploration iterations and for a batch that cannot converge. Without it, only a batch that can
+    /// converge (convergence enabled, a completed trim, and purity at least `exploration_purity`) runs the
+    /// comparison. Default: `false`.
     pub save_geometry_change: bool,
     /// Removal order of the excluded rows in trimming. Default:
     /// [`TrimmingOrderMode::ScoreAscendingThenDescending`].

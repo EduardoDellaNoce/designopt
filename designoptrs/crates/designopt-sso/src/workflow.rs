@@ -736,8 +736,15 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
             let mut converged = false;
             if !rollback {
                 let stage = Instant::now();
+                let successful = trimming.as_ref().is_none_or(|trim| trim.search_complete);
+                // The comparison serves exploration convergence, so it runs only for a batch that can
+                // converge, as in component SSO. `save_geometry_change` runs it for every accepted
+                // exploration batch; the extra comparisons change no decision.
+                let can_converge = !options.fixed_exploration_iterations
+                    && successful
+                    && purity >= options.exploration_purity;
                 if phase == OptimizationPhase::Exploration
-                    && (!options.fixed_exploration_iterations || options.save_geometry_change)
+                    && (can_converge || options.save_geometry_change)
                 {
                     let change = if let Some(callback) = callbacks.geometry_change.as_mut() {
                         callback(&current, &after)?
@@ -751,7 +758,6 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                     }
                     geometry_change = Some(change);
                 }
-                let successful = trimming.as_ref().is_none_or(|trim| trim.search_complete);
                 converged = successful
                     && match phase {
                         OptimizationPhase::Exploration => {

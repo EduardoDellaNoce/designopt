@@ -1183,8 +1183,8 @@ class BoxIterationRecord(SsoIterationRecord):
     geometry_change : float | None
         Convergence metric that compared the accepted box before and after this batch;
         ``BoxSsoOptions.geometry_change`` defines the metric and when it runs. ``None`` when no
-        comparison ran: in consolidation, for a rolled-back batch, and when the metric does not
-        run.
+        comparison ran: in consolidation, for a rolled-back batch, and for a batch that cannot
+        converge without ``save_geometry_change``.
     """
 
     box_before_trim: Box | None = None
@@ -1828,7 +1828,7 @@ class CommonSsoOptions:
         raw deficits, and also ``evaluation_metadata``.
     save_geometry_change : bool, default=False
         Compute and record the geometry comparison of every accepted exploration batch, also
-        under fixed iterations and, in component runs, for batches that cannot converge. Box
+        under fixed iterations and for batches that cannot converge. Box
         runs record it in ``BoxIterationRecord.geometry_change`` and component runs in
         ``ComponentIterationRecord.geometry_evidence``. It changes no decision. Tradeoff:
         component comparisons can solve linear programs or build corner partitions, so they
@@ -2247,10 +2247,11 @@ class BoxSsoOptions(CommonSsoOptions):
         Exploration convergence metric, called as ``geometry_change(previous, current)`` with
         the accepted box before and after one batch. It must return a finite nonnegative real
         scalar; box SSO raises ``ValueError`` otherwise. ``None`` uses the largest endpoint
-        change in unit coordinates of the design space. The metric runs for every accepted
-        exploration batch when ``fixed_exploration_iterations`` is False or
-        ``save_geometry_change`` is True. Pass extra settings with a closure or
-        :func:`functools.partial`.
+        change in unit coordinates of the design space. The metric runs for an accepted
+        exploration batch that can converge: ``fixed_exploration_iterations`` is False, the
+        trimming search completed, and the purity is at least ``exploration_purity``. It runs
+        for every accepted exploration batch when ``save_geometry_change`` is True. Pass extra
+        settings with a closure or :func:`functools.partial`.
     save_candidate_box_before_trim, save_candidate_box_after_trim : bool, default=False
         Keep ``BoxIterationRecord.box_before_trim`` or ``box_after_trim``.
 
