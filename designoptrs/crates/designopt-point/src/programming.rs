@@ -2297,7 +2297,8 @@ fn largest_gain_column(tableau: &Tableau, pivot_tolerance: f64) -> Option<usize>
 fn simplex_certificate_passes(tableau: &Tableau, run: &SimplexRun<'_>) -> bool {
     let program = run.program;
     let mut trial = empty_result(program.linear.len(), &program.constraints);
-    let dual_bound = simplex_endpoint_evidence(&mut trial, run.model, program, run.options, tableau);
+    let dual_bound =
+        simplex_endpoint_evidence(&mut trial, run.model, program, run.options, tableau);
     let tolerance = run.options.optimality_tolerance;
     let evidence = &trial.evidence;
     evidence.dual_lower_bound.is_some()
