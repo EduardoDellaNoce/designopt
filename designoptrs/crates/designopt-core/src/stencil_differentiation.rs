@@ -622,38 +622,43 @@ impl StencilDifferentiationPlan {
         &self,
         values: ArrayView2<'_, f64>,
     ) -> Result<StencilDerivativeResult> {
-        if self.base_rows.as_ref().is_some_and(|rows| rows.len() > 1) {
-            return Err(DesignOptError::InvalidInput(
+        match &self.base_rows {
+            Some(rows) if rows.len() > 1 => Err(DesignOptError::InvalidInput(
                 "several base rows need from_group_values or evaluate".into(),
-            ));
+            )),
+            Some(_) => self.from_group_values(0, values),
+            None => self.assemble(values, None, Vec::new()),
         }
-        self.from_group_values(0, values)
     }
 
-    /// Assemble the derivatives of output group `group` from stored finite model rows.
+    /// Assemble the derivatives of output group `group` with its known `base_value` row.
     ///
-    /// `group` is the zero-based output group, and `values` has one row per row of [`Self::evaluation_points`].
-    /// The known row `base_value[group]` is used as [`Self::from_function_values`] uses the only row.
-    /// Without `base_value`, `group` is unused and this function equals [`Self::from_function_values`].
+    /// `group` is the zero-based output group that selects the row `base_value[group]`, and `values` has one
+    /// row per row of [`Self::evaluation_points`]. The known row is used as [`Self::from_function_values`]
+    /// uses the only row. A plan without `base_value` has no row to select; use
+    /// [`Self::from_function_values`] for it.
     ///
     /// # Errors
     ///
     /// The errors of [`Self::from_function_values`], except the one for several base rows, and
-    /// [`DesignOptError::InvalidInput`] when `group` has no known base row.
+    /// [`DesignOptError::InvalidInput`] when the plan has no `base_value` or `group` has no known base row.
     pub fn from_group_values(
         &self,
         group: usize,
         values: ArrayView2<'_, f64>,
     ) -> Result<StencilDerivativeResult> {
-        let known = match &self.base_rows {
-            Some(rows) => Some(rows.get(group).ok_or_else(|| {
-                DesignOptError::InvalidInput(
-                    "base_value must have one value per column of each output group".into(),
-                )
-            })?),
-            None => None,
-        };
-        self.assemble(values, known, Vec::new())
+        let rows = self.base_rows.as_ref().ok_or_else(|| {
+            DesignOptError::InvalidInput(
+                "from_group_values selects a base_value row; without base_value use from_function_values"
+                    .into(),
+            )
+        })?;
+        let known = rows.get(group).ok_or_else(|| {
+            DesignOptError::InvalidInput(
+                "base_value must have one value per column of each output group".into(),
+            )
+        })?;
+        self.assemble(values, Some(known), Vec::new())
     }
 
     /// Check one group of evaluated responses, insert a replaced base row, and assemble its derivatives.
