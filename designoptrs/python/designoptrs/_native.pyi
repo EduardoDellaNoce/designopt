@@ -116,7 +116,7 @@ class XRaySampleData:
 class XRayDomain:
     """A checked, immutable X-Ray domain: the boxes, the quantities, the projection pairs, and the work settings."""
 
-    def __new__(cls, design_space: DesignBox, solution_box: DesignBox, performance_quantities: list[str], *, physical_quantities: list[str] | None=None, desired_pairs: list[list[int]] | None=None, samples_per_pair: int=3000, batch_size: int=10000, requirement_space: Literal['Omega0', 'Omega1', 'Omega2', 'Omega3']='Omega2', evaluator_id: str='python-callback', evaluator_version: str='1') -> XRayDomain:
+    def __new__(cls, design_space: DesignBox, solution_box: DesignBox, performance_quantities: list[str], *, physical_quantities: list[str] | None=None, desired_pairs: list[list[int]] | None=None, samples_per_pair: int=3000, batch_size: int=10000, batch_across_pairs: bool=False, requirement_space: Literal['Omega0', 'Omega1', 'Omega2', 'Omega3']='Omega2', evaluator_id: str='python-callback', evaluator_version: str='1') -> XRayDomain:
         """Build the domain."""
         ...
 
