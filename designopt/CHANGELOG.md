@@ -1,6 +1,5 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 - 2026-11-30
 
-- New metadata-only distribution `designopt`. It installs `designoptpy` (DesignOptPy) and `designoptrs`
-  (the Python interface of DesignOptRs), so one `pip install designopt` installs both implementations.
+First release. The metadata-only `designopt` distribution installs `designoptpy` and `designoptrs`.

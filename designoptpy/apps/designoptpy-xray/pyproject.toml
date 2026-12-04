@@ -37,7 +37,6 @@ include = [
     "/README.md",
     "/LICENSE-MIT", "/LICENSE-APACHE",
     "/NOTICE",
-    "/CHANGELOG.md",
     "/pyproject.toml",
 ]
 exclude = ["**/.mpl-cache", "**/__pycache__", "**/*.pyc"]
