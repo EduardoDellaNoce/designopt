@@ -3,13 +3,17 @@
 
 """Find a candidate box inside a spherical region and validate it with independent samples.
 
-Optimization and validation use separate random generators.
-The validation purity is the fraction of good designs among new uniform designs in the box,
-with a 95 percent Wilson interval. Finite samples cannot prove that every design in the box is
-good. Read tutorials 01 and 02 first.
+The good designs are the points of the unit sphere, ``sum(x**2) <= 1``. Solution space
+optimization (SSO) searches the design space ``[-1.25, 1.25] ** 3`` for a large axis-aligned box
+of good designs. A second random generator then draws new uniform designs in the returned box.
+The validation purity is the fraction of good designs among them, with a 95 percent Wilson
+interval for the finite-sample uncertainty. Separate generators keep the validation independent
+of the search evidence. Finite samples cannot prove that every design in the box is good.
+Read tutorials 01 and 02 first.
 
-A call of :func:`run`, and also direct execution, prints the box and the validation result. It
-records this console output in a new ``RESULTS/solution_space_sphere/<timestamp>`` folder below
+A call of :func:`run`, and also direct execution, prints the box bounds, the validation purity,
+and its interval. Direct execution also logs one progress record per search iteration. The run
+records the console output in a new ``RESULTS/solution_space_sphere/<timestamp>`` folder below
 the current folder. ``results_folder=None``, or the script option ``--no-save``, writes no file.
 The example draws no figure.
 """
@@ -45,25 +49,20 @@ def run(
 ) -> tuple[Box, SolutionSpacePurityEstimate]:
     """Search for a box inside the unit sphere, validate it, and print the results.
 
-    Squared distance from the origin defines acceptable designs by ``sum(x**2) <= 1``.
-    Solution Space Optimization (SSO) searches inside ``[-1.25, 1.25] ** 3``.
-    Its random generator starts from a fixed seed, the initial generator value, so the box repeats.
-    A second generator draws validation samples from the returned box.
-    Finite samples support an empirical result; they cannot prove that every point is feasible.
-    The function prints the box bounds, the validation purity, and its interval.
+    The default fixed seeds make the box and the validation repeat.
 
     Parameters
     ----------
-    options : BoxSsoOptions, optional
-        Search settings. Omitted uses 300 samples and 16 iterations, split into ten
-        exploration iterations and six consolidation iterations.
+    options : BoxSsoOptions or None, default=None
+        Search settings. None selects 300 samples and 16 iterations: ten exploration
+        iterations and six consolidation iterations.
     rng : numpy.random.Generator, int, or None, default=11
         Search generator, integer seed, or None for fresh entropy.
     validation_samples : int, default=10000
         Positive number of independent uniform validation samples.
     validation_rng : numpy.random.Generator, int, or None, default=23
-        Validation generator, integer seed, or None for fresh entropy. Keep this separate
-        from the search generator so validation does not reuse the search evidence.
+        Validation generator, integer seed, or None for fresh entropy. Use a generator other
+        than ``rng``, so that the validation does not reuse the search evidence.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/solution_space_sphere/<timestamp>`` run folder. A
         relative path starts at the current folder. The run folder receives
@@ -77,12 +76,6 @@ def run(
         Evidence of the independent uniform box samples: ``empirical_purity`` is the
         fraction inside the unit sphere, and ``purity_interval`` its 95 percent Wilson
         interval.
-
-    Notes
-    -----
-    The validation purity is a Monte Carlo estimate rather than a geometric
-    guarantee that every point in the box is feasible. The Wilson interval states how
-    much the estimate can vary with a finite number of samples.
     """
     with (
         nullcontext()
@@ -93,22 +86,7 @@ def run(
             print(f"Run folder: {archive.path}", flush=True)
 
         def squared_radius(designs: FloatArray) -> FloatArray:
-            """Return squared radius as an (n_samples, 1) raw-performance matrix.
-
-            Parameters
-            ----------
-            designs : FloatArray
-                Finite real design matrix of shape (n_samples, n_variables), one design per row.
-
-            Returns
-            -------
-            FloatArray
-                squared radius as an (n_samples, 1) raw-performance matrix.
-
-            Notes
-            -----
-            Summing squared coordinates gives squared Euclidean distance from the origin.
-            """
+            """Return the squared radius of each design row as an (n_samples, 1) matrix."""
             return np.sum(designs**2, axis=1, keepdims=True)
 
         evaluator = MappingEvaluator(

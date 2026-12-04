@@ -3,10 +3,11 @@
 
 """Construct geometric regions and classify points against their boundaries.
 
-Boxes use coordinate limits. A facet is a hull boundary face. Barycentric coordinates are
-nonnegative point weights that sum to one and reconstruct a query point. Ellipsoids use
-normalized principal-axis distances. Design-space grids are in :mod:`designoptpy.core.grid`.
-Labeled-sample region operations are in :mod:`designoptpy.core.regions`.
+:mod:`~designoptpy.core.geometry.box` holds axis-aligned boxes,
+:mod:`~designoptpy.core.geometry.convex_hull` convex hulls with facet and linear-programming
+membership tests, and :mod:`~designoptpy.core.geometry.ellipsoid` rotated ellipsoids.
+Design-space grids are in :mod:`designoptpy.core.grid`. Labeled-sample region operations are
+in :mod:`designoptpy.core.regions`.
 """
 
 from __future__ import annotations

@@ -3,11 +3,85 @@
 
 """Draw solution space geometry and optimization results with Matplotlib.
 
-Functions draw into supplied axes and do not call ``show``. Arrays contain one design sample per
-row.
-Projection indices are zero based. Views support one, two, or three dimensions.
-The caller supplies labels and units because numeric design coordinates do not identify physical
-units.
+The functions draw into axes that the caller supplies, or create their own figures. They never
+call ``show``. Arrays hold one design sample per row, and coordinate indices are zero based. The
+caller supplies axis labels and units, because numeric design coordinates do not identify
+physical units.
+
+Candidate-space slices. A candidate region (:class:`~designoptpy.sso.CandidateRegion`) can have
+more coordinates than a plot can show. A slice fixes every coordinate except one, two, or three
+displayed coordinates: it is a cross-section of the region. :func:`plot_region` and the
+plotters :func:`plot_candidate_space_1d`, :func:`plot_candidate_space_2d`, and
+:func:`plot_candidate_space_3d` draw a slice in four steps:
+
+1. Build a regular grid over the region's ``plot_envelope`` at the displayed coordinates. The
+   grid step is a fraction of each envelope interval, so every axis has the same node count.
+2. Classify the grid nodes with ``region.classify``. It gives a membership label and a signed
+   score for each node. The score is at most zero inside and positive outside.
+3. Make the scores agree with the labels. The label decides membership. The score only
+   locates the boundary between two nodes of different labels. A NaN score, or a score whose
+   sign disagrees with its label, has no usable magnitude, so it gets a tiny score of the
+   label's sign. An inside node with an exact zero score also gets the tiny negative score
+   (the zero-score replacement), so that the zero level has an interior side at that node.
+4. Find the zero level of the scores by linear interpolation along the grid edges: marching
+   squares in two dimensions and marching tetrahedra in three. An outside layer around the
+   grid closes a region that reaches the envelope, with closing edges on the envelope.
+
+Accuracy. The drawn region equals the membership at every grid node. Linear interpolation is
+exact for an affine score (a weighted sum of the coordinates plus a constant) that step 3 keeps
+unchanged. Next to a node with a usable score, the boundary falls practically at the
+tiny-score node. Between two nodes with tiny scores, it falls at the edge midpoint. In
+three dimensions, each surface vertex lies on a tetrahedron edge (a cell edge or a cell
+diagonal) whose end nodes have different labels. A vertex therefore lies within one grid step
+of a membership change in each coordinate, for any score. The zero-score replacement can move
+a crossing toward the neighbor node, by up to one grid step when the neighbor score is near
+the tiny value, for example for an affine score whose values are all far below one. It never
+changes a label. Features and gaps narrower than one grid step can be missed. The work grows
+as about ``step_size ** -k`` for ``k`` displayed coordinates.
+
+Coarse-to-fine classification (the ``coarse_factor`` option ``f``) first classifies every
+``f``-th node on each axis. It then classifies only the fine nodes of the coarse cells whose
+corner labels differ, and of the cells next to them. Every other node takes the common label
+of its coarse cells. The method misses a hole, an island, or a thin part of the region that
+changes no coarse corner label, and a region that holds no coarse node. The resolution limit
+of one grid step thus becomes ``f`` grid steps away from the refined cells.
+
+Component regions. A component solution space is a Cartesian product of component regions
+(see :mod:`designoptpy.sso`): each component can take any value in its own region, whatever
+values the other components take. :func:`plot_component_regions` therefore draws each region in
+its own coordinates, without a slice through the others.
+
+Product display surface. :func:`component_product_mesh` shows a two-coordinate component region
+times a one-coordinate component interval. It extrudes the accepted samples of the xy region
+between the smallest and the largest accepted z value. The product of a convex polygon and an
+interval is a prism. The prism over the convex hull of the accepted xy samples (the smallest
+convex polygon that holds them) therefore encloses every extruded sample. Andrew's monotone
+chain finds the hull (A. M. Andrew, 1979). Every directed edge of the prism faces occurs once
+and its reverse once, so the surface is closed and consistently oriented. By the divergence
+theorem, the sum of ``a . (b x c) / 6`` over the outward triangles ``(a, b, c)`` is the
+enclosed volume: the hull area times the z range. A point, a line, or a plane spans no volume,
+so it has no closed surface; its affine dimension names that case. The surface is a sample
+envelope for display. It does not certify that a design inside it is good. For a convex xy
+region, the hull of the accepted samples lies inside the region, but it can cover less than
+the region. For a nonconvex region, the hull can cover more than the region, for example the
+removed corners of a corner-removal region. :func:`plot_region` shows the region shape from
+its membership on a grid.
+
+Projections. A projection plot shows two design coordinates of sampled full designs. The two
+displayed coordinates vary over the design space, and the other coordinates are sampled inside
+the solution box. A point therefore shows one completion of its displayed coordinates. Other
+completions can have other labels, so the point cloud does not certify a projected boundary.
+Performance (good or bad), physical feasibility, and model rejection stay separate
+diagnostics. A row is model rejected when one of its deficits is positive infinity, the
+rejection signal of an evaluator, for example outside the trusted range of a surrogate. A
+rejection is not a requirement violation, and it does not itself establish physical
+infeasibility. Physical feasibility is mandatory, so no mask disables a physical feasibility
+column; remove a column in the evaluator to ignore its quantity.
+
+Run histories. :func:`plot_box_metrics` and :func:`plot_component_metrics` draw the recorded
+per-iteration metrics of one run, and :func:`plot_component_evolution` draws the retained
+regions and samples of each iteration. These figures show recorded series only: a series that
+the run did not record gives no view, not a fabricated zero history.
 """
 
 from __future__ import annotations
@@ -101,30 +175,34 @@ def _slice_coordinates(
     fixed_variables: object | None,
     dimensions: tuple[int, ...] | None = None,
 ) -> tuple[tuple[int, ...], FloatArray]:
-    """Build free-coordinate indices and fixed values for a region slice.
-
-    Some coordinates stay fixed while the remaining coordinates vary. This cross-section of the full
-    region is a slice.
+    """Return the displayed coordinate indices and the fixed-value template of a slice.
 
     Parameters
     ----------
     region : CandidateRegion
-        Region whose bounds define the coordinate count and the admissible fixed values.
+        Region whose bounds give the coordinate count and the admissible fixed values.
     plot_dimension : int
         Number of displayed coordinates, 1, 2, or 3.
     fixed_variables : object | None
-        One value per region coordinate: NaN for a displayed coordinate, a finite in-bounds
-        value for a fixed one. ``None`` displays every coordinate of a region whose
-        dimension equals ``plot_dimension``.
+        One value per region coordinate: NaN for a displayed coordinate, a finite in-bounds value
+        for a fixed one. None displays every coordinate of a region whose dimension equals
+        ``plot_dimension``.
     dimensions : tuple[int, ...] | None
-        Order of the displayed coordinates on the plot axes. It must contain exactly the
-        displayed coordinates. ``None`` uses increasing index order.
+        Displayed coordinates in axis order. They must be exactly the displayed coordinates.
+        None uses increasing index order.
 
     Returns
     -------
     tuple[tuple[int, ...], FloatArray]
-        The displayed coordinate indices in axis order, and the full-length template of
-        fixed values with NaN at the displayed coordinates.
+        The displayed coordinate indices in axis order, and the full-length template of fixed
+        values with NaN at the displayed coordinates.
+
+    Raises
+    ------
+    ValueError
+        If the selection does not leave ``plot_dimension`` displayed coordinates, a fixed value
+        is not finite or lies outside the region bounds, or ``dimensions`` does not list the
+        displayed coordinates once each.
     """
     dimension = region.bounds.dimension
     if fixed_variables is None:
@@ -165,33 +243,28 @@ def _classify_slice(
     fixed: FloatArray,
     membership_batch_size: int | None,
 ) -> tuple[BoolArray, FloatArray]:
-    """Classify grid coordinates in full-dimensional batches.
-
-    Each batch embeds at most ``membership_batch_size`` grid positions into complete
-    designs. The batch size bounds the embedded design matrix. It does not change the
-    membership result.
+    """Classify flattened grid coordinates in batches of complete designs.
 
     Parameters
     ----------
     region : CandidateRegion
-        Region whose ``classify`` returns row-aligned labels ``is_inside`` and scores
-        ``score``.
-    coordinates : sequence of numpy.ndarray
-        Equal-length flattened displayed coordinates.
-    free : tuple of int
-        Full-design indices occupied by the displayed coordinates.
-    fixed : numpy.ndarray
-        Fixed full-dimensional coordinate template.
+        Region whose ``classify`` gives labels ``is_inside`` and scores ``score``.
+    coordinates : Sequence[FloatArray]
+        Flattened displayed coordinates of equal length, in the order of ``free``.
+    free : tuple[int, ...]
+        Design indices of the displayed coordinates.
+    fixed : FloatArray
+        Full-length template of the fixed values.
     membership_batch_size : int | None
-        Positive maximum number of rows of one ``classify`` call, validated by the caller.
-        ``None`` classifies every grid node in one call.
+        Positive maximum rows of one ``classify`` call, validated by the caller. None classifies
+        every node in one call. The batch size bounds the design matrix; it does not change the
+        result.
 
     Returns
     -------
     tuple[BoolArray, FloatArray]
-        Membership labels and signed scores aligned with the flattened grid. A score
-        matrix contributes its first column. The labels are authoritative;
-        a score only locates the boundary between nodes of different labels.
+        Labels and signed scores aligned with the flattened grid. A score matrix contributes its
+        first column.
     """
     count = coordinates[0].size
     inside = np.empty(count, dtype=bool)
@@ -216,10 +289,9 @@ def _classify_coarse_to_fine(
     membership_batch_size: int | None,
     coarse_factor: int,
 ) -> tuple[BoolArray, FloatArray]:
-    """Classify a regular grid from a coarse grid and refine only near label changes.
+    """Classify a regular grid coarse to fine, refining only near label changes.
 
-    The function returns labels for every node of the full grid, but it classifies only a
-    part of the nodes. It works in four steps:
+    The module docstring states the method and its limits. The function works in four steps:
 
     1. Classify every ``coarse_factor``-th node on each axis, and the last node.
     2. Mark each coarse cell whose corner labels differ, and every coarse cell next to it.
@@ -229,16 +301,16 @@ def _classify_coarse_to_fine(
     Parameters
     ----------
     region : CandidateRegion
-        Region whose ``classify`` returns labels ``is_inside`` and scores ``score``.
-    axis_values : sequence of FloatArray
-        Node values of each displayed coordinate, in the order of ``free``. Each axis has at
-        least two nodes.
-    free : tuple of int
-        Full-design indices of the displayed coordinates.
+        Region whose ``classify`` gives labels ``is_inside`` and scores ``score``.
+    axis_values : Sequence[FloatArray]
+        Node values of each displayed coordinate, in the order of ``free``, at least two nodes
+        per axis.
+    free : tuple[int, ...]
+        Design indices of the displayed coordinates.
     fixed : FloatArray
-        Fixed full-dimensional coordinate template.
+        Full-length template of the fixed values.
     membership_batch_size : int | None
-        Positive maximum rows of one ``classify`` call, or ``None`` for one call per step.
+        Positive maximum rows of one ``classify`` call, or None for one call per step.
     coarse_factor : int
         Positive node spacing of the coarse grid, in fine grid steps.
 
@@ -250,19 +322,10 @@ def _classify_coarse_to_fine(
 
     Notes
     -----
-    A filled node lies only in coarse cells whose corners have one label. Two such cells
-    that hold the same node share a face with coarse corners, so they have the same label,
-    and the fill is well defined.
-
-    A NaN score is correct for a filled node, because the plotters treat the label as the
-    membership and the score only as a boundary locator: :func:`_contour_scores` gives a
-    NaN score a tiny score of the label's sign. Inside a filled cell every node has one
-    label, so no boundary is drawn there.
-
-    The method is an approximation. It misses a hole, an island, or a thin part of the region
-    that changes no coarse corner label, and a region that holds no coarse node. The full
-    grid has the same limit at one fine step; here the limit is ``coarse_factor`` fine
-    steps. The marked neighbor cells catch a boundary that bends just past a coarse corner.
+    The fill is well defined. A filled node lies only in coarse cells whose corners have one
+    label. Two such cells that hold the same node share a face with coarse corners, so they have
+    the same label. A NaN score is correct for a filled node: :func:`_contour_scores` gives it a
+    tiny score of its label's sign, and no boundary lies inside a cell with one label.
     """
     shape = tuple(values.size for values in axis_values)
     inside = np.zeros(shape, dtype=bool)
@@ -270,18 +333,7 @@ def _classify_coarse_to_fine(
     known = np.zeros(shape, dtype=bool)
 
     def classify_nodes(indices: tuple[IntArray, ...]) -> None:
-        """Classify the grid nodes at the given index arrays and store their results.
-
-        Parameters
-        ----------
-        indices : tuple of IntArray
-            One equal-length index array per axis.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Classify the grid nodes at one index array per axis and store their results."""
         coordinates = tuple(
             values[index] for values, index in zip(axis_values, indices, strict=True)
         )
@@ -322,18 +374,7 @@ def _classify_coarse_to_fine(
     ]
 
     def spread(cell_mask: BoolArray) -> BoolArray:
-        """Return the fine nodes that lie in at least one selected coarse cell.
-
-        Parameters
-        ----------
-        cell_mask : BoolArray
-            Selected coarse cells.
-
-        Returns
-        -------
-        BoolArray
-            Mask with the full grid shape.
-        """
+        """Return the full-grid mask of the fine nodes in at least one selected coarse cell."""
         result = np.zeros(shape, dtype=bool)
         for choice in product((0, 1), repeat=len(shape)):
             cells_of_node = [
@@ -355,20 +396,18 @@ def _grid_fractions(
 ) -> FloatArray:
     """Return the unit grid fractions of one plotted interval after the grid-node check.
 
-    ``step_size`` is a fraction of the interval length in ``(0, 1]``, so the grid has
-    ``ceil(1 / step_size)`` equal segments and always includes both endpoints. Every
-    spacing is therefore at most ``step_size``. Each displayed coordinate uses these
-    fractions, so a slice queries ``(ceil(1 / step_size) + 1) ** displayed`` grid nodes.
-    The check of that count runs before any grid array is allocated.
+    The grid has ``ceil(1 / step_size)`` equal segments and both endpoints, so every spacing is at
+    most ``step_size``. A slice queries ``(ceil(1 / step_size) + 1) ** displayed`` nodes. The check
+    of that count runs before any grid array exists.
 
     Parameters
     ----------
     step_size : float
-        Fraction of the interval length per segment, in ``(0, 1]``.
+        Fraction of the interval length per segment, in (0, 1].
     displayed : int
         Number of displayed coordinates, 1, 2, or 3.
     maximum_grid_points : int | None
-        Positive cap on the queried grid nodes. ``None`` removes the cap.
+        Positive cap on the queried grid nodes. None removes the cap.
 
     Returns
     -------
@@ -378,16 +417,15 @@ def _grid_fractions(
     Raises
     ------
     TypeError
-        If ``maximum_grid_points`` is neither ``None`` nor an integer.
+        If ``maximum_grid_points`` is neither None nor an integer.
     ValueError
-        If ``step_size`` is not a finite value in ``(0, 1]``, ``maximum_grid_points`` is
-        not positive, or the queried grid nodes exceed ``maximum_grid_points``.
+        If ``step_size`` is not a finite value in (0, 1], ``maximum_grid_points`` is not
+        positive, or the queried grid nodes exceed ``maximum_grid_points``.
 
     Notes
     -----
-    A step above one has no meaning beyond one segment. It most likely comes from a step in
-    physical units, so the function raises instead of drawing one segment. Python integers
-    count the nodes without overflow.
+    A step above one most likely is a step in physical units, so the function raises instead of
+    drawing one segment.
     """
     if not np.isfinite(step_size) or not 0 < step_size <= 1:
         raise ValueError("step_size must lie in (0, 1]")
@@ -403,22 +441,12 @@ def _grid_fractions(
 
 
 def _membership_batch_rows(membership_batch_size: int | None) -> int | None:
-    """Return the validated rows per membership query, or ``None`` for one query.
-
-    Parameters
-    ----------
-    membership_batch_size : int | None
-        Positive integer, or ``None`` for one query of every grid node.
-
-    Returns
-    -------
-    int | None
-        ``membership_batch_size`` as a built-in integer, or ``None``.
+    """Return the validated rows per membership query, or None for one query.
 
     Raises
     ------
     TypeError
-        If the value is neither ``None`` nor an integer.
+        If the value is neither None nor an integer.
     ValueError
         If the value is an integer below one.
     """
@@ -461,20 +489,19 @@ def _slice_envelope(region: CandidateRegion, free: tuple[int, ...]) -> Box:
 def _label_consistent_scores(
     inside: BoolArray, score: FloatArray, tiny: float
 ) -> tuple[FloatArray, BoolArray]:
-    """Make plot scores agree in sign with the membership labels.
+    """Give each grid node a score that agrees in sign with its membership label.
 
-    An inside node keeps a score that is at most zero. An outside node keeps a positive
-    score. Every other node gets a tiny score of the label's sign: ``-tiny`` inside and
-    ``+tiny`` outside. A NaN score never agrees with a label, so it always gets the
-    replacement.
+    An inside node keeps a score of at most zero, and an outside node keeps a positive score.
+    Every other node, NaN included, gets ``-tiny`` inside and ``+tiny`` outside. The module
+    docstring explains why.
 
     Parameters
     ----------
     inside : BoolArray
-        Authoritative membership label of each grid node.
+        Membership label of each grid node.
     score : FloatArray
-        Signed score of each node, with the shape of ``inside``. NaN and signed infinity
-        are allowed.
+        Signed score of each node, with the shape of ``inside``. NaN and signed infinity are
+        allowed.
     tiny : float
         Positive finite replacement magnitude.
 
@@ -483,19 +510,6 @@ def _label_consistent_scores(
     tuple[FloatArray, BoolArray]
         A new array of label-consistent scores, and the mask of the nodes whose input score
         already agreed with its label.
-
-    Notes
-    -----
-    The label from ``classify`` is the membership. The score only locates the boundary
-    between nodes of different labels. A score of the wrong sign, or NaN, has no usable
-    magnitude. A tiny score of the label's sign keeps the zero level on the correct side of
-    that node. The drawn region then equals the membership at every grid node.
-
-    Linear interpolation between a tiny-score node and a node with score ``s`` of the other
-    label puts the crossing at the fraction ``tiny / (tiny + |s|)`` of the grid edge. This
-    is practically the tiny-score node. Between two tiny-score nodes, the crossing is the
-    edge midpoint. When no score carries a magnitude, the plot therefore uses this midpoint
-    rule.
     """
     consistent = (inside & (score <= 0.0)) | (~inside & (score > 0.0))
     result = np.array(score, dtype=float, copy=True)
@@ -507,37 +521,24 @@ def _label_consistent_scores(
 def _contour_scores(inside: BoolArray, score: FloatArray) -> tuple[FloatArray, float]:
     """Prepare finite label-consistent scores whose zero level is the plotted boundary.
 
+    1. Apply :func:`_label_consistent_scores` with ``tiny = numpy.spacing(border)``, the gap from
+       ``border`` to the next float64 number.
+    2. Replace ``+inf`` by ``border`` and ``-inf`` by ``-border``. Signed infinity is a membership
+       signal; it has no distance magnitude for interpolation.
+    3. Replace an exact zero by ``-tiny``: the zero-score replacement of the module docstring.
+
     Parameters
     ----------
     inside : BoolArray
-        Authoritative membership label of each grid node.
+        Membership label of each grid node.
     score : FloatArray
         Signed score of each node, with the shape of ``inside``.
 
     Returns
     -------
     tuple[FloatArray, float]
-        The prepared scores and the border value ``max(1, max |finite score|)``. Inside nodes
-        hold values in ``[-border, 0)``; outside nodes hold values in ``(0, border]``.
-
-    Notes
-    -----
-    1. The function applies :func:`_label_consistent_scores` with
-       ``tiny = numpy.spacing(border)``, the gap from ``border`` to the next float64 number.
-    2. It replaces ``+inf`` by ``border`` and ``-inf`` by ``-border``. Signed infinity is a
-       membership signal; it has no distance magnitude for interpolation.
-    3. It replaces an exact zero by ``-tiny`` (the zero-score replacement). A zero-score
-       node belongs to the inclusive region. The tiny negative value gives the zero level
-       an interior side there.
-
-    On an edge from a zero-score node to a neighbor with score ``s > 0``, the crossing lies
-    at the fraction ``tiny / (tiny + s)`` of the edge from the node, not at the node. This
-    shift is a rounding error when ``s`` is much larger than ``tiny``. It approaches one
-    grid step when ``s`` is near ``tiny`` or smaller, for example for an affine score whose
-    values are all far below one. The node labels do not change.
-
-    The plotters also pad the grid with the value ``border`` on the outside, so that a
-    region that reaches the envelope gets a closed boundary there.
+        The prepared scores and the border value ``max(1, max |finite score|)``. Inside nodes hold
+        values in ``[-border, 0)``; outside nodes hold values in ``(0, border]``.
     """
     finite = np.abs(score[np.isfinite(score)])
     border = float(max(1.0, float(np.max(finite, initial=0.0))))
@@ -554,6 +555,18 @@ def _closed_surface(
 ) -> tuple[FloatArray, IntArray]:
     """Return the closed zero-score surface of a labeled three-dimensional grid.
 
+    1. Prepare the scores with :func:`_contour_scores`.
+    2. Add an outside layer of value ``border`` one grid step beyond each envelope face.
+    3. Extract the zero level with :func:`designoptpy.core.plotting.marching_tetrahedra` on the
+       unit fraction grid, which stays strictly increasing when an interval has zero width.
+    4. Clip the vertices to [0, 1]. The outside layer then closes a region that reaches the
+       envelope with caps on the envelope faces.
+    5. For a zero-width interval, keep only the lower of the two coinciding caps: one sheet at
+       the fixed coordinate. A line or point envelope has no drawable triangle, and the envelope
+       is never widened to make one.
+    6. Map the vertices to physical coordinates with :meth:`Box.interpolate`, merge repeated
+       vertices, and remove collapsed and duplicate triangles.
+
     Parameters
     ----------
     envelope : Box
@@ -566,29 +579,9 @@ def _closed_surface(
     Returns
     -------
     tuple[FloatArray, IntArray]
-        Distinct physical vertices, shape ``(n_vertices, 3)``, and triangle vertex indices,
-        shape ``(n_faces, 3)``. Both are empty when no node is inside or when fewer than two
-        envelope intervals have positive width.
-
-    Notes
-    -----
-    1. The function prepares the scores with :func:`_contour_scores`.
-    2. It adds an outside layer of value ``border`` one grid step beyond each envelope face.
-    3. It extracts the zero level with :func:`designoptpy.core.plotting.marching_tetrahedra` on
-       the unit fraction grid. The fraction grid stays strictly increasing when a physical
-       interval has zero width.
-    4. It clips the vertices to ``[0, 1]``. The outside layer then closes a region that
-       reaches the envelope with caps on the envelope faces.
-    5. A zero-width interval makes the two opposite caps coincide, so the function keeps
-       only the lower cap. The result is one sheet at the fixed coordinate. A line or point
-       envelope has no drawable triangle, and the envelope is never widened to make one.
-    6. It maps the vertices to physical coordinates with :meth:`Box.interpolate`. It then
-       merges repeated vertices and removes collapsed and duplicate triangles.
-
-    The extraction interpolates linearly along grid edges. It is therefore exact for an
-    affine score that step 1 keeps unchanged: no exact zero score and no score of the wrong
-    sign. The zero-score replacement of :func:`_contour_scores` can move a crossing by up to
-    one grid step.
+        Distinct physical vertices, shape ``(n_vertices, 3)``, and triangle vertex indices, shape
+        ``(n_faces, 3)``. Both are empty when no node is inside or when fewer than two envelope
+        intervals have positive width.
     """
     empty = (np.empty((0, 3), dtype=float), np.empty((0, 3), dtype=np.int64))
     fixed_axes = envelope.lower == envelope.upper
@@ -665,73 +658,61 @@ def plot_candidate_space_1d(
 ) -> tuple[object, ...]:
     """Plot the inside intervals of a one-dimensional candidate-space slice.
 
-    The function classifies membership labels and signed scores on a regular grid over the
-    region's ``plot_envelope`` at the displayed coordinate. It draws one line per connected
-    run of inside grid nodes. It moves each run endpoint to the zero crossing of the score
-    line between the inside node and its outside neighbor, when both scores can locate that
-    crossing.
+    The function classifies a regular grid over ``region.plot_envelope`` at the displayed
+    coordinate. It draws one line per run of consecutive inside nodes. The module docstring
+    explains slices and the grid.
 
     Parameters
     ----------
     axes : Axes
-        Matplotlib axes supplied by the caller. The function draws into these axes.
+        Matplotlib axes that receive the lines.
     region : CandidateRegion
-        Candidate region that supplies labels and signed scores (``classify``) and the
-        plotted interval (``plot_envelope``).
-    step_size : float
-        Fraction of the plotted interval, in ``(0, 1]``. The grid uses ``ceil(1 / step_size)``
-        equal segments, so every spacing is at most ``step_size`` times the interval length
-        and both endpoints are nodes.
-    fixed_variables : object | None
-        One value per region coordinate. Use NaN for the one displayed
-        coordinate and finite in-bounds values for all fixed coordinates.
-        ``None`` displays the entire region when its dimension is 1.
-    dimensions : tuple[int, ...] | None
+        Region that supplies the labels and scores (``classify``) and the plotted interval
+        (``plot_envelope``).
+    step_size : float, default=0.001
+        Grid step as a fraction of the plotted interval, in (0, 1]. The grid has
+        ``ceil(1 / step_size)`` equal segments and includes both ends.
+    fixed_variables : object | None, default=None
+        One value per region coordinate: NaN for the displayed coordinate, finite in-bounds
+        values for the fixed coordinates. None displays a one-dimensional region whole.
+    dimensions : tuple[int, ...] | None, default=None
         The displayed coordinate as a one-element tuple. It must be the NaN coordinate of
-        ``fixed_variables``. ``None`` takes it from ``fixed_variables``.
-    y_value : float
-        Vertical coordinate used to display the one-dimensional region.
-    maximum_grid_points : int | None
-        Positive cap on the queried grid nodes, ``ceil(1 / step_size) + 1``, default
-        2,000,000. A larger count raises ``ValueError`` before any allocation; increase
-        ``step_size``. ``None`` removes the cap.
-    membership_batch_size : int | None
-        Positive maximum number of rows of one membership query, default 10,000. ``None``
-        classifies every grid node in one query. The batch size changes only time and
-        memory, not the drawn intervals.
+        ``fixed_variables``. None takes it from ``fixed_variables``.
+    y_value : float, default=0.0
+        Vertical position of the lines.
+    maximum_grid_points : int | None, default=2_000_000
+        Positive cap on the queried grid nodes, ``ceil(1 / step_size) + 1``. A larger count
+        raises ValueError before any allocation; increase ``step_size``. None removes the cap.
+    membership_batch_size : int | None, default=10_000
+        Positive maximum rows of one ``classify`` call. None classifies every node in one call.
+        It changes only time and memory, not the drawn intervals.
     **kwargs : object
-        Matplotlib line properties for every inside interval; supplied values override the
-        defaults: the blue of the Paul Tol palette, three-point width, and flat line ends.
+        Matplotlib line properties of every interval. They replace the defaults: the blue of the
+        Paul Tol palette, 3 points wide, with flat line ends.
 
     Returns
     -------
     tuple[object, ...]
-        Line artists for the inside intervals. The tuple is empty when
-        no grid node is classified inside.
+        One line artist per inside interval, in grid order. Empty when no grid node is inside.
 
     Raises
     ------
     ValueError
-        If ``step_size`` lies outside ``(0, 1]``, the queried grid nodes exceed
+        If ``step_size`` lies outside (0, 1], the queried grid nodes exceed
         ``maximum_grid_points``, an integer option is below one, or ``fixed_variables`` or
         ``dimensions`` is invalid.
     TypeError
-        If ``maximum_grid_points`` or ``membership_batch_size`` is neither ``None`` nor an
-        integer.
+        If ``maximum_grid_points`` or ``membership_batch_size`` is neither None nor an integer.
 
     Notes
     -----
-    The labels decide the runs. Joining two neighboring node scores with a straight line is
-    linear interpolation. Its zero crossing lies at the fraction ``s_out / (s_out - s_in)``
-    of the grid edge, measured from the outside node. The plotter interpolates an endpoint
-    only when both scores are finite and agree in sign with their labels (inside at most
-    zero, outside positive). Otherwise it keeps the inside node, because the scores give no
-    usable crossing. A run that reaches an end of the envelope keeps that end.
-
-    The crossing is exact for an affine score, a weighted sum of the coordinates plus a
-    constant. A single inside node without usable neighbor scores gives coincident line
-    endpoints. Features and gaps narrower than the spacing can be missed. Finer spacing can
-    resolve smaller features and requires more classification work.
+    The labels decide the runs. Each end of a run moves to the zero of the straight score line
+    between the last inside node and its outside neighbor, at the fraction
+    ``s_out / (s_out - s_in)`` of the edge from the outside node. It moves only when both scores
+    are finite and agree in sign with their labels; otherwise the scores give no usable crossing,
+    and the end stays at the inside node. A run that reaches an end of the envelope keeps that
+    end. The crossing is exact for an affine score. A single inside node without usable neighbor
+    scores gives a line of zero length.
     """
 
     free, fixed = _slice_coordinates(region, 1, fixed_variables, dimensions)
@@ -749,22 +730,10 @@ def plot_candidate_space_1d(
     usable = consistent & np.isfinite(score)
 
     def crossing(outside: int, inside_node: int) -> float:
-        """Return the zero of the score line from an outside node to an inside node.
+        """Return the zero of the score line between an outside node and an adjacent inside node.
 
-        Parameters
-        ----------
-        outside : int
-            Index of an outside grid node with positive signed score.
-        inside_node : int
-            Adjacent inside grid node with nonpositive signed score.
-
-        Returns
-        -------
-        float
-            Coordinate of the linearly interpolated zero score between the two nodes.
-            Scaling both endpoint scores by their maximum magnitude preserves the
-            crossing fraction while reducing overflow risk. This is a linear boundary
-            approximation within one sampled interval.
+        Both scores are divided by their larger magnitude first. This keeps the crossing
+        fraction and reduces the risk of overflow.
         """
         scale = max(abs(score[outside]), abs(score[inside_node]))
         outside_score, inside_score = score[outside] / scale, score[inside_node] / scale
@@ -805,89 +774,61 @@ def plot_candidate_space_2d(
 ) -> object:
     """Plot the filled region of a two-dimensional candidate-space slice.
 
-    The function classifies membership labels and signed scores on a regular grid over the
-    region's ``plot_envelope`` at the displayed coordinates. It fills the area where the
-    interpolated label-consistent score is at most zero.
+    The function classifies a regular grid over ``region.plot_envelope`` at the two displayed
+    coordinates. It fills the area where the interpolated label-consistent score is at most zero.
+    The module docstring explains the method and its accuracy.
 
     Parameters
     ----------
     axes : Axes
-        Matplotlib axes supplied by the caller. The function draws into these axes.
+        Matplotlib axes that receive the fill.
     region : CandidateRegion
-        Candidate region that supplies labels and signed scores (``classify``) and the
-        plotted box (``plot_envelope``).
-    step_size : float
-        Fraction of each plotted interval, in ``(0, 1]``. The grid uses
-        ``ceil(1 / step_size)`` equal segments per axis, so every spacing is at most
-        ``step_size`` times the interval length and both endpoints are nodes.
-    fixed_variables : object | None
-        One value per region coordinate. Use NaN for the two displayed
-        coordinates and finite in-bounds values for all fixed coordinates.
-        ``None`` displays the entire region when its dimension is 2.
-    dimensions : tuple[int, ...] | None
-        The displayed coordinates in axis order: horizontal, then vertical. They must be
-        the NaN coordinates of ``fixed_variables``. ``None`` uses increasing index order.
-    maximum_grid_points : int | None
-        Positive cap on the queried grid nodes, ``(ceil(1 / step_size) + 1) ** 2``, default
-        2,000,000. A larger count raises ``ValueError`` before any allocation; increase
-        ``step_size``. The outside layer of the contour step is not queried and does not
-        count. ``None`` removes the cap.
-    membership_batch_size : int | None
-        Positive maximum number of rows of one membership query, default 10,000. ``None``
-        classifies every grid node in one query. The batch size changes only time and
-        memory, not the drawn region.
-    coarse_factor : int | None
-        Optional coarse-to-fine classification, default ``None``: every grid node is
-        classified. A positive integer ``f`` classifies every ``f``-th node on each axis
-        first, then only the fine nodes of the coarse cells whose corner labels differ and
-        of the cells next to them; every other node takes the common label of its coarse
-        cell. The classified rows drop from about ``n ** k`` to ``(n / f) ** k`` plus the
-        nodes near the boundary, for ``n`` nodes per axis and ``k`` displayed coordinates.
-        Tradeoff: the picture can change. A hole, an island, or a thin part of the region
-        that changes no coarse corner label is missed, and so is a region that holds no
-        coarse node. Without the option the same limit holds at one fine step. Labels,
-        result signals, and random streams do not change.
+        Region that supplies the labels and scores (``classify``) and the plotted box
+        (``plot_envelope``).
+    step_size : float, default=0.001
+        Grid step as a fraction of each plotted interval, in (0, 1]. Each axis has
+        ``ceil(1 / step_size)`` equal segments and includes both ends.
+    fixed_variables : object | None, default=None
+        One value per region coordinate: NaN for the two displayed coordinates, finite in-bounds
+        values for the fixed coordinates. None displays a two-dimensional region whole.
+    dimensions : tuple[int, ...] | None, default=None
+        The displayed coordinates in axis order, horizontal then vertical. They must be the NaN
+        coordinates of ``fixed_variables``. None uses increasing index order.
+    maximum_grid_points : int | None, default=2_000_000
+        Positive cap on the queried grid nodes, ``(ceil(1 / step_size) + 1) ** 2``. A larger
+        count raises ValueError before any allocation; increase ``step_size``. The outside layer
+        is not queried and does not count. None removes the cap. The default admits the default
+        step (1,002,001 nodes) and rejects a step below 1/1413, about 0.00071.
+    membership_batch_size : int | None, default=10_000
+        Positive maximum rows of one ``classify`` call. None classifies every node in one call.
+        It changes only time and memory, not the drawn region.
+    coarse_factor : int | None, default=None
+        None classifies every grid node. A positive integer ``f`` selects coarse-to-fine
+        classification (see the module docstring). The classified rows drop from about ``n ** 2``
+        to ``(n / f) ** 2`` plus the nodes near the boundary, for ``n`` nodes per axis.
+        Tradeoff: the picture can miss a hole, an island, or a thin part of the region that no
+        coarse corner label shows. It changes only the picture, not the labels, the result
+        signals, or the random streams.
     **kwargs : object
-        Matplotlib ``contourf`` properties. Without ``colors``, ``color``, or ``cmap``, the
-        fill uses the blue of the Paul Tol palette with a thin darker outline on the region
-        boundary. Without ``alpha``, the fill opacity is 0.25.
+        Matplotlib ``contourf`` properties. Without ``colors``, ``color``, or ``cmap``, the fill
+        is the blue of the Paul Tol palette with a thin darker outline on the boundary. Without
+        ``alpha``, the fill opacity is 0.25.
 
     Returns
     -------
     object
-        The filled contour set (:class:`matplotlib.contour.QuadContourSet`), or an empty
-        tuple when no grid node is inside.
+        The filled contour set (:class:`matplotlib.contour.QuadContourSet`), or an empty tuple
+        when no grid node is inside. A zero-width envelope interval gives a fill of zero area.
 
     Raises
     ------
     ValueError
-        If ``step_size`` lies outside ``(0, 1]``, the queried grid nodes exceed
+        If ``step_size`` lies outside (0, 1], the queried grid nodes exceed
         ``maximum_grid_points``, an integer option is below one, or ``fixed_variables`` or
         ``dimensions`` is invalid.
     TypeError
-        If ``maximum_grid_points`` or ``membership_batch_size`` is neither ``None`` nor an
-        integer.
-
-    Notes
-    -----
-    1. The labels decide the side of each grid node. The scores locate the boundary between
-       nodes of different labels (:func:`_contour_scores`). A NaN score, or a score whose
-       sign disagrees with its label, gets a tiny score of the label's sign. The filled
-       region then equals the membership at every grid node.
-    2. The function pads the score grid with one outside layer of value ``border``. Its
-       zero level closes a region that reaches the envelope. The layer sits on the envelope
-       boundary, so the closing edges lie exactly on it.
-    3. It fills between the levels ``-border`` and ``0``. Linear interpolation along the
-       grid edges (marching squares) locates the zero crossings. The crossing is exact for
-       an affine score, except next to an exact zero score. The zero-score replacement of
-       :func:`_contour_scores` can move such a crossing by up to one grid step. When the
-       scores carry no magnitude, the boundary falls at the midpoints between nodes of
-       different labels.
-
-    A zero-width envelope interval gives a zero-area fill. Features and gaps narrower than
-    the spacing can be missed. Finer spacing increases resolution, classification work, and
-    rendering allocations. The default ``maximum_grid_points`` admits the default step 0.001
-    (1,002,001 nodes) and rejects a step below 1/1413, about 0.00071.
+        If ``maximum_grid_points``, ``membership_batch_size``, or ``coarse_factor`` is neither
+        None nor an integer.
     """
 
     sampled = _sample_slice_2d(
@@ -916,38 +857,14 @@ def _sample_slice_2d(
 ) -> _SampledSlice2D:
     """Classify the grid of a two-dimensional slice and prepare its padded contour scores.
 
-    This is the sampling step of :func:`plot_candidate_space_2d`; the parameters have the
-    meaning stated there. The step draws nothing, so its record can be drawn again.
-
-    Parameters
-    ----------
-    region : CandidateRegion
-        Region that supplies labels, scores, and the plot envelope.
-    step_size : float
-        Grid step as a fraction of each plotted interval, in ``(0, 1]``.
-    fixed_variables : object | None
-        Fixed coordinate values with NaN at the two displayed coordinates, or ``None``.
-    dimensions : tuple[int, ...] | None
-        Displayed coordinates in axis order, or ``None``.
-    maximum_grid_points : int | None
-        Positive cap on the queried grid nodes, or ``None``.
-    membership_batch_size : int | None
-        Positive rows per membership query, or ``None`` for one query.
-    coarse_factor : int | None
-        Positive coarse-grid spacing in fine steps, or ``None`` to classify every node.
+    This is the sampling step of :func:`plot_candidate_space_2d`, whose parameters and errors it
+    shares. It draws nothing, so its record can be drawn again.
 
     Returns
     -------
-    tuple[FloatArray, FloatArray, FloatArray, float] or None
+    tuple[FloatArray, FloatArray, FloatArray, float] | None
         Padded horizontal and vertical node values, the padded score grid of shape
-        ``(n_y + 2, n_x + 2)``, and the border value. ``None`` when no grid node is inside.
-
-    Raises
-    ------
-    ValueError
-        As :func:`plot_candidate_space_2d`.
-    TypeError
-        As :func:`plot_candidate_space_2d`.
+        ``(n_y + 2, n_x + 2)``, and the border value. None when no grid node is inside.
     """
     free, fixed = _slice_coordinates(region, 2, fixed_variables, dimensions)
     # The grid-node cap rejects a request before the envelope and the grid exist.
@@ -978,24 +895,10 @@ def _sample_slice_2d(
 
 
 def _draw_slice_2d(axes: Axes, sampled: _SampledSlice2D, kwargs: Mapping[str, object]) -> object:
-    """Fill the zero-level region of a sampled two-dimensional slice.
+    """Fill the zero-level region of a record of :func:`_sample_slice_2d`.
 
-    This is the drawing step of :func:`plot_candidate_space_2d`.
-
-    Parameters
-    ----------
-    axes : Axes
-        Matplotlib axes that receive the fill.
-    sampled : tuple or None
-        Record of :func:`_sample_slice_2d`.
-    kwargs : Mapping[str, object]
-        Matplotlib ``contourf`` properties, with the defaults of
-        :func:`plot_candidate_space_2d`.
-
-    Returns
-    -------
-    object
-        The filled contour set, or an empty tuple when ``sampled`` is ``None``.
+    This is the drawing step of :func:`plot_candidate_space_2d`, with its ``kwargs`` defaults. It
+    returns the filled contour set, or an empty tuple for a None record.
     """
     if sampled is None:
         return ()
@@ -1033,120 +936,69 @@ def plot_candidate_space_3d(
 ) -> Poly3DCollection:
     """Plot the closed boundary surface of a three-dimensional candidate-space slice.
 
-    The function classifies membership labels and signed scores on a regular grid over the
-    region's ``plot_envelope`` at the displayed coordinates. It draws the zero-level surface
-    of the label-consistent scores as one triangle collection.
+    The function classifies a regular grid over ``region.plot_envelope`` at the three displayed
+    coordinates. It draws the zero-level surface of the label-consistent scores as one triangle
+    collection. The module docstring explains the method and its accuracy.
 
     Parameters
     ----------
     axes : Axes
-        Matplotlib three-dimensional axes supplied by the caller. The function draws into
-        these axes.
+        Matplotlib three-dimensional axes that receive the surface.
     region : CandidateRegion
-        Candidate region that supplies labels and signed scores (``classify``) and the
-        plotted box (``plot_envelope``).
-    step_size : float
-        Fraction of each plotted interval, in ``(0, 1]``. The grid uses
-        ``ceil(1 / step_size)`` equal segments per axis, so every spacing is at most
-        ``step_size`` times the interval length and both endpoints are nodes.
-    fixed_variables : object | None
-        One value per region coordinate. Use NaN for the three displayed
-        coordinates and finite in-bounds values for all fixed coordinates.
-        ``None`` displays the entire region when its dimension is 3.
-    dimensions : tuple[int, ...] | None
-        The displayed coordinates in axis order: x, y, then z. They must be the NaN
-        coordinates of ``fixed_variables``. ``None`` uses increasing index order.
-    maximum_grid_points : int | None
-        Positive cap on the queried grid nodes, ``(ceil(1 / step_size) + 1) ** 3``, default
-        2,000,000. A larger count raises ``ValueError`` before any allocation; increase
-        ``step_size``. The outside layer of the surface step is not queried and does not
-        count; it gives ``(ceil(1 / step_size) + 3) ** 3`` padded nodes. ``None`` removes
-        the cap.
-    membership_batch_size : int | None
-        Positive maximum number of rows of one membership query, default 10,000. ``None``
-        classifies every grid node in one query. The batch size changes only time and
-        memory, not the drawn surface.
-    coarse_factor : int | None
-        Optional coarse-to-fine classification, default ``None``: every grid node is
-        classified. A positive integer ``f`` classifies every ``f``-th node on each axis
-        first, then only the fine nodes of the coarse cells whose corner labels differ and
-        of the cells next to them; every other node takes the common label of its coarse
-        cell. The classified rows drop from about ``n ** k`` to ``(n / f) ** k`` plus the
-        nodes near the boundary, for ``n`` nodes per axis and ``k`` displayed coordinates.
-        Tradeoff: the picture can change. A hole, an island, or a thin part of the region
-        that changes no coarse corner label is missed, and so is a region that holds no
-        coarse node. Without the option the same limit holds at one fine step. Labels,
-        result signals, and random streams do not change.
-        With the option, the one-grid-step vertex bound of the Notes holds only inside the
-        refined cells.
+        Region that supplies the labels and scores (``classify``) and the plotted box
+        (``plot_envelope``).
+    step_size : float, default=0.01
+        Grid step as a fraction of each plotted interval, in (0, 1]. Each axis has
+        ``ceil(1 / step_size)`` equal segments and includes both ends.
+    fixed_variables : object | None, default=None
+        One value per region coordinate: NaN for the three displayed coordinates, finite
+        in-bounds values for the fixed coordinates. None displays a three-dimensional region
+        whole.
+    dimensions : tuple[int, ...] | None, default=None
+        The displayed coordinates in axis order: x, y, then z. They must be the NaN coordinates
+        of ``fixed_variables``. None uses increasing index order.
+    maximum_grid_points : int | None, default=2_000_000
+        Positive cap on the queried grid nodes, ``(ceil(1 / step_size) + 1) ** 3``. A larger
+        count raises ValueError before any allocation; increase ``step_size``. The outside layer
+        is not queried and does not count. None removes the cap. The default admits the default
+        step (1,030,301 nodes) and rejects a step below 1/124, about 0.0081.
+    membership_batch_size : int | None, default=10_000
+        Positive maximum rows of one ``classify`` call. None classifies every node in one call.
+        It changes only time and memory, not the drawn surface.
+    coarse_factor : int | None, default=None
+        Coarse-to-fine classification, as in :func:`plot_candidate_space_2d`. With it, the
+        one-grid-step bound of the vertices holds only inside the refined cells.
     **kwargs : object
-        Matplotlib ``Poly3DCollection`` properties. Supplied face color, edge color, or
-        alpha overrides the translucent defaults: face color the blue of the Paul Tol
-        palette, shaded by the direction of each triangle, and opaque. Without a supplied
-        alpha, the edges take the face colors, which closes the hairline seams between
-        triangles; with a supplied alpha, the triangles have no edges.
+        Matplotlib ``Poly3DCollection`` properties. Without ``facecolor(s)``, each triangle takes
+        the blue of the Paul Tol palette, shaded by the direction of the triangle. Without
+        ``edgecolor(s)``, a surface with these default faces and no ``alpha`` gets edges in the
+        face colors, which close the hairline seams between triangles. Any other surface gets no
+        edges.
 
     Returns
     -------
     mpl_toolkits.mplot3d.art3d.Poly3DCollection
         One triangle collection added to ``axes``. It holds no triangle when no grid node is
-        inside, or when fewer than two displayed envelope intervals have positive width.
-        A planar envelope, with one zero-width interval, gives one sheet at its fixed
-        coordinate.
+        inside, or when fewer than two envelope intervals have positive width. An envelope with
+        one zero-width interval gives one sheet at its fixed coordinate.
 
     Raises
     ------
     ValueError
-        If ``step_size`` lies outside ``(0, 1]``, the queried grid nodes exceed
+        If ``step_size`` lies outside (0, 1], the queried grid nodes exceed
         ``maximum_grid_points``, an integer option is below one, or ``fixed_variables`` or
         ``dimensions`` is invalid.
     TypeError
-        If ``maximum_grid_points`` or ``membership_batch_size`` is neither ``None`` nor an
-        integer.
+        If ``maximum_grid_points``, ``membership_batch_size``, or ``coarse_factor`` is neither
+        None nor an integer.
 
     Notes
     -----
-    The labels decide the side of each grid node. The scores locate the boundary between
-    nodes of different labels (:func:`_contour_scores`), so the drawn region equals the
-    membership at every grid node. An outside layer around the grid closes a region that
-    reaches the envelope with caps on the envelope faces (:func:`_closed_surface`). Marching
-    tetrahedra interpolates linearly along grid edges, so the surface is exact for an affine
-    score, except next to an exact zero score (see Accuracy). When the scores carry no
-    magnitude, the surface passes through the midpoints between nodes of different labels.
-
-    Accuracy. The drawn surface is exact for an affine score when the score preprocessing
-    keeps the affine values. An affine score is a weighted sum of the coordinates plus a
-    constant. The preprocessing keeps the values when every score agrees in sign with its
-    label and no grid node has an exact zero score.
-
-    For any score, each vertex lies within one grid step of a membership change in each
-    coordinate. One grid step is the node spacing of a coordinate, at most ``step_size``
-    times its envelope interval. Both statements also hold for the cut edges on the envelope
-    faces, the curves where the boundary meets a face of ``plot_envelope``. Each boundary
-    vertex lies on a tetrahedron edge (a cell edge or a cell diagonal). The two end nodes of
-    that edge have different labels, so the membership changes on that edge. The
-    interpolated crossing is exact for an affine score. Otherwise it can lie anywhere on the
-    edge, which spans at most one grid step in each coordinate.
-
-    Zero-score exception. The preprocessing replaces an accepted zero score by ``-e``, with
-    ``e = numpy.spacing(max(1, max |finite score|))``, the zero-score replacement. On an
-    edge from that node to a neighbor with score ``s > 0``, the crossing then lies at the
-    fraction ``e / (e + s)`` of the edge from the node, not at the node. This shift is a
-    rounding error when ``s`` is much larger than ``e``. It approaches one grid step when
-    ``s`` is near ``e`` or smaller, for example for an affine score whose values are all far
-    below one. The one-grid-step bound still holds, because the replacement keeps the node
-    labels.
-
-    The triangles between the vertices are not checked against the membership, so the bound
-    applies to the vertices. A cap vertex on an envelope face starts on an edge to the
-    outside layer, and clipping moves it back to its inside face node. The cut edge
-    therefore joins the crossings on the face edges only. It has the same accuracy as the
-    other boundary vertices.
-
-    Features and gaps thinner than the spacing can be missed. The work is the classification
-    of ``(ceil(1 / step_size) + 1) ** 3`` grid nodes plus a loop over the grid cells that the
-    surface crosses. The default ``maximum_grid_points`` admits the default step 0.01
-    (1,030,301 nodes) and rejects a step below 1/124, about 0.0081.
+    The triangles between the vertices are not checked against the membership, so the accuracy
+    bound of the module docstring applies to the vertices. This also holds for the cut edges where
+    the boundary meets an envelope face. A cap vertex on an envelope face starts on an edge to
+    the outside layer, and clipping moves it back to its inside face node. The cut edge therefore
+    joins the crossings on the face edges only.
     """
 
     sampled = _sample_slice_3d(
@@ -1172,38 +1024,14 @@ def _sample_slice_3d(
 ) -> tuple[FloatArray, IntArray]:
     """Classify the grid of a three-dimensional slice and extract its closed surface.
 
-    This is the sampling step of :func:`plot_candidate_space_3d`; the parameters have the
-    meaning stated there. The step draws nothing, so its record can be drawn again.
-
-    Parameters
-    ----------
-    region : CandidateRegion
-        Region that supplies labels, scores, and the plot envelope.
-    step_size : float
-        Grid step as a fraction of each plotted interval, in ``(0, 1]``.
-    fixed_variables : object | None
-        Fixed coordinate values with NaN at the three displayed coordinates, or ``None``.
-    dimensions : tuple[int, ...] | None
-        Displayed coordinates in axis order, or ``None``.
-    maximum_grid_points : int | None
-        Positive cap on the queried grid nodes, or ``None``.
-    membership_batch_size : int | None
-        Positive rows per membership query, or ``None`` for one query.
-    coarse_factor : int | None
-        Positive coarse-grid spacing in fine steps, or ``None`` to classify every node.
+    This is the sampling step of :func:`plot_candidate_space_3d`, whose parameters and errors it
+    shares. It draws nothing, so its record can be drawn again.
 
     Returns
     -------
     tuple[FloatArray, IntArray]
-        Surface vertices, shape ``(n_vertices, 3)``, and triangle vertex indices, shape
-        ``(n_faces, 3)``, as :func:`_closed_surface` returns them.
-
-    Raises
-    ------
-    ValueError
-        As :func:`plot_candidate_space_3d`.
-    TypeError
-        As :func:`plot_candidate_space_3d`.
+        Vertices, shape ``(n_vertices, 3)``, and triangle vertex indices, shape ``(n_faces, 3)``,
+        from :func:`_closed_surface`.
     """
     free, fixed = _slice_coordinates(region, 3, fixed_variables, dimensions)
     # The grid-node cap rejects a request before the envelope and the grid exist.
@@ -1228,24 +1056,9 @@ def _sample_slice_3d(
 def _draw_slice_3d(
     axes: Axes, sampled: tuple[FloatArray, IntArray], kwargs: Mapping[str, object]
 ) -> Poly3DCollection:
-    """Add the triangle surface of a sampled three-dimensional slice to the axes.
+    """Add the triangles of a record of :func:`_sample_slice_3d` to the axes and return them.
 
-    This is the drawing step of :func:`plot_candidate_space_3d`.
-
-    Parameters
-    ----------
-    axes : Axes
-        Matplotlib three-dimensional axes that receive the surface.
-    sampled : tuple[FloatArray, IntArray]
-        Record of :func:`_sample_slice_3d`.
-    kwargs : Mapping[str, object]
-        Matplotlib ``Poly3DCollection`` properties, with the defaults of
-        :func:`plot_candidate_space_3d`.
-
-    Returns
-    -------
-    mpl_toolkits.mplot3d.art3d.Poly3DCollection
-        The triangle collection added to ``axes``.
+    This is the drawing step of :func:`plot_candidate_space_3d`, with its ``kwargs`` defaults.
     """
     vertices, faces = sampled
     triangles = vertices[faces]
@@ -1286,67 +1099,57 @@ def plot_region(
 ) -> object:
     """Plot a one-, two-, or three-dimensional candidate-space slice.
 
+    The function selects :func:`plot_candidate_space_1d`, :func:`plot_candidate_space_2d`, or
+    :func:`plot_candidate_space_3d` from the number of displayed coordinates. The module
+    docstring explains slices, the grid, and its accuracy.
+
     Parameters
     ----------
     axes : Axes
-        Matplotlib axes supplied by the caller. The function draws into these axes.
+        Matplotlib axes that receive the drawing; three-dimensional axes for three displayed
+        coordinates.
     region : CandidateRegion
-        Candidate region that supplies labels and signed scores (``classify``) and the
-        plotted box (``plot_envelope``).
-    dimensions : tuple[int, ...] | None
-        Ordered unique zero-based coordinates shown on the axes. When supplied,
-        omitted coordinates default to their bounding-box midpoints.
-    fixed_variables : object | None
-        Without ``dimensions``, supply one value per region coordinate: NaN for
-        each displayed coordinate and finite in-bounds values for fixed coordinates.
-        With ``dimensions``, supply either this full vector or only the omitted
-        coordinate values, in increasing index order. ``None`` uses midpoint defaults
-        when coordinates are omitted, or displays the full one-to-three-dimensional region.
-    step_size : float | None
-        Fraction of each plotted interval of ``region.plot_envelope``, in ``(0, 1]``. The
-        grid uses ``ceil(1 / step_size)`` equal segments per axis.
-    maximum_grid_points : int | None
-        Positive cap on the queried grid nodes, ``(ceil(1 / step_size) + 1) ** k`` for k
-        displayed coordinates, default 2,000,000. A larger count raises ``ValueError``
-        before any allocation; increase ``step_size``. ``None`` removes the cap.
-    membership_batch_size : int | None
-        Positive maximum number of rows of one membership query, default 10,000. ``None``
-        classifies every grid node in one query. The batch size changes only time and
-        memory.
-    coarse_factor : int | None
-        Optional coarse-to-fine classification of two- and three-dimensional slices, default
-        ``None`` (every node). See :func:`plot_candidate_space_2d`. It can miss features
-        narrower than ``coarse_factor`` grid steps. A one-dimensional slice ignores it.
+        Region that supplies the labels and scores (``classify``) and the plotted box
+        (``plot_envelope``).
+    dimensions : tuple[int, ...] | None, default=None
+        Unique zero-based coordinates shown on the axes, in axis order. The omitted coordinates
+        are fixed, by default at the midpoints of ``region.bounds``.
+    fixed_variables : object | None, default=None
+        Without ``dimensions``: one value per region coordinate, NaN for each displayed
+        coordinate and finite in-bounds values for the fixed coordinates. With ``dimensions``:
+        this full vector, or only the values of the omitted coordinates in increasing index
+        order. None fixes the omitted coordinates at their midpoints, or, without
+        ``dimensions``, displays the whole region.
+    step_size : float | None, default=None
+        Grid step as a fraction of each plotted interval, in (0, 1]. None selects 0.001 for one or
+        two displayed coordinates and 0.01 for three. A smaller step can show smaller features;
+        the work grows as about ``step_size ** -k`` for ``k`` displayed coordinates.
+    maximum_grid_points : int | None, default=2_000_000
+        Positive cap on the queried grid nodes, ``(ceil(1 / step_size) + 1) ** k``. A larger
+        count raises ValueError before any allocation; increase ``step_size``. None removes the
+        cap.
+    membership_batch_size : int | None, default=10_000
+        Positive maximum rows of one ``classify`` call. None classifies every node in one call.
+        It changes only time and memory.
+    coarse_factor : int | None, default=None
+        Coarse-to-fine classification of two- and three-dimensional slices, as in
+        :func:`plot_candidate_space_2d`. A one-dimensional slice ignores it.
     **kwargs : object
-        Artist properties forwarded unchanged to the selected one-, two-, or
-        three-dimensional candidate-space renderer.
+        Artist properties, passed unchanged to the selected plotter.
 
     Returns
     -------
     object
-        The selected renderer's artists. This is a tuple of line artists in one dimension,
-        a filled contour set or an empty tuple in two dimensions, or one triangle collection
-        in three dimensions. The function draws into the supplied axes.
+        The artists of the selected plotter: a tuple of lines in one dimension, a filled contour
+        set or an empty tuple in two dimensions, or one triangle collection in three dimensions.
 
     Raises
     ------
     ValueError
-        If the slice selection is invalid, ``step_size`` lies outside ``(0, 1]``, or the
-        queried grid nodes exceed ``maximum_grid_points``.
+        If ``dimensions`` or ``fixed_variables`` is invalid, the slice does not have one to three
+        displayed coordinates, or the selected plotter rejects an option value.
     TypeError
-        If ``maximum_grid_points`` or ``membership_batch_size`` is neither ``None`` nor an
-        integer.
-
-    Notes
-    -----
-    Fixing omitted coordinates gives a cross-section of the region, called a slice.
-    All renderers classify finite grids. The labels decide the side of each grid node. The
-    scores locate the boundary between nodes by linear interpolation. The displayed
-    geometry is therefore approximate except for affine scores.
-    Smaller ``step_size`` can reveal smaller features and increases work and memory.
-    For small spacing and k displayed coordinates, grid work grows roughly as
-    ``step_size ** (-k)``. ``None`` selects 0.001 in one or two dimensions and 0.01
-    in three dimensions.
+        If the selected plotter rejects an option type.
     """
 
     if dimensions is not None:
@@ -1438,58 +1241,47 @@ def plot_component_regions(
 ) -> tuple[object, ...]:
     """Plot the candidate region of each component in that component's own coordinates.
 
-    A component is a group of design variables, such as the thickness and the modulus of one
-    truss element, or the coordinates of one movable node. Component optimization returns one
-    candidate region per component, in the component's own coordinates
-    (``ComponentOptimizationResult.candidate_regions``). The function draws each region whole
-    with :func:`plot_region`: one panel per component (tiles), or all regions on one axes
-    (overlay).
+    Component optimization returns one candidate region per component
+    (``ComponentOptimizationResult.candidate_regions``). The module docstring explains why each
+    region can be shown whole. The function draws each region with :func:`plot_region`: one panel
+    per region (tiles), or all regions on one axes (overlay). The caller creates the figure,
+    labels the axes, and sets the titles.
 
     Parameters
     ----------
     axes : Axes, sequence of Axes, or ndarray of Axes
-        One ``Axes`` overlays every region on it. A sequence or NumPy array holds one ``Axes``
-        per region, in region order; an array is read in row-major order. A three-coordinate
-        region needs ``Axes3D``; a one- or two-coordinate region needs two-dimensional axes.
+        One Axes overlays every region on it. A sequence or array holds one Axes per region, in
+        region order; an array is read in row-major order. A three-coordinate region needs
+        Axes3D; a one- or two-coordinate region needs two-dimensional axes.
     regions : sequence of CandidateRegion
-        One region per component, each with ``region.bounds.dimension`` of one to three. An
-        empty sequence draws nothing.
+        One region per component, each with one to three coordinates. An empty sequence draws
+        nothing.
     step_size, maximum_grid_points, membership_batch_size, coarse_factor
-        Grid controls of :func:`plot_region`, with its defaults and tradeoffs, applied to every
-        region.
+        Grid options of :func:`plot_region`, with its defaults, for every region.
     **kwargs : object
-        Artist properties forwarded to :func:`plot_region` for every region.
+        Artist properties of every region, passed to :func:`plot_region`.
 
     Returns
     -------
     tuple of object
-        The artists that :func:`plot_region` returns for each region, in region order. An empty
-        tuple for no regions.
+        The artists of :func:`plot_region` for each region, in region order. Empty for no
+        regions.
 
     Raises
     ------
     TypeError
-        If ``kwargs`` holds ``dimensions`` or ``fixed_variables`` (each region is drawn whole),
-        ``axes`` holds an object that is not an ``Axes``, or a three-coordinate region meets
-        two-dimensional axes.
+        If ``kwargs`` holds ``dimensions`` or ``fixed_variables``, ``axes`` holds an object that
+        is not an Axes, or a three-coordinate region meets two-dimensional axes.
     ValueError
-        If a region has more than three coordinates, the number of axes differs from the
-        number of regions, an overlay mixes coordinate counts or has one-coordinate regions,
-        or a one- or two-coordinate region meets ``Axes3D``. These checks run before anything
-        is drawn. :func:`plot_region` raises its own errors, for example for a grid above
-        ``maximum_grid_points``.
+        If a region has more than three coordinates, the number of axes differs from the number
+        of regions, an overlay mixes coordinate counts or holds one-coordinate regions, or a one-
+        or two-coordinate region meets Axes3D. These checks run before anything is drawn.
 
     Notes
     -----
-    A component solution space is a Cartesian product of component regions: each component
-    may take any value in its own region, whatever the other components take. Each region can
-    therefore be shown in its own variables without a slice through the others. The caller
-    labels the axes, sets the titles, and creates the figure.
-
-    Limit: the structure checks run before drawing, but :func:`plot_region` classifies the
-    grid of each region only when it draws that region. A failure for a later region, such as
-    a grid above ``maximum_grid_points`` for a three-coordinate region, propagates and leaves
-    the earlier regions drawn.
+    :func:`plot_region` classifies the grid of a region only when it draws that region. An error
+    for a later region, such as a grid above ``maximum_grid_points``, propagates and leaves the
+    earlier regions drawn.
     """
     if "dimensions" in kwargs or "fixed_variables" in kwargs:
         raise TypeError("each region is drawn whole; do not pass dimensions or fixed_variables")
@@ -1514,31 +1306,26 @@ def plot_component_regions(
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ComponentProductMesh(ImmutableArrayRecord):
-    """Store the display surface of an xy component region times a z component interval.
+    """Display surface of an xy component region times a z component interval.
 
     :func:`component_product_mesh` returns this record.
 
     Attributes
     ----------
     vertices : FloatArray
-        Two rows per accepted xy sample, in input order: row ``2k`` holds the xy sample ``k``
-        at the smallest accepted z value, and row ``2k + 1`` holds it at the largest. Shape
+        Two rows per accepted xy sample, in input order: row ``2k`` holds sample ``k`` at the
+        smallest accepted z value, and row ``2k + 1`` holds it at the largest. Shape
         ``(2 * n_accepted_xy, 3)``, or ``(0, 3)`` without a definition.
     faces : IntArray
-        Outward-oriented triangles as zero-based rows of ``vertices``, ``int64`` with shape
+        Outward-oriented triangles as zero-based rows of ``vertices``, int64 with shape
         ``(n_faces, 3)``. The shape is ``(0, 3)`` unless ``product_dimension == 3``.
     projection_defined : tuple[bool, bool]
-        ``(xy has an accepted sample, z has an accepted sample)``. Each flag is independent
-        of the other.
+        Whether the xy component and the z component each have an accepted sample. The two
+        flags are independent.
     product_dimension : int | None
         Affine dimension of the sampled product: 0 a point, 1 a line, 2 a plane, 3 a solid.
-        ``None`` without a definition, or when the orientation arithmetic leaves the float64
-        range (unavailable). It is never 0 for "unavailable".
-
-    Notes
-    -----
-    A product is defined only when both projections have accepted evidence, so
-    :attr:`has_definition` is derived from ``projection_defined`` and cannot disagree with it.
+        None without a definition, or when the orientation arithmetic leaves the float64 range
+        (unavailable). It is never 0 for "unavailable".
     """
 
     vertices: FloatArray
@@ -1548,15 +1335,7 @@ class ComponentProductMesh(ImmutableArrayRecord):
 
     @property
     def has_definition(self) -> bool:
-        """Return whether both projections are defined, so a product exists.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        bool
-            ``projection_defined[0] and projection_defined[1]``.
-        """
+        """Return whether both projections are defined, so that a product exists."""
         return self.projection_defined[0] and self.projection_defined[1]
 
 
@@ -1640,107 +1419,81 @@ def component_product_mesh(
 ) -> ComponentProductMesh:
     """Build a closed display surface of an xy component region times a z component interval.
 
-    The function keeps the accepted xy samples of a two-variable component (the xy plane) and
-    the accepted z samples of a one-variable component (the z axis). It extrudes every accepted
-    xy sample between the smallest and the largest accepted z value, and closes the extruded
-    points with the triangles of a prism over their two-dimensional convex hull. The inputs are
-    the definition samples of the two candidate regions (``region.definition.samples`` and
-    ``region.definition.is_inside``).
+    The inputs are the definition samples of two candidate regions (``region.definition.samples``
+    and ``region.definition.is_inside``): a two-coordinate component (the xy plane) and a
+    one-coordinate component (the z axis). The function extrudes every accepted xy sample
+    between the smallest and the largest accepted z value. It closes the extruded points with the
+    triangles of a prism over their convex hull. The module docstring explains the construction
+    and its limits.
 
     Parameters
     ----------
     xy_samples : array_like
-        Finite real matrix ``(n, 2)``, one xy sample per row. Zero rows are allowed. Every value
-        must be finite, also in a rejected row.
+        Finite real matrix of shape (n, 2), one xy sample per row. Zero rows are allowed. Every
+        value must be finite, also in a rejected row.
     xy_inside : array_like
-        One binary label per xy row, shape ``(n,)``: Booleans, or finite numeric zeros and
-        ones. A true label accepts the row.
+        One binary label per xy row, shape (n,): Booleans, or finite numeric zeros and ones. A
+        true label accepts the row.
     z_samples : array_like
-        Finite real matrix ``(m, 1)``, or a vector ``(m,)`` read as one column. Zero rows are
-        allowed.
+        Finite real matrix of shape (m, 1), or a vector of shape (m,). Zero rows are allowed.
     z_inside : array_like
-        One binary label per z row, shape ``(m,)``.
+        One binary label per z row, shape (m,).
 
     Returns
     -------
     ComponentProductMesh
-        ``vertices`` has two rows per accepted xy sample in input order: row ``2k`` at the
-        smallest accepted z value and row ``2k + 1`` at the largest. Duplicate and interior
-        samples keep their rows. ``faces`` holds outward-oriented triangles in this order: the
-        bottom cap (normal ``-z``), the top cap (normal ``+z``), then two side triangles per
-        hull edge. ``projection_defined`` holds the two independent flags,
-        ``has_definition`` is true when both hold, and ``product_dimension`` names the
-        outcome.
+        One of four outcomes:
+
+        - No definition: a component has no accepted sample. ``vertices`` and ``faces`` are
+          empty and ``product_dimension`` is None. The flag of the other component keeps its
+          value.
+        - Lower dimension: the accepted xy samples are one point or lie on one line, or all
+          accepted z values are equal. ``product_dimension`` is 0, 1, or 2, ``vertices`` holds
+          the extruded samples, and ``faces`` is empty.
+        - Unavailable: an orientation value of the hull computation is not finite.
+          ``product_dimension`` is None, ``faces`` is empty, and ``vertices`` is kept.
+        - Closed surface: ``product_dimension`` is 3, and ``faces`` holds ``4 h - 4`` triangles
+          for ``h`` hull vertices: the bottom cap (normal ``-z``), the top cap (normal ``+z``),
+          then two side triangles per hull edge.
+
+        Duplicate and interior samples keep their vertex rows.
 
     Raises
     ------
     ValueError
-        ``xy_samples must be a finite matrix with two columns`` if ``xy_samples`` is not a
-        finite real ``(n, 2)`` matrix. ``xy_inside must hold one binary label per xy sample``
-        if ``xy_inside`` is not one binary label per xy row.
-        ``z_samples must be a finite matrix with one column`` if ``z_samples`` is not a finite
-        real ``(m, 1)`` matrix or ``(m,)`` vector. ``z_inside must hold one binary label per z
-        sample`` if ``z_inside`` is not one binary label per z row.
+        If ``xy_samples`` is not a finite real (n, 2) matrix, ``z_samples`` is not a finite real
+        (m, 1) matrix or (m,) vector, or ``xy_inside`` or ``z_inside`` does not hold one binary
+        label per row. The message names the argument.
 
     Notes
     -----
-    The four outcomes:
+    The hull: the function sorts the accepted rows by ``(x, y, row index)`` and keeps the first
+    row of each run of equal points (``-0.0`` equals ``0.0``). Each chain of Andrew's monotone
+    chain drops its last point while the orientation value
+    ``(a_x - o_x) (b_y - o_y) - (a_y - o_y) (b_x - o_x)`` of the last two chain points and the next
+    point is not positive. The hull lists its vertices counterclockwise (seen from ``+z``) from the
+    lexicographically smallest point. Points on a hull edge are not hull vertices.
 
-    - No definition: one of the two components has no accepted sample. ``vertices`` and
-      ``faces`` are empty ``(0, 3)`` and ``product_dimension`` is ``None``. The flag of the
-      other component keeps its value: one missing component does not erase the other
-      projection.
-    - Lower dimension: the accepted xy samples are one point or lie on one line, or all
-      accepted z values are equal. The product is a point (0), a line (1), or a plane (2).
-      ``vertices`` holds the extruded samples and ``faces`` is empty.
-    - Unavailable orientation: an orientation value of the hull computation is not finite.
-      ``product_dimension`` is ``None``, ``faces`` is empty, and ``vertices`` is kept.
-    - Closed surface: ``product_dimension`` is 3 and ``faces`` holds ``4 h - 4`` triangles for
-      ``h`` hull vertices.
+    Numeric domain: coordinates with absolute values up to ``1e153`` always give finite
+    orientation values, because each product stays below ``4e306`` and their difference below
+    ``8e306``. Larger coordinates can give ``product_dimension = None``; the function never
+    guesses a dimension. The orientation test has no tolerance, so nearly collinear samples with
+    a positive computed orientation value form a thin prism.
 
-    Algorithm. Andrew's monotone chain finds the convex hull, the smallest convex polygon
-    that holds the accepted xy samples (A. M. Andrew, 1979). It sorts the accepted rows by
-    ``(x, y, row index)`` and keeps the first row of each run of equal points (``-0.0`` equals
-    ``0.0``). It then builds a lower and an upper chain. Each chain drops its last point while
-    the orientation value ``cross(o, a, b) = (a_x - o_x) (b_y - o_y) - (a_y - o_y) (b_x - o_x)``
-    of the last two chain points and the next point is not positive. The hull lists its
-    vertices counterclockwise (seen from ``+z``) from the lexicographically smallest point.
-    Points on a hull edge and interior points are not hull vertices. The xy dimension is 0 or
-    1 for fewer than three distinct points, 1 for a hull of fewer than three vertices, and 2
-    otherwise. ``product_dimension`` adds 1 when the largest accepted z value exceeds the
-    smallest.
+    ``designoptpy.core.plotting.plot_convex_hull_3d(axes, mesh.vertices, mesh.faces, color=...,
+    alpha=...)`` draws the faces when ``mesh.faces`` has rows. It draws the supplied triangles and
+    computes no hull.
 
-    Theory. The product of a convex polygon and an interval is a prism. The convex hull of
-    the extruded vertices equals the convex hull of the accepted xy samples times
-    ``[z_low, z_high]``, so the prism faces enclose it. Every directed face edge occurs once
-    and its reverse once, so the surface is closed and consistently oriented. By the
-    divergence theorem, the sum of ``a . (b x c) / 6`` over the outward triangles ``(a, b, c)``
-    is the enclosed volume: the hull area times ``z_high - z_low``. A point, a line, or a plane
-    spans no volume, so it has no closed surface; its affine dimension names that case.
+    Examples
+    --------
+    A triangle of xy samples times the z interval [0, 2] gives a prism. The interior sample keeps
+    its two vertex rows but is not a hull vertex, so the prism has ``4 * 3 - 4 = 8`` triangles.
 
-    Numeric domain: finite coordinates. The orientation value uses Python float arithmetic in
-    the order written above, without fused multiply-add, and raises no overflow warning.
-    Coordinates with absolute values up to ``1e153`` always give finite orientation values:
-    each difference is at most ``2e153``, each product at most ``4e306``, and their difference
-    at most ``8e306``, below the float64 maximum of about ``1.8e308``. Larger coordinates can
-    give ``product_dimension = None``; the function reports that case as unavailable and
-    never guesses a dimension. The orientation test has no tolerance: it is the sign of one
-    float64 expression. Nearly collinear samples therefore form a polygon when their computed
-    orientation value is positive, and the surface is then a thin prism. The dimension is the
-    dimension of the computed hull, not a rank with a tolerance.
-
-    Limits. The surface is a sample envelope for display. It does not certify that a design
-    inside it is good. For a convex xy region, such as a planar-trimming region, the hull of
-    its accepted samples lies inside the region, so the surface covers no point outside it,
-    but it can cover less than the region. For a nonconvex region, the hull can cover more
-    than the region, for example the removed corners of a corner-removal region. The
-    two-dimensional view :func:`plot_region` shows the region shape from its membership test on
-    a fine grid. The vertices hold every accepted sample, so memory grows with the accepted xy
-    count.
-
-    Rendering: ``designoptpy.core.plotting.plot_convex_hull_3d(axes, mesh.vertices,
-    mesh.faces, color=..., alpha=...)`` draws the faces when ``mesh.faces`` has rows. It draws
-    the supplied triangles and computes no hull.
+    >>> mesh = component_product_mesh(
+    ...     [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.2, 0.2]], [True, True, True, True],
+    ...     [0.0, 2.0], [True, True])
+    >>> mesh.product_dimension, mesh.vertices.shape, mesh.faces.shape
+    (3, (8, 3), (8, 3))
     """
     xy = _product_sample_matrix(
         xy_samples, 2, "xy_samples must be a finite matrix with two columns"
@@ -1859,9 +1612,10 @@ def component_product_mesh(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SelectiveProjectionPlotResult(ImmutableArrayRecord):
-    """Store the projection figure, its axes, the evaluated projections, and their inputs.
+    """Figure, axes, evaluated projections, and inputs of :func:`plot_selective_projection`.
 
-    :func:`plot_selective_projection` returns this record.
+    The generator state and the effective options record how the figure arose (its provenance).
+    A reader can reproduce or audit the figure without the code that made it.
 
     Attributes
     ----------
@@ -1876,14 +1630,7 @@ class SelectiveProjectionPlotResult(ImmutableArrayRecord):
     evaluation_options : Mapping[str, object]
         Effective sampling and classification options.
     plot_options : Mapping[str, object]
-        Effective layout options: the subplot grid, the axis labels, and the projection
-        options.
-
-    Notes
-    -----
-    The generator state and the effective options describe how the plotted results arose.
-    This record of producing inputs is called provenance. It lets a reader reproduce or
-    audit a figure without the code that made it.
+        Effective layout options: the subplot grid, the axis labels, and the projection options.
     """
 
     figure: Figure
@@ -2013,143 +1760,109 @@ def evaluate_selective_projection(
     physical_feasibility_upper_limit: float | FloatArray = 0.0,
     batch_across_pairs: bool = False,
 ) -> tuple[ProjectionEvaluation, ...]:
-    """Evaluate selected projections with configurable sampling and a performance mask.
+    """Sample and classify selected two-variable projections without drawing them.
 
-    For each pair, the function samples its coordinates over the design space and all other
-    coordinates within the solution box. The returned records keep performance, physical
-    feasibility, and rejection diagnostics separate.
-
-    Raw measures and deficits are numeric arrays.
-    Each array must keep one result row per design sample. The returned deficits are the
-    raw evaluator deficits; the performance mask applies only to labels, scores, and
-    violation indices.
+    For each pair, the function samples the two coordinates over the design space and every
+    other coordinate inside the solution box (see the module docstring). The records keep
+    performance, physical feasibility, and model rejection apart. Their deficits are the raw
+    evaluator deficits; ``performance_active`` applies only to the labels, scores, and violation
+    indices.
 
     Parameters
     ----------
     evaluator : DesignEvaluator | BottomUpMapping
-        Evaluator object, or a function that accepts a design matrix with one sample per row
-        and returns deficits.
+        Evaluator, or a bottom-up mapping that the function wraps with the limits below. It
+        receives a design matrix with one sample per row and returns one result row per design.
     solution_box : Box
-        Box that bounds every coordinate outside the displayed pair.
+        Box that bounds every coordinate outside the displayed pair, inside ``design_space``.
     design_space : Box
-        Lower and upper bounds for each design coordinate.
-    desired_pairs : tuple[tuple[int, int], ...] | None
-        Zero-based design-variable pairs selected for projection plots.
-    number_samples : int
-        Positive number of full-dimensional designs generated independently
-        for each selected variable pair.
+        Bounds of each design coordinate.
+    desired_pairs : tuple[tuple[int, int], ...] | None, default=None
+        Zero-based pairs of distinct design coordinates. None selects every pair.
+    number_samples : int, default=3_000
+        Positive number of full designs sampled for each pair.
     maximum_total_samples : int | None, default=2_000_000
         Positive cap on the pair count times ``number_samples``. A larger request raises
-        ``ValueError`` before any pair is formed or sampled. ``None`` removes the cap.
-        Supplied ``design_samples`` bypass this generated-sample cap.
-    requirement_space : RequirementSpace
-        Rule used for intermediate acceptance and usefulness labels. Projection
-        records retain separate performance/feasibility masks and performance scores.
-        For the same evaluated samples, this rule does not change those masks,
-        scores, or rendered diagnostic categories.
-    rng : numpy.random.Generator | int | None
-        Random generator used for sampling. Sampling advances its state.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-        The marker stream of the ``"random"`` marker criterion derives from the state of
-        this generator before the first draw, without advancing it
-        (:func:`designoptpy.sso._projection.marker_generator`).
-    sampling_method : Callable[..., object] | None
-        Optional projection sampler, called as
-        ``sampling_method(projection_box, number_samples, rng, **sampling_options)``.
-        It must return a finite real ``(number_samples, n_variables)`` array inside
-        ``projection_box``. ``None`` selects uniform sampling.
-    sampling_options : Mapping[str, object] | None
-        Keyword options forwarded only to the configured sampler. Nonempty options without
-        ``sampling_method`` raise ``ValueError`` when samples are drawn.
-    design_samples : array-like, shape (n_rows, n_variables), optional
-        Finite input designs to evaluate once instead of sampling each panel. Each panel
-        selects rows whose displayed coordinates lie inside the design space and whose other
-        coordinates lie inside the solution box. Panel sizes can differ and can be zero.
-        ``number_samples`` and the sampler do not select or generate rows in this mode.
-        Metadata ``source_row_indices`` identifies input rows, including in compact results.
-    marker_colors_criterion : Literal['worst', 'random']
-        Selects whether each performance-bad row receives its worst active performance
-        violation or a randomly selected active violation. Model-rejected rows receive
-        no ordinary violation index. This marker does not encode Omega acceptance.
-        The random selection draws from a marker stream, not from the sampling generator,
-        so the samples do not depend on this criterion.
-    performance_active : object | None
-        Boolean vector selecting performance-deficit columns for good-performance
-        labels, scores, and violation indices; ``None`` selects every column.
-        Explicit positive-infinity rejection remains active regardless of this mask.
-        Every physical feasibility column always takes part in the feasibility label.
-    performance_scoring : DeficitScoringPolicy or None
-        Performance ranking policy; disabled requirements are neutral negative infinity.
+        ValueError before any pair is formed or sampled. None removes the cap. Supplied
+        ``design_samples`` bypass this cap.
+    requirement_space : RequirementSpace, default=RequirementSpace.OMEGA_2
+        Rule of the intermediate acceptance and usefulness labels. For the same samples, it does
+        not change the performance and feasibility masks, the scores, or the drawn categories.
+    maximum_evaluation_batch_size : int, default=10_000
+        Positive maximum rows of one evaluator call.
+    retain_full_evidence : bool, default=True
+        True keeps the full designs, raw measures, deficits, and evaluator metadata of every
+        pair; memory then grows with ``number_samples`` times the pair count. False keeps only the
+        projected coordinates, labels, scores, and violation diagnostics; the measures and
+        deficits are None, and the metadata is None or holds only ``source_row_indices``.
+    rng : numpy.random.Generator | int | None, default=None
+        Random source of the samples; sampling advances it. An integer seed or None creates a
+        generator with :func:`numpy.random.default_rng`.
+    sampling_method : Callable[..., object] | None, default=None
+        Projection sampler, called as
+        ``sampling_method(projection_box, number_samples, rng, **sampling_options)``. It returns a
+        finite real ``(number_samples, n_variables)`` array inside ``projection_box``. None selects
+        uniform sampling.
+    sampling_options : Mapping[str, object] | None, default=None
+        Keyword options of ``sampling_method``. Nonempty options without ``sampling_method``
+        raise ValueError when samples are drawn.
+    design_samples : array_like, shape (n_rows, n_variables), optional
+        Finite designs to evaluate once instead of sampling. Each panel takes the rows whose
+        displayed coordinates lie inside the design space and whose other coordinates lie inside
+        the solution box, so panel sizes can differ and can be zero. ``number_samples`` and the
+        sampler are then unused. The metadata entry ``source_row_indices`` identifies the input
+        rows, also in compact records.
+    marker_colors_criterion : {"worst", "random"}, default="worst"
+        Violation index of each performance-bad row: its worst active violation, or a random
+        active violation. The random choice draws from a separate marker stream, derived from the
+        state of ``rng`` before the first draw without advancing it, so the samples do not depend
+        on this choice. Model-rejected rows get no violation index. The index does not show
+        acceptance under ``requirement_space``.
+    performance_active : array_like | None, default=None
+        Boolean vector that selects the performance-deficit columns of the labels, scores, and
+        violation indices. None selects every column. Positive-infinity rejection stays active
+        for every column.
+    performance_scoring : DeficitScoringPolicy | None, default=None
+        Performance ranking policy; a disabled requirement scores neutral negative infinity.
         The physical feasibility label needs no score, so it takes no policy.
-    performance_measure_lower_limit : float | FloatArray | None
-        One lower limit or an array that broadcasts to the data shape.
-    performance_measure_upper_limit : float | FloatArray | None
-        One upper limit or an array that broadcasts to the data shape.
-    physical_feasibility_lower_limit : float | FloatArray
-        One lower limit or an array that broadcasts to the data shape.
-    physical_feasibility_upper_limit : float | FloatArray
-        One upper limit or an array that broadcasts to the data shape.
+    performance_measure_lower_limit : float | FloatArray | None, default=None
+        Lower performance limit of a bottom-up mapping: one value, or an array that broadcasts
+        to the data shape. A bottom-up mapping requires both performance limits.
+    performance_measure_upper_limit : float | FloatArray | None, default=None
+        Upper performance limit of a bottom-up mapping, in the same form.
+    physical_feasibility_lower_limit : float | FloatArray, default=-inf
+        Lower physical feasibility limit of a bottom-up mapping, in the same form.
+    physical_feasibility_upper_limit : float | FloatArray, default=0.0
+        Upper physical feasibility limit of a bottom-up mapping, in the same form.
     batch_across_pairs : bool, default=False
-        Whether evaluator batches can span pairs. The default samples, evaluates, and
-        classifies one pair at a time, so every pair needs at least one evaluator call. True
-        draws the rows of all pairs first, in pair order, evaluates them in batches of
-        ``maximum_evaluation_batch_size`` rows across pairs, splits the evaluated rows by
-        pair, and then classifies each pair by itself. A scoring policy therefore receives
-        the rows of one pair, as in the default. The evaluator calls drop from at least one
-        per pair to ``ceil(pairs * number_samples / maximum_evaluation_batch_size)``, which
-        helps an evaluator with a fixed cost per call. The option requires a row-independent
-        evaluator: the deficits of a row must not depend on the other rows of its batch.
-        With a sampler that draws only from ``rng``, the samples and the markers equal
-        those of the default for both marker criteria, because the random markers come
-        from a separate marker stream in pair order.
-        Tradeoffs: the retained metadata of a pair is a row slice of the combined
-        evaluation: known numeric arrays are sliced, and ``source_row_indices`` gives the
-        rows of the combined batch. ``source_evaluation_metadata`` is one read-only record
-        whose ``metadata`` field holds the combined metadata. Every pair refers to the same
-        record, so the combined metadata is retained once. The rows of all pairs are in
-        memory at once.
-        Supplied ``design_samples`` ignore this option.
-
-    maximum_evaluation_batch_size : int
-        Hard rows per evaluator call; configured functions must return one row per input design.
-    retain_full_evidence : bool
-        False keeps only projected coordinates, labels and violation diagnostics;
-        raw evaluation measures and deficits and unrelated coordinates are explicitly unavailable.
-        True retains complete designs and raw measures and deficits for every pair. Memory then
-        grows with ``number_samples`` times the number of pairs.
+        True draws the rows of all pairs first, in pair order, evaluates them in batches of
+        ``maximum_evaluation_batch_size`` rows across pairs, and then classifies each pair by
+        itself. The evaluator calls drop from at least one per pair to
+        ``ceil(pairs * number_samples / maximum_evaluation_batch_size)``, which helps an evaluator
+        with a fixed cost per call. It requires a row-independent evaluator: the deficits of a row
+        must not depend on the other rows of its batch. With a sampler that draws only from
+        ``rng``, the samples and markers equal those of the default. Tradeoffs: the rows of all
+        pairs are in memory at once. The metadata of a pair is a row slice of the combined
+        evaluation: known numeric arrays are sliced, ``source_row_indices`` gives the rows of the
+        combined batch, and ``source_evaluation_metadata`` is one read-only record of the combined
+        metadata that every pair shares. Supplied ``design_samples`` ignore this option.
 
     Returns
     -------
     tuple[ProjectionEvaluation, ...]
-        Evaluated samples, separate performance/feasibility masks, performance
-        scores, and row-aligned violation and model-rejection diagnostics.
+        One record per pair, in pair order. :class:`~designoptpy.sso.ProjectionEvaluation`
+        defines the fields.
 
     Raises
     ------
     TypeError
-        If ``retain_full_evidence`` or ``batch_across_pairs`` is not a bool, or a scoring
-        policy is neither a ``DeficitScoringPolicy`` nor ``None``.
+        If ``retain_full_evidence`` or ``batch_across_pairs`` is not a bool, or
+        ``performance_scoring`` is neither a DeficitScoringPolicy nor None.
     ValueError
-        If ``solution_box`` is not inside ``design_space``, a pair or count is invalid, or
-        the total sample count exceeds ``maximum_total_samples``. Also if
-        ``marker_colors_criterion`` is not ``"worst"`` or ``"random"``, or a bottom-up
-        mapping lacks performance measure limits.
-
-    Notes
-    -----
-    Each displayed point represents one sampled full-design completion of its coordinates.
-    It does not establish that every completion satisfies the requirements or certify an
-    exact projected boundary. Increasing ``number_samples`` supplies more sample evidence
-    and uses more model work. Explicit rejection remains distinct from an ordinary violation.
-
-    Physical feasibility is a mandatory condition, so no mask disables a physical column. A
-    caller who wants to ignore a physical quantity removes that column in the evaluator, where
-    the choice is explicit.
-
-    A row is model rejected when any of its deficits is positive infinity, the evaluator
-    rejection signal. For example, ``FastForwardEvaluator`` rejects a surrogate prediction
-    outside its trusted range this way. The X-Ray session applies the same sampling and
-    classification.
+        If ``solution_box`` is not inside ``design_space``, a pair or count is invalid, the total
+        sample count exceeds ``maximum_total_samples``, ``marker_colors_criterion`` is unknown,
+        ``design_samples`` is empty, not finite, or has the wrong column count, or a bottom-up
+        mapping lacks a performance limit.
     """
 
     from ._projection import (
@@ -2458,62 +2171,60 @@ def plot_projection(
     axis_label_options: Mapping[str, Any] | None = None,
     fix_navigation: bool = True,
 ) -> tuple[PathCollection, ...]:
-    """Plot separate performance, physical feasibility, and model-rejection diagnostics.
+    """Plot the samples of one projection in separate diagnostic categories.
 
-    The function draws the samples of one projection in four categories: physically
-    infeasible, violated requirement, model rejected, and valid. Then it draws the projected
-    solution box.
+    The function draws four sample categories, then the projected solution box. The categories
+    keep performance, physical feasibility, and model rejection apart (see the module
+    docstring). They are not the acceptance set of a requirement space: under the default
+    Omega2, a good but physically infeasible row is acceptable and not useful, and this plot
+    draws it with a ring.
 
     Parameters
     ----------
     axes : Axes
-        Matplotlib axes supplied by the caller. The function draws into these axes.
+        Matplotlib axes that receive the drawing.
     projection : ProjectionEvaluation
-        Evaluated two-variable projection to render.
-    axes_labels : tuple[str, str] | None
-        Display labels aligned with the corresponding axes labels entries.
+        Evaluated two-variable projection.
+    axes_labels : tuple[str, str] | None, default=None
+        Horizontal and vertical axis labels. None sets no label.
     requirement_colors : Sequence[object] | object, default=BAD_COLOR
-        One Matplotlib color for every violated requirement, or one color per requirement
-        in one-based index order. An index beyond the sequence uses its last color. The
-        default is the red that marks bad designs in every DesignOptPy figure.
-    requirement_labels : Sequence[str] | None
-        Legend labels in one-based requirement index order. ``None``, or an index beyond
-        the sequence, uses ``"violates requirement <index>"``.
+        One Matplotlib color for every violated requirement, or one color per requirement in
+        one-based index order; an index beyond the sequence uses the last color. A value that
+        Matplotlib accepts as one color, such as ``(1, 0, 0)``, is one color. The default is the
+        red of bad designs in every DesignOptPy figure.
+    requirement_labels : Sequence[str] | None, default=None
+        Legend labels in one-based requirement order. None, or an index beyond the sequence,
+        gives ``"violates requirement <index>"``.
     rejected_color : object, default=NEUTRAL_COLOR
-        Matplotlib color of model-rejected rows, drawn as plus signs (dark grey by default).
-    plot_intervals : bool
-        Whether to draw vertical and horizontal guides at the projected solution-box
-        lower and upper limits.
+        Matplotlib color of the model-rejected rows (dark grey by default).
+    plot_intervals : bool, default=True
+        Whether to draw dashed guides at the lower and upper limits of the projected solution
+        box.
     plot_solution_box : bool, default=True
-        Whether to draw the outline of the projected solution box. A caller that draws its
-        own bound lines, such as the X-Ray application, sets False.
-    valid_options : Mapping[str, Any] | None
-        Matplotlib options for valid rows, with good performance, physical feasibility,
-        and no model rejection.
-    bad_options : Mapping[str, Any] | None
-        Matplotlib options for rows with an assigned performance-violation index and for
-        model-rejected rows. A color option here replaces the category colors.
-    infeasible_options : Mapping[str, Any] | None
-        Matplotlib options for physically infeasible rows. A supplied ``label`` overrides
-        the default label. A supplied color option (``c``, ``color``, ``facecolor(s)``, or
-        ``edgecolor(s)``) replaces all default colors of the class, as in the other option
-        mappings.
-    interval_options : Mapping[str, Any] | None
-        Matplotlib keyword options for requirement-limit guides.
-    box_options : Mapping[str, Any] | None
-        Keyword options of :func:`plot_box` for the solution box. ``None`` draws it in a
-        dark shade of the blue of a computed result, 1.8 points wide, on a white under-stroke.
-    axis_label_options : Mapping[str, Any] | None
-        Matplotlib keyword options for projection axis labels.
-    fix_navigation : bool
-        Whether to disable pan and zoom navigation on ``axes`` after rendering.
+        Whether to draw the outline of the projected solution box. Set False to draw your own
+        bound lines.
+    valid_options : Mapping[str, Any] | None, default=None
+        ``Axes.scatter`` options of the valid rows.
+    bad_options : Mapping[str, Any] | None, default=None
+        ``Axes.scatter`` options of the requirement categories and of the model-rejected rows.
+    infeasible_options : Mapping[str, Any] | None, default=None
+        ``Axes.scatter`` options of the physically infeasible rows.
+    interval_options : Mapping[str, Any] | None, default=None
+        Matplotlib line options of the interval guides.
+    box_options : Mapping[str, Any] | None, default=None
+        Keyword options of :func:`plot_box` for the solution box. None draws it in a dark shade
+        of the blue of a computed result, 1.8 points wide, on a white under-stroke.
+    axis_label_options : Mapping[str, Any] | None, default=None
+        Matplotlib text options of the axis labels.
+    fix_navigation : bool, default=True
+        Whether to disable pan and zoom on ``axes`` after drawing.
 
     Returns
     -------
     tuple[PathCollection, ...]
-        Scatter collections in drawing order. The order is physically infeasible, one per
-        requirement index from 1 to the largest assigned index, model rejected (only when a
-        row is rejected), and valid.
+        Scatter collections in drawing order: physically infeasible, one per requirement index
+        from 1 to the largest assigned index, model rejected (only when a row is rejected), and
+        valid.
 
     Raises
     ------
@@ -2522,43 +2233,26 @@ def plot_projection(
 
     Notes
     -----
-    The categories are separate diagnostics:
+    The categories:
 
-    1. Dark-red open rings are physically infeasible rows: their physical feasibility label is
-       False.
-    2. Requirement-colored marks (red by default) are rows whose ``requirement_violated``
-       index is k: a cross for requirement 1, then an open triangle, square, diamond, and
-       downward triangle, repeated after the fifth. A model-rejected row has index 0, so it
-       never appears here.
-    3. Plus signs in ``rejected_color`` are model-rejected rows. An evaluator rejects a row
-       with a positive-infinity deficit when its model result is unavailable, for example
-       outside the trusted range of a surrogate. A rejection is not a finite requirement
-       violation and does not itself establish physical infeasibility.
-    4. Green dots are valid rows: good performance, physical feasibility, and no rejection.
+    1. Dark-red open rings: physically infeasible rows.
+    2. Requirement marks, red by default: rows whose ``requirement_violated`` index is ``k``. A
+       cross marks requirement 1, then an open triangle, square, diamond, and downward
+       triangle, repeated after the fifth. A model-rejected row has index 0, so it never
+       appears here.
+    3. Plus signs in ``rejected_color``: model-rejected rows.
+    4. Green dots: valid rows, with good performance, physical feasibility, and no rejection.
 
-    Markers shrink and crosses get thinner as the number of rows grows (above 400 rows), so a
-    dense projection does not turn into a solid block of crosses.
+    A physically infeasible row can also carry a requirement mark or a rejection mark. A row with
+    a positive-infinity physical feasibility deficit is both rejected and physically infeasible.
+    The legend calls the green dots "valid design" when the problem has physical feasibility
+    requirements or its requirement layout is unknown, and "good design" when it has none. Above
+    400 rows, the marks shrink with the row count, so a dense projection does not become a solid
+    block.
 
-    A row can carry two markers: a physically infeasible row can also be violated or
-    rejected. A row with a positive-infinity physical deficit is both rejected and
-    physically infeasible by its label.
-
-    These categories expose independent diagnostics rather than the selected Omega acceptance
-    set. The legend reads "valid design" when the problem has physical feasibility requirements,
-    and "good design" when no physical feasibility requirements exist. Compact storage
-    retains this requirement layout even when it drops raw deficit arrays. An unknown
-    layout uses "valid design" because the category always requires both labels. A violated
-    requirement without a supplied label reads "violates requirement k" (one-based ``k``).
-    Under default Omega2, a performance-good but infeasible row is acceptable and not
-    useful; this renderer shows it with the red rings. Requirement-space rules combine
-    labels, while this plot preserves their separate performance and physical feasibility
-    meanings.
-
-    A color sequence such as ``(1, 0, 0)`` is ambiguous: it can be one red color or three
-    gray levels. A value that Matplotlib accepts as one color is read as one color. The
-    function passes each category color to ``Axes.scatter`` as a one-element color list.
-    Otherwise Matplotlib maps a bare three-number ``c`` onto its colormap when a category
-    has exactly three rows.
+    In each scatter option mapping, a supplied option replaces the default of the same name. A
+    supplied color option (``c``, ``color``, ``facecolor(s)``, or ``edgecolor(s)``) replaces all
+    default colors of the category. A supplied ``label`` replaces the default legend label.
     """
 
     x, y = projection.dimensions
@@ -2594,22 +2288,7 @@ def plot_projection(
     artists: list[PathCollection] = []
 
     def scatter(mask: BoolArray, style: Mapping[str, object]) -> None:
-        """Draw the rows selected by ``mask`` as one scatter collection.
-
-        Parameters
-        ----------
-        mask : ndarray of bool, shape (n_projection_rows,)
-            Projection rows to draw in this collection.
-        style : Mapping[str, object]
-            Matplotlib scatter keywords for the selected classification.
-
-        Returns
-        -------
-        None
-            The function returns no value. It appends the created collection to the
-            enclosing artists list. Coordinates use the selected sample_x and sample_y
-            columns.
-        """
+        """Draw the rows selected by ``mask`` as one scatter collection and keep the collection."""
         artists.append(
             cast(Any, axes).scatter(
                 projection.samples[mask, sample_x], projection.samples[mask, sample_y], **style
@@ -2762,140 +2441,74 @@ def plot_selective_projection(
     save_options: Mapping[str, Any] | None = None,
     figure_formatter: Callable[[Figure], object] | None = None,
 ) -> SelectiveProjectionPlotResult:
-    """Evaluate and plot every requested two-variable design-space projection.
+    """Evaluate and plot every requested two-variable projection in one figure.
 
-    A projection varies two displayed coordinates while sampling other coordinates within the
-    solution box.
-    Matplotlib Artist objects are plotted lines, points, or patches. The caller retains control of
-    supplied figures.
-
-    Displaying selected coordinates of full designs is coordinate projection. An array axis of
-    length one is a singleton dimension. NumPy expands compatible singleton dimensions during limit
-    arithmetic; this is broadcasting.
+    The function runs :func:`evaluate_selective_projection` and draws each projection with
+    :func:`plot_projection` in a square panel. It creates the figure, or draws into a supplied
+    figure or axes, which stay the caller's. Without supplied axes, the figure gets one legend
+    above the panels. A figure that the function creates is closed again if an error occurs.
 
     Parameters
     ----------
-    evaluator : DesignEvaluator | BottomUpMapping
-        Evaluator object, or a function that accepts a design matrix with one sample per row
-        and returns deficits.
-    solution_box : Box
-        Box that bounds every coordinate outside the displayed pair.
-    design_space : Box
-        Lower and upper bounds for each design coordinate.
-    desired_pairs : tuple[tuple[int, int], ...] | None
-        Zero-based design-variable pairs selected for projection plots.
-    number_samples : int
-        Positive number of full-dimensional designs generated independently
-        for each selected variable pair.
+    evaluator, solution_box, design_space, desired_pairs, number_samples
+        As in :func:`evaluate_selective_projection`, with the same defaults.
     maximum_total_samples : int | None, default=2_000_000
-        Positive cap on the pair count times ``number_samples``, checked before any figure,
-        pair, or sample is made. ``None`` removes the cap.
-    maximum_evaluation_batch_size : int
-        Maximum sample rows passed to an evaluator that processes one design per row per call.
-    batch_across_pairs : bool, default=False
-        Whether evaluator batches can span pairs; see :func:`evaluate_selective_projection`.
-        The option requires a row-independent evaluator.
-    retain_full_evidence : bool
-        False retains only projected coordinates, labels and scores; raw
-        arrays, deficits and configured function metadata are explicitly unavailable.
-        True retains them for every pair; memory then grows with ``number_samples``
-        times the number of pairs.
-    requirement_space : RequirementSpace
-        Rule used for intermediate acceptance and usefulness labels. Projection
-        records retain separate performance/feasibility masks and performance scores.
-        For the same evaluated samples, this rule does not change those masks,
-        scores, or rendered diagnostic categories.
-    rng : numpy.random.Generator | int | None
-        Random generator used for sampling. Sampling advances its state.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-    sampling_method : Callable[..., object] | None
-        Optional projection sampler with the call form of
-        :func:`evaluate_selective_projection`; ``None`` selects uniform sampling.
-    sampling_options : Mapping[str, object] | None
-        Keyword options forwarded only to the configured sampler. Nonempty options without
-        ``sampling_method`` raise ``ValueError`` when samples are drawn.
-    marker_colors_criterion : Literal['worst', 'random']
-        Selects whether each performance-bad row receives its worst active performance
-        violation or a randomly selected active violation. Model-rejected rows receive
-        no ordinary violation index. This marker does not encode Omega acceptance.
-    performance_active : object | None
-        Boolean vector selecting performance-deficit columns for good-performance
-        labels, scores, and violation indices; ``None`` selects every column. Every
-        physical feasibility column always takes part in the feasibility label.
-    performance_scoring : DeficitScoringPolicy or None
-        Performance ranking policy; disabled requirements are neutral negative infinity.
-        The physical feasibility label needs no score, so it takes no policy.
-    performance_measure_lower_limit : float | FloatArray | None
-        One lower limit or an array that broadcasts to the data shape.
-    performance_measure_upper_limit : float | FloatArray | None
-        One upper limit or an array that broadcasts to the data shape.
-    physical_feasibility_lower_limit : float | FloatArray
-        One lower limit or an array that broadcasts to the data shape.
-    physical_feasibility_upper_limit : float | FloatArray
-        One upper limit or an array that broadcasts to the data shape.
-    columns : int
-        Most subplot columns when ``plot_grid`` is omitted. Fewer projections than
-        ``columns`` take one column each, so no empty panel is left.
-    plot_grid : tuple[int, int] | None
-        Explicit positive ``(rows, columns)`` subplot layout.  Its capacity
-        must accommodate every selected projection.
-    figure : Figure | None
-        Existing caller-owned figure in which subplots are created.  It is
-        mutually exclusive with ``axes`` and ``figure_options``.
-    axes : Axes or sequence of Axes or ndarray, optional
-        Existing caller-owned axes.  At least one axes per projection is
-        required; surplus axes are left untouched.
-    axes_labels : Sequence[str] | None
-        Display labels for every design variable, one per variable. For each selected
-        pair, the two entries at the pair's variable indices become that subplot's
-        ``xlabel`` and ``ylabel``. They take precedence over the generic ``x{i}`` fallback
-        and over any ``axes_labels`` entry inside ``projection_options``.
-    figure_options : Mapping[str, Any] | None
-        Keyword options forwarded when creating projection figures.
-    projection_options : Mapping[str, Any] | None
-        Keyword options forwarded to each projection plot. An ``axes_labels`` entry here
-        becomes the axis labels of every subplot. The ``axes_labels`` parameter above
-        overrides it. The generic ``x{i}`` fallback does not overwrite it.
-    save_folder : str | Path | None
-        Directory in which the projection figure is saved as
-        ``SelectiveDesignSpaceProjection``; ``None`` disables saving.
-    close_after_saving : bool
-        Whether to close the figure after saving succeeds.
-    save_options : Mapping[str, Any] | None
-        Keyword options forwarded to the figure save operation. A
-        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
-        one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
-        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
-        editable figure file ``<name>.pickle.gz``
-        (:func:`designoptpy.core.plotting.load_figure` opens it); a
-        ``"pickle_file"`` entry set to False leaves it out.
-    figure_formatter : Callable[[Figure], object] | None
+        As in :func:`evaluate_selective_projection`, but checked before any figure is made.
+    maximum_evaluation_batch_size, batch_across_pairs, retain_full_evidence, requirement_space
+        As in :func:`evaluate_selective_projection`, with the same defaults.
+    rng : numpy.random.Generator | int | None, default=None
+        As in :func:`evaluate_selective_projection`. The result keeps its state before sampling.
+    sampling_method, sampling_options, marker_colors_criterion, performance_active
+        As in :func:`evaluate_selective_projection`, with the same defaults.
+    performance_scoring, performance_measure_lower_limit, performance_measure_upper_limit
+        As in :func:`evaluate_selective_projection`, with the same defaults.
+    physical_feasibility_lower_limit, physical_feasibility_upper_limit
+        As in :func:`evaluate_selective_projection`, with the same defaults.
+    columns : int, default=2
+        Largest number of subplot columns when ``plot_grid`` is None. Fewer projections than
+        ``columns`` take one column each, so no panel stays empty.
+    plot_grid : tuple[int, int] | None, default=None
+        Explicit positive ``(rows, columns)`` layout with room for every projection.
+    figure : Figure | None, default=None
+        Existing figure that receives the subplots. It excludes ``axes`` and ``figure_options``.
+    axes : Axes | Sequence[Axes] | numpy.ndarray | None, default=None
+        Existing axes of one figure, at least one per projection; surplus axes stay untouched.
+        It excludes ``figure`` and ``figure_options``.
+    axes_labels : Sequence[str] | None, default=None
+        One label per design variable. Each panel takes the labels of its pair. They override an
+        ``axes_labels`` entry of ``projection_options``. Without both, the panels read ``x_1``,
+        ``x_2``, and so on (one-based).
+    figure_options : Mapping[str, Any] | None, default=None
+        Options of :func:`matplotlib.pyplot.subplots` when the function creates the figure.
+    projection_options : Mapping[str, Any] | None, default=None
+        Keyword options of :func:`plot_projection` for every panel. An ``axes_labels`` entry
+        gives the two axis labels of every panel.
+    save_folder : str | Path | None, default=None
+        Folder that receives the figure as ``SelectiveDesignSpaceProjection``. None saves
+        nothing.
+    close_after_saving : bool, default=False
+        Whether to close the figure after it is saved.
+    save_options : Mapping[str, Any] | None, default=None
+        Save options, as in :func:`plot_box_metrics`.
+    figure_formatter : Callable[[Figure], object] | None, default=None
         Function applied to the figure before it is saved.
 
     Returns
     -------
     SelectiveProjectionPlotResult
-        The figure, one axes per projection, the projection evaluations, the generator's
-        initial state, and the effective evaluation and layout options.
+        The figure, one axes per projection, the evaluations, the generator state before
+        sampling, and the effective options.
 
     Raises
     ------
     ValueError
-        If no projection pair is selected, or ``figure``, ``axes``, and ``figure_options``
-        are combined in a forbidden way. Also if supplied ``axes`` are too few or belong to
-        different figures, ``columns`` or ``plot_grid`` is invalid or too small, or
+        If no pair is selected, ``figure``, ``axes``, and ``figure_options`` are combined, the
+        supplied axes are too few or belong to different figures, ``columns`` or ``plot_grid``
+        is invalid or too small, ``axes_labels`` does not hold one label per variable, the
+        ``axes_labels`` entry of ``projection_options`` does not hold two labels, or
         :func:`evaluate_selective_projection` rejects the request.
     TypeError
         If :func:`evaluate_selective_projection` rejects an argument type.
-
-    Notes
-    -----
-    Each point shows one sampled full-design completion. Other completions of its displayed
-    coordinates can have different labels. The finite point cloud does not certify an exact
-    boundary or satisfaction for every completion. More samples provide more evidence and
-    use more model work. Colors show the independent diagnostics defined by
-    :func:`plot_projection`.
     """
 
     generator = np.random.default_rng(rng)
@@ -3209,20 +2822,7 @@ _COMPONENT_TIME_STAGES: tuple[tuple[str, str], ...] = (
 
 
 def _metric_series(metrics: object, name: str) -> FloatArray | None:
-    """Return one recorded metric series as a float array, or ``None`` when it is empty.
-
-    Parameters
-    ----------
-    metrics : object
-        Run-metrics record.
-    name : str
-        Attribute name of the series.
-
-    Returns
-    -------
-    FloatArray | None
-        The series, or ``None`` for an empty series (not recorded) or an unavailable metric.
-    """
+    """Return a recorded metric series as a float array, or None when it is empty or absent."""
     values = getattr(metrics, name)
     if values is None:
         return None
@@ -3231,18 +2831,7 @@ def _metric_series(metrics: object, name: str) -> FloatArray | None:
 
 
 def _exploration_end(metrics: BoxRunMetrics) -> int | None:
-    """Return the one-based iteration index that ends the exploration phase.
-
-    Parameters
-    ----------
-    metrics : BoxRunMetrics
-        Run metrics with phase labels and, optionally, ``index_exploration_end``.
-
-    Returns
-    -------
-    int | None
-        One-based index of the last exploration iteration, or ``None`` without exploration.
-    """
+    """Return the one-based index of the last exploration iteration, or None without one."""
     recorded = getattr(metrics, "index_exploration_end", None)
     if isinstance(recorded, int) and not isinstance(recorded, bool):
         return recorded + 1
@@ -3534,59 +3123,21 @@ def _scaled_tick_text(value: float, _position: int | None, *, axis: Axis, factor
 
 
 def _identity(value: ArrayLike) -> ArrayLike:
-    """Return the values unchanged: the conversion of a secondary axis on the same scale.
+    """Return the values unchanged: a picklable identity conversion of a secondary axis.
 
-    Parameters
-    ----------
-    value : array_like
-        Coordinates.
-
-    Returns
-    -------
-    array_like
-        ``value``.
-
-    Notes
-    -----
-    Without explicit functions, Matplotlib gives a secondary axis local identity functions,
-    which cannot be pickled; this module-level function can.
+    Without explicit functions, Matplotlib gives a secondary axis local identity functions, which
+    cannot be pickled into an editable figure file.
     """
     return value
 
 
 def _times(value: FloatArray, *, factor: float) -> FloatArray:
-    """Return the values multiplied by a factor (a picklable secondary-axis conversion).
-
-    Parameters
-    ----------
-    value : FloatArray
-        Coordinates.
-    factor : float
-        Finite factor.
-
-    Returns
-    -------
-    FloatArray
-        ``value * factor`` as floats.
-    """
+    """Return the values times ``factor`` as floats: a picklable secondary-axis conversion."""
     return np.asarray(value, dtype=float) * factor
 
 
 def _divided_by(value: FloatArray, *, divisor: float) -> FloatArray:
-    """Return the values divided by a divisor (the inverse of :func:`_times`).
-
-    Parameters
-    ----------
-    value : FloatArray
-        Coordinates.
-    divisor : float
-        Finite nonzero divisor.
-
-    Returns
-    -------
-    FloatArray
-        ``value / divisor`` as floats.
-    """
+    """Return the values divided by ``divisor`` as floats: the inverse of :func:`_times`."""
     return np.asarray(value, dtype=float) / divisor
 
 
@@ -4044,43 +3595,36 @@ def _label_iterations(
         Axes of the points, with final data limits.
     x, y : FloatArray
         Point coordinates in iteration order; points with NaN coordinates get no label.
-    indices : sequence of int
-        Zero-based indices of the points that get their one-based iteration number, in
-        priority order.
-    callouts : sequence of (int, str), default=()
-        Zero-based point index and text of each callout, such as ``"last, $k = 20$"``. A
-        callout sits farther from its point and has a thin leader line to it. Callouts are
-        placed before the numbers.
+    indices : Sequence[int]
+        Zero-based indices of the points that get their one-based iteration number, in priority
+        order.
+    callouts : Sequence[tuple[int, str]], default=()
+        Zero-based point index and text of each callout, such as ``"last, $k = 20$"``. A callout
+        sits farther from its point and has a thin leader line to it. Callouts are placed before
+        the numbers.
     font_scale : float, default=1.0
         Factor on the text sizes (10 and 10.5 points), for figures of another width.
-    axes_size : tuple of float or None, default=None
+    axes_size : tuple[float, float] | None, default=None
         Final width and height of the axes in points, when the figure size changes after the
-        labels are placed; ``None`` estimates them with :func:`_axes_points`.
+        labels are placed. None estimates them with :func:`_axes_points`.
     ring_radius : float, default=3.0
         Radius in points of the ring around each callout point. A leader starts at the ring
         edge, and markers under the ring do not count against it.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Notes
     -----
-    A number tries six positions around its point (the four diagonal ones and the two
-    beside it, slightly lower); a callout tries twelve directions at six leader lengths from
-    26 to 110 points. Positions are ranked first by their weighted hard violations. Text on a
-    path segment, on another label or leader, or on a marker weighs 3, because it hides
-    words. A leader that crosses a segment not ending at its point or another leader weighs
-    2, because it can point to the wrong place. A leader that touches markers weighs 1 per
-    marker, at most 3, and text that only touches a marker weighs 1. Among positions of equal
-    weight, the label takes the one whose box lies farthest from the path (its points and
-    segments) and from the placed labels; a callout also prefers a short leader that is
-    not on a major gridline. A leader has a white edge, so a crossing that no position
-    avoids reads as one line over the other. Distances are estimated in
-    points from the axes size (see :func:`_axes_points`), so the choice does not depend on a
-    drawn canvas. A position whose box leaves the axes is chosen only when no position fits
-    inside. Each label has a white halo.
+    A number tries six positions around its point: the four diagonal ones and the two beside it,
+    slightly lower. A callout tries twelve directions at six leader lengths from 26 to 110
+    points. Positions rank first by their weighted hard violations. Text on a path segment, on
+    another label or leader, or on a marker weighs 3, because it hides words. A leader that
+    crosses a segment not ending at its point, or another leader, weighs 2, because it can point
+    to the wrong place. A leader that touches markers weighs 1 per marker, at most 3, and text
+    that only touches a marker weighs 1. Among positions of equal weight, the label takes the
+    one whose box lies farthest from the path and from the placed labels. A callout also prefers
+    a short leader that is not on a major gridline. A position whose box leaves the axes is
+    chosen only when no position fits inside. Distances are estimated in points from the axes
+    size, so the choice does not need a drawn canvas. Each label has a white halo, and a leader
+    has a white edge, so a crossing that no position avoids reads as one line over the other.
     """
     width, height = _axes_points(axis) if axes_size is None else axes_size
     finite = np.isfinite(x) & np.isfinite(y)
@@ -4394,20 +3938,7 @@ def _legend_layouts(
     def arrange(
         arranged: list[list[LegendHandle]], rows: int
     ) -> tuple[list[LegendHandle], list[str], int]:
-        """Return one column-major layout with ``rows`` rows.
-
-        Parameters
-        ----------
-        arranged : list of list of LegendHandle
-            Groups, each padded to whole columns.
-        rows : int
-            Number of legend rows.
-
-        Returns
-        -------
-        tuple of (list of LegendHandle, list of str, int)
-            Handles, labels, and the number of columns.
-        """
+        """Return one column-major layout with ``rows`` rows of groups padded to whole columns."""
         handles: list[LegendHandle] = []
         labels: list[str] = []
         for group in arranged:
@@ -4421,18 +3952,7 @@ def _legend_layouts(
         return handles, labels, sum(-(-len(group) // rows) for group in arranged)
 
     def balance(columns: int) -> tuple[list[LegendHandle], list[str], int]:
-        """Return all entries, in order, in columns whose lengths differ by at most one.
-
-        Parameters
-        ----------
-        columns : int
-            Number of legend columns, smaller than the number of entries.
-
-        Returns
-        -------
-        tuple of (list of LegendHandle, list of str, int)
-            Handles, labels, and the number of columns.
-        """
+        """Return all entries, in order, in columns whose lengths differ by at most one."""
         rows = -(-len(merged) // columns)
         # The first ``longer`` columns hold ``rows`` entries, the others one entry less.
         longer = len(merged) - (rows - 1) * columns
@@ -4537,51 +4057,38 @@ def _metric_views(
     bounds: BoxBounds | None = None,
     column: Literal["full", "single"] = "full",
 ) -> tuple[tuple[str, Figure], ...]:
-    """Render the available numerical histories for one optimization run.
+    """Render the available numerical histories of one optimization run.
 
     Parameters
     ----------
     metrics : BoxRunMetrics
-        Aligned per-iteration metrics. Component metrics also supply component
-        measures, padding counts, and boundary-sample counts.
+        Aligned per-iteration metrics. Component metrics also supply component measures, padding
+        counts, and boundary-sample counts.
     component : bool
         Whether to include the available component-specific histories.
-    line_options : mapping or None
-        Caller-supplied Matplotlib line settings, copied before use. They take precedence
-        over the view's own line settings.
-    target_purity : float or None, default=None
-        Target purity of the growth adaptation, in ``(0, 1]``, drawn as a reference line in
-        the purity panel of ``GrowthRate``; ``None`` draws no target.
-    reference_measure : float or None, default=None
-        Known positive reference measure, drawn as a dotted line in ``TotalMeasure``;
-        ``None`` draws no reference.
+    line_options : Mapping[str, Any] | None
+        Caller Matplotlib line settings, copied before use. They take precedence over the line
+        settings of each view.
+    target_purity : float | None, default=None
+        Target purity of the growth adaptation, in (0, 1], drawn as a reference line in the
+        purity panel of ``GrowthRate``. None draws no target.
+    reference_measure : float | None, default=None
+        Known positive reference measure, drawn as a dotted line in ``TotalMeasure``. None draws
+        no reference.
     reference_label : str, default="reference"
         Name of the reference measure in the legend, followed by a comma and its value.
-    bounds : BoxBounds or None, default=None
-        Normalized candidate-box bounds of every iteration (see :func:`_box_bounds`), drawn
-        in ``IntervalBounds``; ``None`` draws no bounds view.
+    bounds : BoxBounds | None, default=None
+        Normalized candidate-box bounds of every iteration (see :func:`_box_bounds`), drawn in
+        ``IntervalBounds``. None draws no bounds view.
     column : {"full", "single"}, default="full"
-        ``"full"`` sizes the figures for a full text width (6.4 inches, 12-point text);
-        ``"single"`` for one column of a paper (3.4 inches, 9-point text), so the text keeps
-        its size in print without scaling.
+        Print width, as in :func:`plot_box_metrics`.
 
     Returns
     -------
-    tuple of (str, Figure)
-        Named views for the available metric series. The caller owns saving and
-        requested closing; this function closes its figures if construction fails.
-
-    Notes
-    -----
-    Separate views expose measure, shape, growth, sample counts and cost, convergence
-    ratios, the size-purity path, and timing. Every view over the iterations shades the
-    consolidation phase, so each history connects to the algorithm's two phases. The
-    encodings keep one meaning across the set: dashed lines with open markers mean "before
-    trimming", grey means the consolidation phase, green and red mean good and bad samples,
-    and color otherwise identifies the quantity, design variable, component, or stage.
-    Missing optional series produce no view, rather than a fabricated zero history. Timing
-    views describe recorded work; they impose no performance threshold. A run without
-    iterations gives no views.
+    tuple[tuple[str, Figure], ...]
+        Named views of the available series; :func:`plot_box_metrics` describes them and their
+        conventions. Empty for a run without iterations. The caller owns saving and closing; the
+        function closes its figures if construction fails.
     """
     options = {} if line_options is None else dict(line_options)
     # The shared print widths (designoptpy.core.plotting.style.COLUMN_LAYOUTS): one column of
@@ -4797,37 +4304,13 @@ def _metric_views(
         return figure, axes
 
     def shade_consolidation(axis: Axes, start: float, end: float) -> None:
-        """Shade the consolidation phase of the run behind the data and mark its start.
-
-        Parameters
-        ----------
-        axis : Axes
-            Axes to shade.
-        start, end : float
-            Horizontal limits of the consolidation phase.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Shade the consolidation phase behind the data and mark its start."""
         axis.axvspan(start, end, color=grey, alpha=_PHASE_ALPHA, linewidth=0.0, zorder=0)
         # A thin boundary keeps the phase change visible in grayscale print.
         axis.axvline(start, color=_PHASE_EDGE_COLOR, linewidth=0.8, zorder=0.5)
 
     def phase_key(label: str = "consolidation phase") -> Patch:
-        """Return the legend entry of the consolidation shading.
-
-        Parameters
-        ----------
-        label : str, default="consolidation phase"
-            Legend text.
-
-        Returns
-        -------
-        Patch
-            Legend handle that matches the shading and its boundary.
-        """
+        """Return the legend entry that matches the consolidation shading and its boundary."""
         return Patch(
             facecolor=to_rgba(grey, _PHASE_ALPHA),
             edgecolor=_PHASE_EDGE_COLOR,
@@ -4838,24 +4321,11 @@ def _metric_views(
     def cost_axis(axis: Axes, *, only_if_varying: bool = False) -> None:
         """Label the bottom iteration ticks on a top axis with the cumulative evaluations.
 
-        Parameters
-        ----------
-        axis : Axes
-            Axes whose horizontal coordinate is the iteration, with final ticks.
-        only_if_varying : bool, default=False
-            Draw the axis only when the evaluations per iteration vary; with a constant count
-            the top axis only rescales the iterations.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        Each top label gives the evaluations spent up to the end of the iteration below it,
-        so both labels of a tick belong to the same point. The axis is drawn only when the
-        cumulative evaluations are finite and increase strictly.
+        Each top label gives the evaluations spent up to the end of the iteration below it, so both
+        labels of a tick belong to the same point. The axis is drawn only when the cumulative
+        evaluations are finite and increase strictly, and, with ``only_if_varying``, only when the
+        evaluations per iteration vary; with a constant count, the top axis only rescales the
+        iterations.
         """
         spent = np.asarray(metrics.cumulative_evaluations, dtype=float)
         if not (
@@ -4886,7 +4356,7 @@ def _metric_views(
         top.tick_params(labelfontfamily="cmr10", labelsize=12.0 * text_scale)
 
     def phase_strip(axis: Axes, tops: FloatArray) -> None:
-        """Mark the consolidation phase with a strip along the top edge, if bars hide it.
+        """Mark the consolidation phase with a strip along the top edge, if bars hide the shading.
 
         Parameters
         ----------
@@ -4895,16 +4365,11 @@ def _metric_views(
         tops : FloatArray
             Top of the bar stack of each iteration, in data units.
 
-        Returns
-        -------
-        None
-            No return value.
-
         Notes
         -----
-        The strip is drawn only when every consolidation bar reaches above half the axes
-        height. Then the bars hide most of the shading. Lower bars leave the shading visible
-        above them, and a strip would only mark the same phase a second time.
+        The strip is drawn only when every consolidation bar reaches above half the axes height.
+        Lower bars leave the shading visible above them, and a strip would mark the same phase a
+        second time.
         """
         if consolidation_start is None:
             return
@@ -4955,17 +4420,7 @@ def _metric_views(
     def iteration_axis(axis: Axes, *, label: bool = True) -> None:
         """Set integer iteration ticks, the shared iteration range, and the phase shading.
 
-        Parameters
-        ----------
-        axis : Axes
-            Axes whose horizontal coordinate is the iteration.
-        label : bool, default=True
-            Whether to write the axis label (the bottom axes of a stacked figure only).
-
-        Returns
-        -------
-        None
-            No return value.
+        ``label`` writes the axis label; only the bottom axes of a stacked figure needs it.
         """
         axis.set_xlim(x_low, x_high)
         axis.xaxis.set_major_locator(MaxNLocator(integer=True))
@@ -4977,13 +4432,8 @@ def _metric_views(
     def style_key() -> list[Artist]:
         """Return the legend entries that explain the line styles of the trimming states.
 
-        No inputs.
-
-        Returns
-        -------
-        list of Artist
-            Neutral dashed and solid entries for "before trimming" and "after trimming". They
-            have no marker, because marker shapes identify the series.
+        The neutral dashed and solid entries read "before trimming" and "after trimming". They have
+        no marker, because marker shapes identify the series.
         """
         # Over many iterations the drawn lines are thinner and the before-trimming line is
         # faded; the keys copy that.
@@ -5022,44 +4472,28 @@ def _metric_views(
         Parameters
         ----------
         name : str
-            View name, used as the file name when saved and as the window title.
+            View name: the file name when saved and the window title.
         figure : Figure
-            Figure holding the view.
-        groups : sequence of sequence of LegendHandle
+            Figure that holds the view.
+        groups : Sequence[Sequence[LegendHandle]]
             Labeled legend handles, grouped by meaning; each group fills whole columns.
-        phase_label : str or None, default="consolidation phase"
-            Legend text of the phase shading, added to the last group; ``None`` when the view
-            has no shading.
+        phase_label : str | None, default="consolidation phase"
+            Legend text of the phase shading, added to the last group. None when the view has no
+            shading.
         phase_alone : bool, default=False
-            Put the phase entry in its own legend column instead of the last group.
+            Whether the phase entry gets its own legend column instead of joining the last group.
         fixed_height : bool, default=True
-            At one column, set the figure height so that the first axes is ``_PLOT_HEIGHT``
-            inches high, whatever the legend and caption need. At the full width, keep the
-            figure size, unless the first axes would be lower than ``_PLOT_HEIGHT``: then the
-            figure grows until the axes has that height. Views with several stacked axes or
-            with rows of bars pass False and keep their own height.
-
-        Returns
-        -------
-        None
-            No return value.
+            At one column, set the figure height so that the first axes is ``_PLOT_HEIGHT`` inches
+            high, whatever the legend and caption need. At the full width, keep the figure size,
+            unless the first axes would be lower than ``_PLOT_HEIGHT``: then the figure grows until
+            the axes has that height. Views with several stacked axes or with rows of bars pass
+            False and keep their own height.
         """
 
         # Notes (entries without a line or a marker) are definitions, not keys: they go to a
         # caption block below the axes, so the key above stays short.
         def is_note(handle: LegendHandle) -> bool:
-            """Return whether a legend entry is a note: a line without a line or a marker.
-
-            Parameters
-            ----------
-            handle : LegendHandle
-                Legend entry.
-
-            Returns
-            -------
-            bool
-                True for an invisible line, whose label is a note.
-            """
+            """Return whether a legend entry is a note: a line without a visible line or marker."""
             return (
                 isinstance(handle, Line2D)
                 and str(handle.get_linestyle()).lower() in ("none", "")
@@ -5175,28 +4609,21 @@ def _metric_views(
     ) -> None:
         """Draw one line per design variable or component: dashed before, solid after trimming.
 
+        Each item has its own color and marker shape, so the items stay apart in grayscale.
+
         Parameters
         ----------
         name : str
             View name.
-        before_values, after_values : FloatArray or None
+        before_values, after_values : FloatArray | None
             Per-iteration values with one column per item.
         ylabel : str
             Vertical axis label.
-        item_label : callable
-            Function that returns the legend text of the item with a zero-based index.
+        item_label : Callable[[int], str]
+            Legend text of the item with a given zero-based index.
         normalized : bool
             Whether the values are fractions of the design space, which fixes the axis at
             ``[0, 1.05]`` unless a value is larger.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        Each item has its own color and marker shape, so items stay apart in grayscale.
         """
         before_columns = _per_item_columns(before_values, count)
         after_columns = _per_item_columns(after_values, count)
@@ -6825,31 +6252,28 @@ def _emit_metric_views(
     figure_formatter: Callable[[Figure], object] | None,
     owns_figures: bool = False,
 ) -> tuple[Figure, ...]:
-    """Format, save and return metric figures, closing figures created by this operation on failure.
-
-    Closing figures created by this operation is resource cleanup. Caller-supplied figures remain
-    the caller's cleanup responsibility, called resource ownership.
+    """Format, save, and return metric figures in input order.
 
     Parameters
     ----------
-    views : sequence of tuple of str and Figure
-        Ordered export names and existing view figures.
-    save_folder : path_like or None
-        Trusted export root; None disables saving.
+    views : Sequence[tuple[str, Figure]]
+        Export names and figures, in order.
+    save_folder : str | Path | None
+        Export root. None saves nothing.
     close_after_saving : bool
-        Whether to close a figure after all its requested formats save successfully.
-    save_options : mapping or None
-        Save options accepted by the shared figure exporter.
-    figure_formatter : callable or None
-        Configured function invoked before saving each view.
+        Whether to close a figure after all its requested formats are saved.
+    save_options : Mapping[str, Any] | None
+        Save options, as in :func:`plot_box_metrics`.
+    figure_formatter : Callable[[Figure], object] | None
+        Function applied to each figure before it is saved.
     owns_figures : bool, default=False
-        True closes every supplied view if formatting or saving raises. False
-        preserves caller-supplied figures; the caller owns any failure cleanup.
+        True closes every figure of ``views`` if formatting or saving raises. False leaves the
+        cleanup of supplied figures to the caller.
 
     Returns
     -------
-    tuple of Figure
-        Completed figure suite in input order, which the caller can use and later close.
+    tuple[Figure, ...]
+        The figures in input order.
     """
     folder = None if save_folder is None else Path(save_folder)
     style = {} if save_options is None else dict(save_options)
@@ -6902,18 +6326,7 @@ def _box_bounds(result: BoxOptimizationResult) -> BoxBounds | None:
         return None
 
     def normalized(values: list[FloatArray]) -> FloatArray:
-        """Return stacked bounds as positions in the design space.
-
-        Parameters
-        ----------
-        values : list of FloatArray
-            One bound vector per iteration.
-
-        Returns
-        -------
-        FloatArray
-            Matrix of shape ``(n_iterations, n_variables)``.
-        """
+        """Return stacked per-iteration bounds as positions in the design space."""
         return np.asarray((np.stack(values, axis=0) - lower) / width, dtype=float)
 
     before = [record.box_before_trim for record in records]
@@ -7039,112 +6452,100 @@ def plot_box_metrics(
     reference_label: str = "reference",
     column: Literal["full", "single"] = "full",
 ) -> tuple[Figure, ...]:
-    """Create the single-run box-optimization metric figure set.
+    """Create the metric figures of one box optimization run, one figure per view.
 
-    The function creates one figure per view, in this order: ``TotalMeasure``,
-    ``IntervalSizeNormalized``, ``IntervalBounds``, ``GrowthRate``, ``NumberLabelSamplePoints``,
-    ``TotalMeasureRelativeChange``, ``NormalizedMeasureSample``, ``TimeElapsed``,
-    ``CumulativeTimeElapsed``, and ``TotalTimeElapsed``. Views whose series are absent from
-    the supplied metrics are skipped instead of drawn empty.
+    The views come in the order below. A view whose series the metrics do not hold is skipped,
+    not drawn empty.
 
-    The views show:
-
-    - ``TotalMeasure``: the measure before and after trimming, the part removed by
-      trimming, the normalized measure on the right axis, and the optional reference measure;
-      the final measure is written above the right end of the axes and its point ringed; a
-      measure before trimming above five times the largest measure after trimming is marked
-      on the top edge with its value (the axis stops at 2.5 times that largest measure);
-    - ``IntervalSizeNormalized``: the interval width of each design variable before and
-      after trimming, divided by its design-space width;
-    - ``IntervalBounds``: where the box sits in the design space, one panel per variable
-      (up to six; the figure grows 1.1 inch for each panel beyond two), when ``result`` is
-      a :class:`BoxOptimizationResult` whose iterations keep their candidate boxes
-      (``save_candidate_box_before_trim`` and ``save_candidate_box_after_trim``);
-    - ``GrowthRate``: the growth rate, with the sample purity that drives it (and the
-      optional target purity) below;
-    - ``NumberLabelSamplePoints``: the samples of each iteration (good samples in green and
-      bad samples in red, stacked, when no requirement space is used), with the cumulative
-      evaluations on top;
-    - ``TotalMeasureRelativeChange``: on one axis, the signed relative change of the measure
-      after trimming between iterations, the fraction kept by trimming, and the sample
-      purity; a change above the axis range is a triangle on the top edge with its value,
-      joined to its neighbors by short-dashed lines;
-    - ``NormalizedMeasureSample``: the size-purity path of the run, in iteration order,
-      with callouts at the first and the last iteration; the measure axis is logarithmic
-      when the measure spans more than a factor of 100;
-    - ``TimeElapsed``: the time of each algorithm stage per iteration;
-    - ``CumulativeTimeElapsed``: the cumulative run time over the iterations, with the
-      cumulative time of each stage stacked under it when stage times are recorded, and the
-      mean time per iteration of each phase; its slope shows slowdowns;
+    - ``TotalMeasure``: the measure before and after trimming, the part removed by trimming, the
+      normalized measure on the right axis, and the optional reference measure. The final
+      measure is written above the right end of the axes and its point ringed. A measure before
+      trimming above five times the largest measure after trimming is marked on the top edge
+      with its value; the axis stops at 2.5 times that largest measure.
+    - ``IntervalSizeNormalized``: the interval width of each design variable before and after
+      trimming, divided by its design-space width.
+    - ``IntervalBounds``: where the box sits in the design space, one panel per variable (up to
+      six; the figure grows 1.1 inch for each panel beyond two). It needs a
+      :class:`~designoptpy.sso.BoxOptimizationResult` whose iterations keep their candidate boxes
+      (``save_candidate_box_before_trim`` and ``save_candidate_box_after_trim``).
+    - ``GrowthRate``: the growth rate, with the sample purity that drives it (and the optional
+      target purity) below.
+    - ``NumberLabelSamplePoints``: the samples of each iteration, with the cumulative evaluations
+      on top. Without a requirement space, good samples (green) and bad samples (red) are stacked.
+    - ``TotalMeasureRelativeChange``: on one axis, the signed relative change of the measure after
+      trimming between iterations, the fraction kept by trimming, and the sample purity. A
+      change above the axis range is a triangle on the top edge with its value, joined to its
+      neighbors by short-dashed lines.
+    - ``NormalizedMeasureSample``: the size-purity path of the run, in iteration order, with
+      callouts at the first and the last iteration. The measure axis is logarithmic when the
+      measure spans more than a factor of 100.
+    - ``TimeElapsed``: the time of each algorithm stage per iteration.
+    - ``CumulativeTimeElapsed``: the cumulative run time over the iterations, with the cumulative
+      time of each stage stacked under it when stage times are recorded, and the mean time per
+      iteration of each phase. Its slope shows slowdowns.
     - ``TotalTimeElapsed``: the total time of each stage over the run, when stage times are
-      recorded. Stages of at least 2 % of the run time get their own row, as in
-      ``TimeElapsed``. With two or more minor stages (below 2 %), the top panel shows the major
-      stages and the sum of the minor ones, and a lower panel splits that sum on its own scale.
+      recorded. Stages of at least 2 % of the run time get their own row, as in ``TimeElapsed``.
+      With two or more minor stages (below 2 %), the top panel shows the major stages and the sum
+      of the minor ones, and a lower panel splits that sum on its own scale.
 
-    Definitions (for example of a symbol or a rule) stand in a caption block below the
-    axes, so the key above the axes stays short. Every view over the iterations shades the
-    consolidation phase. The figures use the
-    Computer Modern font and the colorblind-safe Paul Tol "bright" palette; green and red
-    mean good and bad samples only. Over more than 40 iterations, lines lose their markers
-    and bars become step areas, so long runs stay readable.
+    Conventions: every view over the iterations shades the consolidation phase. Dashed lines
+    with open markers mean "before trimming". Green and red mean good and bad samples only;
+    other colors identify the quantity, design variable, component, or stage. A caption block
+    below the axes holds definitions, such as of a symbol or a rule, so the key above stays
+    short. The figures use the Computer Modern font and the colorblind-safe Paul Tol "bright"
+    palette. Over more than 40 iterations, lines lose their markers and bars become step areas.
 
     Parameters
     ----------
     result : BoxOptimizationResult | BoxRunMetrics
-        Box optimization history to postprocess, or precomputed cumulative
-        evaluations, measure, purity, growth, and elapsed-time metrics.
-    line_options : Mapping[str, Any] | None
-        Matplotlib keyword options for the plotted lines.
-    save_folder : str | Path | None
-        Directory in which figures are saved under their view names;
-        ``None`` disables saving.
-    close_after_saving : bool
-        Whether to close the figures after saving succeeds.
-    save_options : Mapping[str, Any] | None
-        Keyword options forwarded to the figure save operation. A
-        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
-        one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
-        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
-        editable figure file ``<name>.pickle.gz``
-        (:func:`designoptpy.core.plotting.load_figure` opens it); a
-        ``"pickle_file"`` entry set to False leaves it out.
-    figure_formatter : Callable[[Figure], object] | None
+        Box optimization result, which the function postprocesses with
+        :func:`~designoptpy.sso.postprocess_box`, or precomputed run metrics.
+    line_options : Mapping[str, Any] | None, default=None
+        Matplotlib options of the plotted lines. They take precedence over the view defaults.
+    save_folder : str | Path | None, default=None
+        Folder that receives the figures under their view names. None saves nothing.
+    close_after_saving : bool, default=False
+        Whether to close each figure after it is saved.
+    save_options : Mapping[str, Any] | None, default=None
+        Keyword options of :meth:`Figure.savefig`, plus two entries that are not forwarded.
+        ``"formats"`` (one suffix, or an iterable of suffixes, default ``("png",)``) saves one file
+        per format. ``"pickle_file"`` (default True) also saves the editable figure file
+        ``<name>.pickle.gz``, which :func:`designoptpy.core.plotting.load_figure` opens. Raster
+        images have 200 dots per inch unless a ``"dpi"`` entry is given. A save never replaces an
+        existing file: the new files then get the suffix ``_1``, ``_2``, and so on.
+    figure_formatter : Callable[[Figure], object] | None, default=None
         Function applied to every figure before it is saved.
-    target_accepted_fraction : float or None, default=None
-        Target purity of the growth adaptation, in ``(0, 1]``. The purity panel of
-        ``GrowthRate`` draws the target as a dotted reference line, so a reader sees when the
-        growth rate rises (purity above the target) or falls (purity below it). For an
-        optimization result, ``None`` draws the run's own ``target_accepted_fraction`` when its
-        growth rate adapts (none otherwise); a given value must equal it. Precomputed metrics
-        do not hold the options: there ``None`` draws no target and a given value is drawn.
-    reference_measure : float or None, default=None
+    target_accepted_fraction : float | None, default=None
+        Target purity of the growth adaptation, in (0, 1], drawn as a dotted line in the purity
+        panel of ``GrowthRate``. A reader then sees when the growth rate rises (purity above the
+        target) or falls (purity below it). For a result, None draws the run's own target when
+        its growth rate adapts, and none otherwise; a given value must equal the run's target.
+        Precomputed metrics do not hold the options, so None draws no target there and a given
+        value is drawn.
+    reference_measure : float | None, default=None
         Known positive reference measure in the units of the run, for example an analytic
-        optimum in a tutorial or benchmark. ``TotalMeasure`` draws it as a dotted line.
-        ``None`` draws no reference.
+        optimum, drawn as a dotted line in ``TotalMeasure``. None draws no reference.
     reference_label : str, default="reference"
-        Name of the reference measure in the legend of ``TotalMeasure``, followed by its
-        value, for example ``"largest square"`` gives "largest square, V = 2". A specific
-        name tells the reader what the line stands for.
+        Name of the reference in the ``TotalMeasure`` legend, followed by its value: for example,
+        ``"largest square"`` gives "largest square, V = 2".
     column : {"full", "single"}, default="full"
-        Print width the figures are designed for. ``"full"``: a full text width, 6.4 inches
-        wide with 12-point text. ``"single"``: one column of a two-column paper, 3.4 inches
-        wide with 9-point text; legends take more rows and long captions wrap. Save the
-        figures at their own size, so the text keeps its designed size in print.
+        Print width of the figures. ``"full"``: a full text width, 6.4 inches with 12-point text.
+        ``"single"``: one column of a two-column paper, 3.4 inches with 9-point text; legends take
+        more rows and long captions wrap. Save the figures at their own size, so the text keeps
+        its designed size in print.
 
     Returns
     -------
     tuple[Figure, ...]
-        Created figures in view order.
-
+        The created figures in view order. The caller owns them; the function closes them only
+        after saving with ``close_after_saving``, or if an error occurs.
 
     Raises
     ------
     ValueError
-        If ``target_accepted_fraction`` is not a finite number in ``(0, 1]``, differs from
-        the target of the run, or is given for a run without growth adaptation, if
-        ``reference_measure`` is not a finite positive number, or if ``column`` is neither
-        ``"full"`` nor ``"single"``.
+        If ``target_accepted_fraction`` is not a finite number in (0, 1], differs from the target
+        of the run, or is given for a run without growth adaptation, if ``reference_measure`` is
+        not a finite positive number, or if ``column`` is neither ``"full"`` nor ``"single"``.
     """
 
     metrics = result if isinstance(result, BoxRunMetrics) else postprocess_box(result)
@@ -7183,111 +6584,38 @@ def plot_component_metrics(
     reference_label: str = "reference",
     column: Literal["full", "single"] = "full",
 ) -> tuple[Figure, ...]:
-    """Create the single-run component-optimization metric figure set.
+    """Create the metric figures of one component optimization run, one figure per view.
 
-    The function creates one figure per view, in this order: ``TotalMeasure``,
-    ``ComponentMeasures``, ``GrowthRate``, ``NumberLabelSamplePoints``,
-    ``TotalMeasureRelativeChange``, ``NormalizedMeasureSample``, ``PaddingRatio``,
-    ``TimeElapsed``, ``CumulativeTimeElapsed``, and ``TotalTimeElapsed``. Views whose
-    series are absent from the supplied metrics are skipped.
+    The views come in this order: ``TotalMeasure``, ``ComponentMeasures``, ``GrowthRate``,
+    ``NumberLabelSamplePoints``, ``TotalMeasureRelativeChange``, ``NormalizedMeasureSample``,
+    ``PaddingRatio``, ``TimeElapsed``, ``CumulativeTimeElapsed``, and ``TotalTimeElapsed``. A view
+    whose series the metrics do not hold is skipped. :func:`plot_box_metrics` describes the shared
+    views and the conventions. Two views belong to component runs only:
 
-    The views show:
-
-    - ``TotalMeasure``: the measure before and after trimming, the part removed by
-      trimming, the normalized measure on the right axis, and the optional reference measure;
-      the final measure is written above the right end of the axes and its point ringed; a
-      measure before trimming above five times the largest measure after trimming is marked
-      on the top edge with its value (the axis stops at 2.5 times that largest measure);
-    - ``ComponentMeasures``: the measure of each component before and after
-      trimming, normalized when the normalized measures are recorded;
-    - ``GrowthRate``: the growth rate, with the sample purity that drives it (and the
-      optional target purity) below;
-    - ``NumberLabelSamplePoints``: the samples of each iteration (good samples in green and
-      bad samples in red, stacked, when no requirement space is used), with the cumulative
-      evaluations on top;
-    - ``TotalMeasureRelativeChange``: on one axis, the signed relative change of the measure
-      after trimming between iterations, the fraction kept by trimming, and the sample
-      purity; a change above the axis range is a triangle on the top edge with its value,
-      joined to its neighbors by short-dashed lines;
-    - ``NormalizedMeasureSample``: the size-purity path of the run, in iteration order,
-      with callouts at the first and the last iteration; the measure axis is logarithmic
-      when the measure spans more than a factor of 100;
+    - ``ComponentMeasures``: the measure of each component before and after trimming, normalized
+      when the normalized measures are recorded.
     - ``PaddingRatio``: the share of padding rows among the rows that build the regions
-      (evaluated samples and padding rows) per iteration, on the full range 0 to 1;
-    - ``TimeElapsed``: the time of each algorithm stage per iteration;
-    - ``CumulativeTimeElapsed``: the cumulative run time over the iterations, with the
-      cumulative time of each stage stacked under it when stage times are recorded, and the
-      mean time per iteration of each phase; its slope shows slowdowns;
-    - ``TotalTimeElapsed``: the total time of each stage over the run, when stage times are
-      recorded. Stages of at least 2 % of the run time get their own row, as in
-      ``TimeElapsed``. With two or more minor stages (below 2 %), the top panel shows the major
-      stages and the sum of the minor ones, and a lower panel splits that sum on its own scale.
-
-    Definitions (for example of a symbol or a rule) stand in a caption block below the
-    axes, so the key above the axes stays short. Every view over the iterations shades the
-    consolidation phase. The figures use the
-    Computer Modern font and the colorblind-safe Paul Tol "bright" palette; green and red
-    mean good and bad samples only. Over more than 40 iterations, lines lose their markers
-    and bars become step areas, so long runs stay readable.
+      (evaluated samples and padding rows) per iteration, on the full range 0 to 1.
 
     Parameters
     ----------
     result : ComponentOptimizationResult | ComponentRunMetrics
-        Component optimization history to postprocess, or precomputed
-        cumulative evaluations, measure, purity, growth, padding, sampling,
-        and elapsed-time metrics.
-    line_options : Mapping[str, Any] | None
-        Matplotlib keyword options for the plotted lines.
-    save_folder : str | Path | None
-        Directory in which figures are saved under their view names;
-        ``None`` disables saving.
-    close_after_saving : bool
-        Whether to close the figures after saving succeeds.
-    save_options : Mapping[str, Any] | None
-        Keyword options forwarded to the figure save operation. A
-        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
-        one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
-        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
-        editable figure file ``<name>.pickle.gz``
-        (:func:`designoptpy.core.plotting.load_figure` opens it); a
-        ``"pickle_file"`` entry set to False leaves it out.
-    figure_formatter : Callable[[Figure], object] | None
-        Function applied to every figure before it is saved.
-    target_accepted_fraction : float or None, default=None
-        Target purity of the growth adaptation, in ``(0, 1]``. The purity panel of
-        ``GrowthRate`` draws the target as a dotted reference line, so a reader sees when the
-        growth rate rises (purity above the target) or falls (purity below it). For an
-        optimization result, ``None`` draws the run's own ``target_accepted_fraction`` when its
-        growth rate adapts (none otherwise); a given value must equal it. Precomputed metrics
-        do not hold the options: there ``None`` draws no target and a given value is drawn.
-    reference_measure : float or None, default=None
-        Known positive reference measure in the units of the run, for example an analytic
-        optimum in a tutorial or benchmark. ``TotalMeasure`` draws it as a dotted line.
-        ``None`` draws no reference.
-    reference_label : str, default="reference"
-        Name of the reference measure in the legend of ``TotalMeasure``, followed by its
-        value, for example ``"largest square"`` gives "largest square, V = 2". A specific
-        name tells the reader what the line stands for.
-    column : {"full", "single"}, default="full"
-        Print width the figures are designed for. ``"full"``: a full text width, 6.4 inches
-        wide with 12-point text. ``"single"``: one column of a two-column paper, 3.4 inches
-        wide with 9-point text; legends take more rows and long captions wrap. Save the
-        figures at their own size, so the text keeps its designed size in print.
+        Component optimization result, which the function postprocesses, or precomputed run
+        metrics.
+    line_options, save_folder, close_after_saving, save_options, figure_formatter
+        As in :func:`plot_box_metrics`, with the same defaults.
+    target_accepted_fraction, reference_measure, reference_label, column
+        As in :func:`plot_box_metrics`, with the same defaults.
 
     Returns
     -------
     tuple[Figure, ...]
-        Created figures in view order.
-
+        The created figures in view order, as in :func:`plot_box_metrics`.
 
     Raises
     ------
     ValueError
-        If ``target_accepted_fraction`` is not a finite number in ``(0, 1]``, differs from
-        the target of the run, or is given for a run without growth adaptation, if
-        ``reference_measure`` is not a finite positive number, or if ``column`` is neither
-        ``"full"`` nor ``"single"``.
+        As in :func:`plot_box_metrics`.
     """
 
     metrics = result if isinstance(result, ComponentRunMetrics) else postprocess_components(result)
@@ -7454,25 +6782,19 @@ def _draw_evolution_slices(
     drawn_classes : Sequence[tuple[FloatArray, dict[str, Any]]]
         Sample rows (component coordinates) and scatter defaults of each drawn class.
     point_style : Mapping[str, Any]
-        Caller scatter options; they win over the defaults, as in the surface view.
+        Caller scatter options; they take precedence over the defaults, as in the surface view.
     step_size : float
-        Grid step of each slice, as a fraction of each plotted interval, in ``(0, 1]``.
+        Grid step of each slice, as a fraction of each plotted interval, in (0, 1].
     maximum_grid_points, membership_batch_size, coarse_factor
-        Grid controls, as in :func:`plot_region`.
-
-    Returns
-    -------
-    None
-        The function draws into ``slice_axes``.
+        Grid options, as in :func:`plot_region`.
 
     Notes
     -----
-    A slice fixes one coordinate, so it shows membership directly: a sample inside the
-    drawn area of a slice lies inside the region, up to the grid resolution. Each slice
-    passes through the center of the box around the trimmed region (its membership box, or
-    its bounds). The samples of a slice lie within 5 % of the fixed coordinate's
-    design-space range of that center, so a sample near a boundary can look misplaced by
-    up to that distance.
+    A slice fixes one coordinate, so it shows membership directly: a sample inside the drawn
+    area of a slice lies inside the region, up to the grid resolution. Each slice passes through
+    the center of the box around the trimmed region (its membership box, or its bounds). The
+    samples of a slice lie within 5 % of the fixed coordinate's design-space range of that
+    center, so a sample near a boundary can look misplaced by up to that distance.
     """
     after = record.candidate_regions_after_trim
     before = record.candidate_regions_before_trim
@@ -7594,167 +6916,140 @@ def plot_component_evolution(
     save_options: Mapping[str, Any] | None = None,
     figure_formatter: Callable[[Figure], object] | None = None,
 ) -> tuple[Figure, ...]:
-    """Plot retained component states and classified samples by iteration.
+    """Plot the retained regions and classified samples of component optimization by iteration.
+
+    Each figure shows one component at one iteration: the region at the start of the iteration
+    (a dashed outline), the region after growth or, in consolidation, before trimming (a light
+    fill), the region after trimming (a darker fill), and the samples of the iteration. Two
+    coordinates use a square axes box and three a cube, so equal design-space ranges get equal
+    scales. Three coordinates show no region at the start, because a surface has no outline-only
+    form, and the samples are drawn over the surfaces. One coordinate draws each state as a row of
+    intervals above three sample rows: acceptable, not acceptable outside the trimmed region, and
+    not acceptable inside it.
+
+    The plot needs retained evidence; it cannot reconstruct discarded states. Before the run, set
+    ``save_candidate_regions_before_trim`` and ``save_candidate_regions_after_trim`` of
+    :class:`~designoptpy.sso.ComponentSsoOptions`, and, for the samples, also
+    ``save_evaluated_samples`` and ``save_is_acceptable``. The retained arrays use more history
+    storage.
 
     Parameters
     ----------
     result : ComponentOptimizationResult
-        Retained component indices, design-space bounds, and per-iteration
-        region states, evaluated samples, and classification labels.
-    component_indices : Sequence[int] | None
-        Zero-based component indices. Each selected component must have one,
-        two, or three coordinates. ``None`` selects every component.
-    iteration_indices : Sequence[int] | None
-        Zero-based iteration indices. ``None`` selects every retained iteration.
-    grid_style : str
-        Grid selection: ``"major"``, ``"minor"``, or ``"both"``.
-    plot_title : bool
-        Whether to add component index, optimization phase, and iteration number to
-        each axes title. In the ``"series"`` layout, the component index becomes the figure
-        title and each panel names its iteration and phase.
-    plot_legend : bool
-        Whether to add a legend identifying region states and any evaluated-point classes.
-        In the ``"separate"`` layout, one and two coordinates place the axes at a fixed
+        Result with retained regions and, for the samples, retained samples and labels.
+    component_indices : Sequence[int] | None, default=None
+        Unique zero-based components, each with one to three coordinates. None selects every
+        component.
+    iteration_indices : Sequence[int] | None, default=None
+        Unique zero-based iterations. None selects every retained iteration.
+    grid_style : {"major", "minor", "both"}, default="both"
+        Gridlines to draw.
+    plot_title : bool, default=True
+        Whether to title each axes with the component, the phase, and the iteration. In the
+        ``"series"`` layout, the component becomes the figure title and each panel names its
+        iteration and phase.
+    plot_legend : bool, default=True
+        Whether to add a legend of the region states and sample classes. Its title states the
+        rule of the acceptable label, which drives trimming, for the requirement space of the
+        run. In the ``"separate"`` layout, one and two coordinates keep the axes at a fixed
         rectangle with the legend in a band above it, so the plot keeps its place and size in
-        every figure; three coordinates put the legend in a second, empty axes right of the
-        surface view, so such a figure holds that axes too (the plot axes come first), and
-        their drawing notes in a caption below the figure. In the ``"series"`` layout, one legend
-        above the panels names every state and sample class that any panel draws. The legend
-        title states the rule of the acceptable label (the label that drives trimming) for the
-        requirement space of the run.
+        every figure. Three coordinates put the legend in a second, empty axes right of the
+        surface view (the plot axes come first) and their drawing notes in a caption below the
+        figure. In the ``"series"`` layout, one legend above the panels names every state and
+        class that any panel draws.
     layout : {"separate", "series"}, default="separate"
         ``"separate"`` draws one figure per component and iteration, all with the same plot
-        rectangle, for flipping through or saving one file per iteration. ``"series"`` draws
-        one figure per component with one panel per selected iteration, in iteration order
-        (small multiples), so the growth and trimming of the region can be compared at one
-        glance. Choose a few iterations for it, for example the first, a middle, and the
-        last one.
+        rectangle, for flipping through or for one file per iteration. ``"series"`` draws one
+        figure per component with one panel per selected iteration (small multiples), so the
+        growth and trimming can be compared at one glance; select a few iterations for it, for
+        example the first, a middle, and the last one.
     columns : int, default=2
-        Maximum number of panel columns in the ``"series"`` layout. A one-coordinate
-        component always uses one column, because its panels are wide rows. Two columns keep
-        a series of two- or three-coordinate panels within a text width of about 7 inches.
-    variable_names : Sequence[str] | None
-        Display labels aligned with the corresponding variable names entries.
-    plot_evaluated_points : bool
-        Whether to scatter retained evaluated samples. Acceptable samples are green dots.
-        Not acceptable samples are red, split by the regions after trimming: outside the
-        trimmed region of this component (crosses), inside it but excluded by the trimmed
-        region of another component (open triangles), or inside every trimmed region (filled
-        squares with a dark edge).
-    missing_evidence_policy : {"error", "partial"}
-        The function validates every selected record before creating figures. The default
-        rejects missing requested region or sample evidence. ``"partial"``
-        warns and plots the available evidence. Initial geometry is shown
-        from the previous iteration when there is one; consolidation geometry
-        before trimming is identified without claiming it was grown.
-    acceptable_points_color : object
-        A Matplotlib color, or a sequence with one color per acceptable sample of an
-        iteration, in sample order.
-    unacceptable_points_color : object
-        A Matplotlib color, or a sequence with one color per not acceptable sample of an
-        iteration, in sample order. Each class of not acceptable samples takes its part.
+        Largest number of panel columns in the ``"series"`` layout. A one-coordinate component
+        always uses one column of wide rows. Two columns keep two- or three-coordinate panels
+        within a text width of about 7 inches.
+    variable_names : Sequence[str] | None, default=None
+        Display label of each design variable, indexed by global design coordinate. None uses
+        ``x_1``, ``x_2``, and so on (one-based).
+    plot_evaluated_points : bool, default=True
+        Whether to draw the retained samples. Acceptable samples are green dots. Not acceptable
+        samples are red, split by the regions after trimming: outside the trimmed region of this
+        component (crosses), inside it but excluded by the trimmed region of another component
+        (open triangles), or inside every trimmed region (filled squares with a dark edge).
+        False draws the geometry only and needs no retained samples.
+    missing_evidence_policy : {"error", "partial"}, default="error"
+        The function checks every selected record before it creates a figure. ``"error"``
+        rejects missing region or sample evidence. ``"partial"`` warns and plots the available
+        evidence: the region at the start comes from the previous iteration when there is one,
+        and consolidation geometry before trimming is not called grown.
+    acceptable_points_color : object, default=GOOD_COLOR
+        A Matplotlib color, or one color per acceptable sample of an iteration, in sample order.
+    unacceptable_points_color : object, default=BAD_COLOR
+        A Matplotlib color, or one color per not acceptable sample of an iteration, in sample
+        order. Each class of not acceptable samples takes its part.
     scatter_point_size : float, default=8.0
-        Scatter marker area in square points.
-    scatter_options : Mapping[str, Any] | None
-        Matplotlib keyword options for the scatter graphics.
-    initial_options : Mapping[str, Any] | None
-        Graphics properties for the initial candidate region. A grid key (``step_size``,
-        ``maximum_grid_points``, ``membership_batch_size``, or ``coarse_factor``) raises
-        ``TypeError`` before any figure is made; pass the keyword of this function instead.
-        A slice key (``dimensions`` or ``fixed_variables``) also raises ``TypeError`` before
-        any figure is made, because every figure shows all coordinates of the component.
-    grown_options : Mapping[str, Any] | None
-        Graphics properties for the grown candidate region. A grid key or a slice key raises
-        ``TypeError``, as for ``initial_options``.
-    trimmed_options : Mapping[str, Any] | None
-        Graphics properties for the trimmed candidate region. A grid key or a slice key
-        raises ``TypeError``, as for ``initial_options``.
-    step_size : float | None
-        Grid step of every drawn region, as a fraction of each plotted interval, in
-        ``(0, 1]``. ``None`` selects the :func:`plot_region` default: 0.001 for one or two
-        coordinates (1,002,001 grid nodes in two dimensions) and 0.01 for three coordinates
-        (1,030,301 nodes). A larger step classifies fewer nodes, about ``step_size ** -k``
-        for ``k`` coordinates, so the plot is faster. The tradeoff is resolution: features
-        narrower than the step can be missed, and a curved boundary can move by up to one
-        grid step. Affine boundaries stay exact away from vertices. Labels, result signals,
-        and random streams do not change.
-    maximum_grid_points : int | None
-        Positive cap on the queried grid nodes of one region, default 2,000,000. A larger
-        count raises ``ValueError``; increase ``step_size``. ``None`` removes the cap.
-    membership_batch_size : int | None
-        Positive maximum number of rows of one membership query, default 10,000. ``None``
-        classifies every grid node in one query. It changes only time and memory.
-    coarse_factor : int | None
-        Optional coarse-to-fine classification of every two- and three-dimensional region,
-        default ``None`` (every node); see :func:`plot_candidate_space_2d`. It can miss
-        features narrower than ``coarse_factor`` grid steps.
+        Finite positive marker area in square points.
+    scatter_options : Mapping[str, Any] | None, default=None
+        Matplotlib scatter options of the samples.
+    initial_options, grown_options, trimmed_options : Mapping[str, Any] | None, default=None
+        Artist properties of the region at the start, after growth (or before trimming), and
+        after trimming. A grid key (``step_size``, ``maximum_grid_points``,
+        ``membership_batch_size``, or ``coarse_factor``) raises TypeError before any figure is
+        made; pass it as a keyword of this function. A slice key (``dimensions`` or
+        ``fixed_variables``) also raises TypeError, because every figure shows all coordinates
+        of the component.
+    step_size : float | None, default=None
+        Grid step of every drawn region, as a fraction of each plotted interval, in (0, 1]. None
+        selects the :func:`plot_region` default (1,002,001 grid nodes for two coordinates and
+        1,030,301 for three). Tradeoff: a larger step is faster, but features narrower than the
+        step can be missed, and a curved boundary can move by up to one step. Labels, result
+        signals, and random streams do not change.
+    maximum_grid_points, membership_batch_size, coarse_factor
+        Grid options of :func:`plot_region`, with its defaults, for every region.
     reuse_trimmed_grid : bool, default=True
-        Whether a region state reuses the classified grid of the region drawn just before it
-        when both are the same region object. The initial region of iteration ``k`` is the
-        trimmed region of iteration ``k - 1``, which the figure before draws last, so
-        consecutive iterations classify about one region in three less in two and three
-        dimensions.
-        The reuse assumes that ``classify`` returns the same result for the same region and
-        points, as every built-in region does. Pass ``False`` for a region whose
-        classification can change between calls.
+        Whether a region state reuses the classified grid of the state drawn just before it when
+        both are the same region object. The region at the start of iteration ``k`` is the
+        trimmed region of iteration ``k - 1``, so consecutive iterations classify about one region
+        in three less in two and three dimensions. The reuse assumes that ``classify`` gives the
+        same result for the same region and points, as every built-in region does. Pass False
+        for a region whose classification can change between calls.
     slice_panels : bool, default=True
         Whether a three-coordinate figure of the ``"separate"`` layout adds three
-        two-dimensional slices below the surface view. Each slice fixes one coordinate at
-        the center of the box around the trimmed region and draws the region before
-        trimming (light fill) and after trimming (darker fill with outline). It shows the
-        samples within 5 % of that coordinate's design-space range of the slice, in their
-        classes. Samples drawn over surfaces can look inside a region they lie outside; a
-        slice shows membership directly. Cost: six two-dimensional grids per figure, each
-        with ``step_size`` (0.004 when ``step_size`` is ``None``: 63,001 nodes).
-        ``False`` draws the surface view alone, as before.
-    save_folder : str | Path | None
-        Directory in which figures are saved; ``None`` disables saving.
-    close_after_saving : bool
-        Whether to close the figures after saving succeeds.
-    save_options : Mapping[str, Any] | None
-        Keyword options forwarded to the figure save operation. A
-        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
-        one file per requested format; it defaults to ``("png",)`` and is
-        not forwarded to :meth:`Figure.savefig`. Raster images have 200 dots
-        per inch unless a ``"dpi"`` entry is given. Each figure also gets the
-        editable figure file ``<name>.pickle.gz``
-        (:func:`designoptpy.core.plotting.load_figure` opens it); a
-        ``"pickle_file"`` entry set to False leaves it out.
-    figure_formatter : Callable[[Figure], object] | None
-        Function applied to every figure before it is saved.
+        two-dimensional slices below the surface view. Samples drawn over a surface can look
+        inside a region they lie outside; a slice shows membership directly. Each slice fixes one
+        coordinate at the center of the box around the trimmed region. It draws the region
+        before trimming (light fill) and after trimming (darker fill with outline), and the
+        samples within 5 % of that coordinate's design-space range. Cost: six two-dimensional
+        grids per figure, with ``step_size``, or 0.004 (63,001 nodes) when it is None.
+    save_folder, close_after_saving, save_options, figure_formatter
+        As in :func:`plot_box_metrics`, with the same defaults.
 
     Returns
     -------
     tuple[Figure, ...]
-        In the ``"separate"`` layout, one figure per selected component and iteration,
-        ordered first by component and then by iteration. In the ``"series"`` layout, one
-        figure per selected component; its axes are the panels in iteration order. Saved
-        series figures are named ``Component<j>/Iterations``.
+        ``"separate"``: one figure per selected component and iteration, ordered by component,
+        then by iteration. ``"series"``: one figure per selected component, whose axes are the
+        panels in iteration order, saved as ``Component<j>/Iterations``.
 
-    Notes
+    Raises
+    ------
+    ValueError
+        If an option value is invalid, an index repeats or lies out of range, a selected
+        component does not have one to three coordinates, ``variable_names`` does not cover the
+        selected coordinates, retained regions or samples do not align with the result, a color
+        sequence does not hold one color per sample of its class, or evidence is missing with
+        ``missing_evidence_policy="error"``.
+    TypeError
+        If ``reuse_trimmed_grid`` is not a bool, or a state option mapping holds a grid or slice
+        key.
+
+    Warns
     -----
-    Each figure shows the region at the start of the iteration (a dashed outline), the region
-    after growth or, in consolidation, before trimming (a light fill), the region after
-    trimming (a darker fill), and the samples of the iteration. Two coordinates use a square
-    axes box and three a cube, so equal design-space ranges get equal scales. Three
-    coordinates show no region at the start, because a surface has no outline-only form;
-    their samples are drawn over the surfaces, and the legend title says so. One coordinate
-    draws each state as a row of intervals above three sample rows: acceptable, not
-    acceptable outside the trimmed region, and not acceptable inside it. The rows name the
-    states, so its legend lists only the sample classes.
-
-    Enable region retention before optimization with
-    ``ComponentSsoOptions(save_candidate_regions_before_trim=True,
-    save_candidate_regions_after_trim=True)``.
-    For evaluated points, also enable ``save_evaluated_samples`` and ``save_is_acceptable``.
-    Standard compact traces omit this evidence. The plot cannot reconstruct discarded states.
-    Retained regions and sample arrays use additional history storage.
-    For geometry alone, retain spaces and set ``plot_evaluated_points=False``.
-    The default missing-evidence policy checks all selected records before figure creation.
+    UserWarning
+        If evidence is missing with ``missing_evidence_policy="partial"``.
 
     Examples
     --------
-    Prepare the inputs for :func:`designoptpy.sso.optimize_components`, then retain plot evidence::
+    Retain the plot evidence when you run :func:`designoptpy.sso.optimize_components`::
 
         from designoptpy.sso import ComponentSsoOptions, optimize_components
         from designoptpy.sso.plotting import plot_component_evolution
@@ -7770,11 +7065,10 @@ def plot_component_evolution(
         )
         figures = plot_component_evolution(result)
 
-    For a geometry-only history, retain only the two candidate-region snapshots when running
-    optimization, then call ``plot_component_evolution(result, plot_evaluated_points=False)``.
-    For a quick overview of many iterations, pass a coarser grid, for example
-    ``plot_component_evolution(result, step_size=0.004)``: each two-dimensional region then
-    classifies 63,001 grid nodes instead of 1,002,001.
+    For geometry only, retain only the two region snapshots and call
+    ``plot_component_evolution(result, plot_evaluated_points=False)``. For a quick overview of
+    many iterations, pass a coarser grid, for example ``step_size=0.004``: each two-dimensional
+    region then classifies 63,001 grid nodes instead of 1,002,001.
     """
 
     grid_style = parse_choice(grid_style, ("major", "minor", "both"), name="grid_style")

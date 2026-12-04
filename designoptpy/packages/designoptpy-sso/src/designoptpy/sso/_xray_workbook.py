@@ -1,17 +1,20 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Read and validate Box X-Ray workbooks and their color themes.
+"""Read and validate Box X-Ray workbooks.
 
-The module parses the five required worksheets of an ``.xlsx`` workbook or an ``.ods``
-OpenDocument spreadsheet into domain records and a runtime session.
+A Box X-Ray workbook is an Office Open XML workbook (``.xlsx``) or an OpenDocument spreadsheet
+(``.ods``) with five required worksheets. :func:`parse_xray_workbook` defines the schema and turns a
+workbook into domain records and a runtime session.
 
-Notes
------
-A workbook is untrusted input. The shared ``InputLimits`` (file, archive, worksheet, text,
-and literal limits) and the X-Ray sheet and theme limits apply before any model update.
-Defensive parsers read the workbook metadata and the theme. The ``Other Options`` sheet names
-each option with its exact ``XRayDomain`` field name, such as ``number_samples_per_plot``.
+A workbook is untrusted input. The shared input limits of :class:`designoptpy.core.InputLimits`
+(file, archive, worksheet, cell text, and literal limits) apply before the reader builds worksheet
+data. The sheet and theme limits of ``XRayResourceLimits`` bound the workbook structure. The
+Extensible Markup Language (XML) metadata and the theme go through the defensive ``defusedxml``
+parsers, which forbid document type definitions and so block entity expansion. A literal is cell
+text that represents a value, such as a number, a matrix, or a name-value cell. Bounded literal
+parsing (:func:`designoptpy.core.io.parse_spreadsheet_value`) reads it without executing Python
+expressions.
 """
 
 from __future__ import annotations
@@ -78,7 +81,7 @@ _LAST_UTC_SECOND = int(
 )
 
 # Other Options that hold one real number. A text value of these options reads a decimal
-# comma, as the numeric sheets do, so "2,0" is 2 here and in DesignOptRs. The physical limits
+# comma, as the numeric sheets do, so "2,0" is 2. The physical limits
 # can also be vectors; their text that starts with "[" stays a literal matrix.
 _REAL_SCALAR_OPTIONS = frozenset(
     {
@@ -125,7 +128,7 @@ _FILE_OPTIONS = frozenset(
 
 
 def _option_name(name: str) -> str:
-    """Return one workbook option name after an exact check against the file options.
+    """Return a workbook option name unchanged after an exact check against the file options.
 
     Parameters
     ----------
@@ -141,14 +144,7 @@ def _option_name(name: str) -> str:
     ------
     ValueError
         If ``name`` is neither ``physical_feasibility_columns`` nor a field in
-        :data:`_FILE_OPTIONS`.
-
-    Notes
-    -----
-    The comparison is exact: letter case, spaces, and punctuation count, and no name has an
-    alias. ``XRayDomain.configure`` also accepts ``evaluator``, ``sample_data``,
-    ``sampling_method``, ``performance_deficit_options``, and ``physical_deficit_options``.
-    No cell value can express these objects, so the workbook rejects their names.
+        :data:`_FILE_OPTIONS`. Letter case, spaces, and punctuation count, and no name has an alias.
     """
     if name == _PHYSICAL_FEASIBILITY_COLUMNS or name in _FILE_OPTIONS:
         return name
@@ -164,52 +160,50 @@ def parse_xray_workbook(
     sample_data: XRaySampleData | None = None,
     input_limits: InputLimits | None = None,
 ) -> tuple[XRayDomain, XRaySession]:
-    """Read a Box X-Ray five-sheet ``.xlsx`` or ``.ods`` workbook.
+    """Read a Box X-Ray ``.xlsx`` or ``.ods`` workbook into a validated domain and its session.
 
-    The function returns the validated domain and runtime session. It updates supplied
-    objects only after the complete workbook validates.
-    It supports explicit color text, packed Excel colors, and cell fills. The optional
-    ``io`` dependencies provide the reader. No office program is needed.
+    The function validates the complete workbook before it changes a supplied object, so a rejected
+    workbook changes nothing. A supplied domain keeps its object identity, and its fields take the
+    workbook values. A supplied session is reset and keeps its save directory. The optional ``io``
+    dependencies provide the reader; no office program is needed.
 
     Parameters
     ----------
     filename : str | Path
-        Path to the workbook described in Notes: an Office Open XML workbook (``.xlsx``) or
-        an OpenDocument spreadsheet (``.ods``), with the suffix in any letter case. The
-        function appends ``.xlsx`` when the path has no suffix; another suffix raises
-        ``ValueError``. Numeric formula cells require usable results cached when the
-        workbook was saved.
-    domain_configuration : XRayDomain | None
-        Existing domain to update after the complete workbook validates.
-    gui_runtime_state : XRaySession | None
-        Existing graphical user interface (GUI) runtime session to reset after successful
-        parsing.
-    evaluator : Evaluator | None
-        Optional evaluator override that accepts one design per row.
-    sample_data : XRaySampleData | None
-        Optional stored-data override. It replaces the optional ``Stored Samples`` sheet
-        and ignores its ``physical_feasibility_columns`` option, even when malformed.
-        A model and stored data together raise ``ValueError``.
-    input_limits : designoptpy.core.InputLimits | None
-        File, ZIP archive, worksheet, text, and literal limits of the reader. ``None`` uses
-        the ``InputLimits()`` defaults, which every DesignOptPy reader shares: a 50 MiB file,
-        200,000 rows, 1,024 columns, and 5,000,000 cells per worksheet, among others.
+        Workbook path with the suffix ``.xlsx`` or ``.ods`` in any letter case. A path without a
+        suffix gets ``.xlsx``. Numeric formula cells need the results that the spreadsheet program
+        cached when it saved the workbook.
+    domain_configuration : XRayDomain | None, default=None
+        Existing domain to update. Its ``resource_limits`` bound the sheet count and the theme size;
+        None uses the ``XRayResourceLimits`` defaults.
+    gui_runtime_state : XRaySession | None, default=None
+        Existing graphical user interface (GUI) session to reset. None creates a new session.
+    evaluator : Evaluator | None, default=None
+        Model with one design per row. None keeps the evaluator of ``domain_configuration``, or sets
+        no model for a new domain.
+    sample_data : XRaySampleData | None, default=None
+        Stored data that replaces the optional ``Stored Samples`` sheet. The reader then ignores the
+        ``physical_feasibility_columns`` option, also when it is malformed. An ``.ods`` workbook
+        still checks the replaced sheet against the limits, because its parser builds every sheet.
+    input_limits : designoptpy.core.InputLimits | None, default=None
+        File, ZIP archive, worksheet, cell text, and literal limits. None uses ``InputLimits()``,
+        the defaults that every DesignOptPy reader shares.
 
     Returns
     -------
     tuple[XRayDomain, XRaySession]
-        Validated domain and its reset or newly created runtime session.
+        The validated domain and its reset or new session.
 
     Raises
     ------
     TypeError
-        If ``domain_configuration``, ``gui_runtime_state``, ``input_limits``, ``evaluator``,
-        or ``sample_data`` has the wrong type.
+        If ``domain_configuration``, ``gui_runtime_state``, ``input_limits``, ``evaluator``, or
+        ``sample_data`` has the wrong type.
     ValueError
-        If the suffix is neither ``.xlsx`` nor ``.ods``, the workbook is above a limit, or it
-        does not follow the schema in Notes. A workbook value of the wrong type for its
-        option, such as the number ``1`` for ``optimization_options``, also raises
-        ``ValueError``.
+        If the suffix is neither ``.xlsx`` nor ``.ods``, the workbook exceeds a limit, it does not
+        follow the schema in Notes, or a model and stored data are both given. A workbook value of
+        the wrong type for its option, such as the number ``1`` for ``optimization_options``, also
+        raises ``ValueError``.
     FileNotFoundError
         If the workbook does not exist.
     ImportError
@@ -217,103 +211,74 @@ def parse_xray_workbook(
 
     Notes
     -----
-    The function reads the required sheets, constructs a temporary ``XRayDomain``, and
-    validates its complete configuration.
-    It retains supplied object identities while it replaces validated fields. It resets
-    model-dependent runtime state and preserves its save directory.
-    If no evaluator override is supplied, it retains the existing evaluator when an existing
-    domain is given.
-
-    Two limit objects apply before any worksheet data is created. ``input_limits`` bounds
-    the file, the archive, and every worksheet, cell text, and literal. The X-Ray
-    ``resource_limits`` of the supplied domain, or the defaults without one, bound the
-    sheet count and the theme size, which only an Excel workbook has. The OpenDocument
-    preflight (:func:`designoptpy.core.io.preflight_opendocument_worksheets`) checks every
-    sheet of an ``.ods`` workbook, also a ``Stored Samples`` sheet that ``sample_data``
-    replaces, because its parser builds every sheet when it opens the file.
-
-    Provenance
-        After the file-size and archive checks, and before any sheet is parsed, the reader
-        records the file identity in ``XRayDomain.source_workbook``: the resolved path, the
-        size in bytes, the modification time in UTC with nine fraction digits, and the SHA-256
-        digest of the file bytes (:class:`~designoptpy.sso.xray.SourceWorkbook`). The record
-        describes the file as the reader opened it; a file that changes during the read is not
-        detected. It is not a computation input, so it never makes a result stale.
+    After the file-size and archive checks, and before any sheet is parsed, the reader records the
+    file identity in ``XRayDomain.source_workbook`` (see
+    :class:`~designoptpy.sso.xray.SourceWorkbook`). A file that changes during the read is not
+    detected.
 
     Workbook schema
-        A workbook must have these five sheet names exactly. The first row contains column
-        headers.
-        Every listed column must exist, including display metadata columns with blank cells.
+        The workbook has these five sheets, with these exact names. The first row holds the column
+        headers. Every listed column must exist, also a display metadata column with blank cells.
 
-        * ``Design Variables``: ``Variable Name``, ``Display Name``, ``Description``,
-          ``Unit``, ``Design Space Lower Bound``, ``Design Space Upper Bound``,
-          ``Solution Box Lower Bound``, and ``Solution Box Upper Bound``.
-        * ``Constant Parameters``: ``Variable Name``, ``Display Name``, ``Description``,
-          ``Unit``, and ``Value``.
+        * ``Design Variables``: ``Variable Name``, ``Display Name``, ``Description``, ``Unit``,
+          ``Design Space Lower Bound``, ``Design Space Upper Bound``, ``Solution Box Lower Bound``,
+          and ``Solution Box Upper Bound``.
+        * ``Constant Parameters``: ``Variable Name``, ``Display Name``, ``Description``, ``Unit``,
+          and ``Value``.
         * ``Quantities of Interest``: ``Variable Name``, ``Display Name``, ``Description``,
-          ``Unit``, ``Critical Lower Value``, ``Critical Upper Value``,
-          ``Text when violated``, and ``Color of points where violated``.
+          ``Unit``, ``Critical Lower Value``, ``Critical Upper Value``, ``Text when violated``, and
+          ``Color of points where violated``.
         * ``Desired Plots``: ``Design Variable x-axis`` and ``Design Variable y-axis``.
         * ``Other Options``: ``Description`` and ``Value``.
 
-        An optional ``Stored Samples`` sheet holds one numeric column per declared
-        variable and quantity, in any order. These column names match record names
-        exactly, including punctuation and case. The Other Options row
-        ``physical_feasibility_columns`` names additional direct physical measures: one quoted
-        name, such as ``'mass'``, or a one-row or one-column cell of names, such as
-        ``{'mass','cost'}``. A blank option means none.
-        Those names require the stored sheet. Other stored columns are ignored. Numeric
-        text ``Inf`` or ``+Inf`` explicitly marks rejection; missing measures raise the
-        same NaN error as direct stored arrays. Reading this sheet requires no model.
+        An optional ``Stored Samples`` sheet holds one numeric column per declared variable and
+        quantity, in any order. Its column names match the record names exactly, including
+        punctuation and case. Other stored columns are ignored. The ``Other Options`` row
+        ``physical_feasibility_columns`` names additional direct physical measures: one quoted name,
+        such as ``'mass'``, or a one-row or one-column cell of names, such as ``{'mass','cost'}``. A
+        blank value means none. These names require the stored sheet. The numeric text ``Inf`` or
+        ``+Inf`` marks a rejection; a missing measure raises the NaN error of stored arrays. Reading
+        this sheet requires no model.
 
-        Sheet names are exact. Column heading matching ignores capitalization, spaces, and
-        punctuation. It retains only lowercase ASCII letters and digits. Normalized headings
-        must be unique.
-        The reader ignores fully blank rows and retains the order of other rows. Variable
-        rows define
-        design columns. Parameter rows define the constant parameter vector. Quantity rows
-        define performance columns. At least one variable is required. The remaining sheets
-        can contain only headers.
+        Header matching ignores capitalization, spaces, and punctuation: it keeps only lowercase
+        ASCII letters and digits. Normalized headings must be unique. The reader ignores fully blank
+        rows and keeps the order of the other rows. Variable rows define the design columns,
+        parameter rows the constant parameter vector, and quantity rows the performance columns. At
+        least one variable is required; the other sheets can hold only headers.
 
-        Variable and quantity names are required. Parameter names and finite values are
-        required for populated parameter rows. Blank display names use the corresponding name.
-        Blank descriptions, units, and violation text become empty text. Bounds use the same
-        units as the corresponding design coordinate or raw performance measure.
+        Variable and quantity names are required. A populated parameter row needs a name and a
+        finite value. A blank display name selects the record name. Blank descriptions, units, and
+        violation texts become empty text. Bounds use the units of their design coordinate or raw
+        performance measure.
 
-        Text cells (names, display names, descriptions, units, violation text, plot axes,
-        the ``Other Options`` names, and the ``Stored Samples`` headers) give their text. A
-        numeric text cell gives the shortest decimal text that reads back to the same number,
-        without an exponent: 12 gives ``"12"`` and 1e-7 gives ``"0.0000001"``. A Boolean
-        cell gives ``true`` or ``false``. An Excel error cell, such as ``#N/A``, and a date
-        cell raise ``ValueError``.
+        Text cells (names, display names, descriptions, units, violation texts, plot axes, the
+        ``Other Options`` names, and the ``Stored Samples`` headers) give their text. A numeric text
+        cell gives the shortest decimal text that reads back to the same number, without an
+        exponent: 12 gives ``"12"`` and 1e-7 gives ``"0.0000001"``. A Boolean cell gives ``true`` or
+        ``false``. An Excel error cell, such as ``#N/A``, and a date cell raise ``ValueError``.
 
-        Numeric cells (bounds, parameter values, critical values, and stored samples) accept
-        a number or numeric text. A blank cell or white-space text means "not given". For
-        text, the reader removes the surrounding white space, replaces every comma with a
-        period (a decimal comma), and requires one number token of the DesignOptPy
-        spreadsheet literal grammar: an optional sign, ASCII digits with an optional decimal
-        point, and an optional ``e``, ``E``, ``d``, or ``D`` exponent, or ``inf``,
-        ``infinity``, or ``nan`` in any ASCII letter case. The token ``nan`` means "not
-        given", as a blank cell does. Other text, such as ``1_000`` or ``1.000,5``, raises
-        ``ValueError``. A decimal that overflows to infinity, such as ``1e999``, raises
-        ``ValueError``; only ``inf`` or ``infinity`` gives infinity. A numeric cell that
-        holds NaN, and a Boolean, error, or date cell, raise ``ValueError``. Because a comma is
-        always a decimal separator, thousands separators are not supported.
+        Numeric cells (bounds, parameter values, critical values, and stored samples) accept a
+        number or numeric text. A blank cell or white-space text means "not given". For text, the
+        reader removes the surrounding white space, replaces every comma with a period (a decimal
+        comma), and requires one number token of the spreadsheet literal grammar: an optional sign,
+        ASCII digits with an optional decimal point, and an optional ``e``, ``E``, ``d``, or ``D``
+        exponent, or ``inf``, ``infinity``, or ``nan`` in any ASCII letter case. The token ``nan``
+        means "not given". Other text, such as ``1_000`` or ``1.000,5``, raises ``ValueError``, and
+        so does a decimal that overflows to infinity, such as ``1e999``. A numeric cell that holds
+        NaN, and a Boolean, error, or date cell, raise ``ValueError``. A comma is always a decimal
+        separator, so thousands separators are not supported.
 
         Design-space bounds must be finite and ordered. A blank solution lower or upper bound
-        selects the corresponding one-quarter or three-quarter point of the design interval.
-        Supplied solution bounds must remain inside that interval. A blank quantity lower or
-        upper bound removes that side of its inclusive requirement by using infinity.
-        These infinite limits leave the other side unchanged. The optional ``Active``
-        column of ``Quantities of Interest`` holds a Boolean: a Boolean cell, the number 0 or
-        1, or the text ``true`` or ``false`` in any ASCII letter case, also when quoted.
-        False makes the quantity inactive, so its requirement is not checked. A blank cell or
-        an absent column keeps the quantity active.
+        selects the one-quarter or three-quarter point of the design interval. Supplied solution
+        bounds must lie inside that interval. A blank quantity lower or upper limit removes that
+        side of its inclusive requirement. The optional ``Active`` column of
+        ``Quantities of Interest`` holds a Boolean: a Boolean cell, the number 0 or 1, or the text
+        ``true`` or ``false`` in any ASCII letter case, also when quoted. False makes the quantity
+        inactive. A blank cell or an absent column keeps the quantity active.
 
-        Desired plot rows name two distinct variables. The first name selects the horizontal
-        axis; the second selects the vertical axis. The function retains row order and
-        orientation.
-        Reversed pairs remain distinct. With no pair rows, select every two-variable combination.
+        Desired plot rows name two distinct variables. The first name selects the horizontal axis,
+        the second the vertical axis. The reader keeps row order and orientation, so reversed pairs
+        stay distinct. Without pair rows, every two-variable combination is selected.
 
         Each ``Description`` cell of ``Other Options`` holds the exact name of one option:
         ``physical_feasibility_columns`` or one of the ``XRayDomain`` fields
@@ -324,52 +289,44 @@ def parse_xray_workbook(
         ``plot_options_intervals``, ``plot_options_box``, ``axis_labels_options``,
         ``legend_options``, ``draggable_lines_color``, ``draggable_line_options``,
         ``patch_relative_width``, ``patch_alpha``, ``patch_options``, ``physical_lower``, and
-        ``physical_upper``. Names are exact: letter case, spaces, and punctuation count, and no
-        name has an alias. The reader checks the name before the value, so an unknown name
-        raises ``ValueError`` also when its value is blank. A repeated name raises
-        ``ValueError``. The reader ignores rows whose name is empty or holds only white space.
-        Nonempty values use bounded literal parsing. A blank value or ``[]`` sets nothing:
-        the option keeps the value of the supplied domain, or the field default for a new
-        domain. The quoted empty text ``''`` is text, not blank. Omitted options behave the same.
-        An Excel error cell in ``Value`` raises ``ValueError``.
+        ``physical_upper``. Letter case, spaces, and punctuation count, and no name has an alias.
+        The reader checks every name before any value, so an unknown name raises ``ValueError`` also
+        when its value is blank. A repeated name raises ``ValueError``. Rows whose name is empty or
+        white space are ignored. A nonempty value is a literal. A blank value or ``[]`` sets
+        nothing: the option keeps the value of the supplied domain, or the field default for a new
+        domain. An omitted option does the same. The quoted empty text ``''`` is text, not blank. An
+        Excel error cell in ``Value`` raises ``ValueError``.
 
         The text value of a real-scalar option (``number_samples_per_plot``, ``monitor``,
         ``maximum_number_of_plots_per_row``, ``maximum_evaluation_batch_size``,
         ``patch_relative_width``, ``patch_alpha``, and a scalar ``physical_lower`` or
-        ``physical_upper``) reads a decimal comma, as the numeric sheets do: ``2,0`` is 2
-        and ``0,5`` is 0.5. A comma is always a decimal
-        separator, so ``1,000`` is 1. Text that starts with ``[`` stays a literal matrix, in
-        which a comma separates entries. ``physical_lower`` and ``physical_upper`` also accept
-        a one-row or one-column matrix, such as ``[-1 -2]``, one entry per physical measure
-        column.
+        ``physical_upper``) reads a decimal comma, as a numeric cell does: ``2,0`` is 2 and
+        ``1,000`` is 1. Text that starts with ``[`` stays a literal matrix, in which a comma
+        separates entries. ``physical_lower`` and ``physical_upper`` also accept a one-row or
+        one-column matrix, such as ``[-1 -2]``, with one entry per physical measure column.
 
-        ``optimization_options`` is a name-value cell: one row of alternating names and
-        values, such as ``{'trimming_slack',0.25,'maximum_trimming_passes',Inf}``, or rows of
-        two entries, such as ``{'trimming_slack',0.25;'maximum_trimming_passes',Inf}``. The
-        names are box batch-table columns, compared exactly, and the values follow the
-        batch-table cell rules. Unset names keep the source defaults: the
-        ``BoxSsoOptions`` defaults for a model, and reduced trimming passes with a 200-pass
-        cap for stored samples. The reader builds these options once while it reads the
-        workbook, so an unknown name or an invalid value raises ``ValueError`` before any
-        projection or optimization. The name ``requirement_space`` selects the rule that
-        labels samples acceptable and useful during the box optimization, ``Omega0`` to
-        ``Omega3``. The plots do not use it: their categories come from the performance and
-        physical feasibility labels alone.
+        ``optimization_options`` is a name-value cell: one row of alternating names and values, such
+        as ``{'trimming_slack',0.25,'maximum_trimming_passes',Inf}``, or rows of two entries, such
+        as ``{'trimming_slack',0.25;'maximum_trimming_passes',Inf}``. The names and values follow
+        ``XRayDomain.optimization_options``. The reader builds these options once, so an unknown
+        name or an invalid value raises ``ValueError`` before any projection or optimization. The
+        name ``requirement_space`` selects the rule that labels samples during the box optimization,
+        ``Omega0`` to ``Omega3``. The plots do not use it: their categories come from the
+        performance and physical feasibility labels alone.
 
-        The violation color of a quantity comes from an explicit color name, hexadecimal
-        color, or three-entry matrix such as ``[1 0 0]`` in ``Color of points where
-        violated``, else from the optional ``Color of points where violated background``
-        packed Excel color column. Otherwise, it resolves the color cell's fill, including its
-        theme and tint. An OpenDocument cell gives its background color, which has no theme
-        or tint. The color is red when none is available. RGB components must lie in
-        [0, 1]. The text ``none`` raises ``ValueError``, because it would draw nothing.
+        The violation color of a quantity comes from an explicit color name, hexadecimal color, or
+        three-entry matrix such as ``[1 0 0]`` in ``Color of points where violated``; else from the
+        optional ``Color of points where violated background`` column, a packed Excel color; else
+        from the fill of the color cell, including its theme and tint. An OpenDocument cell gives
+        its background color, which has no theme or tint. Without any of these, the color is the red
+        of bad designs. RGB components lie in [0, 1]. The text ``none`` raises ``ValueError``,
+        because it would draw nothing.
 
     Examples
     --------
-    The source checkout includes a complete development workbook at
-    ``designoptpy/examples/application_examples/data/XRayInputCarCrash.xlsx``.
-    Its five worksheets illustrate this schema. Development workbooks are excluded from
-    installable package archives.
+    The source checkout holds a complete development workbook at
+    ``designoptpy/examples/application_examples/data/XRayInputCarCrash.xlsx``. Its five worksheets
+    illustrate this schema. Installable package archives do not include it.
     """
 
     if domain_configuration is not None and not isinstance(domain_configuration, XRayDomain):
@@ -469,21 +426,15 @@ def _source_workbook(path: Path) -> SourceWorkbook:
     Returns
     -------
     SourceWorkbook
-        ``path`` as text, the size and the modification time from one ``stat`` call, and
-        the SHA-256 digest of the file bytes, read in chunks of 1 MiB.
+        ``path`` as text, the size and the modification time from one ``stat`` call, and the SHA-256
+        digest of the file bytes, read in chunks of 1 MiB. ``modified_utc`` comes from
+        ``st_mtime_ns``, so it keeps the nanoseconds that the file system reports (see
+        :func:`_utc_text`).
 
     Raises
     ------
     OSError
         If the file cannot be read.
-
-    Notes
-    -----
-    ``modified_utc`` comes from ``st_mtime_ns``, so it keeps the exact nanoseconds that the
-    file system reports. The calendar conversion is the proleptic Gregorian calendar without
-    leap seconds. A time before 1970-01-01 or after 9999-12-31T23:59:59.999999999Z, the last
-    instant of Python ``datetime``, gives ``None``; DesignOptRs applies the same bounds, so
-    both write the same text for the same file.
     """
     status = path.stat()
     digest = hashlib.sha256()
@@ -509,13 +460,14 @@ def _utc_text(nanoseconds: int) -> str | None:
     Returns
     -------
     str | None
-        ``YYYY-MM-DDTHH:MM:SS.fffffffffZ``, or ``None`` for a negative time or a time after
-        9999-12-31T23:59:59.999999999Z.
+        ``YYYY-MM-DDTHH:MM:SS.fffffffffZ`` in the proleptic Gregorian calendar without leap seconds.
+        None for a negative time or a time after 9999-12-31T23:59:59.999999999Z, the last instant of
+        Python ``datetime``.
 
     Notes
     -----
-    The whole seconds go through ``datetime``; the fraction stays an integer, so no float
-    rounding can change a digit.
+    The whole seconds go through ``datetime``; the fraction stays an integer, so no float rounding
+    can change a digit.
     """
     seconds, fraction = divmod(nanoseconds, 1_000_000_000)
     if nanoseconds < 0 or seconds > _LAST_UTC_SECOND:
@@ -527,29 +479,22 @@ def _utc_text(nanoseconds: int) -> str | None:
 def _check_workbook_optimization_options(configured: object, *, stored: bool) -> None:
     """Build the options of the ``optimization_options`` cell once, and discard them.
 
+    The check moves the errors of the cell to read time, before any projection or optimization and
+    before the supplied domain changes. The domain keeps the mapping, and the optimization builds
+    the options again with the same rule.
+
     Parameters
     ----------
     configured : object
-        The validated domain value of the cell: a read-only mapping with text keys.
+        Validated domain value of the cell. Only a mapping is checked.
     stored : bool
-        True when the domain holds stored samples. It selects the stored-source defaults.
-
-    Returns
-    -------
-    None
-        No return value. The domain keeps the mapping, and the optimization builds it again
-        with the same rule.
+        True when the domain holds stored samples. It selects the stored-data defaults.
 
     Raises
     ------
     ValueError
-        If the mapping holds a name that is not a box batch-table column, or an invalid
-        value. The message names ``optimization_options``.
-
-    Notes
-    -----
-    The check moves the errors of the cell to read time, before any projection or
-    optimization, and before the supplied domain changes. DesignOptRs applies the same rule.
+        If the mapping holds a name that is not a box batch-table column, or an invalid value. The
+        message names ``optimization_options``.
     """
     if not isinstance(configured, Mapping):
         return
@@ -564,16 +509,15 @@ def _workbook_path(
 ) -> Path:
     """Return the resolved path of an admitted ``.xlsx`` or ``.ods`` workbook.
 
-    The function appends ``.xlsx`` when no suffix is supplied. It accepts the suffixes
-    ``.xlsx`` and ``.ods`` in any letter case and rejects another suffix, a missing file, and
-    a file above ``limits.maximum_file_bytes``. An ``.xlsx`` archive must also pass the
-    archive checks here. The OpenDocument preflight checks an ``.ods`` archive when the
-    workbook is read. These checks run before the workbook reader allocates worksheet data.
+    The checks run before the reader allocates worksheet data. An ``.xlsx`` archive passes the
+    archive checks here; the OpenDocument preflight checks an ``.ods`` archive when the workbook is
+    read.
 
     Parameters
     ----------
     filename : str | Path
-        Workbook path, with the ``.xlsx`` or ``.ods`` suffix, or without a suffix.
+        Workbook path, with the suffix ``.xlsx`` or ``.ods`` in any letter case, or without a
+        suffix, which selects ``.xlsx``.
     limits : InputLimits
         File-size and archive limits.
     resource_limits : XRayResourceLimits
@@ -591,7 +535,8 @@ def _workbook_path(
     FileNotFoundError
         If the file does not exist.
     ValueError
-        If the suffix is neither ``.xlsx`` nor ``.ods``, or a limit or archive check fails.
+        If the suffix is neither ``.xlsx`` nor ``.ods``, the file is larger than
+        ``limits.maximum_file_bytes``, or an archive check fails.
     """
     if not isinstance(filename, (str, Path)):
         raise TypeError("filename must be a path or string")
@@ -619,10 +564,9 @@ def _validate_xlsx_archive(
 ) -> None:
     """Check the workbook archive metadata before any worksheet is opened.
 
-    The function applies the shared member, expanded-size, and compression-ratio limits of
-    ``limits``. It then applies the theme byte limit and the sheet limit of
-    ``resource_limits``. The sheet limit applies both to the declared sheets and to the
-    worksheet members. A file that is not a ZIP container raises ``ValueError``.
+    The function applies the member, expanded-size, and compression-ratio limits of ``limits``, then
+    the theme byte limit and the sheet limit of ``resource_limits``. The sheet limit applies both to
+    the declared sheets and to the worksheet members.
 
     Parameters
     ----------
@@ -632,11 +576,6 @@ def _validate_xlsx_archive(
         Archive member, expanded-size, and compression-ratio limits.
     resource_limits : XRayResourceLimits
         Theme-size and sheet-count limits.
-
-    Returns
-    -------
-    None
-        No return value.
 
     Raises
     ------
@@ -675,8 +614,8 @@ def _validate_xlsx_archive(
 def _validate_workbook_sheet_count(archive: ZipFile, maximum_sheets: int) -> None:
     """Count the sheets that ``xl/workbook.xml`` declares, without building a document tree.
 
-    The function raises ``ValueError`` above ``maximum_sheets`` or for malformed metadata.
-    Parsing needs the defensive ``defusedxml`` dependency.
+    A Simple API for XML (SAX) handler sees each streamed start element and compares its local name,
+    after any namespace prefix, with ``sheet``.
 
     Parameters
     ----------
@@ -685,24 +624,13 @@ def _validate_workbook_sheet_count(archive: ZipFile, maximum_sheets: int) -> Non
     maximum_sheets : int
         Positive sheet limit.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Raises
     ------
     ValueError
         If the workbook declares more than ``maximum_sheets`` sheets or its metadata XML is
         malformed.
     ImportError
-        If ``defusedxml`` is absent.
-
-    Notes
-    -----
-    A Simple API for XML (SAX) handler sees each streamed start element. It compares the
-    local element name, after any namespace prefix, with ``sheet``. Document type
-    definitions are forbidden, which blocks entity expansion.
+        If ``defusedxml`` is not installed.
     """
     try:
         from defusedxml import sax as defensive_sax
@@ -713,70 +641,30 @@ def _validate_workbook_sheet_count(archive: ZipFile, maximum_sheets: int) -> Non
         ) from error
 
     class _SheetLimitError(ValueError):
-        """Report a workbook sheet count above the configured limit.
-
-        The streaming sheet counter raises this ValueError subtype.
-
-        Notes
-        -----
-        A distinct subtype preserves the limit error instead of converting it to a
-        malformed-document error.
-        """
+        """Sheet-count error, kept apart from a malformed-document error."""
 
     class _SheetCountHandler(ContentHandler):
-        """Count workbook sheet elements as the parser streams them.
-
-        The handler retains only a scalar count and rejects values above the enclosing
-        resource limit.
-
-        Notes
-        -----
-        A Simple API for XML (SAX) handler observes each Extensible Markup Language (XML)
-        start element without retaining a document tree.
-        """
+        """Streaming handler that counts the ``sheet`` start elements and enforces the limit."""
 
         def __init__(self) -> None:
-            """Initialize a sheet parser handler with a zero count.
-
-            No call-time inputs.
-
-            The initializer calls the parent initializer before it sets the count.
-
-            Returns
-            -------
-            None
-                No return value.
-
-            Notes
-            -----
-            Only the count is retained; sheet elements need no in-memory document tree.
-            """
+            """Start the count at zero."""
             super().__init__()
             self.count = 0
 
         def startElement(self, name: str, attributes: object) -> None:  # noqa: N802
-            """Count a workbook sheet start element and enforce the limit.
-
-            The method ignores attributes and non-sheet elements. It raises the sheet-limit
-            error when the count exceeds the limit.
+            """Count a ``sheet`` start element and raise when the count exceeds the limit.
 
             Parameters
             ----------
             name : str
-                Qualified element name supplied by the streaming parser.
+                Qualified element name. Its local name, after any prefix, is compared.
             attributes : object
-                Parser attribute collection for the element. Workbook sheet
-                counting does not inspect attributes.
+                Attributes of the element, required by the SAX handler interface.
 
-            Returns
-            -------
-            None
-                No return value.
-
-            Notes
-            -----
-            The method matches the local element name after it removes the XML prefix before
-            a colon. It counts each streamed declaration independently.
+            Raises
+            ------
+            _SheetLimitError
+                If the count exceeds the sheet limit.
             """
             del attributes
             if name.rsplit(":", maxsplit=1)[-1] != "sheet":
@@ -810,15 +698,18 @@ type _WorkbookRow = tuple[dict[str, object], dict[str, object]]
 
 @dataclass(frozen=True, slots=True)
 class _WorksheetData:
-    """Store normalized worksheet rows and color metadata.
+    """Normalized worksheet rows with their cells, and the workbook theme colors.
 
-    The record holds header names, value and cell pairs, and the resolved theme color
-    sequence.
+    Row parsers read values and fill styles from the same row, without reopening the workbook.
 
-    Notes
-    -----
-    The read-only wrapper lets row parsers read values and fill styles from the same row
-    without reopening the workbook.
+    Attributes
+    ----------
+    headers : frozenset[str]
+        Nonempty header names.
+    rows : tuple[tuple[dict[str, object], dict[str, object]], ...]
+        Nonempty rows in sheet order: the values and the cells, both keyed by header.
+    theme_colors : tuple[str | None, ...], default=()
+        Theme colors for fill resolution (see :func:`_theme_colors`).
     """
 
     headers: frozenset[str]
@@ -833,7 +724,12 @@ def _read_workbook(
     *,
     read_stored_samples: bool = True,
 ) -> dict[str, _WorksheetData]:
-    """Read the five required worksheets and the theme colors of an admitted workbook.
+    """Read the required worksheets and the theme colors of an admitted workbook.
+
+    Worksheet dimensions are checked from the XML before the reader loads any data. The reader opens
+    the workbook read-only and uses the formula results that the spreadsheet program saved (the
+    formula cache); it does not recalculate formulas. An ``.ods`` workbook goes to
+    :func:`_read_opendocument_workbook` and has no theme colors.
 
     Parameters
     ----------
@@ -842,12 +738,15 @@ def _read_workbook(
     limits : InputLimits
         Worksheet, cell text, and literal limits.
     resource_limits : XRayResourceLimits
-        Source of the theme byte limit.
+        Source of the theme byte limit and the sheet limit.
+    read_stored_samples : bool, default=True
+        True also reads an optional ``Stored Samples`` sheet. False leaves it unread, so its size
+        cannot block a replacement by ``sample_data``.
 
     Returns
     -------
     dict[str, _WorksheetData]
-        Normalized values and cells of each required worksheet, keyed by its name.
+        Normalized values and cells of each read worksheet, keyed by its name.
 
     Raises
     ------
@@ -856,15 +755,6 @@ def _read_workbook(
     ValueError
         If a required worksheet is missing, the workbook holds more sheets than
         ``resource_limits.maximum_sheets``, or its content exceeds the limits.
-
-    Notes
-    -----
-    Worksheet dimensions are checked from the XML before the reader loads any data. The
-    reader opens the workbook read-only and uses the formula results that the spreadsheet
-    program saved (the formula cache); it does not recalculate formulas. It is always closed.
-    An ``.ods`` workbook is read with :func:`designoptpy.core.io.load_opendocument_workbook`,
-    which checks every sheet before it parses them, and resolves the cell fills of
-    ``Quantities of Interest``. It has no theme colors.
     """
     if path.suffix.casefold() == ".ods":
         return _read_opendocument_workbook(
@@ -915,6 +805,10 @@ def _read_opendocument_workbook(
 ) -> dict[str, _WorksheetData]:
     """Read the required worksheets of an admitted OpenDocument spreadsheet.
 
+    :func:`designoptpy.core.io.load_opendocument_workbook` checks every sheet before it parses them
+    and resolves the cell fills of ``Quantities of Interest``. The sheet limit here is then the same
+    structure rule as for an ``.xlsx`` workbook, not a parse bound.
+
     Parameters
     ----------
     path : pathlib.Path
@@ -929,22 +823,15 @@ def _read_opendocument_workbook(
     Returns
     -------
     dict[str, _WorksheetData]
-        Normalized values and cells of each required worksheet, keyed by its name.
+        Normalized values and cells of each read worksheet, keyed by its name.
 
     Raises
     ------
     ImportError
         If python-calamine or defusedxml is not installed.
     ValueError
-        If the preflight fails, the workbook holds more than
-        ``resource_limits.maximum_sheets`` sheets, or a required sheet is missing.
-
-    Notes
-    -----
-    The preflight has already bounded the parse of every sheet, so the sheet limit here is
-    the same structure rule as for an ``.xlsx`` workbook, not a parse bound. A
-    ``Stored Samples`` sheet that ``sample_data`` replaces is still checked, because the
-    parser builds every sheet.
+        If the preflight fails, the workbook holds more than ``resource_limits.maximum_sheets``
+        sheets, or a required sheet is missing.
     """
     workbook = load_opendocument_workbook(path, limits, fill_worksheets=("Quantities of Interest",))
     try:
@@ -988,23 +875,23 @@ def _worksheet_rows(
     *,
     info: WorksheetXMLInfo | None,
 ) -> _WorksheetData:
-    """Return normalized worksheet headers, nonempty rows, and cell metadata.
+    """Return the headers, the nonempty rows, and the cells of one worksheet.
 
-    The function iterates rows with a bound, and nonempty headers must be unique.
-    Stored-sample headers keep their exact column names; configuration-sheet headers are
-    normalized. Header cells follow :func:`_cell_text`, so a numeric stored header names a
-    column. The function rejects numeric formula cells without usable cached results.
+    The first row defines the headers. ``Stored Samples`` headers keep their exact column names; the
+    headers of the other sheets are normalized with :func:`_canonical_header`. Header cells follow
+    :func:`_cell_text`, so a numeric stored header names a column. Rows whose named values are all
+    empty are skipped.
 
     Parameters
     ----------
     worksheet : object
-        Open ``openpyxl`` worksheet.
+        Open OpenPyXL worksheet, or an OpenDocument worksheet.
     theme_colors : tuple[str | None, ...]
-        Workbook theme colors as six-digit hexadecimal text, or ``None`` where unavailable.
+        Workbook theme colors, carried to the result for later fill resolution.
     limits : InputLimits
         Row, column, cell, and text limits.
     info : WorksheetXMLInfo | None
-        Formula-cell coordinates found by the archive preflight, or ``None``.
+        Formula-cell coordinates found by the preflight, or None.
 
     Returns
     -------
@@ -1016,13 +903,6 @@ def _worksheet_rows(
     ValueError
         If headers repeat under their matching rule, a header cell is an error or date cell, a
         numeric formula cell has no usable cached number, or a limit is exceeded.
-
-    Notes
-    -----
-    The first row defines field names. Later rows pair values with their original cells,
-    preserving fill metadata.
-    The function skips rows whose named values are all empty. Theme colors accompany the
-    result for later fill resolution.
     """
     sheet = cast(Any, worksheet)
     rows = cast(
@@ -1086,57 +966,34 @@ def _worksheet_rows(
 
 
 def _canonical_header(text: str) -> str:
-    """Return a lowercase letters-and-digits worksheet field name.
-
-    The function case-folds the header text. It then removes every character except
-    lowercase letters and digits.
-
-    Parameters
-    ----------
-    text : str
-        Header text from :func:`_cell_text`.
-
-    Returns
-    -------
-    str
-        Case-folded text containing only ASCII lowercase letters and digits.
-        Equivalent punctuation and capitalization give the same lookup key.
-
-    Notes
-    -----
-    Normalized names match workbook columns regardless of spaces, punctuation, or
-    capitalization.
-    """
+    """Return the header text case-folded, without characters other than ``a-z`` and ``0-9``."""
     return re.sub(r"[^a-z0-9]", "", text.casefold())
 
 
 def _cell_text(cell: object) -> str:
-    """Return the text of one workbook text cell with the shared cell-text rule.
+    """Return the text of one workbook text cell.
 
     Parameters
     ----------
     cell : object
-        OpenPyXL cell, read with ``values_only=False``, or ``None`` for a cell after the end
-        of a short row.
+        Workbook cell, or None for a cell after the end of a short row.
 
     Returns
     -------
     str
-        The untrimmed text of a text cell; empty text for an empty cell; ``"true"`` or
-        ``"false"`` for a Boolean cell; and the shortest decimal text that reads back to the
-        same number, without an exponent, for a numeric cell (12 gives ``"12"`` and 1e-7 gives
-        ``"0.0000001"``).
+        The untrimmed text of a text cell; empty text for an empty cell; ``"true"`` or ``"false"``
+        for a Boolean cell; and the shortest decimal text that reads back to the same number,
+        without an exponent, for a numeric cell (12 gives ``"12"`` and 1e-7 gives ``"0.0000001"``).
 
     Raises
     ------
     ValueError
-        If the cell holds an Excel error value, such as ``#N/A``, or a date or another value.
+        If the cell holds an Excel error value, such as ``#N/A``, a date, or another value.
 
     Notes
     -----
-    DesignOptRs converts the same cells to the same text, so a numeric or Boolean name cell
-    names the same record in both readers. An error cell gives its error text in value-only
-    reading, so the cell type ``"e"`` identifies it.
+    An error cell gives its error text in value-only reading, so the cell type ``"e"`` identifies
+    it.
     """
     value = getattr(cell, "value", None)
     coordinate = getattr(cell, "coordinate", "?")
@@ -1157,18 +1014,7 @@ def _cell_text(cell: object) -> str:
 
 
 def _is_error_cell(cell: object) -> bool:
-    """Return whether a workbook cell holds an Excel error value.
-
-    Parameters
-    ----------
-    cell : object
-        OpenPyXL cell, or ``None``.
-
-    Returns
-    -------
-    bool
-        True when the cell type is ``"e"``, as for ``#N/A`` or ``#DIV/0!``.
-    """
+    """Return whether a workbook cell holds an Excel error value, such as ``#N/A``."""
     return getattr(cell, "data_type", None) == "e"
 
 
@@ -1177,34 +1023,7 @@ def _require_headers(
     required: Sequence[str],
     sheet: str,
 ) -> None:
-    """Reject a worksheet missing required normalized columns.
-
-    The ``sheet`` name identifies the rejected worksheet in the error.
-
-    Parameters
-    ----------
-    data : _WorksheetData
-        Worksheet headers and rows.
-    required : Sequence[str]
-        Normalized required header names.
-    sheet : str
-        Worksheet name used in the error message.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Raises
-    ------
-    ValueError
-        If a required header is missing.
-
-    Notes
-    -----
-    The function compares each required name with the retained header set before it parses
-    records.
-    """
+    """Raise ValueError that names ``sheet`` when a required normalized header is missing."""
     missing = [name for name in required if name not in data.headers]
     if missing:
         raise ValueError(f"{sheet} sheet is missing columns: {', '.join(missing)}")
@@ -1213,34 +1032,27 @@ def _require_headers(
 def _variables_from_rows(
     data: _WorksheetData,
 ) -> tuple[DesignVariable, ...]:
-    """Build design variable records from worksheet rows.
+    """Build the design variable records from the ``Design Variables`` rows.
 
-    The function requires names, outer bounds, and all required columns. It also requires at
-    least one variable. When a solution bound is absent, it uses the corresponding endpoint of
-    the central half of the design interval.
+    A blank solution bound selects the one-quarter or three-quarter point of the design interval.
+    ``Box.interpolate`` computes these points without overflow in a midpoint sum or an interval
+    width.
 
     Parameters
     ----------
     data : _WorksheetData
-        Validated headers and worksheet row values. Blank solution bounds are optional.
+        Rows of the ``Design Variables`` worksheet.
 
     Returns
     -------
-    tuple of DesignVariable
-        Ordered variables with finite solution bounds inside their design intervals.
+    tuple[DesignVariable, ...]
+        Variables in row order, with finite solution bounds inside their design intervals.
 
     Raises
     ------
     ValueError
-        If a required column, name, variable, or valid numerical bound is missing.
-
-    Notes
-    -----
-    The function interpolates the endpoints at one-quarter and three-quarters of the
-    interval.
-    Stable box interpolation avoids overflow in a midpoint sum or full interval width.
-    Supplied solution bounds retain their values instead of using these defaults.
-    DesignVariable construction validates finite ordered bounds and containment.
+        If a column, a name, or a design-space bound is missing, no variable is defined, or a record
+        check fails.
     """
     required = (
         "variablename",
@@ -1288,10 +1100,7 @@ def _variables_from_rows(
 def _parameters_from_rows(
     data: _WorksheetData,
 ) -> tuple[DesignParameter, ...]:
-    """Build constant parameter records from worksheet rows.
-
-    The function requires parameter columns and preserves workbook row order. An empty
-    worksheet yields an empty parameter tuple.
+    """Build the constant parameter records from the ``Constant Parameters`` rows.
 
     Parameters
     ----------
@@ -1301,17 +1110,12 @@ def _parameters_from_rows(
     Returns
     -------
     tuple[DesignParameter, ...]
-        Parameters in row order.
+        Parameters in row order. An empty worksheet gives an empty tuple.
 
     Raises
     ------
     ValueError
         If a column is missing, a value is not numeric, or a record check fails.
-
-    Notes
-    -----
-    The function converts numeric entries and display metadata before record construction
-    checks each required name and finite value.
     """
     required = ("variablename", "displayname", "description", "unit", "value")
     _require_headers(data, required, "Constant Parameters")
@@ -1331,11 +1135,11 @@ def _quantities_from_rows(
     data: _WorksheetData,
     limits: InputLimits,
 ) -> tuple[QuantityOfInterest, ...]:
-    """Build quantity of interest records from worksheet rows.
+    """Build the quantity of interest records from the ``Quantities of Interest`` rows.
 
-    The function requires names and quantity columns. Missing lower and upper limits become
-    negative and positive infinity. The optional ``Active`` column decides whether each
-    quantity is active; a blank cell or an absent column means active.
+    A blank limit is infinite (unbounded). The violation color follows :func:`_workbook_color`. An
+    ``Active`` value is a literal and then follows the Boolean rule of the options; a blank cell or
+    an absent column means active.
 
     Parameters
     ----------
@@ -1347,22 +1151,13 @@ def _quantities_from_rows(
     Returns
     -------
     tuple[QuantityOfInterest, ...]
-        Quantities in row order. A blank limit is infinite (unbounded).
+        Quantities in row order.
 
     Raises
     ------
     ValueError
-        If a column or name is missing, a limit is not numeric, an ``Active`` value is not a
+        If a column or a name is missing, a limit is not numeric, an ``Active`` value is not a
         Boolean, or a record check fails.
-
-    Notes
-    -----
-    The function reads violation colors from explicit values or cell styles.
-    ``QuantityOfInterest`` construction validates limit order and color components. An
-    ``Active`` value uses the shared literal grammar and then the Boolean rule of the
-    ``Other Options``: a Boolean cell, the number 0 or 1, or the text ``true`` or ``false``
-    in any ASCII letter case, also when quoted. DesignOptRs writes this column, so an inactive
-    quantity of a DesignOptRs workbook stays inactive here.
     """
     required = (
         "variablename",
@@ -1414,10 +1209,9 @@ def _quantities_from_rows(
 def _pairs_from_rows(
     data: _WorksheetData,
 ) -> tuple[tuple[str, str], ...]:
-    """Return named projection pairs from the desired plots worksheet.
+    """Return the named projection pairs of the ``Desired Plots`` rows.
 
-    The function requires horizontal and vertical variable columns. It preserves row order
-    and pair orientation.
+    Domain construction later resolves the names to zero-based variable indices.
 
     Parameters
     ----------
@@ -1432,12 +1226,7 @@ def _pairs_from_rows(
     Raises
     ------
     ValueError
-        If a required column is missing.
-
-    Notes
-    -----
-    The function converts cell values to text. Domain construction later resolves those
-    names to validated zero-based variable indices.
+        If a required column is missing, or a cell is not a text cell.
     """
     required = ("designvariablexaxis", "designvariableyaxis")
     _require_headers(data, required, "Desired Plots")
@@ -1453,14 +1242,11 @@ def _options_from_rows(
     *,
     read_stored_samples: bool = True,
 ) -> dict[str, object]:
-    """Read workbook options with exact names, bounded literal parsing, and domain defaults.
+    """Read the ``Other Options`` rows with exact names and bounded literal parsing.
 
-    The function requires description and value columns. Each description cell holds the exact
-    name of one option. The function checks every name before it parses any value, so an
-    unknown name fails also when its value is blank. It ignores rows whose name is empty or
-    holds only white space, and it rejects repeated names.
-    A literal is text representing a stored value, such as a number, list, or dictionary.
-    Literal parsing reads that value without executing arbitrary Python expressions.
+    The function checks every name before it parses any value. It ignores rows whose name is empty
+    or white space and rejects repeated names. Only the raw cell decides blankness: an empty cell or
+    white space is blank, but the quoted empty text ``''`` is text and reaches the option check.
 
     Parameters
     ----------
@@ -1475,38 +1261,26 @@ def _options_from_rows(
     Returns
     -------
     dict[str, object]
-        Values keyed by ``XRayDomain`` field name, plus ``physical_feasibility_columns`` when
-        that row is read. A blank option or ``[]`` has no entry.
+        Values keyed by ``XRayDomain`` field name, plus ``physical_feasibility_columns`` when that
+        row is read. A blank value or ``[]`` has no entry.
 
     Raises
     ------
     ValueError
-        If a column is missing, a name is unknown or repeated, a value is an Excel error
-        cell, or a literal is invalid. A literal error has a note that names the option.
+        If a column is missing, a name is unknown or repeated, a value is an Excel error cell, or a
+        literal is invalid. A literal error has a note that names the option.
 
     Notes
     -----
-    The function parses nonempty values under text, nesting, and element limits. A blank value
-    and the empty matrix ``[]`` set nothing, so the option keeps the value of the supplied
-    domain, or the ``XRayDomain`` field default when no domain is supplied. Only the raw cell
-    decides blankness: an empty cell or white space is blank, but the quoted empty text ``''``
-    is text and reaches option validation.
-
-    The text of an option in :data:`_REAL_SCALAR_OPTIONS` reads a decimal comma. The function
-    removes the surrounding white space and replaces every comma with a period. When the
-    result is one number token of the spreadsheet literal grammar, the value is that number.
-    Otherwise the value is the literal value of the original text, and the option check
-    rejects it. Text that starts with ``[`` stays a literal matrix. The numeric sheets apply
-    the same comma rule, and DesignOptRs applies it to these options too.
-
-    ``physical_lower`` and ``physical_upper`` also accept a one-row or one-column numeric
-    matrix, such as ``[-1 -2]`` or ``[0;0]``. The function stores it as a one-dimensional
-    float vector, one entry per physical measure column, the vector form of the domain field.
+    For the text of an option in :data:`_REAL_SCALAR_OPTIONS`, the function removes the surrounding
+    white space and replaces every comma with a period. When the result is one number token, the
+    value is that number. Otherwise the value is the literal of the original text, and the option
+    check rejects it. A one-row or one-column ``physical_lower`` or ``physical_upper`` matrix
+    becomes a one-dimensional float vector, the vector form of the domain field.
 
     The literal parser reads every number as a float. The values inside ``sampling_options``
-    therefore follow the batch-table cell rules, so a whole number such as ``5`` reaches the
-    sampler as the integer ``5``. Plot-option values stay unchanged, because Matplotlib
-    accepts floats.
+    therefore follow the batch-table cell rules, so a whole number such as ``5`` reaches the sampler
+    as the integer ``5``. Plot-option values stay unchanged, because Matplotlib accepts floats.
     """
     required = ("description", "value")
     _require_headers(data, required, "Other Options")
@@ -1562,27 +1336,27 @@ def _options_from_rows(
 
 
 def _stored_physical_columns(value: object, limits: InputLimits) -> tuple[str, ...]:
-    """Read the optional stored-sheet physical column names from one workbook cell.
+    """Read the stored-sheet physical column names of the ``physical_feasibility_columns`` cell.
 
     Parameters
     ----------
     value : object
-        Raw ``physical_feasibility_columns`` cell value.
+        Raw cell value.
     limits : InputLimits
         Text, nesting, and element limits of literal parsing.
 
     Returns
     -------
     tuple of str
-        Unique nonblank column names. A blank cell or ``[]`` gives no names. A quoted text
-        gives one name. A cell with one row or one column, such as ``{'a','b'}`` or
-        ``{'a';'b'}``, gives its names in order.
+        Unique nonblank column names. A blank cell or ``[]`` gives no names. A quoted text gives one
+        name. A cell with one row or one column, such as ``{'a','b'}`` or ``{'a';'b'}``, gives its
+        names in order.
 
     Raises
     ------
     ValueError
-        If the literal is malformed, holds a nontext or blank name, repeats a name, or is a
-        cell with several rows and several columns. The message names the workbook row.
+        If the literal is malformed, holds a nontext or blank name, repeats a name, or has several
+        rows and several columns. The message names the option.
     """
     message = "physical_feasibility_columns must name columns of the Stored Samples sheet"
     if _is_empty(value):
@@ -1615,12 +1389,29 @@ def _samples_from_rows(
     quantities: tuple[QuantityOfInterest, ...],
     physical_columns: tuple[str, ...],
 ) -> XRaySampleData:
-    """Read named numeric stored-design and response columns in record order.
+    """Read the named numeric stored-design and response columns in record order.
 
-    The worksheet must hold every variable, quantity, and requested physical column.
-    Other columns are ignored. The function returns immutable aligned observations. Missing
-    responses become NaN and raise the stored-data error; ``+Inf`` text explicitly marks
-    rejection.
+    Parameters
+    ----------
+    data : _WorksheetData
+        Rows of the ``Stored Samples`` worksheet. Columns that no record names are ignored.
+    variables : tuple[DesignVariable, ...]
+        Design variable records whose names select the design columns.
+    quantities : tuple[QuantityOfInterest, ...]
+        Quantity records whose names select the response columns.
+    physical_columns : tuple[str, ...]
+        Names of the additional physical measure columns.
+
+    Returns
+    -------
+    XRaySampleData
+        Read-only observations aligned with the records. ``Inf`` text marks a rejection.
+
+    Raises
+    ------
+    ValueError
+        If column names repeat, a named column is missing, a cell is not numeric, or a response is
+        missing (NaN).
     """
     variable_names = tuple(item.name for item in variables)
     quantity_names = tuple(item.name for item in quantities)
@@ -1652,10 +1443,6 @@ def _samples_from_rows(
 def _numeric_entry(value: object) -> float:
     """Return a numeric workbook value as a float.
 
-    The function returns NaN for absent or blank cells and for the text token ``nan``. It
-    rejects Boolean values and numeric NaN cells. It accepts real numbers or one number token
-    of the spreadsheet literal grammar, also with a decimal comma.
-
     Parameters
     ----------
     value : object
@@ -1664,25 +1451,21 @@ def _numeric_entry(value: object) -> float:
     Returns
     -------
     float
-        The number in ``[-inf, inf]``, or NaN when the cell is "not given": an absent or blank
-        cell, white-space text, or the text token ``nan`` with an optional sign.
+        The number in ``[-inf, inf]``, or NaN when the cell is "not given": an absent or blank cell,
+        white-space text, or the text token ``nan`` with an optional sign. Each caller applies the
+        missing-value rule of its column.
 
     Raises
     ------
     ValueError
-        If the value is a Boolean, a date, or another nonnumeric value; a numeric cell that
-        holds NaN; text that is not one number token after the comma replacement, such as
-        ``1_000`` or ``0x10``; or a decimal that overflows to infinity, such as ``1e999``.
+        If the value is a Boolean, a date, or another nonnumeric value; a numeric cell that holds
+        NaN; text that is not one number token after the comma replacement, such as ``1_000`` or
+        ``0x10``; or a decimal that overflows to infinity, such as ``1e999``.
 
     Notes
     -----
-    The function replaces commas with decimal points before the token check. The token is the
-    number token of :func:`designoptpy.core.io.parse_spreadsheet_value`: an optional sign,
-    ASCII digits with an optional decimal point, and an optional ``e``, ``E``, ``d``, or ``D``
-    exponent, or ``inf``, ``infinity``, or ``nan`` in any ASCII letter case. DesignOptRs reads
-    the same token, so one cell gives the same number in both readers. Callers interpret NaN
-    according to the missing-value rule of each column. A numeric NaN cell fails instead,
-    because only a formula cache or a crafted file can produce one.
+    The function replaces commas with periods before the token check (see :func:`_number_token`). A
+    numeric NaN cell fails, because only a formula cache or a crafted file can produce one.
     """
     if _is_empty(value):
         return np.nan
@@ -1715,13 +1498,13 @@ def _number_token(text: str) -> float | None:
     Returns
     -------
     float or None
-        The number, or None when the text is not one number token. The tokens are optionally
-        signed decimals with ASCII digits and an optional ``e``, ``E``, ``d``, or ``D``
-        exponent, and ``inf``, ``infinity``, and ``nan`` in any ASCII letter case.
+        The number, or None when the text is not one number token. The tokens are optionally signed
+        decimals with ASCII digits and an optional ``e``, ``E``, ``d``, or ``D`` exponent, and
+        ``inf``, ``infinity``, and ``nan`` in any ASCII letter case.
 
     Notes
     -----
-    The function uses :func:`designoptpy.core.io.parse_spreadsheet_value`, so the token rule
+    The function uses :func:`designoptpy.core.io.parse_spreadsheet_value`, so that the token rule
     stays one rule. Text that starts or ends with a bracket or a quote is never one token; the
     function returns None for it before parsing, so a malformed container cannot raise here.
     """
@@ -1733,20 +1516,7 @@ def _number_token(text: str) -> float | None:
 
 
 def _is_empty(value: object) -> bool:
-    """Return whether a workbook value is absent or blank text.
-
-    Only None and strings containing no non-whitespace characters are empty.
-
-    Returns
-    -------
-    bool
-        True for None or a string containing only whitespace. False for every
-        numeric value, including zero, and for other objects.
-
-    Notes
-    -----
-    Numeric zero remains a supplied value rather than an absence signal.
-    """
+    """Return whether a workbook value is None or white-space text; a numeric zero is a value."""
     return value is None or (isinstance(value, str) and not value.strip())
 
 
@@ -1758,8 +1528,10 @@ def _workbook_color(
 ) -> tuple[float, float, float]:
     """Return a quantity violation color from workbook values or cell fills.
 
-    The function prefers an explicit color value, then a packed background color, then the
-    cell fill. It returns red when none is available.
+    The function prefers an explicit color value, then a packed background color, then the cell
+    fill, and returns the red of bad designs when none is available. Explicit text is trimmed and
+    then read as a three-entry matrix, such as ``[1 0 0]``, or as a Matplotlib color name or
+    hexadecimal color.
 
     Parameters
     ----------
@@ -1777,20 +1549,12 @@ def _workbook_color(
     tuple[float, float, float]
         Red, green, and blue components, each in ``[0, 1]`` for valid input.
 
-    Notes
-    -----
-    Explicit text loses its surrounding white space first. It then uses bounded literal
-    parsing for a three-entry matrix, such as ``[1 0 0]``, or named and hexadecimal color
-    conversion through Matplotlib. The text ``none`` in any ASCII letter case raises
-    ``ValueError``, because it would draw nothing: Matplotlib converts it to black, so a request
-    for no color would draw black markers. Fill conversion resolves indexed and theme colors
-    when possible.
-
     Raises
     ------
     ValueError
-        If the explicit text is a malformed literal, ``none``, or no color that Matplotlib
-        accepts.
+        If the explicit text is a malformed literal, ``none`` in any ASCII letter case, or no color
+        that Matplotlib accepts. Matplotlib converts ``none`` to black, so a request for no color
+        would draw black markers.
     """
     # The color helpers import Matplotlib, so the import waits until a workbook needs them.
     from designoptpy.core.plotting.colors import (
@@ -1836,33 +1600,29 @@ def _cell_fill_rgb(
 ) -> tuple[float, float, float] | None:
     """Return a cell fill as a red-green-blue (RGB) tuple when available.
 
-    The function supports direct RGB, indexed palette, and theme fills of an OpenPyXL cell,
-    and the background color of an OpenDocument cell. It returns ``None`` when the fill is
-    absent or cannot be resolved.
+    The function resolves direct RGB, indexed palette, and theme fills of an OpenPyXL cell, with the
+    stored Excel tint of a theme color, and the background color of an OpenDocument cell.
 
     Parameters
     ----------
     cell : object or None
-        Worksheet cell with an openpyxl ``fill``, an
-        :class:`designoptpy.core.io.OpenDocumentCell`, or None.
+        Worksheet cell with an OpenPyXL ``fill``, an :class:`designoptpy.core.io.OpenDocumentCell`,
+        or None.
     theme_colors : tuple[str | None, ...]
-        Six-digit hexadecimal colors in theme scheme order, with None for an entry that
-        has no valid color.
+        Six-digit hexadecimal colors in theme scheme order, with None for an entry that has no valid
+        color.
 
     Returns
     -------
     tuple[float, float, float] or None
-        Fill color with components in [0, 1], or None.
+        Fill color with components in [0, 1], or None when the fill is absent or cannot be resolved.
 
     Notes
     -----
-    The function resolves hexadecimal color data from the fill source. Theme colors also
-    apply the stored Excel tint.
-
-    The theme scheme lists its colors as dk1, lt1, dk2, lt2, accent1 to accent6, hlink, and
-    folHlink (dark 1, light 1, and so on). Excel numbers the theme colors of a cell
-    differently: 0 is lt1, 1 is dk1, 2 is lt2, and 3 is dk2. The lookup therefore swaps
-    the indices 0 and 1, and 2 and 3. From index 4 on, both orders agree.
+    The theme scheme lists its colors as dk1, lt1, dk2, lt2, accent1 to accent6, hlink, and folHlink
+    (dark 1, light 1, and so on). Excel numbers the theme colors of a cell differently: 0 is lt1, 1
+    is dk1, 2 is lt2, and 3 is dk2. The lookup therefore swaps the indices 0 and 1, and 2 and 3.
+    From index 4 on, both orders agree.
     """
     if cell is None:
         return None
@@ -1917,23 +1677,21 @@ def _theme_colors(
     *,
     maximum_bytes: int = 1024 * 1024,
 ) -> tuple[str | None, ...]:
-    """Return theme colors from bounded workbook theme data.
-
-    The function accepts text or bytes. It returns an empty tuple for absent, unsupported,
-    malformed, or missing color schemes. It rejects themes above ``maximum_bytes``.
+    """Return the theme colors from bounded workbook theme data.
 
     Parameters
     ----------
     raw_theme : object
-        Theme Extensible Markup Language (XML) as text or bytes; other values give no colors.
+        Theme XML as text or bytes. Other values give no colors.
     maximum_bytes : int, default=1048576
         Largest accepted theme size in bytes.
 
     Returns
     -------
     tuple[str | None, ...]
-        One entry per scheme color, in scheme order: a six-digit hexadecimal color, or None
-        when the entry has no valid color.
+        One entry per scheme color, in scheme order: a six-digit hexadecimal color, or None when the
+        entry has no valid color. Empty for an absent, unsupported, or malformed theme, or a theme
+        without a color scheme.
 
     Raises
     ------
@@ -1944,9 +1702,8 @@ def _theme_colors(
 
     Notes
     -----
-    The function parses XML with the defensive parser. A cell addresses a theme color by its
-    position, so an entry without a valid color keeps its place as None. Skipping it would
-    shift every later color to a wrong index.
+    A cell addresses a theme color by its position, so an entry without a valid color keeps its
+    place as None. Skipping it would shift every later color to a wrong index.
     """
     if raw_theme is None:
         return ()
@@ -1985,10 +1742,10 @@ def _theme_colors(
 
 
 def _apply_excel_tint(rgb: FloatArray, tint: float) -> FloatArray:
-    """Return one tinted red-green-blue (RGB) color.
+    """Return one red-green-blue (RGB) color with an Excel tint applied to its luminance.
 
-    The function adjusts only luminance, using Excel's hue-luminance-saturation (HLS)
-    convention.
+    The function uses the hue-luminance-saturation (HLS) convention of Excel. A negative tint scales
+    the luminance toward black; a nonnegative tint blends it toward white.
 
     Parameters
     ----------
@@ -2001,11 +1758,6 @@ def _apply_excel_tint(rgb: FloatArray, tint: float) -> FloatArray:
     -------
     FloatArray, shape (3,)
         Tinted color components in ``[0, 1]``.
-
-    Notes
-    -----
-    Negative tint scales luminance toward black. Nonnegative tint blends luminance toward
-    white. The function converts the adjusted HLS value back to RGB.
     """
 
     red, green, blue = (float(item) for item in rgb)

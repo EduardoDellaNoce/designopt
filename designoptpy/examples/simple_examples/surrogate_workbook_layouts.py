@@ -49,6 +49,8 @@ row 0, which holds no number, so the diagnostics flag row 0 and a fit would drop
 
 A call of :func:`run`, and also direct execution, prints the three reads: the file and the
 call choices, the column names, the design and measure matrices, and the five diagnostics.
+After the second read it prints whether both layouts give identical matrices; they do, and only
+the column names differ. After the third read it explains the invalid row 0.
 It records this console output in a new ``RESULTS/surrogate_workbook_layouts/<timestamp>``
 folder below the current folder. ``results_folder=None``, or the script option ``--no-save``,
 writes no file. The lesson draws no figure and draws no random number.
@@ -109,16 +111,6 @@ def _print_read(title: str, data: WorkbookModelData) -> None:
         First line of the block: the file and the call choices of the read.
     data : WorkbookModelData
         Result of :func:`designoptpy.core.io.read_workbook_model_data`.
-
-    Returns
-    -------
-    None
-        The function prints and returns nothing.
-
-    Notes
-    -----
-    The row lists are zero-based data-row indices. The per-column lists follow the order of
-    the column names.
     """
     print(title, flush=True)
     print(f"  design names:  {', '.join(data.design_variable_names)}", flush=True)
@@ -173,10 +165,6 @@ def run(*, results_folder: str | Path | None = "RESULTS") -> WorkbookLayoutsResu
     2. the two-sheet workbook with ``has_header=False``;
     3. the one-sheet workbook again with ``quantity_columns=(3, 4)`` and ``has_header=False``.
 
-    For each read it prints the file and the call choices, the column names, the design and
-    measure matrices, and the five row diagnostics. After the second read it prints whether
-    both layouts give identical matrices. After the third read it explains the invalid row 0.
-
     Parameters
     ----------
     results_folder : str, pathlib.Path, or None, default="RESULTS"
@@ -188,12 +176,6 @@ def run(*, results_folder: str | Path | None = "RESULTS") -> WorkbookLayoutsResu
     -------
     WorkbookLayoutsResult
         The three read records, in the order of the reads.
-
-    Notes
-    -----
-    The reads are deterministic: the lesson draws no random number. The first two reads give
-    equal design and measure matrices, because the two files hold the same five observations.
-    Only the column names differ: the headerless sheets get the default names.
     """
     one_sheet_file = DATA_FOLDER / "model_data_one_sheet.xlsx"
     two_sheet_file = DATA_FOLDER / "model_data_two_sheets.xlsx"

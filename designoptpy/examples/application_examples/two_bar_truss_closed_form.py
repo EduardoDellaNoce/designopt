@@ -7,13 +7,40 @@ Problem. Two tubes (hollow circular bars) meet at a tip at the horizontal distan
 a wall. The upper bar 0 runs from a wall support above the tip level to the tip and carries
 tension. The lower bar 1 runs from a wall support below the tip level to the tip and carries
 compression. A downward force ``F`` acts at the tip. Each bar has a wall thickness ``t``, an
-outer diameter ``D``, and a length ``L``. The lengths are design variables, so the support
-heights follow from them. :func:`two_bar_tube_truss` returns the yield and buckling reserves,
-the mass, the tip displacement, and 23 diagnostic quantities of each design in closed form.
+outer diameter ``D``, and a length ``L``::
+
+    wall
+     |
+     o  support 0, at the height h0 above the tip level
+     | \\
+     |   \\   bar 0: tension, length L0, angle alpha0 to the horizontal
+     |     \\
+     |       o  tip, downward force F
+     |     /
+     |   /   bar 1: compression, length L1, angle alpha1 to the horizontal
+     | /
+     o  support 1, at the depth h1 below the tip level
+     |
+     |<--- l --->|
+
+The lengths are design variables, so each length sets its angle and its support height:
+``alpha_i = arccos(l / L_i)`` and ``h_i = sin(alpha_i) * L_i``. :func:`two_bar_tube_truss`
+returns the yield and buckling reserves, the mass, the tip displacement, and 23 diagnostic
+quantities of each design in closed form.
 
 Assumptions. The joints are pins, the material is linear elastic, the displacements are
 small, the equilibrium uses the undeformed angles, and each compressed bar buckles as an ideal
 pinned-end Euler column. SI units: metres, newtons, pascals, kilograms.
+
+Theory. With the compression ``C1 = -N1`` of the lower bar, horizontal tip equilibrium
+``N0*cos(alpha0) = C1*cos(alpha1)`` and vertical tip equilibrium
+``N0*sin(alpha0) + C1*sin(alpha1) = F`` give the bar forces per unit tip force
+``s0 = cos(alpha1) / sin(alpha0 + alpha1)`` and ``s1 = cos(alpha0) / sin(alpha0 + alpha1)``.
+Two horizontal bars cannot carry a vertical force, because ``sin(alpha0 + alpha1) = 0``. The
+tip displacement follows from the unit-load method (Castigliano's theorem for a statically
+determinate truss): ``u = sum(N_i * n_i * L_i / (E_i * A_i))`` with ``n_i = N_i / F``. The
+tube area is ``A = pi*t*(D - t) = pi/4*(D**2 - d**2)`` and the second moment of area is
+``I = A*((D/2)**2 + (D/2 - t)**2)/4 = pi/64*(D**4 - d**4)``, with the inner diameter ``d``.
 
 Check. The truss is statically determinate: equilibrium of the tip alone fixes the two bar
 forces. The stiffness solver :func:`designoptpy.truss.analyze_truss` must therefore give the
@@ -142,20 +169,7 @@ class BarMaterial:
     yield_strength: float
 
     def __post_init__(self) -> None:
-        """Validate the three material values and store them as floats.
-
-        No explicit inputs. The method reads the fields of this record.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Raises
-        ------
-        TypeError, ValueError
-            As listed in the class documentation.
-        """
+        """Validate the three material values and store them as floats."""
         for name in ("young_modulus", "density", "yield_strength"):
             object.__setattr__(self, name, _positive_finite(getattr(self, name), name))
 
@@ -191,24 +205,8 @@ def two_bar_tube_truss(
 ) -> MappingResult:
     """Return the closed-form responses of two-bar tube trusses with given bar lengths.
 
-    Geometry (bar 0 is the upper bar, bar 1 the lower bar; ``l`` is ``tip_distance``)::
-
-        wall
-         |
-         o  support 0, at the height h0 above the tip level
-         | \\
-         |   \\   bar 0: tension, length L0, angle alpha0 to the horizontal
-         |     \\
-         |       o  tip, downward force F
-         |     /
-         |   /   bar 1: compression, length L1, angle alpha1 to the horizontal
-         | /
-         o  support 1, at the depth h1 below the tip level
-         |
-         |<--- l --->|
-
-    Each bar length sets its angle and its support height: ``alpha_i = arccos(l / L_i)`` and
-    ``h_i = sin(alpha_i) * L_i``.
+    Bar 0 is the upper bar and bar 1 the lower bar; ``l`` is ``tip_distance``. The module
+    docstring shows the geometry and derives the formulas.
 
     Parameters
     ----------
@@ -243,9 +241,8 @@ def two_bar_tube_truss(
           ``axial_stiffness[i] = E_i * A_i / L_i`` (N/m);
         - ``angle[i]`` (rad), ``support_height[i]`` (m), ``inner_diameter[i] = D_i - 2*t_i``
           (m), ``area[i]`` (m^2), ``moment_of_inertia[i]`` (m^4);
-        - ``unit_force[i]``: ``s0 = cos(alpha1) / sin(alpha0 + alpha1)`` and
-          ``s1 = cos(alpha0) / sin(alpha0 + alpha1)`` (dimensionless), the bar forces per unit
-          tip force;
+        - ``unit_force[i]``: ``s0`` and ``s1`` (dimensionless), the bar forces per unit tip
+          force;
         - ``axial_force[i]`` (N, tension positive): ``N0 = F * s0`` and ``N1 = -F * s1``.
 
     Raises
@@ -263,20 +260,10 @@ def two_bar_tube_truss(
 
     Notes
     -----
-    The tip is a pin joint. With the compression ``C1 = -N1``, horizontal equilibrium
-    ``N0*cos(alpha0) = C1*cos(alpha1)`` and vertical equilibrium
-    ``N0*sin(alpha0) + C1*sin(alpha1) = F`` give the unit forces above. The tip displacement
-    follows from the unit-load method (Castigliano's theorem for a statically determinate
-    truss): ``u = sum(N_i * n_i * L_i / (E_i * A_i))`` with ``n_i = N_i / F``. Two horizontal
-    bars cannot carry a vertical force: ``sin(alpha0 + alpha1) = 0``, so this case raises.
-
     The upper bar is in tension, so its buckling reserve exceeds one and has no buckling
-    meaning. It is kept so that both bars have the same columns.
-
-    The area and the second moment of area come from
-    :func:`designoptpy.truss.tube_section_properties` with the outer radius ``D/2``:
-    ``A = pi*t*(D - t)`` and ``I = A*((D/2)**2 + (D/2 - t)**2)/4``, which equal
-    ``pi/4*(D**2 - d**2)`` and ``pi/64*(D**4 - d**4)`` with the inner diameter ``d``.
+    meaning. It is kept so that both bars have the same columns. The area and the second
+    moment of area come from :func:`designoptpy.truss.tube_section_properties` with the outer
+    radius ``D/2``.
 
     Supported domain: ordinary engineering magnitudes in double precision.
     ``arccos(l / L)`` loses relative accuracy when ``L`` is within a few units in the last
@@ -365,12 +352,10 @@ def run(*, results_folder: str | Path | None = "RESULTS") -> MappingResult:
 
     The function evaluates :data:`REFERENCE_DESIGNS` A to D with :data:`STEEL` for the upper
     bar, :data:`ALUMINIUM` for the lower bar, :data:`REFERENCE_FORCE`, and
-    :data:`REFERENCE_TIP_DISTANCE`. For each row it prints the six requirement measures with
-    their names. Then it builds the same truss as a
-    :class:`~designoptpy.truss.TrussModel` (supports at ``(0, h0)`` and ``(0, -h1)``, tip at
-    ``(l, 0)``), solves it with :func:`~designoptpy.truss.analyze_truss`, and prints the
-    closed-form and solver axial forces and vertical tip displacements side by side. Last, it
-    prints the elapsed time.
+    :data:`REFERENCE_TIP_DISTANCE`, and prints the six requirement measures of each row. Then
+    it solves the same truss as a :class:`~designoptpy.truss.TrussModel` (supports at
+    ``(0, h0)`` and ``(0, -h1)``, tip at ``(l, 0)``) and prints the closed-form and solver
+    axial forces and vertical tip displacements side by side. Last, it prints the elapsed time.
 
     Parameters
     ----------
@@ -389,11 +374,10 @@ def run(*, results_folder: str | Path | None = "RESULTS") -> MappingResult:
 
     Notes
     -----
-    Both answers agree to rounding because the truss is statically determinate: equilibrium
-    alone fixes the bar forces, and the solver finds the same forces from the stiffness
-    equations. The solver gives the vertical tip displacement as ``-tip_displacement``,
-    because its coordinates point upward. It also reports a horizontal tip displacement,
-    which the closed form does not return.
+    Both answers agree to rounding (see "Check" in the module docstring). The solver gives
+    the vertical tip displacement as ``-tip_displacement``, because its coordinates point
+    upward. It also reports a horizontal tip displacement, which the closed form does not
+    return.
     """
     started = time.perf_counter()
     with (
@@ -488,18 +472,7 @@ def run(*, results_folder: str | Path | None = "RESULTS") -> MappingResult:
 
 
 def _material_record(material: BarMaterial) -> dict[str, float]:
-    """Return the values of one material as a plain mapping for ``Results.json``.
-
-    Parameters
-    ----------
-    material : BarMaterial
-        Material to record.
-
-    Returns
-    -------
-    dict[str, float]
-        ``young_modulus`` (Pa), ``density`` (kg/m^3), and ``yield_strength`` (Pa).
-    """
+    """Return the three values of one material as a plain mapping for ``Results.json``."""
     return {
         "young_modulus": material.young_modulus,
         "density": material.density,

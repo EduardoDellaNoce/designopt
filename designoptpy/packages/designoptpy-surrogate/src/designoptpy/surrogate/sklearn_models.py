@@ -1,19 +1,155 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Wrap scikit-learn estimators as multi-output surrogate models.
+"""Wrap scikit-learn regressors as multi-output surrogate models.
 
-The wrapper clones and fits one estimator per response output.
-Factories configure model families, optional input standardization, and parameter search.
-By default, the learner factories tune their estimators by randomized search over their
-automatic (``"auto"``) hyperparameter sets.
-Prediction validates each estimator response before combining output columns.
+:class:`SklearnRegressorSurrogate` is an adapter: it gives a scikit-learn estimator, an
+object with ``fit`` and ``predict`` methods, the shared surrogate interface. It clones the
+template estimator once per output and fits each clone to one response column. Cloning
+creates an unfitted copy with the same settings. The factory functions build the template
+of one learner family and, by default, tune it with a hyperparameter search.
 
-An estimator is an object with fitting and prediction methods. Cloning creates an
-unfitted object with the same settings.
-Standardization subtracts each training-column mean and divides by its standard
-deviation. The wrapper translates estimator methods into the shared surrogate
-interface; this is an adapter.
+Standardization subtracts the mean of each training column and divides by its standard
+deviation. The kernel, support-vector, and network learners always standardize the
+designs, so their kernel length scales act in standardized design units, and
+standardization is not a search choice.
+
+Hyperparameter search. Hyperparameters are estimator settings chosen before the fit, such
+as a penalty strength. A cross-validated search scores each candidate setting on
+validation folds: groups of rows that the candidate fit does not use. It then refits the
+best setting on all rows. Grid search tries every combination of the listed values.
+Randomized search draws settings from distributions. For a fixed number of fits, random
+settings cover the few influential parameters of a learner better than a grid does
+(Bergstra and Bengio, 2012).
+
+The automatic (``"auto"``) search spaces of the factories are wide. Most ranges span
+several orders of magnitude, and every numeric range is log-uniform. The regularization
+and loss ranges scale with the training data, so the search builds them from the rows of
+each fit. In these ranges, ``n`` is the training row count. ``iqr(y)`` is the
+interquartile range of the responses, and ``r = iqr(y) / 1.349`` estimates the response
+standard deviation, because the interquartile range of normal data is 1.349 standard
+deviations. A zero interquartile range gives ``r = 1 / 1.349``.
+
+Uncertainty. The adapter reports standard deviations only when the ``predict`` method of
+every selected estimator accepts ``return_std``. Otherwise the standard deviation is
+None: the adapter never makes up a deviation.
+
+Learner families:
+
+- A regression tree splits the design region into branches and predicts one value in
+  each terminal region.
+- A random forest averages trees fitted with random row and feature choices.
+- Support-vector regression (SVR) fits a function and ignores the residuals inside a band
+  ``+-epsilon``: the epsilon-insensitive loss. Its radial basis function (RBF) kernel
+  compares designs by their distance.
+- A multilayer perceptron (MLP) is a neural network of successive layers of weighted sums
+  and activation functions.
+- The random-feature kernel learner and the stepwise linear learner follow below.
+
+Random-feature kernel regression. A kernel ``k(u, u')`` measures the similarity of two
+designs. The Gaussian kernel ``exp(-||u - u'||**2 / s**2)`` of standardized designs
+``u`` gives nearby designs a high similarity. By Bochner's theorem, a shift-invariant
+kernel is an average of ``cos(w @ (u - u'))`` over a frequency distribution. The random
+Fourier features ``z(u) = sqrt(2 / D) * cos(W u + b)``, with Gaussian ``W`` and uniform
+``b``, therefore give ``z(u) @ z(u') ~ k(u, u')`` (Rahimi and Recht, 2007). A linear
+model on ``z`` is an approximate kernel model. Its fit costs about ``O(n * D)`` instead of
+the ``O(n**3)`` of an exact kernel solve. The approximation error decreases like
+``1 / sqrt(D)``. scikit-learn's ``RBFSampler`` multiplies standard normal frequencies by
+``sqrt(2 * gamma)``, so its features approximate ``exp(-gamma * ||u - u'||**2)``. The
+choice ``gamma = 1 / s**2`` gives the kernel above.
+
+The fit runs these steps:
+
+1. Remove the rows with zero weight and normalize the remaining weights ``w`` to sum
+   one. ``n`` is the number of remaining rows.
+2. Standardize each design column with the weighted mean and the weighted unbiased
+   standard deviation (see the module docstring of :mod:`designoptpy.surrogate.fitting`).
+3. Resolve the defaults of the ridge strength ``lambda`` and the band half-width
+   ``epsilon``.
+4. Map the standardized designs to ``D`` random Fourier features.
+5. Fit the epsilon-insensitive linear model to the features.
+
+The fit minimizes
+``lambda / 2 * ||beta||**2 + sum(w * max(0, |y - z @ beta - b| - epsilon))``. Division by
+``lambda`` gives the ``LinearSVR`` objective with ``C = 1 / (lambda * n)`` and the row
+weights ``n * w``, whose mean is one. Equal weights give the unweighted fit, and a common
+positive weight factor does not change the fit. ``LinearSVR`` penalizes its intercept
+like a weight, but the objective above does not penalize the bias ``b``. The learner
+therefore subtracts the training median of ``y`` before the fit and adds it back to the
+predictions. The penalized intercept then carries only the remaining offset.
+
+Stepwise linear regression (Efroymson's method). A term is one column of the linear
+model, such as ``x1`` or the product ``x1:x2``. The selection runs these steps:
+
+1. Start from the intercept-only model.
+2. For each candidate term outside the model whose linear terms are all in the model,
+   compute the partial F-test p-value of adding it. If the smallest p-value is below
+   ``p_enter``, add that term and repeat step 2.
+3. Otherwise, for each included term that no included interaction contains, compute the
+   p-value of removing it. If the largest p-value is above ``p_remove``, remove that term
+   and return to step 2.
+4. Otherwise stop.
+
+The partial F-statistic of the extra terms of a larger nested model is
+``F = ((SSE_small - SSE_large) / q) / (SSE_large / (n - p_large))``. Here SSE is the
+residual sum of squares, ``q`` counts the extra estimated coefficients, ``n`` counts the
+observations with positive weight, and ``p_large`` is the rank of the larger design
+matrix. The p-value is the upper tail of the ``F(q, n - p_large)`` distribution. A small
+p-value means that the extra term reduces the residual sum of squares more than noise
+alone would. A step that leaves no residual degree of freedom, or adds no estimable
+coefficient, is not testable and does not run.
+
+The hierarchy rule says that an interaction enters only after both of its linear terms,
+and a linear term leaves only after every interaction that contains it.
+``p_enter < p_remove`` keeps a term from leaving right after it entered. A step that
+returns to an earlier term set raises ``RuntimeError``, so the loop always ends. Both
+tests are strict: a term enters when ``p < p_enter`` and leaves when ``p > p_remove``.
+Additions consider the candidates in a fixed order: the linear terms, then the
+interactions ``x1:x2, x1:x3, ..., x2:x3, ...``. Removals consider the included terms in
+selection order. The first of equal p-values wins. Three numerical rules complete the
+method:
+
+- The residual degrees of freedom count only rows with positive weight, the standard
+  weighted-least-squares count. For example, 40 rows of which 10 have zero weight and
+  4 coefficients give 26 residual degrees of freedom.
+- A candidate is skipped only when the least-squares rank does not grow.
+- An included term whose removal test is undefined (NaN) stays in the model. Every
+  included term raised the rank on entry, so the test is undefined only in numerically
+  degenerate cases, such as an exactly zero residual sum of squares.
+
+Least squares runs on the raw design coordinates. Observation weights scale each row by
+``sqrt(weight)``, which gives weighted least squares. On noise-free data the residual
+sums of squares reach roundoff level, so the F-statistics are large. A step can then add
+a term whose coefficient is at roundoff level; the predictions stay exact to roundoff.
+With refit screening, one sweep costs one least-squares fit per candidate, about
+``O(n * p**2)`` each for ``n`` rows and ``p`` model columns.
+
+Projection screening. Let ``X`` be the weighted design of the current model, with the
+thin QR factorization ``X = Q R``, the residual ``r``, and the coefficients ``beta``.
+Adding a column ``c`` reduces the residual sum of squares by
+``(r @ c_perp)**2 / (c_perp @ c_perp)``, where ``c_perp = c - Q (Q' c)`` is the part of
+``c`` orthogonal to the current columns (the Frisch-Waugh-Lovell theorem). Removing
+column ``j`` raises it by ``beta_j**2 / [(X'X)^-1]_jj``, with ``(X'X)^-1 = R^-1 R^-T``;
+this is the square of the t-statistic numerator. A sweep then costs ``O(n * p)`` per
+candidate. The screening assumes that an added column raises the rank by one. A
+candidate whose orthogonal part is below ``sqrt(eps)`` times its own norm gets a
+least-squares refit instead, so the solver decides the rank. A rank-deficient current
+design refits the whole sweep. The chosen move of each sweep is refitted by least
+squares, and its refit p-value decides whether the step runs, also when the screened
+value lies on the other side of the threshold.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designoptpy.surrogate import stepwise_linear_surrogate
+>>> rng = np.random.default_rng(0)
+>>> x = rng.uniform(size=(40, 2))
+>>> y = 1.0 + 2.0 * x[:, 0] + 0.01 * rng.normal(size=40)
+>>> model = stepwise_linear_surrogate().fit(x, y)
+>>> model.fitted_models[0].term_names_
+('x1',)
+>>> model.predict(x[:2]).standard_deviation is None
+True
 """
 
 from __future__ import annotations
@@ -50,26 +186,10 @@ from designoptpy.surrogate.model_protocols import (
 
 
 def _supports_return_std(model: object) -> bool:
-    """Inspect the effective estimator for an explicit ``return_std`` parameter.
+    """Return True when the effective estimator's ``predict`` has a ``return_std`` parameter.
 
-    Parameters
-    ----------
-    model : object
-        Fitted estimator, search wrapper, or pipeline.
-
-    Returns
-    -------
-    bool
-        True when the effective estimator's ``predict`` names a ``return_std``
-        parameter. False when it does not, or when its signature cannot be read.
-
-    Notes
-    -----
-    The function follows ``best_estimator_`` of a fitted search and ``_final_estimator``
-    of a pipeline until neither exists, then reads the ``predict`` signature.
-    The adapter reports standard deviations only when this check is True for every
-    selected output, so an estimator without uncertainty never receives a made-up
-    deviation.
+    The function follows ``best_estimator_`` of a fitted search and ``_final_estimator`` of
+    a pipeline down to the effective estimator. An unreadable signature gives False.
     """
 
     candidate: Any = model
@@ -90,11 +210,10 @@ def _supports_return_std(model: object) -> bool:
 
 
 class SupportsRandomVariates(Protocol):
-    """Describe a distribution that randomized search can sample.
+    """Distribution that randomized search can sample.
 
-    A SciPy frozen distribution, such as ``scipy.stats.loguniform(1e-3, 1e3)``, has
-    this ``rvs`` method. A Python Protocol specifies the required method without
-    inheritance; matching it is structural typing.
+    A SciPy frozen distribution, such as ``scipy.stats.loguniform(1e-3, 1e3)``, has this
+    ``rvs`` method.
     """
 
     def rvs(
@@ -123,44 +242,36 @@ type ParameterSpace = Mapping[str, Sequence[object] | SupportsRandomVariates]
 
 
 class _DeferredRegressor:
-    """Provide the scikit-learn regressor interface without an eager scikit-learn import.
+    """Base of the scikit-learn regressor interface without an eager scikit-learn import.
 
-    Notes
-    -----
-    Subclasses list their constructor parameters in ``_parameter_names``.
-    scikit-learn's ``clone`` reads them through :meth:`get_params`, and a parameter
-    search changes them through :meth:`set_params`. Estimator tags mark the class as a
-    regressor that requires a target. The scikit-learn import occurs only when a
-    method needs it, so importing this module stays cheap.
+    Subclasses list their constructor parameters in ``_parameter_names``. scikit-learn's
+    ``clone`` reads them through :meth:`get_params`, and a search changes them through
+    :meth:`set_params`. The methods import scikit-learn only when they need it, so importing
+    this module stays cheap.
     """
 
     _parameter_names: tuple[str, ...] = ()
     _estimator_type = "regressor"
 
     def get_params(self, deep: bool = True) -> dict[str, object]:
-        """Return constructor parameters for scikit-learn cloning.
+        """Return the constructor parameters, for scikit-learn cloning.
 
         Parameters
         ----------
         deep : bool, default=True
-            Accepted for estimator application programming interface (API)
-            compatibility; nested estimators are returned as values.
+            Unused; nested estimators are returned as values.
 
         Returns
         -------
         dict[str, object]
             Current constructor settings.
-
-        Notes
-        -----
-        Cloning creates a new unfitted estimator with the same constructor settings.
         """
 
         del deep
         return {name: getattr(self, name) for name in self._parameter_names}
 
     def set_params(self, **parameters: object) -> Self:
-        """Replace constructor parameters, as a parameter search does for each candidate.
+        """Replace constructor parameters, as a search does for each candidate setting.
 
         Parameters
         ----------
@@ -198,14 +309,14 @@ class _DeferredRegressor:
             Query designs.
         measures : ndarray of shape (n_samples,)
             Observed responses.
-        sample_weight : ndarray of shape (n_samples,), optional
-            Observation weights.
+        sample_weight : ndarray of shape (n_samples,) or None, default=None
+            Observation weights. None gives equal weights.
 
         Returns
         -------
         float
-            R-squared, ``1 - SS_res / SS_tot``, as scikit-learn regressors report it. A
-            search without an explicit ``scoring`` option maximizes this value.
+            R-squared, ``1 - SS_res / SS_tot``, as scikit-learn regressors report it. A search
+            without an explicit ``scoring`` option maximizes this value.
         """
 
         from sklearn.metrics import r2_score
@@ -214,20 +325,13 @@ class _DeferredRegressor:
         return float(r2_score(measures, predicted, sample_weight=sample_weight))
 
     def __sklearn_tags__(self) -> Tags | dict[str, bool]:
-        """Expose estimator tags without importing scikit-learn eagerly.
-
-        No call-time inputs.
-
-        Estimator tags describe requirements and supported capabilities for scikit-learn
-        checks.
-        The scikit-learn import occurs only when this method is called.
+        """Return the regressor tags, with a required target.
 
         Returns
         -------
         sklearn.utils.Tags or dict[str, bool]
-            Regressor capability tags with a required target. Older scikit-learn tag
-            interfaces receive the requires_y dictionary. Import scikit-learn only
-            when tags are requested.
+            Regressor tags with a required target. scikit-learn before 1.6 receives
+            ``{"requires_y": True}``.
         """
 
         from sklearn.base import BaseEstimator
@@ -244,20 +348,7 @@ class _DeferredRegressor:
         return tags
 
     def _more_tags(self) -> dict[str, bool]:
-        """Declare the target-array requirement through the scikit-learn tag interface.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        dict of str to bool
-            ``{"requires_y": True}``.
-
-        Notes
-        -----
-        Estimator tags describe requirements and supported capabilities for scikit-learn
-        checks.
-        """
+        """Return ``{"requires_y": True}``, the tag form of scikit-learn before 1.6."""
 
         return {"requires_y": True}
 
@@ -279,7 +370,7 @@ def _validate_stepwise_options(
     Returns
     -------
     tuple of str
-        The canonical ``(upper, screening)`` names. The names follow the choice-name rule of
+        The canonical ``(upper, screening)`` names, under the choice-name rule of
         :mod:`designoptpy.core.choices`.
 
     Raises
@@ -306,31 +397,15 @@ type _ScoredStep = tuple[float, tuple[int, ...], tuple[float, int, FloatArray] |
 class _StepwiseLinearRegressor(_DeferredRegressor):
     """Select linear terms by partial F-tests (stepwise regression).
 
-    Parameters
-    ----------
-    p_enter : float, default=0.05
-        A candidate term can enter the model when its p-value is below ``p_enter``.
-    p_remove : float, default=0.10
-        An included term can leave the model when its p-value is above ``p_remove``.
-        It must exceed ``p_enter``.
-    upper : {"linear", "interactions"}, default="interactions"
-        Largest candidate model: every linear term, plus every pairwise product with
-        ``"interactions"``.
-    screening : {"refit", "projection"}, default="refit"
-        How a sweep scores its candidates. ``"refit"`` fits one least-squares model per
-        candidate, the nested-fit definition of the test. ``"projection"`` scores the
-        candidates from a QR factorization of the current model (see Notes) and refits
-        only the chosen move. Tradeoff: the screened p-values differ from the refit
-        p-values by rounding, so a near tie can choose another term, and
-        ``selected_terms_`` and ``steps_`` can change, mostly on noise-free or degenerate
-        data. The refit p-value of the chosen move always decides the step.
+    The module docstring describes the method. The constructor parameters are the options
+    of :func:`stepwise_linear_surrogate`, which states their defaults and domains.
 
     Attributes
     ----------
     selected_terms_ : tuple of tuple of int
-        Selected terms in selection order. A term lists zero-based design columns:
-        ``(j,)`` is the linear term ``x_j`` and ``(i, j)`` is the product ``x_i * x_j``.
-        The intercept is always included and is not listed.
+        Selected terms in selection order. A term lists zero-based design columns: ``(j,)``
+        is the linear term ``x_j``, and ``(i, j)`` is the product ``x_i * x_j``. The
+        intercept is always included and is not listed.
     term_names_ : tuple of str
         Names of the selected terms with one-based column numbers, such as ``"x1"`` and
         ``"x1:x2"`` for the product of the first two columns.
@@ -343,73 +418,6 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         :func:`numpy.linalg.lstsq`.
     screening_projections_ : int
         Candidates scored by projection in the last fit. 0 with ``screening="refit"``.
-
-    Notes
-    -----
-    Steps of the stepwise regression (Efroymson's method):
-
-    1. Start from the intercept-only model.
-    2. For each candidate term outside the model whose linear terms are all in the
-       model, compute the partial F-test p-value of adding it. If the smallest
-       p-value is below ``p_enter``, add that term and repeat step 2.
-    3. Otherwise, for each included term that no included interaction contains,
-       compute the p-value of removing it. If the largest p-value is above
-       ``p_remove``, remove that term and return to step 2.
-    4. Otherwise stop.
-
-    Theory. The partial F-statistic of the extra terms of a larger nested model is
-    ``F = ((SSE_small - SSE_large) / q) / (SSE_large / (n - p_large))``.
-    Here SSE is the residual sum of squares. ``q`` counts the extra estimated
-    coefficients. ``n`` counts the observations with positive weight. ``p_large`` is
-    the rank of the larger design matrix. The p-value is the upper tail of the
-    ``F(q, n - p_large)`` distribution. A small p-value means that the extra term
-    reduces the residual sum of squares more than noise alone would. A step that leaves
-    no residual degree of freedom, or adds no estimable coefficient, is not testable and
-    does not run.
-
-    The hierarchy rule says that an interaction enters only after both of its linear
-    terms. A linear term leaves only after every interaction that contains it.
-    ``p_enter < p_remove`` keeps a term from leaving right after it entered. A step that
-    returns to an earlier term set raises ``RuntimeError``, so the loop always ends.
-
-    Both tests are strict: a term enters when ``p < p_enter`` and leaves when
-    ``p > p_remove``. Additions consider the candidates in a fixed order: the linear
-    terms, then the interactions ``x1:x2, x1:x3, ..., x2:x3, ...``. Removals consider the
-    included terms in selection order. The first of equal p-values wins, so the order
-    matters only for equal p-values. Three numerical rules complete the method:
-
-    * The residual degrees of freedom count only rows with positive weight, the standard
-      weighted-least-squares count. For example, 40 rows of which 10 have zero weight and
-      4 coefficients give 26 residual degrees of freedom.
-    * A candidate is skipped only when the least-squares rank does not grow.
-    * An included term whose removal test is undefined (NaN) stays in the model. Every
-      included term raised the rank on entry, so the test is undefined only in
-      numerically degenerate cases, such as an exactly zero residual sum of squares.
-
-    Least squares runs on the raw design coordinates. Observation weights scale each row
-    by ``sqrt(weight)``, which gives weighted least squares. On noise-free data the
-    residual sums of squares reach roundoff level, so the F-statistics are large.
-    A step can then add a term whose coefficient is at roundoff level. The predictions
-    still stay exact to roundoff.
-
-    Cost. The fit forms each weighted term column once and reuses it in every trial
-    design. With ``screening="refit"``, one sweep costs one least-squares fit per
-    candidate, about ``O(n * p**2)`` each for ``n`` rows and ``p`` model columns.
-
-    Projection screening. Let ``X`` be the weighted design of the current model, with the
-    thin QR factorization ``X = Q R``, the residual ``r``, and the coefficients ``beta``.
-    Adding a column ``c`` reduces the residual sum of squares by
-    ``(r @ c_perp)**2 / (c_perp @ c_perp)``, where ``c_perp = c - Q (Q' c)`` is the part
-    of ``c`` orthogonal to the current columns (the Frisch-Waugh-Lovell theorem).
-    Removing column ``j`` raises it by ``beta_j**2 / [(X'X)^-1]_jj``, with
-    ``(X'X)^-1 = R^-1 R^-T``; this is the square of the t-statistic numerator. A sweep
-    then costs ``O(n * p)`` per candidate. The screening assumes that an added column
-    raises the rank by one. A candidate whose orthogonal part is below ``sqrt(eps)``
-    times its own norm gets a least-squares refit instead, so the rank decision stays
-    with the solver. A rank-deficient current design refits the whole sweep. The chosen
-    move of each sweep is refitted by least squares, and its refit p-value decides
-    whether the step runs, also when the screened value lies on the other side of the
-    threshold.
     """
 
     _parameter_names = ("p_enter", "p_remove", "upper", "screening")
@@ -421,26 +429,7 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         upper: Literal["linear", "interactions"] = "interactions",
         screening: Literal["refit", "projection"] = "refit",
     ) -> None:
-        """Configure stepwise term selection without fitting an estimator.
-
-        Parameters
-        ----------
-        p_enter : float, default=0.05
-            Term-entry p-value threshold. Fit requires 0 < p_enter < p_remove < 1.
-        p_remove : float, default=0.10
-            Term-removal p-value threshold.
-        upper : {"linear", "interactions"}, default="interactions"
-            Largest candidate basis. Interactions adds pairwise products.
-        screening : {"refit", "projection"}, default="refit"
-            Candidate scoring of each sweep; see the class parameters.
-
-        Returns
-        -------
-        None
-            No return value. The method stores constructor settings unchanged for
-            scikit-learn cloning. Numerical validation and term selection occur during
-            fit.
-        """
+        """Store the settings unchanged for scikit-learn cloning; :meth:`fit` validates them."""
         self.p_enter = p_enter
         self.p_remove = p_remove
         self.upper = upper
@@ -448,20 +437,7 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
 
     @staticmethod
     def _design_matrix(designs: FloatArray, terms: Sequence[tuple[int, ...]]) -> FloatArray:
-        """Return the intercept column followed by one column per term.
-
-        Parameters
-        ----------
-        designs : ndarray of shape (n_samples, n_dimensions)
-            Design coordinates.
-        terms : sequence of tuple of int
-            Terms as zero-based column tuples.
-
-        Returns
-        -------
-        ndarray of shape (n_samples, 1 + n_terms)
-            Design matrix of the model.
-        """
+        """Return the intercept column followed by one product column per term."""
 
         columns = [np.ones(designs.shape[0])]
         columns.extend(np.prod(designs[:, list(term)], axis=1) for term in terms)
@@ -481,18 +457,20 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
             Training designs.
         measures : ndarray of shape (n_samples,)
             Scalar training target.
-        sample_weight : ndarray of shape (n_samples,), optional
+        sample_weight : ndarray of shape (n_samples,) or None, default=None
             Nonnegative observation weights. None gives equal weights.
 
         Returns
         -------
         Self
-            This fitted scikit-learn-compatible estimator.
+            This fitted estimator.
 
         Raises
         ------
+        TypeError
+            If ``upper`` or ``screening`` is not a string.
         ValueError
-            If the thresholds or ``upper`` are invalid, or the arrays do not pair.
+            If a setting lies outside its domain, or the arrays do not pair.
         RuntimeError
             If a step returns to an earlier term set.
         """
@@ -529,50 +507,17 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         projection_count = 0
 
         def weighted_column(term: tuple[int, ...]) -> FloatArray:
-            """Return the weighted column of one term, formed at its first use.
-
-            Parameters
-            ----------
-            term : tuple of int
-                Zero-based design columns of the term.
-
-            Returns
-            -------
-            ndarray of shape (n_samples,)
-                ``prod(x[:, term], axis=1) * sqrt(weights)``.
-            """
+            """Return the weighted column of one term, formed at its first use."""
             if term not in weighted_columns:
                 weighted_columns[term] = np.prod(x[:, list(term)], axis=1) * root_weights
             return weighted_columns[term]
 
         def weighted_design(terms: Sequence[tuple[int, ...]]) -> FloatArray:
-            """Return the weighted intercept column followed by one column per term.
-
-            Parameters
-            ----------
-            terms : sequence of tuple of int
-                Model terms besides the intercept.
-
-            Returns
-            -------
-            ndarray of shape (n_samples, 1 + n_terms)
-                Weighted design matrix of the model.
-            """
+            """Return the weighted intercept column followed by one weighted column per term."""
             return np.column_stack([root_weights, *(weighted_column(term) for term in terms)])
 
         def least_squares(terms: Sequence[tuple[int, ...]]) -> tuple[float, int, FloatArray]:
-            """Fit the weighted least-squares model of the listed terms.
-
-            Parameters
-            ----------
-            terms : sequence of tuple of int
-                Model terms besides the intercept.
-
-            Returns
-            -------
-            tuple of (float, int, ndarray)
-                Residual sum of squares, design rank, and coefficients.
-            """
+            """Fit the weighted model of the terms; return (SSE, rank, coefficients)."""
             nonlocal fit_count
             design = weighted_design(terms)
             coefficients, _, rank, _ = np.linalg.lstsq(design, weighted_target, rcond=None)
@@ -583,18 +528,7 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         def p_value(
             smaller: tuple[float, int, FloatArray], larger: tuple[float, int, FloatArray]
         ) -> float:
-            """Return the partial F-test p-value of the extra terms, or NaN if untestable.
-
-            Parameters
-            ----------
-            smaller, larger : tuple of (float, int, ndarray)
-                Least-squares results of two nested models.
-
-            Returns
-            -------
-            float
-                Upper-tail probability of the F-statistic, or NaN.
-            """
+            """Return the partial F-test p-value of the extra terms, or NaN if untestable."""
             extra = larger[1] - smaller[1]
             residual_df = observations - larger[1]
             if extra <= 0 or residual_df <= 0:
@@ -612,18 +546,7 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         no_coefficients = np.empty(0)
 
         def screened_additions(eligible: Sequence[tuple[int, ...]]) -> list[_ScoredStep]:
-            """Score additions by the projection of the residual on each new column.
-
-            Parameters
-            ----------
-            eligible : sequence of tuple of int
-                Candidate terms that the hierarchy rule admits.
-
-            Returns
-            -------
-            list of (float, tuple of int, tuple or None)
-                Finite p-value, term, and refitted model (None when screened).
-            """
+            """Score the additions by projection; return (p-value, term, refit or None) tuples."""
             nonlocal projection_count
             design = weighted_design(selected)
             basis, _ = np.linalg.qr(design)
@@ -648,18 +571,7 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
             return scored
 
         def screened_removals(eligible: Sequence[tuple[int, ...]]) -> list[_ScoredStep]:
-            """Score removals by the downdate ``beta_j**2 / [(X'X)^-1]_jj``.
-
-            Parameters
-            ----------
-            eligible : sequence of tuple of int
-                Included terms that the hierarchy rule admits for removal.
-
-            Returns
-            -------
-            list of (float, tuple of int, None)
-                Finite screened p-value and term.
-            """
+            """Score the removals by the downdate ``beta_j**2 / [(X'X)^-1]_jj``."""
             nonlocal projection_count
             design = weighted_design(selected)
             _, upper_factor = np.linalg.qr(design)
@@ -678,27 +590,7 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
             return scored
 
         def record(action: str, term: tuple[int, ...], probability: float) -> None:
-            """Record one step and reject a return to an earlier term set.
-
-            Parameters
-            ----------
-            action : str
-                ``"add"`` or ``"remove"``.
-            term : tuple of int
-                Changed term.
-            probability : float
-                p-value of the step.
-
-            Returns
-            -------
-            None
-                No return value.
-
-            Raises
-            ------
-            RuntimeError
-                If the new term set occurred before.
-            """
+            """Record one step; raise ``RuntimeError`` if the new term set occurred before."""
             steps.append((action, term, probability))
             state = frozenset(selected)
             if state in visited:
@@ -785,12 +677,12 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         Returns
         -------
         ndarray of shape (n_samples,)
-            Predicted scalar target for each design.
+            Predicted target of each design.
 
         Raises
         ------
         RuntimeError
-            If the estimator has not been fitted.
+            If the estimator is not fitted.
         """
 
         coefficients: FloatArray | None = getattr(self, "coefficients_", None)
@@ -803,16 +695,8 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
 def _interquartile_range(values: FloatArray) -> float:
     """Return the interquartile range from Hazen percentiles.
 
-    Parameters
-    ----------
-    values : ndarray of shape (n_samples,)
-        Finite responses.
-
-    Returns
-    -------
-    float
-        Difference of the 75th and 25th percentiles. The Hazen rule places sorted value
-        ``k`` (one-based) at probability ``(k - 0.5) / n``.
+    The Hazen rule places the sorted value ``k`` (one-based) of ``n`` values at the
+    probability ``(k - 0.5) / n``.
     """
 
     lower, upper = np.percentile(values, [25.0, 75.0], method="hazen")
@@ -826,29 +710,9 @@ _RANDOM_FEATURE_BLOCK_BYTES = 64 * 1024**2
 class _RandomFeatureKernelRegressor(_DeferredRegressor):
     """Fit a random-feature kernel regression: standardization, random features, linear SVR.
 
-    Parameters
-    ----------
-    kernel_scale : float, default=1.0
-        Positive Gaussian kernel scale ``s``, in units of the standardized designs. The approximated
-        kernel is ``exp(-||u - u'||**2 / s**2)`` for standardized designs ``u``, so the scikit-learn
-        ``gamma`` is ``1 / s**2``.
-    n_components : int or None, default=None
-        Number ``D`` of random features. None uses
-        ``2**ceil(min(log2(n_dimensions) + 5, 15))``: a power of two that grows with the
-        dimension, at least 32 and at most 32768.
-    regularization : float or None, default=None
-        Positive ridge strength ``lambda`` of the objective in the notes.
-        None uses ``1 / n`` for ``n`` training rows with positive weight. The linear
-        support-vector regression (SVR) receives ``C = 1 / (lambda * n)``, so the default
-        is ``C = 1``.
-    epsilon : float or None, default=None
-        Nonnegative half-width of the epsilon-insensitive band. None uses
-        ``iqr(y) / 13.49`` over the rows with positive weight, about a tenth of the
-        response standard deviation. It uses 0.1 when the interquartile range is zero.
-    max_iter : int, default=1000
-        Iteration limit of :class:`sklearn.svm.LinearSVR`.
-    random_state : int, default=0
-        Seed of the random features and of the SVR solver.
+    The module docstring describes the method. The constructor parameters are the estimator
+    options of :func:`kernel_surrogate`, which states their defaults and domains. The fixed
+    seed gives equal fits for equal data.
 
     Attributes
     ----------
@@ -861,45 +725,6 @@ class _RandomFeatureKernelRegressor(_DeferredRegressor):
     sampler_, svr_ : object
         Fitted :class:`sklearn.kernel_approximation.RBFSampler` and
         :class:`sklearn.svm.LinearSVR`.
-
-    Notes
-    -----
-    Steps of :meth:`fit`:
-
-    1. The fit removes the rows with zero weight and normalizes the remaining weights
-       ``w`` to sum one. ``n`` is the number of remaining rows.
-    2. It standardizes each design column with the weighted mean and the weighted
-       unbiased standard deviation (see
-       ``designoptpy.surrogate.fitting._weighted_standardization``).
-    3. It resolves the defaults ``lambda = 1 / n`` and ``epsilon = iqr(y) / 13.49``.
-    4. It maps the standardized designs to ``D`` random Fourier features of the kernel
-       ``exp(-||u - u'||**2 / s**2)``.
-    5. It fits the epsilon-insensitive linear model to the features.
-
-    Theory. By Bochner's theorem, a shift-invariant kernel is an average of
-    ``cos(w @ (u - u'))`` over a frequency distribution. The random Fourier features
-    ``z(u) = sqrt(2 / D) * cos(W u + b)``, with Gaussian ``W`` and uniform ``b``,
-    therefore give ``z(u) @ z(u') ~ k(u, u')`` (Rahimi and Recht, 2007).
-    A linear model on ``z`` is an approximate kernel model. Its cost is about
-    ``O(n * D)`` instead of the ``O(n**3)`` of an exact kernel solve. The approximation
-    error decreases like ``1 / sqrt(D)``.
-
-    Kernel convention. ``RBFSampler`` multiplies standard normal frequencies by
-    ``sqrt(2 * gamma)``, so its features approximate ``exp(-gamma * ||u - u'||**2)``. The
-    choice ``gamma = 1 / s**2`` therefore gives the kernel ``exp(-||u - u'||**2 / s**2)``.
-
-    With the weights normalized to sum one, the fit minimizes
-    ``lambda / 2 * ||beta||**2 + sum(w * max(0, |y - z @ beta - b| - epsilon))``.
-    Dividing by ``lambda`` gives the LinearSVR objective with ``C = 1 / (lambda * n)``
-    and the per-row weights ``n * w``, whose mean is one. Equal weights give the
-    unweighted fit. A common positive weight factor therefore does not change the fit.
-    The epsilon-insensitive loss ignores residuals inside ``+-epsilon``,
-    so the fit is a support-vector regression.
-
-    LinearSVR penalizes its intercept like a weight, whereas the objective above does not
-    penalize the bias ``b``. The class therefore subtracts the training median of ``y`` before
-    the fit and adds it back to the predictions. The penalized intercept then carries
-    only the remaining offset. The fixed seed gives equal fits for equal data.
     """
 
     _parameter_names = (
@@ -920,29 +745,7 @@ class _RandomFeatureKernelRegressor(_DeferredRegressor):
         max_iter: int = 1000,
         random_state: int = 0,
     ) -> None:
-        """Configure the random-feature kernel regressor without fitting it.
-
-        Parameters
-        ----------
-        kernel_scale : float, default=1.0
-            Positive Gaussian-kernel length scale; validated during fit.
-        n_components : int or None, default=None
-            Positive random-feature count, or the fit's data-dependent default.
-        regularization : float or None, default=None
-            Positive penalty strength, or 1 / n retained rows during fit.
-        epsilon : float or None, default=None
-            Nonnegative insensitive-loss width, or response interquartile range / 13.49.
-        max_iter : int, default=1000
-            Iteration cap forwarded to the linear support-vector regressor.
-        random_state : int, default=0
-            Seed for random features and the linear solver.
-
-        Returns
-        -------
-        None
-            No return value. The method stores settings unchanged for cloning. Only fit
-            creates random features and fitted coefficients.
-        """
+        """Store the settings unchanged for scikit-learn cloning; :meth:`fit` validates them."""
         self.kernel_scale = kernel_scale
         self.n_components = n_components
         self.regularization = regularization
@@ -964,9 +767,9 @@ class _RandomFeatureKernelRegressor(_DeferredRegressor):
             Finite training designs in design units.
         measures : ndarray of shape (n_samples,)
             Scalar training target.
-        sample_weight : ndarray of shape (n_samples,), optional
-            Nonnegative finite observation weights with a positive entry. None gives
-            equal weights. Rows with zero weight do not enter the fit.
+        sample_weight : ndarray of shape (n_samples,) or None, default=None
+            Nonnegative finite observation weights with a positive entry. None gives equal
+            weights. Rows with zero weight do not enter the fit.
 
         Returns
         -------
@@ -976,7 +779,7 @@ class _RandomFeatureKernelRegressor(_DeferredRegressor):
         Raises
         ------
         ValueError
-            If a setting or a weight lies outside its stated domain.
+            If a setting or a weight lies outside its domain.
         """
 
         from sklearn.kernel_approximation import RBFSampler
@@ -1052,29 +855,26 @@ class _RandomFeatureKernelRegressor(_DeferredRegressor):
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Query designs in design units; the fitted standardization is applied.
+            Query designs in design units; the method applies the fitted standardization.
 
         Returns
         -------
         ndarray of shape (n_samples,)
-            Predicted scalar target for each design.
+            Predicted target of each design.
 
         Raises
         ------
         RuntimeError
-            If the estimator has not been fitted.
+            If the estimator is not fitted.
 
         Notes
         -----
-        The method runs three steps. It standardizes all query rows at once. Then, for each
-        block of standardized rows, it maps the block to the random features and applies
-        the linear model. The prediction of a row does not depend on the other rows. A
-        block holds at most 64 MiB of features (``8 * D`` bytes per row; at least one row),
-        so the feature workspace does not grow with the query count. The standardized rows
-        and the predictions still grow with the query count. With the default ``D`` of at
-        most 32768, a block holds at least 256 rows. A matrix-vector product can round
-        differently for another row count, so a prediction can change in its last bits
-        with the batch size.
+        The method maps the standardized rows to features in blocks of at most 64 MiB
+        (``8 * D`` bytes per row, at least one row). The feature workspace therefore does not
+        grow with the query count; the standardized rows and the predictions still do. With the
+        default ``D`` of at most 32768, a block holds at least 256 rows. A matrix-vector product
+        can round differently for another row count, so a prediction can change in its last
+        bits with the batch size.
         """
 
         svr = getattr(self, "svr_", None)
@@ -1084,7 +884,7 @@ class _RandomFeatureKernelRegressor(_DeferredRegressor):
         standardized = (x - self.center_) / self.scale_
         block_rows = max(1, _RANDOM_FEATURE_BLOCK_BYTES // (8 * self.n_components_))
         prediction = np.empty(standardized.shape[0], dtype=np.float64)
-        # An empty query still reaches the feature map, which rejects it as before.
+        # An empty query still reaches the feature map, which rejects it.
         for start in range(0, max(standardized.shape[0], 1), block_rows):
             stop = min(start + block_rows, standardized.shape[0])
             features = self.sampler_.transform(standardized[start:stop])
@@ -1095,32 +895,18 @@ class _RandomFeatureKernelRegressor(_DeferredRegressor):
 class _IntegerLogUniform:
     """Draw integers whose logarithms are about uniform, for randomized search.
 
+    The sampler draws ``v`` log-uniformly from ``[low, high + 1)`` and returns
+    ``floor(v)``. Integer ``k`` then has the probability
+    ``log((k + 1) / k) / log((high + 1) / low)``.
+
     Parameters
     ----------
     low, high : int
         Inclusive positive integer bounds with ``low <= high``.
-
-    Notes
-    -----
-    The sampler draws ``v`` log-uniformly from ``[low, high + 1)`` and returns
-    ``floor(v)``. Integer ``k`` then has the probability
-    ``log((k + 1) / k) / log((high + 1) / low)``.
     """
 
     def __init__(self, low: int, high: int) -> None:
-        """Configure the inclusive integer log-uniform sampling bounds.
-
-        Parameters
-        ----------
-        low, high : int
-            Inclusive positive integer bounds with low <= high.
-
-        Returns
-        -------
-        None
-            No return value. The method stores bounds unchanged. Sampling later draws a
-            continuous log-uniform value on [low, high + 1), then floors it to an integer.
-        """
+        """Store the inclusive bounds."""
         self.low = low
         self.high = high
 
@@ -1154,35 +940,19 @@ class _IntegerLogUniform:
 class _LayerSizesDistribution:
     """Draw hidden-layer size tuples for the automatic network search.
 
+    The layer count is uniform on ``1, ..., maximum_layers``. Each layer size is an integer
+    log-uniform draw on ``1, ..., maximum_size``.
+
     Parameters
     ----------
     maximum_layers : int, default=3
-        Largest layer count. The search draws 1 to ``maximum_layers`` layers.
+        Positive largest layer count.
     maximum_size : int, default=300
-        Largest layer size. The search draws each size from 1 to ``maximum_size``.
-
-    Notes
-    -----
-    The layer count is uniform on ``1, ..., maximum_layers``. Each layer size is an
-    integer log-uniform draw on ``1, ..., maximum_size``.
+        Positive largest layer size.
     """
 
     def __init__(self, maximum_layers: int = 3, maximum_size: int = 300) -> None:
-        """Configure the distribution of hidden-layer count and sizes.
-
-        Parameters
-        ----------
-        maximum_layers : int, default=3
-            Positive upper bound on the uniformly sampled hidden-layer count.
-        maximum_size : int, default=300
-            Positive upper bound on each log-uniformly sampled layer size.
-
-        Returns
-        -------
-        None
-            No return value. The method stores distribution bounds. It draws no samples
-            and changes no random source.
-        """
+        """Store the bounds."""
         self.maximum_layers = maximum_layers
         self.maximum_size = maximum_size
 
@@ -1196,7 +966,7 @@ class _LayerSizesDistribution:
         Parameters
         ----------
         size : None, default=None
-            Only one draw is supported.
+            Must be None: the distribution supports one draw at a time.
         random_state : numpy.random.RandomState, int, or None, default=None
             Random source.
 
@@ -1229,7 +999,10 @@ def _automatic_parameter_space(
     design_samples: FloatArray,
     measures: FloatArray,
 ) -> dict[str, Sequence[object] | SupportsRandomVariates]:
-    """Return the automatic (``"auto"``) hyperparameter set of a learner family.
+    """Return the automatic (``"auto"``) search space of a learner family.
+
+    The ``parameter_space`` entry of each factory lists its ranges. The module docstring
+    explains how they scale with the training data.
 
     Parameters
     ----------
@@ -1249,32 +1022,6 @@ def _automatic_parameter_space(
     ------
     ValueError
         If ``family`` is unknown.
-
-    Notes
-    -----
-    The ranges are wide defaults. Each spans several orders of magnitude, and the
-    regularization and loss ranges scale with the training data. ``n`` is the training
-    row count and ``r = iqr(y) / 1.349`` estimates the response standard deviation
-    (``r = 1 / 1.349`` when the interquartile range is zero). For normal data, the
-    interquartile range is 1.349 standard deviations. Every continuous range is
-    log-uniform.
-
-    * tree: ``min_samples_leaf``, integer on ``[1, max(2, floor(n / 2))]``.
-    * ensemble: ``n_estimators``, integer on ``[10, 500]``, and ``min_samples_leaf``.
-    * kernel: ``kernel_scale`` on ``[1e-3, 1e3]``, ``regularization`` on
-      ``[1e-3, 1e3] / n``, and ``epsilon`` on ``[1e-3, 1e2] * r``.
-    * network: ``hidden_layer_sizes`` (1 to 3 layers of 1 to 300 units), ``alpha`` on
-      ``[1e-5, 1e5]``, and ``activation`` among relu, tanh, logistic, and identity.
-    * svm: ``C`` on ``[1e-3, 1e3]``, ``gamma`` on ``[1e-6, 1e6]``, and ``epsilon`` on
-      ``[1e-3, 1e2] * r``. The ``gamma`` range equals ``1 / s**2`` for a kernel scale
-      ``s`` on ``[1e-3, 1e3]``, the ``kernel_scale`` range of the kernel learner.
-
-    scikit-learn divides the network penalty by the row count,
-    ``alpha / (2 n) * ||W||**2``. The ``alpha`` range ``[1e-5, 1e5]`` is therefore the
-    per-row penalty range ``[1e-5, 1e5] / n``.
-
-    The kernel learner and the network and SVM pipelines always standardize the designs,
-    so standardization is not a search choice.
     """
 
     from scipy.stats import loguniform
@@ -1312,35 +1059,29 @@ def _automatic_parameter_space(
 
 
 class _AutoSearchRegressor(_DeferredRegressor):
-    """Tune an estimator over its automatic hyperparameter set when it is fitted.
+    """Tune an estimator over its automatic search space at each fit.
+
+    The ranges depend on the row count and the response spread, so the class builds the
+    space from the rows of each fit. The default score is the cross-validated mean squared
+    error.
 
     Parameters
     ----------
     estimator : object
         Unfitted scikit-learn regressor or pipeline.
     family : {"tree", "ensemble", "kernel", "network", "svm"}
-        Learner family that selects the parameter space.
+        Learner family that selects the space.
     search_options : mapping or None, default=None
-        Options forwarded to ``RandomizedSearchCV``. They override the defaults
-        ``n_iter=50``, ``cv=5``, ``random_state=0``, ``error_score="raise"``, and
+        Options of ``RandomizedSearchCV``. They replace the defaults ``n_iter=50``,
+        ``cv=5``, ``random_state=0``, ``error_score="raise"``, and
         ``scoring="neg_mean_squared_error"``.
 
     Attributes
     ----------
-    search_ : object
-        Fitted ``RandomizedSearchCV``.
+    search_ : RandomizedSearchCV
+        Fitted search.
     best_estimator_, best_params_, best_score_, cv_results_ : object
-        The corresponding search results.
-
-    Notes
-    -----
-    The ranges depend on the training data (row count and response spread), so the
-    class builds the space from the rows of each fit. The default score is the
-    cross-validated mean squared error.
-
-    Randomized search draws 50 candidates and scores each with 5-fold cross-validation.
-    For a fixed budget, random candidates cover the few influential parameters of a
-    learner better than a grid does (Bergstra and Bengio, 2012).
+        The corresponding results of the search.
     """
 
     _parameter_names = ("estimator", "family", "search_options")
@@ -1351,24 +1092,7 @@ class _AutoSearchRegressor(_DeferredRegressor):
         family: _LearnerFamily,
         search_options: Mapping[str, object] | None = None,
     ) -> None:
-        """Configure a data-dependent hyperparameter search without running it.
-
-        Parameters
-        ----------
-        estimator : object
-            Unfitted scikit-learn-compatible regressor or pipeline to clone during fit.
-        family : {"tree", "ensemble", "kernel", "network", "svm"}
-            Family whose automatic parameter ranges depend on the training data.
-        search_options : Mapping[str, object] or None, default=None
-            Optional RandomizedSearchCV overrides. None selects the documented search
-            defaults; the score defaults to negative mean squared error.
-
-        Returns
-        -------
-        None
-            No return value. The method stores constructor settings unchanged for
-            cloning. Search and refitting run only when fit receives training data.
-        """
+        """Store the settings unchanged for scikit-learn cloning; :meth:`fit` runs the search."""
         self.estimator = estimator
         self.family = family
         self.search_options = search_options
@@ -1379,7 +1103,7 @@ class _AutoSearchRegressor(_DeferredRegressor):
         measures: FloatArray,
         **fit_parameters: object,
     ) -> Self:
-        """Build the data-dependent space, run the search, and refit the best setting.
+        """Build the space from the rows, run the search, and refit the best setting.
 
         Parameters
         ----------
@@ -1388,7 +1112,7 @@ class _AutoSearchRegressor(_DeferredRegressor):
         measures : ndarray of shape (n_samples,)
             Scalar training target.
         **fit_parameters : object
-            Fit keywords for the estimator, such as routed observation weights.
+            Fit keywords of the estimator, such as routed observation weights.
 
         Returns
         -------
@@ -1398,7 +1122,8 @@ class _AutoSearchRegressor(_DeferredRegressor):
         Raises
         ------
         ValueError
-            If the search configuration is invalid or a candidate fit fails.
+            If the search configuration is invalid. A failing candidate fit raises its own
+            error.
         """
 
         x = _real_numeric_array(design_samples, "design_samples")
@@ -1427,12 +1152,12 @@ class _AutoSearchRegressor(_DeferredRegressor):
         Returns
         -------
         ndarray of shape (n_samples,)
-            Predicted scalar target for each design.
+            Predicted target of each design.
 
         Raises
         ------
         RuntimeError
-            If the estimator has not been fitted.
+            If the estimator is not fitted.
         """
 
         search = getattr(self, "search_", None)
@@ -1445,30 +1170,28 @@ class _AutoSearchRegressor(_DeferredRegressor):
 class SklearnRegressorSurrogate:
     """Wrap one cloned scikit-learn regressor per output measure.
 
-    Python only: this adapter wraps scikit-learn. DesignOptRs fills this role with its native
-    regression learners of ``designopt-surrogate``, for example ``RegressionTreeSurrogate`` and
-    ``NeuralNetworkSurrogate``, and has no counterpart.
+    Each fit clones the template once per output and fits the clone to that output's
+    column. The fit first removes every row with a NaN or infinite design or measure value.
+    A failed fit or update leaves the adapter unchanged.
 
     Parameters
     ----------
     estimator : scikit-learn regressor
-        Unfitted template estimator, pipeline, or search wrapper. Each fit clones it
-        once per output.
+        Unfitted template estimator, pipeline, or search wrapper.
     search_interval : int or None, default=1
-        Number of :meth:`update` calls per hyperparameter search of a search wrapper.
-        1 searches again at every update, as :meth:`fit` does. An integer ``k > 1``
-        searches at every ``k``-th update. None searches in no update. An update without
-        a search refits a clone of each output's ``best_estimator_`` from the last search
-        on the combined rows: one estimator fit per output instead of about 251 with the
-        default randomized search. The option applies only when every fitted model
-        exposes ``best_estimator_``; another estimator is refitted from the template at
-        every update. :meth:`fit` always searches. Tradeoff: the reused hyperparameters
-        belong to the earlier rows, and the automatic ranges depend on the row count and
-        the response spread, so a new search can choose better settings. Predictions and
-        the designs that a learning loop selects can then change. The option reaches
-        trainers that call :meth:`update`, such as ``train_top_down`` and
-        ``train_bayesian_uncertainty``, but not ``train_active``, which fits a new model
-        in every round.
+        Number of :meth:`update` calls per hyperparameter search of a search wrapper. 1
+        searches again at every update, as :meth:`fit` does. An integer ``k > 1`` searches
+        at every ``k``-th update. None searches in no update. An update without a search
+        refits a clone of each output's ``best_estimator_`` from the last search on the
+        combined rows: one estimator fit per output instead of about 251 with the default
+        randomized search. The option applies only when every fitted model exposes
+        ``best_estimator_``; another estimator is refitted from the template at every
+        update. :meth:`fit` always searches. Tradeoff: the reused hyperparameters belong to
+        the earlier rows, and the automatic ranges depend on the row count and the response
+        spread, so a new search can choose better settings. Predictions and the designs
+        that a learning loop selects can then change. The option reaches trainers that call
+        :meth:`update`, such as ``train_top_down`` and ``train_bayesian_uncertainty``, but
+        not ``train_active``, which fits a new model in every round.
 
     Attributes
     ----------
@@ -1486,10 +1209,6 @@ class SklearnRegressorSurrogate:
         The discarded indices are the complement of ``accepted_rows`` in
         ``range(accepted_rows.size + discarded_rows)``. None before the first successful
         fit.
-    fitted_models : tuple
-        Fitted per-output estimators that predict.
-    last_search_models : tuple
-        Fitted per-output models of the last fit or searching update.
     search_rows : int
         Accepted training rows of the last fit or searching update. 0 before fitting.
 
@@ -1499,18 +1218,6 @@ class SklearnRegressorSurrogate:
         If ``search_interval`` is not None or a positive integer.
     TypeError
         If ``search_interval`` has a non-integer type.
-
-    Notes
-    -----
-    The class clones the configured estimator independently for each response column.
-    It filters paired observations once and preserves fitting metadata through later
-    updates.
-
-    An estimator is an object with fitting and prediction methods. Cloning creates an
-    unfitted copy of its settings.
-    Metadata is additional fitting data or controls aligned with the observations.
-    The wrapper translates estimator methods into the shared surrogate interface;
-    this is an adapter.
     """
 
     estimator: Any
@@ -1531,22 +1238,7 @@ class SklearnRegressorSurrogate:
     _uncertainty_support: tuple[bool, ...] = field(default=(), init=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Validate the search interval.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Raises
-        ------
-        ValueError
-            If ``search_interval`` is not None or a positive integer.
-        TypeError
-            If ``search_interval`` has a non-integer type.
-        """
+        """Validate ``search_interval``."""
         if self.search_interval is not None:
             self.search_interval = validate_integer(
                 self.search_interval, "search_interval", minimum=1
@@ -1554,35 +1246,23 @@ class SklearnRegressorSurrogate:
 
     @property
     def fitted_models(self) -> tuple[Any, ...]:
-        """Return fitted per-output estimators, including search diagnostics.
+        """Fitted per-output estimators that predict.
 
-        No call-time inputs.
-
-        Returns
-        -------
-        tuple
-            Fitted estimator for each output measure, the one that predicts. Search
-            wrappers expose their ``cv_results_`` and ``best_params_`` attributes here.
-            After an update without a search (``search_interval``), the entries are the
-            refitted best estimators; :attr:`last_search_models` keeps the search.
+        A search wrapper exposes its ``cv_results_`` and ``best_params_`` here. After an update
+        without a search, the entries are the refitted best estimators, and
+        :attr:`last_search_models` keeps the search.
         """
 
         return tuple(self._models)
 
     @property
     def last_search_models(self) -> tuple[Any, ...]:
-        """Return the fitted per-output models of the last fit or searching update.
+        """Fitted per-output models of the last fit or searching update.
 
-        No call-time inputs.
-
-        Returns
-        -------
-        tuple
-            After a fit and after an update that searched, the entries equal
-            :attr:`fitted_models`. After an update without a search, they are the search
-            wrappers of the last search. Their ``cv_results_``, ``best_params_``, and
-            ``best_score_`` then describe the :attr:`search_rows` earlier rows, not the
-            current training rows.
+        After a fit or a searching update, the entries equal :attr:`fitted_models`. After an
+        update without a search, they are the search wrappers of the last search. Their
+        ``cv_results_``, ``best_params_``, and ``best_score_`` then describe the
+        :attr:`search_rows` earlier rows, not the current training rows.
         """
 
         return tuple(self._searches)
@@ -1600,29 +1280,25 @@ class SklearnRegressorSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major (one row per sample) training designs; NaN or infinite rows are removed.
+            Training designs, one row per sample. Rows with a NaN or infinite value are
+            removed.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
             Paired training responses.
-        sample_weight : ndarray of shape (n_samples,), optional
-            Nonnegative observation weights filtered with NaN or infinite rows.
-        fit_metadata : FitMetadataPolicy, optional
-            Scoped static and row-aligned fit keyword data.
+        sample_weight : ndarray of shape (n_samples,) or None, default=None
+            Nonnegative observation weights, filtered with the rows. None fits without weights.
+        fit_metadata : FitMetadataPolicy or None, default=None
+            Static and row-aligned fit keyword data of the estimators.
 
         Returns
         -------
         Self
-            This fitted multi-output adapter.
+            This fitted adapter.
 
         Raises
         ------
         ValueError
-            If the data are not paired real matrices, no row is finite, or the weights
-            or metadata are invalid.
-
-        Notes
-        -----
-        Cloning creates a new unfitted estimator with the same settings. Metadata is
-        additional fitting data or controls. Estimator errors propagate unchanged.
+            If the data are not paired real matrices, no row is finite, or the weights or
+            metadata are invalid. Errors of the estimator propagate unchanged.
         """
         self._fit_rows(design_samples, measures, sample_weight, fit_metadata, None)
         self._searches = list(self._models)
@@ -1640,24 +1316,20 @@ class SklearnRegressorSurrogate:
     ) -> None:
         """Filter the rows and fit one clone per output.
 
+        The method installs the fitted state only after every output fit succeeds.
+
         Parameters
         ----------
         design_samples, measures, sample_weight, fit_metadata
             Training data and options with the rules of :meth:`fit`.
         templates : sequence of estimators or None
-            One fitted or unfitted estimator per output whose clone the method fits.
-            None clones the configured ``estimator`` for every output.
-
-        Returns
-        -------
-        None
-            No return value. The fitted state is installed only after every output fit
-            succeeds.
+            One fitted or unfitted estimator per output, whose clone the method fits. None
+            clones ``estimator`` for every output.
 
         Raises
         ------
         ValueError
-            As stated in :meth:`fit`.
+            As in :meth:`fit`.
         """
         from sklearn.base import clone
 
@@ -1699,18 +1371,24 @@ class SklearnRegressorSurrogate:
         sample_weight: FloatArray | None = None,
         fit_metadata: FitMetadataPolicy | None = None,
     ) -> Self:
-        """Append compatible observations and refit all cloned regressors.
+        """Append observations and refit every output.
+
+        The combined data keep the new rows as supplied, so the weights and the row metadata
+        stay aligned. The fit then removes the rows with NaN or infinite values.
+        ``search_interval`` decides whether the update searches again. An unfitted adapter fits
+        the new rows.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_new_samples, n_dimensions)
             New training designs.
         measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
-            New response rows.
-        sample_weight : ndarray of shape (n_new_samples,), optional
-            New weights. Missing weights use one; prior weights remain retained.
-        fit_metadata : FitMetadataPolicy, optional
-            Metadata matching all previously retained row-associated keys.
+            New responses.
+        sample_weight : ndarray of shape (n_new_samples,) or None, default=None
+            Weights of the new rows. None gives them weight 1 when the adapter has weights. The
+            weights of the earlier rows are kept.
+        fit_metadata : FitMetadataPolicy or None, default=None
+            Metadata of the new rows, with every row-aligned key of the retained metadata.
 
         Returns
         -------
@@ -1720,20 +1398,8 @@ class SklearnRegressorSurrogate:
         Raises
         ------
         ValueError
-            If shapes disagree, no new row is finite in every column, or the weights
-            or metadata are invalid.
-
-        Notes
-        -----
-        The combined data keep the new rows as supplied, so weights and row metadata
-        stay aligned with them. :meth:`fit` then removes rows with NaN or infinite values.
-
-        By default (``search_interval=1``), the update refits the template on the combined
-        rows, including its hyperparameter search. With ``search_interval=k``, only every
-        ``k``-th update searches; None searches in no update. An update without a search
-        refits a clone of each output's ``best_estimator_`` from the last search, when
-        every fitted model has one. :attr:`last_search_models` and :attr:`search_rows`
-        then keep the last search.
+            If the widths differ from the fitted data, no new row is finite in every column,
+            or the weights or metadata are invalid.
         """
         if self.design_samples is None or self.measures is None:
             return self.fit(
@@ -1793,26 +1459,25 @@ class SklearnRegressorSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Query designs matching the fitted input width.
-        measure_index : int, sequence of int, or Boolean vector, optional
-            Zero-based columns in requested order. None or an empty numeric
-            sequence selects all outputs. A Boolean vector selects true columns.
-            An all-false mask returns zero columns without querying estimators.
+            Finite query designs with the fitted width.
+        measure_index : int, sequence of int, Boolean vector, or None, default=None
+            Zero-based columns in requested order. None or an empty numeric sequence selects
+            every output. A Boolean vector selects the true columns. An all-false mask returns
+            zero columns without querying an estimator.
 
         Returns
         -------
         Prediction
-            Mean matrix of shape ``(n_samples, n_selected_measures)`` and standard
-            deviations when every selected estimator supports ``return_std``. Otherwise
-            the standard deviation is None (unavailable).
+            Means of shape ``(n_samples, n_selected_measures)``. Standard deviations when every
+            selected estimator supports ``return_std``; otherwise None (unavailable).
 
         Raises
         ------
         RuntimeError
-            If the adapter has not been fitted.
+            If the adapter is not fitted.
         ValueError
-            If the queries are not a finite matrix of the fitted width, ``measure_index``
-            is invalid, or an estimator returns a malformed or non-finite prediction.
+            If the queries are not a finite matrix of the fitted width, ``measure_index`` is
+            invalid, or an estimator returns a malformed or nonfinite prediction.
         IndexError
             If ``measure_index`` names an unavailable output.
         """
@@ -1847,33 +1512,27 @@ class SklearnRegressorSurrogate:
     def predict_selected(
         self, design_samples: FloatArray, measure_index: MeasureSelection
     ) -> Prediction:
-        """Predict only the selected outputs.
+        """Return ``predict(design_samples, measure_index=measure_index)``.
 
-        The method returns ``predict(design_samples, measure_index=measure_index)``.
-        ``predict_measures`` calls this method, so zero selected outputs query no
-        estimator.
+        This is the selected-output capability that ``predict_measures`` uses, so zero selected
+        outputs query no estimator.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Query designs matching the fitted input width.
+            Finite query designs with the fitted width.
         measure_index : int, sequence of int, Boolean vector, or None
             Output selection with the rules of :meth:`predict`.
 
         Returns
         -------
         Prediction
-            Mean matrix of shape ``(n_samples, n_selected_measures)`` and standard
-            deviations when every selected estimator supports ``return_std``.
+            As in :meth:`predict`.
 
         Raises
         ------
-        RuntimeError
-            If the adapter has not been fitted.
-        ValueError
-            If the queries or ``measure_index`` are invalid, as in :meth:`predict`.
-        IndexError
-            If ``measure_index`` names an unavailable output.
+        RuntimeError, ValueError, IndexError
+            As in :meth:`predict`.
         """
         return self.predict(design_samples, measure_index=measure_index)
 
@@ -1884,25 +1543,25 @@ def _search_estimator(
     method: Literal["grid", "random"],
     search_options: Mapping[str, object] | None,
 ) -> GridSearchCV | RandomizedSearchCV:
-    """Build an unfitted cross-validated grid or randomized search object.
+    """Build an unfitted cross-validated grid or randomized search.
 
     Parameters
     ----------
     estimator : object
-        Scikit-learn-compatible estimator or pipeline to tune.
+        scikit-learn-compatible estimator or pipeline to tune.
     parameter_space : mapping
-        Candidate sequences or distributions keyed by parameter name. Unambiguous bare
-        names are resolved through nested pipeline parameters.
+        Candidate sequences or distributions keyed by parameter name. A bare name that
+        identifies one nested pipeline parameter resolves to it.
     method : {"grid", "random"}
         Exhaustive grid search or randomized search.
     search_options : mapping or None
-        Options forwarded to ``GridSearchCV`` or ``RandomizedSearchCV``.
+        Options of ``GridSearchCV`` or ``RandomizedSearchCV``.
 
     Returns
     -------
     GridSearchCV or RandomizedSearchCV
-        Unfitted search object with the defaults ``error_score="raise"`` and ``cv=5``,
-        plus ``n_iter=50`` and ``random_state=0`` for randomized search.
+        Unfitted search with the defaults ``error_score="raise"`` and ``cv=5``, plus
+        ``n_iter=50`` and ``random_state=0`` for randomized search.
 
     Raises
     ------
@@ -1947,44 +1606,38 @@ def hyperparameter_search_surrogate(
     search_options: Mapping[str, object] | None = None,
     search_interval: int | None = 1,
 ) -> SklearnRegressorSurrogate:
-    """Wrap an estimator in cross-validated grid or randomized model search.
+    """Wrap an estimator in a cross-validated grid or randomized search.
 
-    Python only: this adapter wraps scikit-learn. DesignOptRs fills this role with its native
-    hyperparameter search, ``RegressionFactorySurrogate`` of ``designopt-surrogate``, and has no
-    counterpart.
-
-    Bare parameter names are accepted when they identify one unique nested
-    pipeline parameter, so ``{"C": [...]}`` works for the standardized
-    support-vector factory without exposing scikit-learn's generated step name.
-    Search diagnostics remain available on each entry of
-    :attr:`SklearnRegressorSurrogate.fitted_models` through ``cv_results_`` and
-    ``best_params_``.
+    A bare parameter name works when it identifies one nested pipeline parameter, so
+    ``{"C": [...]}`` tunes the standardized support-vector pipeline without the generated
+    step name. After a fit, each entry of :attr:`SklearnRegressorSurrogate.fitted_models`
+    exposes ``cv_results_`` and ``best_params_``.
 
     Parameters
     ----------
     estimator : object
-        Scikit-learn-compatible estimator or pipeline to tune.
+        scikit-learn-compatible estimator or pipeline to tune.
     parameter_space : mapping of str to sequence or distribution
         Candidate values keyed by estimator parameter name. A value is a sequence of
-        candidates or, for randomized search, a distribution with an ``rvs`` method,
-        such as ``scipy.stats.loguniform(1e-3, 1e3)``. Unambiguous bare names are
-        resolved through nested pipeline parameters.
+        candidates or, for randomized search, a distribution with an ``rvs`` method, such as
+        ``scipy.stats.loguniform(1e-3, 1e3)``.
     method : {"grid", "random"}, default="random"
-        Exhaustive grid search or randomized search strategy.
-    search_options : mapping, optional
-        Options forwarded to ``GridSearchCV`` or ``RandomizedSearchCV``.
-        Both searches supply ``error_score="raise"`` and ``cv=5`` unless overridden.
-        Random search also supplies ``n_iter=50`` and ``random_state=0`` unless overridden.
+        Grid search tries every combination; randomized search draws ``n_iter`` settings.
+    search_options : mapping or None, default=None
+        Options of ``GridSearchCV`` or ``RandomizedSearchCV``. Both searches use
+        ``error_score="raise"`` and ``cv=5`` unless replaced. Randomized search also uses
+        ``n_iter=50`` and ``random_state=0`` unless replaced. Without ``scoring``, the search
+        maximizes the estimator's ``score``, the coefficient of determination for
+        regressors. ``{"n_jobs": k}`` fits the candidates in ``k`` processes.
     search_interval : int or None, default=1
         Number of ``update`` calls per search; see
-        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
-        refits the last best configuration instead. The default searches at every update.
+        :attr:`SklearnRegressorSurrogate.search_interval`. 1 searches at every update. None
+        searches in no update and refits the last best setting instead.
 
     Returns
     -------
     SklearnRegressorSurrogate
-        Unfitted multi-output adapter whose cloned estimators perform search.
-        A candidate setting whose fit fails stops the fit of this adapter with that error.
+        Unfitted adapter whose cloned estimators run the search.
 
     Raises
     ------
@@ -1994,31 +1647,16 @@ def hyperparameter_search_surrogate(
 
     Notes
     -----
-    The search compares candidate parameter settings on held-out folds. Grid search
-    checks every configured combination. Randomized search samples configured settings.
-    The function clones the search wrapper separately for each response output.
-
-    Random search tries 50 configurations per output with 5 folds by default. Each
-    output therefore needs about ``50 * 5 + 1 = 251`` estimator fits. Decrease
-    ``n_iter`` through ``search_options`` to reduce the cost at the risk of a worse
-    selection. Increase it to explore more configurations. Neither guarantees a better
-    fit or an exhaustive search. The zero random seed reproduces configuration choices
-    for the same inputs.
-    ``search_options={"n_jobs": k}`` reaches the scikit-learn search unchanged, which then
-    fits its candidates in ``k`` processes. ``search_interval`` skips the search in
-    updates between searches.
+    Cost: randomized search tries 50 settings per output with 5 folds by default, so each
+    output needs about ``50 * 5 + 1 = 251`` estimator fits at every fit and searching
+    update. A smaller ``n_iter`` costs less but can select a worse setting. A larger
+    ``n_iter`` explores more settings. Neither ensures a better fit. The zero seed
+    reproduces the settings for the same inputs.
 
     scikit-learn's own default ``error_score=nan`` records a failed candidate fit as a
     warning and keeps searching. The search then returns a fitted model even when a
-    configured setting is invalid. Raising makes an invalid configuration visible.
-    Pass ``error_score=numpy.nan`` in ``search_options`` to skip failing settings
-    instead.
-
-    Hyperparameters are estimator settings chosen before fitting, such as penalty
-    strengths.
-    A pipeline applies processing steps before its estimator. A validation fold is
-    withheld from fitting to assess each setting.
-    A mapping stores parameter names as keys and candidate values as values.
+    configured setting is invalid. Raising makes an invalid setting visible. Pass
+    ``error_score=numpy.nan`` in ``search_options`` to skip failing settings instead.
     """
 
     return SklearnRegressorSurrogate(
@@ -2043,13 +1681,13 @@ def _surrogate_with_optional_search(
     family : {"tree", "ensemble", "kernel", "network", "svm"}
         Learner family that selects the ``"auto"`` space.
     parameter_space : mapping, "auto", or None
-        Search candidates. ``"auto"`` uses the automatic set of ``family``;
-        see :func:`_automatic_parameter_space`. None disables the search.
+        Search candidates. ``"auto"`` uses the automatic space of ``family``. None disables
+        the search.
     search_method : {"grid", "random"}
-        Search strategy used with ``parameter_space``. ``"auto"`` requires
-        ``"random"``, because its ranges are continuous distributions.
+        Search strategy used with ``parameter_space``. ``"auto"`` requires ``"random"``,
+        because its ranges are continuous distributions.
     search_options : mapping or None
-        Options for the search object.
+        Options of the search object.
     search_interval : int or None
         Updates per search of the adapter; see
         :attr:`SklearnRegressorSurrogate.search_interval`.
@@ -2062,8 +1700,7 @@ def _surrogate_with_optional_search(
     Raises
     ------
     ValueError
-        If the search configuration is invalid; see
-        :func:`hyperparameter_search_surrogate`.
+        If the search configuration is invalid; see :func:`hyperparameter_search_surrogate`.
     """
 
     if parameter_space is None:
@@ -2093,32 +1730,30 @@ def regression_tree_surrogate(
     search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
-    """Create a scikit-learn decision-tree regression surrogate.
-
-    DesignOptRs uses a native algorithm in this role: the weighted squared-error regression tree
-    ``RegressionTreeSurrogate`` of ``designopt-surrogate``. Its ``RegressionFactorySurrogate``
-    tunes this tree as the ``Tree`` family.
+    """Create a decision-tree regression surrogate.
 
     Parameters
     ----------
     parameter_space : mapping, "auto", or None, default="auto"
-        Hyperparameter search space. ``"auto"`` searches ``min_samples_leaf``, integer log-uniform
-        on ``[1, max(2, floor(n / 2))]`` for ``n`` training rows. A mapping gives explicit
-        candidates or distributions. None fits the estimator once without search.
+        Search space. ``"auto"`` searches ``min_samples_leaf``, integer log-uniform on
+        ``[1, max(2, floor(n / 2))]``. A mapping gives explicit candidates or
+        distributions. None fits the estimator once without search.
+        Tradeoff: the default randomized search costs about 251 estimator fits per output
+        at every fit and update. None is much cheaper but untuned.
     search_method : {"grid", "random"}, default="random"
-        Cross-validation search strategy used with ``parameter_space``. ``"auto"``
-        requires ``"random"``.
-    search_options : mapping, optional
-        Options forwarded to the selected scikit-learn search object. They override the
-        defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
-        ``error_score="raise"``; ``"auto"`` also sets
-        ``scoring="neg_mean_squared_error"``.
+        Search strategy used with a ``parameter_space`` mapping. ``"auto"`` requires
+        ``"random"``.
+    search_options : mapping or None, default=None
+        Options of the scikit-learn search object. They replace the defaults ``cv=5`` and
+        ``error_score="raise"``, plus ``n_iter=50`` and ``random_state=0`` for randomized
+        search. ``"auto"`` also sets ``scoring="neg_mean_squared_error"``. See
+        :func:`hyperparameter_search_surrogate`.
     search_interval : int or None, default=1
         Number of ``update`` calls per search; see
-        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
-        refits the last best configuration instead. The default searches at every update.
+        :attr:`SklearnRegressorSurrogate.search_interval`. 1 searches at every update. None
+        searches in no update and refits the last best setting instead.
     **estimator_options : object
-        Options forwarded to ``DecisionTreeRegressor``.
+        Options of ``DecisionTreeRegressor``.
 
     Returns
     -------
@@ -2128,17 +1763,7 @@ def regression_tree_surrogate(
     Raises
     ------
     ValueError
-        If a supplied search configuration is invalid; see
-        :func:`hyperparameter_search_surrogate`.
-
-    Notes
-    -----
-    A regression tree splits the design region into branches and predicts a response
-    value in each terminal region.
-    The default search runs 50 randomized configurations, each scored by 5-fold
-    cross-validated mean squared error, plus one refit. This is about 251 tree fits per
-    output for every fit and update. ``parameter_space=None`` gives one cheaper untuned
-    fit.
+        If the search configuration is invalid; see :func:`hyperparameter_search_surrogate`.
     """
 
     from sklearn.tree import DecisionTreeRegressor
@@ -2161,35 +1786,34 @@ def ensemble_tree_surrogate(
     search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
-    """Create a random-forest ensemble regression surrogate.
-
-    DesignOptRs uses a native algorithm in this role: the bootstrap average of weighted
-    squared-error trees ``EnsembleTreeSurrogate`` of ``designopt-surrogate``. Its
-    ``RegressionFactorySurrogate`` tunes this ensemble as the ``Ensemble`` family.
+    """Create a random-forest regression surrogate.
 
     Parameters
     ----------
     parameter_space : mapping, "auto", or None, default="auto"
-        Hyperparameter search space. ``"auto"`` searches two parameters.
-        ``n_estimators`` is integer log-uniform on ``[10, 500]``.
-        ``min_samples_leaf`` is integer log-uniform on ``[1, max(2, floor(n / 2))]``.
-        A mapping gives explicit candidates or distributions. None fits the estimator
-        once without search.
+        Search space. ``"auto"`` searches ``n_estimators``, integer log-uniform on
+        ``[10, 500]``, and ``min_samples_leaf``, integer log-uniform on
+        ``[1, max(2, floor(n / 2))]``. A mapping gives explicit candidates or
+        distributions. None fits the estimator once without search.
+        Tradeoff: the default randomized search costs about 251 estimator fits per output
+        at every fit and update. None is much cheaper but untuned.
     search_method : {"grid", "random"}, default="random"
-        Cross-validation search strategy used with ``parameter_space``. ``"auto"``
-        requires ``"random"``.
-    search_options : mapping, optional
-        Options forwarded to the selected scikit-learn search object. They override the
-        defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
-        ``error_score="raise"``; ``"auto"`` also sets
-        ``scoring="neg_mean_squared_error"``.
+        Search strategy used with a ``parameter_space`` mapping. ``"auto"`` requires
+        ``"random"``.
+    search_options : mapping or None, default=None
+        Options of the scikit-learn search object. They replace the defaults ``cv=5`` and
+        ``error_score="raise"``, plus ``n_iter=50`` and ``random_state=0`` for randomized
+        search. ``"auto"`` also sets ``scoring="neg_mean_squared_error"``. See
+        :func:`hyperparameter_search_surrogate`.
     search_interval : int or None, default=1
         Number of ``update`` calls per search; see
-        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
-        refits the last best configuration instead. The default searches at every update.
+        :attr:`SklearnRegressorSurrogate.search_interval`. 1 searches at every update. None
+        searches in no update and refits the last best setting instead.
     **estimator_options : object
-        Options forwarded to ``RandomForestRegressor``; overrides the default
-        ``n_estimators=100`` and ``random_state=0`` when supplied.
+        Options of ``RandomForestRegressor``. They replace the defaults
+        ``n_estimators=100`` and ``random_state=0``. More trees cost more fit and
+        prediction work; they can reduce the averaging variability but do not ensure a lower
+        error.
 
     Returns
     -------
@@ -2199,19 +1823,7 @@ def ensemble_tree_surrogate(
     Raises
     ------
     ValueError
-        If a supplied search configuration is invalid; see
-        :func:`hyperparameter_search_surrogate`.
-
-    Notes
-    -----
-    A random forest combines predictions from several trees fitted using random
-    observation and feature choices.
-    More trees require more fitting and prediction work. They can reduce averaging variability,
-    but do not guarantee lower error. The zero random seed reproduces choices for the same inputs.
-    The default search runs 50 randomized configurations, each scored by 5-fold
-    cross-validated mean squared error, plus one refit. This is about 251 forest fits
-    per output for every fit and update. ``parameter_space=None`` gives one cheaper
-    untuned fit.
+        If the search configuration is invalid; see :func:`hyperparameter_search_surrogate`.
     """
 
     from sklearn.ensemble import RandomForestRegressor
@@ -2237,83 +1849,73 @@ def kernel_surrogate(
 ) -> SklearnRegressorSurrogate:
     """Create a standardized random-feature kernel surrogate.
 
-    The learner standardizes the designs, maps them to random Fourier features of a
-    Gaussian kernel, and fits a linear epsilon-insensitive support-vector regression
-    (SVR).
-
-    DesignOptRs uses a native algorithm in this role: Gaussian random Fourier features with a
-    native epsilon-insensitive linear regression, ``RandomFeatureKernelSurrogate`` of
-    ``designopt-surrogate``. Its ``RegressionFactorySurrogate`` tunes this learner as the
-    ``Kernel`` family.
+    The learner standardizes the designs, maps them to random Fourier features of a Gaussian
+    kernel, and fits a linear epsilon-insensitive support-vector regression (SVR). The
+    module docstring describes the method.
 
     Parameters
     ----------
     parameter_space : mapping, "auto", or None, default="auto"
-        Hyperparameter search space. ``"auto"`` searches the automatic set:
+        Search space. ``"auto"`` searches:
 
         - ``kernel_scale`` log-uniform on ``[1e-3, 1e3]``;
         - ``regularization`` log-uniform on ``[1e-3, 1e3] / n``;
-        - ``epsilon`` log-uniform on ``[1e-3, 1e2] * iqr(y) / 1.349``.
+        - ``epsilon`` log-uniform on ``[1e-3, 1e2] * r``.
 
-        A mapping gives explicit candidates or distributions. None fits the estimator
-        once without search.
+        A mapping gives explicit candidates or distributions. None fits the estimator once
+        without search. Tradeoff: the default randomized search costs about 251 estimator
+        fits per output at every fit and update. None is much cheaper but untuned.
     search_method : {"grid", "random"}, default="random"
-        Cross-validation search strategy used with ``parameter_space``. ``"auto"``
-        requires ``"random"``.
-    search_options : mapping, optional
-        Options forwarded to the selected scikit-learn search object. They override the
-        defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
-        ``error_score="raise"``; ``"auto"`` also sets
-        ``scoring="neg_mean_squared_error"``.
+        Search strategy used with a ``parameter_space`` mapping. ``"auto"`` requires
+        ``"random"``.
+    search_options : mapping or None, default=None
+        Options of the scikit-learn search object. They replace the defaults ``cv=5`` and
+        ``error_score="raise"``, plus ``n_iter=50`` and ``random_state=0`` for randomized
+        search. ``"auto"`` also sets ``scoring="neg_mean_squared_error"``. See
+        :func:`hyperparameter_search_surrogate`.
     search_interval : int or None, default=1
         Number of ``update`` calls per search; see
-        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
-        refits the last best configuration instead. The default searches at every update.
+        :attr:`SklearnRegressorSurrogate.search_interval`. 1 searches at every update. None
+        searches in no update and refits the last best setting instead.
     **estimator_options : object
         Options of the kernel learner:
 
-        - ``kernel_scale`` (default 1);
-        - ``n_components`` (default ``2**ceil(min(log2(n_dimensions) + 5, 15))``);
-        - ``regularization`` (default ``1 / n``);
-        - ``epsilon`` (default ``iqr(y) / 13.49``);
-        - ``max_iter`` (default 1000);
-        - ``random_state`` (default 0).
+        - ``kernel_scale`` (float, default 1.0): positive Gaussian kernel scale ``s`` in
+          standardized units. The kernel is ``exp(-||u - u'||**2 / s**2)``, so the
+          scikit-learn ``gamma`` is ``1 / s**2``.
+        - ``n_components`` (int or None, default None): positive number ``D`` of random
+          features. None uses ``2**ceil(min(log2(n_dimensions) + 5, 15))``, a power of two
+          from 32 to 32768. Tradeoff: more features approximate the kernel better and cost
+          more.
+        - ``regularization`` (float or None, default None): positive ridge strength
+          ``lambda``. None uses ``1 / n`` for ``n`` rows with positive weight, which gives
+          the ``LinearSVR`` setting ``C = 1``.
+        - ``epsilon`` (float or None, default None): nonnegative half-width of the
+          epsilon-insensitive band. None uses ``iqr(y) / 13.49`` over the rows with positive
+          weight, about a tenth of the response standard deviation, or 0.1 when the
+          interquartile range is zero.
+        - ``max_iter`` (int, default 1000): iteration limit of ``LinearSVR``.
+        - ``random_state`` (int, default 0): seed of the random features and of the
+          ``LinearSVR`` solver.
 
     Returns
     -------
     SklearnRegressorSurrogate
-        Unfitted standardized random-feature kernel adapter. Each entry of
-        ``fitted_models`` is the fitted learner, or its search wrapper.
+        Unfitted adapter. Each entry of ``fitted_models`` is the fitted learner, or its
+        search wrapper.
 
     Raises
     ------
     ValueError
-        If a supplied search configuration is invalid; see
-        :func:`hyperparameter_search_surrogate`.
+        If the search configuration is invalid; see :func:`hyperparameter_search_surrogate`.
     TypeError
-        If an estimator option is not a kernel-learner option.
+        If an estimator option is not an option of the kernel learner.
 
     Notes
     -----
-    A kernel compares designs as if mapped to transformed input coordinates, called a feature space.
-    The Gaussian kernel ``exp(-||u - u'||**2 / kernel_scale**2)`` of the standardized designs ``u``
-    gives higher similarity to nearby designs. The scikit-learn ``gamma`` is ``1 /
-    kernel_scale**2``. Random Fourier features approximate that feature space with ``n_components``
-    explicit columns, so a linear model on them is an approximate kernel model (Rahimi and Recht,
-    2007). The fit then costs about ``O(n * n_components)`` instead of the ``O(n**3)`` of an exact
-    kernel solve. The approximation error decreases with ``n_components``; the features use a fixed
-    seed. The epsilon-insensitive loss ignores residuals inside ``+-epsilon``. Standardization
-    subtracts the weighted training-column means and divides by the weighted sample standard
-    deviations. Zero-weight rows do not enter the fit, and a common weight factor does not change
-    it.
-
-    The default search runs 50 randomized configurations per output, each scored by
-    5-fold cross-validated mean squared error, plus one refit. ``parameter_space=None``
-    gives one cheaper untuned fit.
-
-    For exact kernel ridge regression, which is more accurate on small data, wrap the
-    scikit-learn estimator directly:
-    ``SklearnRegressorSurrogate(make_pipeline(StandardScaler(),
+    The random features trade accuracy for speed on large data. For exact kernel ridge
+    regression, which is more accurate on small data, wrap the scikit-learn estimator
+    directly: ``SklearnRegressorSurrogate(make_pipeline(StandardScaler(),
     KernelRidge(kernel="rbf", alpha=1e-3, gamma=1.0)))``.
     """
 
@@ -2336,61 +1938,46 @@ def svm_regression_surrogate(
     search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
-    """Create a standardized support-vector regression surrogate.
-
-    DesignOptRs uses a native algorithm in this role: sequential minimal optimization of the
-    epsilon-insensitive dual, ``SupportVectorSurrogate`` of ``designopt-surrogate``. Its
-    ``RegressionFactorySurrogate`` tunes this learner as the ``Svm`` family.
+    """Create a standardized support-vector regression (SVR) surrogate.
 
     Parameters
     ----------
     parameter_space : mapping, "auto", or None, default="auto"
-        Hyperparameter search space. ``"auto"`` searches the automatic set:
+        Search space. ``"auto"`` searches:
 
         - ``C`` log-uniform on ``[1e-3, 1e3]``;
-        - ``gamma`` log-uniform on ``[1e-6, 1e6]`` (``1 / s**2`` for a kernel scale ``s``
-          on ``[1e-3, 1e3]``);
-        - ``epsilon`` log-uniform on ``[1e-3, 1e2] * iqr(y) / 1.349``.
+        - ``gamma`` log-uniform on ``[1e-6, 1e6]``, which is ``1 / s**2`` for a kernel
+          scale ``s`` on ``[1e-3, 1e3]``, the ``kernel_scale`` range of
+          :func:`kernel_surrogate`;
+        - ``epsilon`` log-uniform on ``[1e-3, 1e2] * r``.
 
-        A mapping gives explicit candidates or distributions. None fits the estimator
-        once without search.
+        A mapping gives explicit candidates or distributions. None fits the estimator once
+        without search. Tradeoff: the default randomized search costs about 251 estimator
+        fits per output at every fit and update. None is much cheaper but untuned.
     search_method : {"grid", "random"}, default="random"
-        Cross-validation search strategy used with ``parameter_space``. ``"auto"``
-        requires ``"random"``.
-    search_options : mapping, optional
-        Options forwarded to the selected scikit-learn search object. They override the
-        defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
-        ``error_score="raise"``; ``"auto"`` also sets
-        ``scoring="neg_mean_squared_error"``.
+        Search strategy used with a ``parameter_space`` mapping. ``"auto"`` requires
+        ``"random"``.
+    search_options : mapping or None, default=None
+        Options of the scikit-learn search object. They replace the defaults ``cv=5`` and
+        ``error_score="raise"``, plus ``n_iter=50`` and ``random_state=0`` for randomized
+        search. ``"auto"`` also sets ``scoring="neg_mean_squared_error"``. See
+        :func:`hyperparameter_search_surrogate`.
     search_interval : int or None, default=1
         Number of ``update`` calls per search; see
-        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
-        refits the last best configuration instead. The default searches at every update.
+        :attr:`SklearnRegressorSurrogate.search_interval`. 1 searches at every update. None
+        searches in no update and refits the last best setting instead.
     **estimator_options : object
-        Options forwarded to ``SVR``; ``kernel="rbf"`` is the default.
+        Options of ``SVR``. The default kernel is ``kernel="rbf"``.
 
     Returns
     -------
     SklearnRegressorSurrogate
-        Unfitted standardized support-vector adapter.
+        Unfitted adapter around a standardization and SVR pipeline.
 
     Raises
     ------
     ValueError
-        If a supplied search configuration is invalid; see
-        :func:`hyperparameter_search_surrogate`.
-
-    Notes
-    -----
-    Support-vector regression fits a response while tolerating errors within a
-    configured band.
-    The default radial basis function (RBF) kernel compares designs by their separation.
-    Standardization subtracts training-column means and divides by their standard
-    deviations.
-    The default search runs 50 randomized configurations, each scored by 5-fold
-    cross-validated mean squared error, plus one refit. This is about 251 SVR fits per
-    output for every fit and update. ``parameter_space=None`` gives one cheaper untuned
-    fit.
+        If the search configuration is invalid; see :func:`hyperparameter_search_surrogate`.
     """
 
     from sklearn.pipeline import make_pipeline
@@ -2416,83 +2003,66 @@ def neural_network_surrogate(
     search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
-    """Create a standardized multilayer-perceptron regression surrogate.
+    """Create a standardized multilayer-perceptron (MLP) regression surrogate.
 
-    DesignOptRs uses a native algorithm in this role: a network trained by native
-    limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates, ``NeuralNetworkSurrogate``
-    of ``designopt-surrogate``. Its ``RegressionFactorySurrogate`` tunes this network as the
-    ``Network`` family.
+    The pipeline standardizes the designs and the responses, so ``alpha`` acts in
+    standardized response units.
 
     Parameters
     ----------
     parameter_space : mapping, "auto", or None, default="auto"
-        Hyperparameter search space. ``"auto"`` searches the automatic set:
+        Search space. ``"auto"`` searches:
 
-        - ``hidden_layer_sizes`` with 1 to 3 layers of 1 to 300 units (integer
-          log-uniform sizes);
-        - ``alpha`` log-uniform on ``[1e-5, 1e5]``, a per-row penalty on
+        - ``hidden_layer_sizes`` with 1 to 3 layers of 1 to 300 units (integer log-uniform
+          sizes);
+        - ``alpha`` log-uniform on ``[1e-5, 1e5]``. scikit-learn divides the penalty by the
+          row count, ``alpha / (2 n) * ||W||**2``, so this is the per-row range
           ``[1e-5, 1e5] / n``;
         - ``activation`` among ``"relu"``, ``"tanh"``, ``"logistic"``, and
           ``"identity"``.
 
-        A mapping gives explicit candidates or distributions. None fits the estimator
-        once without search.
+        A mapping gives explicit candidates or distributions. None fits the estimator once
+        without search. The search keeps the solver and the response standardization.
+        Tradeoff: the default randomized search costs about 251 estimator fits per output
+        at every fit and update. None is much cheaper but untuned.
     search_method : {"grid", "random"}, default="random"
-        Cross-validation search strategy used with ``parameter_space``. ``"auto"``
-        requires ``"random"``.
-    search_options : mapping, optional
-        Options forwarded to the selected scikit-learn search object. They override the
-        defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
-        ``error_score="raise"``; ``"auto"`` also sets
-        ``scoring="neg_mean_squared_error"``.
+        Search strategy used with a ``parameter_space`` mapping. ``"auto"`` requires
+        ``"random"``.
+    search_options : mapping or None, default=None
+        Options of the scikit-learn search object. They replace the defaults ``cv=5`` and
+        ``error_score="raise"``, plus ``n_iter=50`` and ``random_state=0`` for randomized
+        search. ``"auto"`` also sets ``scoring="neg_mean_squared_error"``. See
+        :func:`hyperparameter_search_surrogate`.
     search_interval : int or None, default=1
         Number of ``update`` calls per search; see
-        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
-        refits the last best configuration instead. The default searches at every update.
+        :attr:`SklearnRegressorSurrogate.search_interval`. 1 searches at every update. None
+        searches in no update and refits the last best setting instead.
     **estimator_options : object
-        Options forwarded to ``MLPRegressor``. Wrapper defaults are
-        ``hidden_layer_sizes=(10,)``, ``activation="tanh"``, ``alpha=0.0``, ``solver="lbfgs"``,
-        ``max_iter=1000``, and ``random_state=0``. Supplied options override these defaults.
+        Options of ``MLPRegressor``. They replace the defaults ``hidden_layer_sizes=(10,)``,
+        ``activation="tanh"``, ``alpha=0.0``, ``solver="lbfgs"``, ``max_iter=1000``, and
+        ``random_state=0``. Wider layers add capacity and work, and a larger ``max_iter``
+        permits more optimization. Neither ensures a lower validation error, and the
+        iteration cap does not establish convergence.
 
     Returns
     -------
     SklearnRegressorSurrogate
-        Unfitted standardized multilayer-perceptron adapter.
+        Unfitted adapter around a standardized MLP.
 
     Raises
     ------
     ValueError
-        If a supplied search configuration is invalid; see
-        :func:`hyperparameter_search_surrogate`.
+        If the search configuration is invalid; see :func:`hyperparameter_search_surrogate`.
 
     Notes
     -----
-    A multilayer perceptron is a neural network with successive layers of weighted sums
-    and activation functions.
-    Standardization subtracts training-column means and divides by their standard
-    deviations.
-    A mapping stores parameter names and candidate values. Cross-validation assesses
-    settings using observations withheld from fitting.
-    The default network has one hidden layer with 10 hyperbolic-tangent units, no L2 penalty, and
-    at most 1000 limited-memory BFGS (L-BFGS) iterations. Inputs and outputs are standardized, so
-    ``alpha`` acts in standardized output units. An untuned comparison on four smooth responses
-    (1 to 8 variables, 20 to 200 rows) favored this base in 10 of 12 cases, often by a factor of
-    3 to 10 in holdout error against ReLU units on raw outputs. Smooth units also suit the smooth
-    objective that L-BFGS assumes. The scikit-learn defaults of 100 units, ReLU, and the stochastic
-    Adam solver are not used.
-
-    Tradeoff: the smaller full-batch fit costs less per candidate and has less capacity, and tuned
-    results can move, because the automatic search overrides the width, ``alpha``, and activation
-    but keeps this solver and this output standardization.
-
-    Wider layers increase fitted capacity and work; a larger iteration cap permits more
-    optimization.
-    Neither change guarantees lower validation error. The cap alone does not establish convergence.
-    The zero random seed reproduces initial random choices for the same inputs.
-    The default search runs 50 randomized configurations, each scored by 5-fold
-    cross-validated mean squared error, plus one refit. This is about 251 network fits
-    per output for every fit and update. ``parameter_space=None`` gives one cheaper
-    untuned fit.
+    The defaults replace the scikit-learn defaults of 100 rectified linear units (ReLU)
+    and the stochastic Adam solver. One small layer of smooth units with the full-batch
+    limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) solver suits the smooth
+    objective that L-BFGS assumes and costs less per candidate. In an
+    untuned comparison on four smooth responses (1 to 8 variables, 20 to 200 rows), this
+    base had the lower holdout error in 10 of 12 cases, often by a factor of 3 to 10,
+    against ReLU units on raw responses. Tradeoff: the smaller network has less capacity.
     """
 
     from sklearn.compose import TransformedTargetRegressor
@@ -2531,58 +2101,41 @@ def stepwise_linear_surrogate(
 ) -> SklearnRegressorSurrogate:
     """Create a stepwise linear regression that selects terms by partial F-tests.
 
-    The selection starts from the constant model and adds or removes one linear or
-    pairwise-interaction term per step.
+    The selection starts from the intercept and adds or removes one linear or
+    pairwise-interaction term per step. The module docstring describes the method.
 
     Parameters
     ----------
     p_enter : float, default=0.05
         A candidate term can enter when its p-value is below ``p_enter``.
     p_remove : float, default=0.10
-        An included term can leave when its p-value is above ``p_remove``.
-        The thresholds must satisfy ``0 < p_enter < p_remove < 1``.
+        An included term can leave when its p-value is above ``p_remove``. The thresholds
+        must satisfy ``0 < p_enter < p_remove < 1``.
     upper : {"linear", "interactions"}, default="interactions"
         Largest candidate model: every linear term, plus every pairwise product
         ``x_i * x_j`` with ``"interactions"``.
     screening : {"refit", "projection"}, default="refit"
-        ``"refit"`` scores each candidate by its own least-squares fit. ``"projection"``
-        scores the candidates of a sweep from a QR factorization of the current model and
-        refits only the chosen move, whose refit p-value decides the step. Tradeoff: the
-        screened p-values differ by rounding, so a near tie can select another term; see
-        :class:`_StepwiseLinearRegressor`.
+        How a sweep scores its candidates. ``"refit"`` fits one least-squares model per
+        candidate, the nested-fit definition of the test. ``"projection"`` scores the
+        candidates from a QR factorization of the current model and refits only the chosen
+        move, whose refit p-value decides the step. Tradeoff: projection is faster with many
+        candidates, but the screened p-values differ from the refit p-values by rounding.
+        A near tie can then choose another term, so ``selected_terms_`` and ``steps_`` can
+        change, mostly on noise-free or degenerate data.
 
     Returns
     -------
     SklearnRegressorSurrogate
-        Unfitted stepwise-linear adapter. Each entry of ``fitted_models`` reports its
-        ``selected_terms_``, ``term_names_``, ``coefficients_``, ``steps_``,
-        ``least_squares_fits_``, and ``screening_projections_``.
+        Unfitted adapter. Each entry of ``fitted_models`` reports ``selected_terms_``,
+        ``term_names_``, ``coefficients_``, ``steps_``, ``least_squares_fits_``, and
+        ``screening_projections_``; ``help`` of that entry describes them.
 
     Raises
     ------
+    TypeError
+        If ``upper`` or ``screening`` is not a string.
     ValueError
         If the thresholds, ``upper``, or ``screening`` lie outside their domains.
-
-    Notes
-    -----
-    Steps:
-
-    1. Start from the intercept.
-    2. Add the candidate with the smallest partial F-test p-value while it is below
-       ``p_enter``.
-    3. Otherwise, remove the included term with the largest p-value while it is above
-       ``p_remove``.
-    4. Stop when no step applies.
-
-    The hierarchy rule says that an interaction enters only after both of its linear
-    terms, and a linear term leaves only after its interactions. Least squares runs on
-    the raw design coordinates. See :class:`_StepwiseLinearRegressor` for the F-test.
-
-    A term is one column of the linear model, such as ``x1`` or ``x1:x2``. A partial
-    F-test asks whether adding a term reduces the residual sum of squares more than
-    noise alone would. Its p-value is the probability of that reduction under noise.
-    Each sweep fits one least-squares model per candidate term with ``"refit"``. With
-    many candidates, ``"projection"`` replaces these fits by projections.
     """
 
     upper, screening = _validate_stepwise_options(p_enter, p_remove, upper, screening)

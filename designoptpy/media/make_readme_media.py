@@ -1,8 +1,10 @@
 """Generate the README images of DesignOptPy.
 
 Run from the ``designoptpy`` folder: ``uv run python media/make_readme_media.py``.
-The script overwrites the images in ``media/``. Each image shows one recorded run,
-so a README reader sees what the diagnostics of a solver look like.
+The script overwrites the images in ``media/`` and prints the size of each image in
+megabytes. Each image shows one recorded run, so a README reader sees what the diagnostics
+of a solver look like. The X-Ray window image needs PySide6, which ``designoptpy-xray``
+installs.
 """
 
 import os

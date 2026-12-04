@@ -5,20 +5,18 @@
 
 A product family is a set of product variants. An assignment gives each variant a group label;
 the variants of one group share one component design. A shared design must lie in the solution
-space (region) of every member, so each accepted group needs a witness: one design verified
-inside every member region. For three variants::
+space of every member. Each solution space is given as a region. Each accepted group therefore
+needs a witness: one design verified inside every member region.
 
-    from designoptpy.core.geometry import Box
-    from designoptpy.sso.regions import BoundingBoxRegion
-    from designoptpy.sso.family import clique_compatible_groups
+Every workflow accepts regions that implement :class:`~designoptpy.sso.regions.base.RegionQuery`:
+``bounds``, ``membership_box``, and ``classify``. Built-in regions implement it, and a small
+adapter can too. The :mod:`.common_design` module docstring explains why an empty intersection
+of the declared bounds and the membership boxes proves that a group is infeasible.
 
-    regions = [BoundingBoxRegion(Box([0.0], [1.0]), Box([0.0], [0.2])),
-               BoundingBoxRegion(Box([0.0], [1.0]), Box([0.6], [1.0])),
-               BoundingBoxRegion(Box([0.0], [1.0]), Box([0.7], [1.0]))]
-    result = clique_compatible_groups(regions)
-    for variant, group in enumerate(result.assignment.groups):
-        witness = result.designs[group]
-        assert regions[variant].classify(witness[None, :]).is_inside[0]
+A common-design search ends with one :class:`~designoptpy.sso.family.search_state.SearchOutcome`.
+Only a certified infeasibility prunes larger groups. Group bounds are outer envelopes: a point
+inside an envelope can lie outside the shared intersection. None of the grouping or
+optimization methods guarantees a minimum cover or a global optimum.
 
 Modules, by concept:
 
@@ -32,16 +30,23 @@ Modules, by concept:
 - :mod:`.search_adapters`: continuous solvers and verification of their proposals.
 - :mod:`.search_state`: result records, verification evidence, and search outcomes.
 
-Every workflow accepts regions that implement :class:`~designoptpy.sso.regions.base.RegionQuery`:
-``bounds``, ``membership_box``, and ``classify``. A shared design must lie in every member's
-declared ``bounds``, and a membership box contains every design that its region accepts. An empty
-intersection of these boxes therefore proves that a group is infeasible.
+Examples
+--------
+Three variants of one component. The second and third variants can share a design; the first
+cannot share with either.
 
-A common-design search ends with one of three outcomes: a verified witness, a proof of
-infeasibility, or a search miss, which proves nothing. Only a proof prunes larger groups.
-Group bounds are outer envelopes; for nonconvex regions, points inside an envelope can lie outside
-the shared intersection. None of the grouping or optimization methods guarantees a minimum cover
-or a global optimum.
+>>> from designoptpy.core.geometry import Box
+>>> from designoptpy.sso.regions import BoundingBoxRegion
+>>> from designoptpy.sso.family import clique_compatible_groups
+>>> regions = [BoundingBoxRegion(Box([0.0], [1.0]), Box([0.0], [0.2])),
+...            BoundingBoxRegion(Box([0.0], [1.0]), Box([0.6], [1.0])),
+...            BoundingBoxRegion(Box([0.0], [1.0]), Box([0.7], [1.0]))]
+>>> result = clique_compatible_groups(regions)
+>>> result.assignment.groups
+(0, 1, 1)
+>>> all(bool(regions[variant].classify(result.designs[group][None, :]).is_inside[0])
+...     for variant, group in enumerate(result.assignment.groups))
+True
 """
 
 from designoptpy.sso.family.assignment_genetic import (

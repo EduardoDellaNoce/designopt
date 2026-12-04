@@ -3,24 +3,47 @@
 
 """Run reproducible batches of solution space studies.
 
-Batch tables use exact ``id`` and ``reference_id`` columns to identify cases. Every remaining
-column is an option.
-An SSO batch table names its options with the field names of the typed solution space
-optimization (SSO) option record, :class:`BoxSsoOptions` or :class:`ComponentSsoOptions`, plus
-``<field>_options`` for the keywords of a configured function. Names are compared exactly, and
-an unknown column raises an error before any model work. Cases and fixed options that Python code
-constructs use the same names. The table cells follow the DesignOptPy spreadsheet literal grammar
-of :func:`designoptpy.core.io.parse_spreadsheet_value`.
-Every case receives a separate full copy of one starting random generator, built from the batch
-``rng``. Giving compared cases the same random stream is called common random numbers; matched
-starts therefore support controlled comparisons. Matching initial states does not ensure
-identical later draws when cases consume randomness differently. The SSO options hold no random
-state, so a case cannot set its own generator.
-A typed options object stores validated named fields instead of unrestricted option keys.
+A batch runs one study per case. A case (:class:`BatchCase`) has an ``id``, an optional
+``reference_id`` that names the case it is compared with, and its own options.
+:func:`run_batch` and :func:`iter_batch` call any function once per case.
+:func:`batch_sso_stochastic_analysis` and :func:`iter_batch_sso_stochastic_analysis` run box or
+component solution space optimization (SSO) once per case. The module also prepares the data of
+the batch figures without Matplotlib (:func:`batch_box_metric_series`,
+:func:`batch_component_metric_series`, and :func:`sensitivity_selections`), and summarizes
+replicate outcomes (:func:`descriptive_statistics` and :func:`paired_difference_statistics`).
+
+Common random numbers
+---------------------
+Every case receives a separate full copy of one starting random generator, built once from the
+batch ``rng``. Giving compared cases the same random stream is called common random numbers
+(CRN). A full copy (:func:`designoptpy.core.sampling.copy_generator`) also copies the seed
+sequence, so samplers that spawn child generators, such as Latin hypercube sampling, also start
+equal. Matched starts remove the variation of the initial samples from a comparison. They do not
+make later draws equal when cases consume random numbers differently. The SSO options hold no
+random state, so a case cannot set its own generator.
+
+CRN can correlate the outcomes of two cases in one replicate. The variance of a paired difference
+``a - b`` is ``var(a) + var(b) - 2 cov(a, b)``. It is smaller than the sum of the two variances
+only when the covariance is positive. A shared random state does not guarantee this: outcomes
+that respond to the shared draws in opposite directions have negative covariance, and their
+difference varies more than either outcome. A pair made from two different replicates loses the
+covariance term, so :func:`paired_difference_statistics` takes pairs from one replicate each.
+
+Batch tables
+------------
+A batch table has exact ``id`` and ``reference_id`` columns. Every other column is an option. An
+SSO batch table names its options with the field names of :class:`BoxSsoOptions` or
+:class:`ComponentSsoOptions`, plus ``<field>_options`` for the keywords of a configured function.
+A configured function is an option field that holds a callable, such as ``sampler`` or
+``trimmer``. The runner wraps it in a closure: a nested function that keeps the bound keywords
+and applies them on every call. Names are compared exactly, and an unknown column raises an error
+before any model work. Cases and fixed options that Python code constructs use the same names.
+The table cells follow the DesignOptPy spreadsheet literal grammar of
+:func:`designoptpy.core.io.parse_spreadsheet_value`.
 
 Table cells
 -----------
-After the literal grammar, the batch runner applies these cell rules.
+After the literal grammar, the SSO batch runner applies these cell rules.
 :func:`sso_stochastic_options` applies the same rules to a mapping, where ``None`` is blank.
 
 - A blank cell inherits the fixed option. ``[]`` sets an optional field to ``None`` and replaces
@@ -47,11 +70,17 @@ After the literal grammar, the batch runner applies these cell rules.
   built-in policies. Callback options cannot set ``controls``, a work cap, ``geometry_work``,
   ``retain_diagnostics``, or ``rng``; set these with their own columns or ``fixed_options``.
 
-The module also prepares the data of the batch figures without Matplotlib:
-:func:`batch_box_metric_series` and :func:`batch_component_metric_series` return the plotted
-measure, purity, and evaluation series with finite-value masks and an availability status.
-:func:`sensitivity_selections` returns the runs of each one-option sensitivity view, with the
-option values that ran (``executed``) or the values of the cases (``declared``).
+Parallel cases
+--------------
+With ``workers`` above one, up to ``workers`` cases run at the same time on worker threads. Each
+case still receives its own generator copy, so a case that shares no state with other cases gives
+the same result as in the serial loop. The records arrive in case order: a record that finishes
+early waits in memory until every earlier record is yielded. The earliest failing case in case
+order raises after the running cases finish, and no later case starts. Progress messages of
+concurrent cases interleave, and wall-clock diagnostics grow under contention. Python threads
+share the global interpreter lock (GIL), so threads save time only when the work runs in code
+that releases the lock, such as compiled models, external solvers, or large NumPy operations.
+Pure-Python work gains nothing.
 """
 
 from __future__ import annotations
@@ -128,27 +157,32 @@ from .regions import ComponentLayout, sample_individual_feasible
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BatchCase(ImmutableArrayRecord):
-    """One named batch-analysis row and its case-specific options.
+    """One batch case: an identifier, an optional reference, and the case options.
 
-    ``reference_id`` links a test case to a reference for comparison plots; an
-    empty string means no reference.  Option values have already been parsed
-    from spreadsheet text but are not validated until options are built.
+    The record keeps read-only copies of its fields, so later changes to the caller's objects
+    do not change the case.
 
     Attributes
     ----------
     id : str
-        Stable case identifier.
+        Case identifier, nonempty text. A batch requires unique identifiers.
     reference_id : str
-        Identifier of the comparison reference case; empty means none.
+        ``id`` of the case that this case is compared with. Empty text means no reference.
     options : Mapping[str, object]
-        Case option names and parsed values, not yet validated. A ``None`` value is a blank
-        cell and inherits the fixed option.
-    from_table : bool
-        True when :func:`read_batch_cases` parsed this case. The SSO batch runner then applies
-        the table cell rules of :func:`_options_from_table` to the option values: whole numbers
-        become integers, one-row or one-column matrices become vectors, and ``[]`` sets an
-        optional field to ``None``. False means Python values, which the runner uses unchanged.
-        The option names are the same in both cases.
+        Option names (text) and values. The values are not validated until a runner builds the
+        options. A ``None`` value is a blank cell and inherits the fixed option.
+    from_table : bool, default=False
+        True when :func:`read_batch_cases` made the case. The SSO batch runner then applies the
+        table cell rules of the module docstring to the values. False means Python values, which
+        the runner uses unchanged. The option names are the same in both cases.
+
+    Raises
+    ------
+    ValueError
+        If ``id`` is not text or is blank.
+    TypeError
+        If ``reference_id`` is not text, ``options`` is not a mapping, or an option name is not
+        text.
     """
 
     id: str
@@ -157,20 +191,7 @@ class BatchCase(ImmutableArrayRecord):
     from_table: bool = False
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data.
-
-        No call-time inputs.
-
-        The method reads ``id``, ``reference_id``, and ``options`` from this case.
-        The case identifier is nonempty text. The reference identifier is text and may be
-        empty. Options form a mapping with string keys. Independent read-only copies keep
-        caller changes from changing the recorded case.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the fields and store read-only copies; the class docstring states the rules."""
         if not isinstance(self.id, str) or not self.id.strip():
             raise ValueError("batch case id must not be empty")
         if not isinstance(self.reference_id, str):
@@ -183,14 +204,14 @@ class BatchCase(ImmutableArrayRecord):
 
 
 class CaseEvaluatorFactory(Protocol):
-    """Factory creating a fresh evaluator for one batch case.
+    """Function that creates a new evaluator for one batch case.
 
     The batch runner always calls the factory with the case. A factory that does not need
     case data ignores its argument, for example ``lambda _case: MyEvaluator()``.
     """
 
     def __call__(self, case: BatchCase) -> DesignEvaluator:
-        """Return a fresh design evaluator configured for ``case``.
+        """Return a new design evaluator for ``case``.
 
         Parameters
         ----------
@@ -200,21 +221,21 @@ class CaseEvaluatorFactory(Protocol):
         Returns
         -------
         DesignEvaluator
-            New evaluator that this case alone uses. The batch runner raises ``TypeError``
-            for a result that does not implement ``DesignEvaluator``.
+            Evaluator that this case alone uses. The batch runner raises ``TypeError`` for a
+            result that does not implement ``DesignEvaluator``.
         """
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BatchRun(ImmutableArrayRecord):
-    """A generic runner result paired with its source case.
+    """One case of :func:`iter_batch` and the result of its runner.
 
     Attributes
     ----------
     case : BatchCase
-        Input case that produced this run.
+        Case that produced the result.
     result : object
-        Result returned by the batch runner for ``case``.
+        Value that the runner returned for ``case``.
     """
 
     case: BatchCase
@@ -223,12 +244,12 @@ class BatchRun(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BatchResult(ImmutableArrayRecord):
-    """Results returned by :func:`run_batch`.
+    """Results of :func:`run_batch`.
 
     Attributes
     ----------
     runs : tuple[BatchRun, ...]
-        Ordered runs retained for downstream processing.
+        One run per case, in case order.
     """
 
     runs: tuple[BatchRun, ...]
@@ -240,22 +261,20 @@ SsoMetrics = BoxRunMetrics | ComponentRunMetrics
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BatchSsoResult(ImmutableArrayRecord):
-    """Full batch output: cases, solution spaces, metrics, and optimization results.
-
-    All tuple fields are aligned by case order.  ``solution_spaces`` contains
-    boxes for box solution space optimization (SSO) and region tuples for component SSO.
+    """Results of :func:`batch_sso_stochastic_analysis`, one entry per case in case order.
 
     Attributes
     ----------
     cases : tuple[BatchCase, ...]
-        Ordered cases retained for downstream processing.
+        Cases in input order.
     solution_spaces : tuple[object, ...]
-        One box per box SSO case, or one region tuple per component SSO case,
-        aligned with case order.
-    metrics : tuple[SsoMetrics, ...]
-        Processed metrics aligned with the batch cases.
-    optimization_results : tuple[SsoResult, ...]
-        Ordered optimization results retained for downstream processing.
+        Final solution space of each case: a box for box SSO, or a tuple of component regions
+        for component SSO.
+    metrics : tuple[BoxRunMetrics | ComponentRunMetrics, ...]
+        Metrics of each case.
+    optimization_results : tuple[BoxOptimizationResult | ComponentOptimizationResult, ...]
+        Complete optimization result of each case. Its ``options`` field holds the options
+        that ran.
     """
 
     cases: tuple[BatchCase, ...]
@@ -266,28 +285,24 @@ class BatchSsoResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BatchSsoRun(ImmutableArrayRecord):
-    """One completed solution space optimization (SSO) case delivered by an iterator.
+    """One completed SSO case of :func:`iter_batch_sso_stochastic_analysis`.
 
     Attributes
     ----------
     case : BatchCase
         Case that produced the result.
     solution_space : object
-        Final box or tuple of component regions.
+        Final box, or tuple of component regions.
     metrics : BoxRunMetrics or ComponentRunMetrics
-        Scientific summaries calculated from the complete optimization result.
+        Summaries calculated from the complete optimization result.
     optimization_result : BoxOptimizationResult or ComponentOptimizationResult or None
-        Complete trace by default. Explicit metrics-only streaming returns ``None``.
+        Complete optimization result. ``None`` when the iterator keeps metrics only
+        (``retain_optimization_results=False``); later sample-level analysis of the case is
+        then not possible.
     executed_options : BoxSsoOptions or ComponentSsoOptions
         Options that the case ran with: the fixed and case options, after
-        :class:`BatchCaseLimits` when the batch received limits. The record keeps them also
-        with metrics-only streaming, so a comparison can always state what ran.
-
-    Notes
-    -----
-    The iterator retains no collection of completed traces. Store this record when
-    later random access is needed. Discarding the trace preserves its final space
-    and summaries, but removes later sample-level analysis for that case.
+        :class:`BatchCaseLimits` when the batch has limits. The record keeps them also when it
+        keeps metrics only, so a comparison can always state what ran.
     """
 
     case: BatchCase
@@ -298,13 +313,11 @@ class BatchSsoRun(ImmutableArrayRecord):
 
 
 class CaseLimitsWarning(UserWarning):
-    """Warn that batch case limits changed what a case executes.
+    """Warn that :class:`BatchCaseLimits` changed what a case executes.
 
-    Batch SSO issues this warning in two situations. In the first, :class:`BatchCaseLimits`
-    changes the executed options of at least one case. In the second, the limits make two
-    cases with different declared options execute equal options. Equal executed options
-    cannot show the effect of the declared difference, so a comparison of those cases needs
-    care.
+    Batch SSO issues this warning when the limits change the executed options of at least one
+    case, and when they make two cases with different declared options execute equal options.
+    Equal executed options cannot show the effect of the declared difference.
     """
 
 
@@ -312,34 +325,36 @@ class CaseLimitsWarning(UserWarning):
 class BatchCaseLimits:
     """Common limits on the executed options of every batch case.
 
-    The limits reduce the work of a whole batch study, for example a quick tutorial run.
-    They keep the declared ratios between the sample counts of the cases. They take
-    precedence over the fixed and the case options. ``None`` sets no limit.
+    The limits reduce the work of a whole batch study, for example for a tutorial or a quick
+    check. Fixed options cannot do this, because case options override them; the limits take
+    precedence over both. Tradeoff: a reduced batch is cheaper, but it can give lower-quality
+    regions than the declared settings.
 
     Attributes
     ----------
     sample_count : int or None, default=None
-        Positive integer. The limit multiplies every phase sample count of every case by one
-        common factor. A phase sample count is each entry of the exploration and
-        consolidation schedules. The factor is ``min(1, sample_count / largest)``. The
-        product is rounded down and kept at least one. ``largest`` is the largest phase
-        sample count over all cases and phases.
+        Positive integer. Each entry of the exploration and consolidation schedules of every
+        case, and ``number_samples``, is multiplied by one common factor,
+        ``min(1, sample_count / largest)``, rounded down, and kept at least one. ``largest`` is
+        the largest schedule entry over all cases and both phases. ``None`` sets no limit.
     maximum_iterations : int or None, default=None
-        Nonnegative integer cap on each resolved phase iteration limit.
+        Nonnegative cap on each phase iteration limit of each case. ``None`` sets no limit.
     maximum_function_evaluations : int or None, default=None
-        Nonnegative integer cap on the total evaluation cap of each case.
+        Nonnegative cap on the total evaluation cap (``maximum_function_evaluations``) of each
+        case. ``None`` sets no limit.
 
     Raises
     ------
     ValueError
         If ``sample_count`` is not a positive integer or ``None``, or another limit is not a
-        nonnegative integer or ``None``.
+        nonnegative integer or ``None``. A Boolean is not an integer here.
 
     Notes
     -----
-    One common factor keeps the ratios between the declared sample counts before rounding,
-    so a reduced study still compares the cases at their declared relative sizes. Rounding
-    down and the minimum of one row can still change a ratio.
+    One common factor keeps the ratios between the declared sample counts before rounding, so
+    a reduced study still compares the cases at their declared relative sizes. A factor per
+    case would make every case equal in size. Rounding down and the minimum of one sample can
+    still change a ratio.
     """
 
     sample_count: int | None = None
@@ -347,21 +362,7 @@ class BatchCaseLimits:
     maximum_function_evaluations: int | None = None
 
     def __post_init__(self) -> None:
-        """Require integer limits in their documented ranges.
-
-        No call-time inputs.
-
-        The method reads ``sample_count``, ``maximum_iterations``, and
-        ``maximum_function_evaluations``.
-        Each limit may be None. Otherwise sample count is a positive non-Boolean integer;
-        iteration and function-evaluation caps are nonnegative non-Boolean integers.
-        None leaves the corresponding case-table limit unspecified.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the limits; the class docstring states their domains."""
         for name, minimum in (
             ("sample_count", 1),
             ("maximum_iterations", 0),
@@ -376,39 +377,24 @@ class BatchCaseLimits:
 
 
 def _number_text(value: float) -> str:
-    """Return the shortest decimal text that reads back to a number, without an exponent.
+    """Return the shortest decimal text that reads back to ``value``, without an exponent.
 
-    Parameters
-    ----------
-    value : float
-        Number of a numeric workbook cell.
-
-    Returns
-    -------
-    str
-        Positional decimal text with trailing zeros and a trailing decimal point removed, for
-        example ``"12"`` for 12.0, ``"0.5"`` for 0.5, and ``"0.0000001"`` for 1e-7.
-
-    Notes
-    -----
-    NumPy gives the shortest digits that read back to the same float64 value (``unique=True``)
-    and writes them without an exponent. The Rust ``f64`` display rule of DesignOptRs gives the
-    same text, so a numeric identifier or text cell names the same thing in both readers.
+    For example, 12.0 gives ``"12"``, 0.5 gives ``"0.5"``, and 1e-7 gives ``"0.0000001"``.
     """
     return np.format_float_positional(value, trim="-")
 
 
 def _identifier(value: object, name: str, row_number: int) -> str:
-    """Return the text of one ``id`` or ``reference_id`` cell with the shared cell-text rule.
+    """Return the text of one ``id`` or ``reference_id`` cell.
 
     Parameters
     ----------
     value : object
-        Cell value: text from a comma-separated values (CSV) file, or a workbook value.
+        Cell value: text from a delimited-text file, or a workbook value.
     name : str
-        ``"id"`` or ``"reference_id"``, used in the error message.
+        ``"id"`` or ``"reference_id"``, for the error message.
     row_number : int
-        One-based table row, used in the error message.
+        One-based table row, for the error message.
 
     Returns
     -------
@@ -455,7 +441,6 @@ def _workbook_cell_value(cell: object) -> object:
     -----
     In value-only mode, an error cell gives its error text, such as ``"#N/A"``, which a
     reader cannot tell apart from typed text. The cell type ``"e"`` identifies the error.
-    DesignOptRs rejects the same cells.
     """
     value = getattr(cell, "value", None)
     if getattr(cell, "data_type", None) == "e" or isinstance(value, (date, time, timedelta)):
@@ -468,21 +453,19 @@ def _workbook_cell_value(cell: object) -> object:
 
 
 def _parse_value(value: object, *, limits: InputLimits) -> object:
-    """Parse one spreadsheet value, mapping blank cells/strings to ``None``.
-
-    A blank cell means "not given" for this case, so the case inherits the fixed option.
+    """Parse one option cell; a blank cell gives ``None``, which inherits the fixed option.
 
     Parameters
     ----------
     value : object
-        Raw cell value from the comma-separated values (CSV) reader or the workbook reader.
+        Raw cell value from the delimited-text reader or the workbook reader.
     limits : InputLimits
         Text-length, literal-depth, and literal-element limits for the parsed value.
 
     Returns
     -------
     object
-        ``None`` for an empty or whitespace-only cell. Otherwise the value converted by
+        ``None`` for an empty or white-space-only cell. Otherwise the value of
         :func:`designoptpy.core.io.parse_spreadsheet_value`.
     """
     if value is None:
@@ -499,9 +482,7 @@ def _csv_rows(
 ) -> tuple[list[str], list[dict[str, object]]]:
     """Read a delimited-text batch table into headers and row mappings.
 
-    The file is decoded as UTF-8. A leading byte order mark (BOM), which some spreadsheet
-    programs write, is removed. The comma-separated values (CSV) rules apply with the given
-    delimiter: a double quote quotes a field, and a doubled quote inside it is one quote.
+    The file rules are those of :func:`read_batch_cases` (Notes).
 
     Parameters
     ----------
@@ -606,34 +587,24 @@ def _validate_delimiter(delimiter: object) -> str | None:
 def _detect_delimiter(path: Path) -> str:
     """Return the delimiter of a ``.txt`` or ``.dat`` batch table from its header line.
 
+    The detection rule is in the Notes of :func:`read_batch_cases`. The scan reads the whole
+    header line; the file-size limit of :func:`read_batch_cases` bounds it.
+
     Parameters
     ----------
     path : Path
-        Existing delimited-text file, decoded as UTF-8 with an optional byte order mark.
+        Existing delimited-text file.
 
     Returns
     -------
     str
-        The candidate character, tab, semicolon, comma, or vertical bar, that occurs most
-        often outside double quotes in the header line. A tie selects the earlier character in
-        that order.
+        Tab, semicolon, comma, or vertical bar.
 
     Raises
     ------
     ValueError
         If no candidate occurs outside double quotes in the header line, or the file is not
         valid UTF-8.
-
-    Notes
-    -----
-    The header line is the text before the first carriage return or line feed. The scan reads
-    the whole line; the file-size limit of :func:`read_batch_cases` already bounds it. A double
-    quote toggles a quoted state, so a doubled quote inside quoted text changes nothing.
-
-    Theory: the header holds names only, so a comma or a semicolon inside a matrix literal of a
-    data row cannot affect the choice. Every valid table has the two headers ``id`` and
-    ``reference_id``, so its header holds at least one delimiter. DesignOptRs applies the same
-    rule to the same bytes.
     """
     with path.open(encoding="utf-8-sig", newline="") as stream:
         header = stream.readline().rstrip("\r\n")
@@ -657,12 +628,11 @@ def _detect_delimiter(path: Path) -> str:
 def _unread_sheet_titles(path: Path, limits: InputLimits) -> tuple[str, ...]:
     """Return the titles of the workbook sheets that the batch reader does not read.
 
-    The batch reader reads the first worksheet of OpenPyXL, ``worksheets[0]``. OpenPyXL lists
-    the sheets in workbook order and leaves out chart sheets, which hold no cells. The function
-    reads the sheet titles and their relationship types from ``xl/workbook.xml`` and
-    ``xl/_rels/workbook.xml.rels``. It keeps the first sheet that is not a chart sheet and
-    returns the titles of the other sheets. The archive limits are checked first, so that no
-    member expands beyond them.
+    The batch reader reads ``worksheets[0]`` of OpenPyXL, which lists the sheets in workbook
+    order and leaves out chart sheets. The function reads the sheet titles and relationship
+    types from ``xl/workbook.xml`` and ``xl/_rels/workbook.xml.rels``, keeps the first sheet
+    that is not a chart sheet, and returns the titles of the other sheets. It checks the
+    archive limits first, so that no member expands beyond them.
 
     Parameters
     ----------
@@ -725,26 +695,10 @@ class _BatchWorkbook(Protocol):
 
     @property
     def worksheets(self) -> Sequence[Any]:
-        """Return the sheets in workbook order; the reader reads the first.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        Sequence[Any]
-            OpenPyXL worksheets or OpenDocument worksheets.
-        """
+        """Return the OpenPyXL or OpenDocument sheets in workbook order."""
 
     def close(self) -> None:
-        """Release the workbook.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Release the workbook."""
 
 
 def _workbook_rows(
@@ -756,11 +710,9 @@ def _workbook_rows(
     The reader uses the cached result of each formula and never evaluates a formula. It reads
     cell objects, so that the cell type identifies error cells. Before OpenPyXL loads an
     Office Open XML workbook, the preflight checks the archive, the shared strings, and the XML
-    of the first worksheet. It does not check the other sheets, because the reader never loads
-    them. An OpenDocument spreadsheet (``.ods``) is read with
-    :func:`designoptpy.core.io.load_opendocument_workbook`, whose preflight checks every sheet,
-    because its parser builds every sheet when it opens the file. The reader then uses the
-    first sheet in document order.
+    of the first worksheet only, because the reader never loads the other sheets. For an
+    OpenDocument spreadsheet (``.ods``), :func:`designoptpy.core.io.load_opendocument_workbook`
+    checks every sheet, because its parser builds every sheet when it opens the file.
 
     Parameters
     ----------
@@ -866,67 +818,68 @@ def read_batch_cases(
                                             order
     ======================================  ====================================================
 
-    Every other suffix raises ``ValueError``; a legacy ``.xls`` or binary ``.xlsb`` workbook
-    must be saved as ``.xlsx``. ``.xltx`` and ``.xltm`` are Excel templates in the archive
-    format of ``.xlsx`` and ``.xlsm``. Reading ``.xlsm`` and ``.xltm`` runs no macros.
+    Every other suffix raises ``ValueError``; save a legacy ``.xls`` or binary ``.xlsb``
+    workbook as ``.xlsx``. ``.xltx`` and ``.xltm`` are Excel templates in the archive format of
+    ``.xlsx`` and ``.xlsm``. Reading ``.xlsm`` and ``.xltm`` runs no macros, and a formula cell
+    gives its cached result.
 
     Parameters
     ----------
     filename : str or pathlib.Path
-        Batch table with a suffix of the table above. Workbook support requires the package's
-        optional ``io`` dependency.
-    limits : InputLimits or None, optional
-        Limits for table or workbook bytes, rows, columns, cells, text, and option literals.
-        ``None`` selects ``InputLimits()``.
-    delimiter : str or None, optional
+        Batch table with a suffix of the table above. Workbook support requires the optional
+        ``io`` dependencies (``designoptpy-sso[io]``).
+    limits : InputLimits or None, default=None
+        Limits for the file bytes, rows, columns, cells, text, and option literals. The row
+        and cell counts include the header. ``None`` selects ``InputLimits()``.
+    delimiter : str or None, default=None
         One ASCII character other than a double quote, a carriage return, a line feed, or NUL.
-        It replaces the suffix rule for every delimited-text suffix. ``None``, the default,
-        uses the suffix rule. A workbook suffix with a delimiter raises ``ValueError``.
+        It replaces the suffix rule for every delimited-text suffix. ``None`` uses the suffix
+        rule.
 
     Returns
     -------
     tuple of BatchCase
-        Cases in source-row order. Empty option cells become ``None`` and inherit
-        fixed run policies. The ``id`` and ``reference_id`` cells are stripped of surrounding
-        whitespace; a blank ``id`` rejects, and a blank ``reference_id`` means no reference.
-        A numeric identifier cell of a workbook gives the shortest decimal text that reads back
-        to the same number, without an exponent: 12 gives ``"12"`` and 1e-7 gives
-        ``"0.0000001"``. Row/cell limits include the header in both CSV and Excel. The literal
-        depth and element limits bound each parsed option value.
+        Cases in row order, with ``from_table=True``. A blank option cell becomes ``None``.
+        The ``id`` and ``reference_id`` cells lose surrounding white space; a blank
+        ``reference_id`` means no reference. A numeric identifier cell of a workbook gives the
+        shortest decimal text that reads back to the same number, without an exponent: 12
+        gives ``"12"`` and 1e-7 gives ``"0.0000001"``.
 
     Raises
     ------
     TypeError
-        If ``delimiter`` is neither a string nor ``None``, or ``limits`` is not
-        ``InputLimits``. Both are checked before any file access.
+        If ``delimiter`` is neither text nor ``None``, or ``limits`` is not ``InputLimits``.
+        Both are checked before any file access.
     ValueError
-        If the suffix is unsupported, ``delimiter`` is not a valid character or is given for a
-        workbook, the delimiter of a ``.txt`` or ``.dat`` header cannot be detected, a header
-        is blank, repeated, or not a text cell, or the exact ``id`` and ``reference_id``
-        headers are absent. If an identifier cell is a Boolean or a nonfinite number. If a
-        workbook cell holds an error value or a date.
+        If the suffix is unsupported; ``delimiter`` is not a valid character or is given for a
+        workbook; the delimiter of a ``.txt`` or ``.dat`` header cannot be detected; a limit is
+        exceeded; a row width differs from the header width; a header is blank, repeated, or
+        not a text cell; the exact ``id`` and ``reference_id`` headers are absent; an ``id`` is
+        blank; an identifier cell is a Boolean or a nonfinite number; or a workbook cell holds
+        an error value or a date.
     ImportError
         If workbook input is requested without the optional ``io`` dependencies.
 
     Notes
     -----
-    Delimiter detection (``.txt`` and ``.dat`` without ``delimiter``): the reader decodes the
-    file as UTF-8, removes a leading byte order mark, and takes the header line, the text
-    before the first carriage return or line feed. It counts tab, semicolon, comma, and
-    vertical bar outside double-quoted text, where a double quote toggles the quoted state.
-    The character with the largest count wins; a tie selects the earlier one in that order. A
-    header without any of them raises ``ValueError``. A space is never a delimiter, because a
-    matrix literal such as ``[1 2]`` holds spaces and a space-separated table cannot hold a
-    blank cell. The rule reads only the header, which holds names, so a comma inside a matrix
-    literal of a data row cannot change the choice. After the delimiter is known, every
-    delimited table follows the CSV rules: a double quote quotes a field, a doubled quote is
-    one quote, rows are rectangular, and the same limits apply.
+    Delimited text is decoded as UTF-8, and a leading byte order mark is removed. The
+    comma-separated values (CSV) rules apply with the selected delimiter: a double quote quotes
+    a field, a doubled quote inside it is one quote, and rows are rectangular.
+
+    Delimiter detection (``.txt`` and ``.dat`` without ``delimiter``) reads the header line,
+    the text before the first carriage return or line feed. It counts tab, semicolon, comma,
+    and vertical bar outside double-quoted text, where a double quote toggles the quoted state.
+    The character with the largest count wins; a tie selects the earlier one in that order. The
+    header holds only names, so a comma inside a matrix literal of a data row cannot change the
+    choice. Every valid header holds at least one delimiter, between ``id`` and
+    ``reference_id``. A space is never a delimiter, because a matrix literal such as ``[1 2]``
+    holds spaces and a space-separated table cannot hold a blank cell.
 
     The headers ``id`` and ``reference_id`` are compared exactly, so ``ID`` is an option
-    column, not the identifier. Every other header is an option name. The batch runner checks
-    those names later: :func:`batch_sso_stochastic_analysis` rejects a name that the selected
-    SSO option record does not define, and :func:`run_batch` passes every name to its runner.
-    Repeated ids and references that name no case raise when a batch starts.
+    column, not the identifier. Every other header is an option name. The runner checks those
+    names later: :func:`batch_sso_stochastic_analysis` rejects a name that the selected SSO
+    option record does not define, and :func:`run_batch` passes every name to its runner.
+    Repeated identifiers and references that name no case raise when a batch starts.
     """
 
     path = Path(filename)
@@ -983,12 +936,12 @@ def read_batch_cases(
 
 
 def _validate_batch_cases(cases: object) -> tuple[BatchCase, ...]:
-    """Construct and validate a batch-case sequence before any run starts.
+    """Validate a batch-case sequence before any run starts.
 
     Parameters
     ----------
     cases : object
-        Candidate sequence of ``BatchCase`` records. A string is rejected.
+        Sequence of ``BatchCase`` records. Text is rejected.
 
     Returns
     -------
@@ -1024,24 +977,11 @@ def _create_evaluator(
 ) -> DesignEvaluator:
     """Call the factory with the case and require a design evaluator result.
 
-    Factory failures propagate unchanged.
-
-    Parameters
-    ----------
-    factory : CaseEvaluatorFactory
-        Function that receives one case and returns its isolated evaluator.
-    case : BatchCase
-        Case passed to ``factory``.
-
-    Returns
-    -------
-    DesignEvaluator
-        Evaluator returned by ``factory``.
-
     Raises
     ------
     TypeError
-        If the factory result does not implement ``DesignEvaluator``.
+        If the factory result does not implement ``DesignEvaluator``. A failure of the factory
+        itself propagates unchanged.
     """
 
     evaluator = factory(case)
@@ -1058,9 +998,10 @@ def _run_cases_in_order[ResultT](
 ) -> Iterator[ResultT]:
     """Run batch cases on worker threads and yield their results in case order.
 
-    At most ``workers`` cases run or wait for their turn at one time. The calling thread makes
-    each generator copy before it submits the case, so every case starts from the state of
-    ``baseline``, as in the serial loop.
+    The module docstring (Parallel cases) states the ordering and failure behavior. At most
+    ``workers`` cases are submitted at one time. The calling thread makes each generator copy
+    before it submits the case, so every case starts from the state of ``baseline``, as in the
+    serial loop. Closing the iterator early waits for the running cases.
 
     Parameters
     ----------
@@ -1078,17 +1019,6 @@ def _run_cases_in_order[ResultT](
     ------
     ResultT
         The record of each case, in index order.
-
-    Raises
-    ------
-    Exception
-        The failure of the earliest case in index order that fails. The cases that already
-        run finish before the error leaves the iterator; no later case starts.
-
-    Notes
-    -----
-    A later case can finish first. Its record then waits in memory until every earlier case
-    is yielded. Closing the iterator early also waits for the running cases.
     """
     with ThreadPoolExecutor(max_workers=workers) as pool:
         running: deque[Future[ResultT]] = deque()
@@ -1109,63 +1039,52 @@ def iter_batch(
     rng: np.random.Generator | int | None = None,
     workers: int = 1,
 ) -> Iterator[BatchRun]:
-    """Yield generic cases with isolated evaluators and identical random-generator starts.
+    """Run any function once per case and yield each result as it completes.
 
-    ``case.options`` overrides ``fixed_options``.  ``runner`` is called with
-    keyword arguments ``evaluator`` and ``rng`` plus the merged options.  Each case receives
-    a full copy of one starting random number generator (RNG) built from ``rng``.
+    For each case, the runner receives the keywords ``evaluator`` and ``rng`` plus the merged
+    options: ``fixed_options``, overridden by the nonblank options of the case. The option
+    values are used unchanged; the SSO table cell rules do not apply.
 
     Parameters
     ----------
     cases : Sequence[BatchCase]
         Batch cases in execution and output order.
     runner : Callable[..., object]
-        Function called once per case with ``evaluator``, ``rng``, and the merged option keywords.
-    fixed_options : Mapping[str, object] | None
-        Options applied to every batch case before case-specific overrides.
-    evaluator_factory : CaseEvaluatorFactory | None
-        Optional factory that creates an evaluator per case. It receives the current case.
-    rng : numpy.random.Generator | int | None
+        Function called once per case with ``evaluator``, ``rng``, and the merged options.
+    fixed_options : Mapping[str, object] | None, default=None
+        Options of every case. ``None`` gives none.
+    evaluator_factory : CaseEvaluatorFactory | None, default=None
+        Factory that creates the evaluator of each case. ``None`` passes ``evaluator=None``.
+    rng : numpy.random.Generator | int | None, default=None
         Source of the common starting generator, converted once by
-        ``numpy.random.default_rng``. Each case receives a full copy of that generator, made
-        with ``designoptpy.core.sampling.copy_generator``, so every case starts from the same
-        state and a supplied Generator does not advance.
-        An integer seed reproduces the starts across invocations. None draws fresh
-        operating-system entropy once for the whole batch.
+        ``numpy.random.default_rng``; see the module docstring (Common random numbers). A
+        supplied Generator does not advance. An integer seed reproduces the starts across
+        calls. ``None`` draws fresh operating-system entropy once for the whole batch.
     workers : int, default=1
-        Number of threads that run cases at the same time. The default 1 runs the cases one
-        after the other on the calling thread. A larger value runs up to ``workers`` cases
-        at once on worker threads; see Notes.
+        Number of threads that run cases at the same time, at least 1. The default runs the
+        cases one after the other on the calling thread. A larger value requires a factory and
+        a runner that are safe for concurrent calls; see the module docstring (Parallel cases).
 
     Yields
     ------
     BatchRun
-        One complete runner output paired with its case, in input order.
+        One runner result paired with its case, in input order.
 
     Raises
     ------
     TypeError
-        If cases or evaluator factories violate their input or result contracts, or
-        ``workers`` is not an integer.
+        If ``cases`` is not a sequence of ``BatchCase``, a factory result is not a
+        ``DesignEvaluator``, or ``workers`` is not an integer.
     ValueError
-        If case identifiers are empty or duplicated, or ``workers`` is below one.
+        If case identifiers repeat, a ``reference_id`` names no case, or ``workers`` is below
+        one.
 
     Notes
     -----
-    Creating the iterator performs no work. First advancement validates all case
-    identifiers. Each later advancement executes one case. Store yielded records
-    for random access, or process and release them to bound retained results.
-    Runner progress occurs during execution. A failure preserves its exception
-    type and receives a note identifying its case.
-
-    With ``workers`` above one, the factory and the runner run on worker threads, and they
-    must be safe for concurrent calls. Each case still gets its own generator copy, so a
-    runner that keeps no shared state returns the same result as in the serial loop. The
-    records still arrive in input order, and the earliest failing case in input order
-    raises. Progress messages of concurrent cases interleave, and wall-clock diagnostics grow
-    under contention. Python threads share the global interpreter lock (GIL), so threads
-    save time only when the runner spends its time in code that releases the lock, such as
-    compiled models or external solvers. A pure-Python runner gains nothing.
+    Creating the iterator does no work. The first advancement validates the cases. Each
+    advancement then runs one case, and the iterator keeps no completed result, so a caller
+    that releases each record bounds the memory. Runner progress stays live. A failure keeps
+    its exception type and receives a note with the case ID.
     """
 
     processed = _validate_batch_cases(cases)
@@ -1174,25 +1093,7 @@ def iter_batch(
     baseline = np.random.default_rng(rng)
 
     def run_case(index: int, generator: np.random.Generator) -> BatchRun:
-        """Create the evaluator of one case, run the runner, and pair the output with its case.
-
-        Parameters
-        ----------
-        index : int
-            Zero-based case index in input order.
-        generator : numpy.random.Generator
-            Full copy of the common starting generator for this case.
-
-        Returns
-        -------
-        BatchRun
-            The runner output paired with its case.
-
-        Raises
-        ------
-        Exception
-            A failure of the factory or the runner, with a note that names the case.
-        """
+        """Run case ``index`` with its generator copy; a failure gets a note with the case ID."""
         case = processed[index]
         options = {
             **fixed,
@@ -1237,83 +1138,49 @@ def batch_sso_stochastic_analysis(
     case_limits: BatchCaseLimits | None = None,
     workers: int = 1,
 ) -> BatchSsoResult:
-    """Run reproducible box or component solution space optimization (SSO) batches.
+    """Run box or component solution space optimization (SSO) per case and keep all results.
+
+    This is the collecting form of :func:`iter_batch_sso_stochastic_analysis`, which documents
+    every parameter, error, and warning. The two give the same cases, spaces, and metrics.
+    This form keeps every complete optimization result until it returns. To process each case
+    as it completes, or to keep metrics only, use the iterator.
 
     Parameters
     ----------
-    cases : sequence of BatchCase or path-like
-        Constructed cases or a batch table accepted by :func:`read_batch_cases`. A table,
-        constructed cases, and ``fixed_options`` use the option field names of the selected SSO
-        workflow, and an unknown name raises ``ValueError`` before any model work. A table path
-        uses the suffix rule of :func:`read_batch_cases`. Call ``read_batch_cases`` first to
-        pass an explicit ``delimiter``.
+    cases : sequence of BatchCase or str or pathlib.Path
+        Constructed cases, or the path of a batch table.
     evaluator : DesignEvaluator
-        Shared evaluator; ``evaluator_factory`` can create isolated instances.
+        Evaluator of every case without ``evaluator_factory``.
     initial_design : object
-        Initial design forwarded to the selected optimizer.
+        Initial design for the optimizer.
     design_space_lower, design_space_upper : array-like, shape (n_variables,)
-        Full design-domain bounds.
-    component_layout : ComponentLayout or None
-        A layout selects component SSO; otherwise the function runs box SSO.
-    fixed_options : mapping or None
-        Options applied before each case's nonblank overrides.
-    evaluator_factory : callable or None
-        Factory that receives each case and creates its isolated evaluator.
+        Design space bounds.
+    component_layout : ComponentLayout or None, default=None
+        A layout selects component SSO; ``None`` selects box SSO.
+    fixed_options : mapping or None, default=None
+        Options of every case, overridden by the nonblank case options.
+    evaluator_factory : CaseEvaluatorFactory or None, default=None
+        Factory of one evaluator per case.
     box_optimizer, component_optimizer : callable
-        Optimizers for the selected box or component workflow.
+        Optimizer of the selected workflow. The defaults are :func:`optimize_box` and
+        :func:`~designoptpy.sso.optimize_components`.
     box_postprocessor, component_postprocessor : callable
-        Functions that convert full optimization results into scientific metric summaries.
-    input_limits : InputLimits or None
-        Limits for input comma-separated values (CSV) or workbook tables.
-    rng : numpy.random.Generator | int | None
-        Source of the common starting generator, converted once by
-        ``numpy.random.default_rng``. Each case receives a full copy of that generator, made
-        with ``designoptpy.core.sampling.copy_generator``, so every case starts from the same
-        state and a supplied Generator does not advance.
-        An integer seed reproduces the starts across invocations. None draws fresh
-        operating-system entropy once for the whole batch.
+        Function that converts an optimization result into its metrics. The defaults are
+        :func:`postprocess_box` and :func:`~designoptpy.sso.postprocess_components`.
+    input_limits : InputLimits or None, default=None
+        Limits for a batch table path.
+    rng : numpy.random.Generator or int or None, default=None
+        Source of the common starting generator.
     case_limits : BatchCaseLimits or None, default=None
-        Common limits on the executed options of every case; see
-        :func:`iter_batch_sso_stochastic_analysis`. Each optimization result keeps the
-        executed options in its ``options`` field. ``None`` applies no limit.
+        Common limits on the executed options of every case. ``None`` applies no limit.
     workers : int, default=1
-        Number of threads that run cases at the same time; see
-        :func:`iter_batch_sso_stochastic_analysis`. The default runs the cases one after the
-        other.
+        Number of threads that run cases at the same time.
 
     Returns
     -------
     BatchSsoResult
-        Aligned cases, final spaces, metrics, and all full optimization traces.
-
-    Raises
-    ------
-    TypeError
-        If the evaluator or an injected factory violates the evaluator protocol, or
-        ``case_limits`` is not ``BatchCaseLimits`` or ``None``.
-    ValueError
-        If cases, bounds, or options are invalid. All options are checked before execution.
-
-    Warns
-    -----
-    CaseLimitsWarning
-        When ``case_limits`` changes the executed settings of a case, and when it makes two
-        cases with different options execute equal options.
-
-    Notes
-    -----
-    Every case option is validated before model work. Every case starts from a separate
-    full copy of one random number generator (RNG) built from ``rng``. A full copy
-    (``designoptpy.core.sampling.copy_generator``) keeps the seed sequence as well as the bit
-    state. Samplers such as Latin-hypercube sampling spawn child generators from the seed
-    sequence, so those draws match too. Matched starts control initial sampling variation,
-    not later random-draw sequences. Pass an integer ``rng`` to reproduce the starts across
-    batch invocations.
-    Optimizer progress remains live.
-    This aggregate retains all completed traces for later scientific analysis.
-    Use :func:`iter_batch_sso_stochastic_analysis` to process cases immediately or
-    explicitly retain only metrics. That choice changes retained evidence, not
-    search thoroughness. Failures keep their original type and gain a case note.
+        Cases, final solution spaces, metrics, and complete optimization results, in case
+        order.
     """
     processed: list[BatchCase] = []
     solutions: list[object] = []
@@ -1355,46 +1222,31 @@ def run_batch(
     rng: np.random.Generator | int | None = None,
     workers: int = 1,
 ) -> BatchResult:
-    """Run generic batch cases and retain every complete result.
+    """Run any function once per case and keep every result.
+
+    This is the collecting form of :func:`iter_batch`, which documents every parameter and
+    error. This form keeps every result until it returns; to process each case as it
+    completes, use the iterator.
 
     Parameters
     ----------
     cases : Sequence[BatchCase]
-        Ordered cases. Nonblank case options override fixed options.
+        Batch cases in execution and output order.
     runner : callable
-        Receives ``evaluator``, ``rng``, and merged option keywords for each case.
-    fixed_options : mapping or None
-        Options supplied to every case before its own overrides.
-    evaluator_factory : callable or None
-        Factory that receives each case and produces its evaluator.
-    rng : numpy.random.Generator | int | None
-        Source of the common starting generator, converted once by
-        ``numpy.random.default_rng``. Each case receives a full copy of that generator, made
-        with ``designoptpy.core.sampling.copy_generator``, so every case starts from the same
-        state and a supplied Generator does not advance.
-        An integer seed reproduces the starts across invocations. None draws fresh
-        operating-system entropy once for the whole batch.
+        Function called once per case with ``evaluator``, ``rng``, and the merged options.
+    fixed_options : mapping or None, default=None
+        Options of every case, overridden by the nonblank case options.
+    evaluator_factory : CaseEvaluatorFactory or None, default=None
+        Factory of one evaluator per case. ``None`` passes ``evaluator=None``.
+    rng : numpy.random.Generator or int or None, default=None
+        Source of the common starting generator.
     workers : int, default=1
-        Number of threads that run cases at the same time; see :func:`iter_batch`. The
-        default runs the cases one after the other.
+        Number of threads that run cases at the same time.
 
     Returns
     -------
     BatchResult
-        Complete results paired with their cases in input order.
-
-    Raises
-    ------
-    TypeError
-        If cases or evaluator factories violate their input or result contracts.
-    ValueError
-        If case identifiers are empty or duplicated.
-
-    Notes
-    -----
-    This aggregate keeps all traces until return. Use :func:`iter_batch` to
-    process completed cases immediately. Both paths preserve live runner progress
-    and attach case identifiers to failures without changing exception types.
+        Runner results paired with their cases, in input order.
     """
     return BatchResult(
         tuple(
@@ -1426,16 +1278,15 @@ class DescriptiveStatistics(ImmutableArrayRecord):
         Unbiased sample variance with the divisor ``count - 1``. ``None`` below two
         observations.
     standard_error : float or None
-        Standard error of the mean, ``sqrt(sample_variance) / sqrt(count)``. ``None`` below
-        two observations.
+        Standard error of the mean, ``sqrt(sample_variance) / sqrt(count)``. It assumes
+        independent observations. ``None`` below two observations.
     minimum, maximum : float or None
         Smallest and largest available observation. ``None`` without an observation.
 
     Notes
     -----
-    The sample standard deviation is ``sqrt(sample_variance)``. With fewer than two
-    observations no variation can be estimated, so the variance and the standard error are
-    ``None``, not zero.
+    With fewer than two observations no variation can be estimated, so the variance and the
+    standard error are ``None``, not zero.
     """
 
     count: int
@@ -1448,22 +1299,13 @@ class DescriptiveStatistics(ImmutableArrayRecord):
 
 
 def _statistical_observation(value: object) -> float | None:
-    """Check one optional observation and return it as a float or ``None``.
-
-    Parameters
-    ----------
-    value : object
-        ``None`` or a real number. NumPy integer and floating scalars are real numbers.
-
-    Returns
-    -------
-    float or None
-        ``float(value)``, which can be NaN or infinite, or ``None`` for an unavailable value.
+    """Return an optional observation as a float, which can be NaN or infinite, or ``None``.
 
     Raises
     ------
     TypeError
-        If ``value`` is a Boolean or not a real number.
+        If ``value`` is a Boolean or not a real number. NumPy integer and floating scalars are
+        real numbers.
     """
     if value is None:
         return None
@@ -1475,14 +1317,13 @@ def _statistical_observation(value: object) -> float | None:
 def descriptive_statistics(values: Iterable[float | None]) -> DescriptiveStatistics:
     """Return the count, mean, sample variance, standard error, and range of observations.
 
-    ``None`` is an unavailable observation: it adds one to ``missing`` and takes no part in
-    the estimates. Every other value must be a finite real number.
+    ``None`` is an unavailable observation, such as a failed run: it adds one to ``missing``
+    and takes no part in the estimates.
 
     Parameters
     ----------
     values : Iterable[float | None]
-        Observations in any order, each a finite real number or ``None``. The numerical
-        domain is finite float64 values.
+        Observations in any order, each a finite real number or ``None``.
 
     Returns
     -------
@@ -1494,31 +1335,27 @@ def descriptive_statistics(values: Iterable[float | None]) -> DescriptiveStatist
     Raises
     ------
     TypeError
-        If an observation is a Boolean or not a real number
-        (``statistical observations must be real numbers or None``).
+        If an observation is a Boolean or not a real number.
     ValueError
-        If an observation is NaN or infinite (``statistical observations must be finite or
-        unavailable``). Also, with the messages ``statistical centered differences exceed
-        the floating-point range``, ``statistical moments exceed the floating-point range``,
-        and ``statistical mean or sample variance is not representable without overflow or
-        positive-variance underflow``, if the observations span more than the float64 range
-        allows.
+        If an observation is NaN or infinite, or the observations span more than the float64
+        range allows: a centered difference, the scaled central moment, the mean, or the
+        variance overflows, or a positive variance underflows to zero.
 
     Notes
     -----
     NaN in an outcome is a defect, not a missing run, so it raises instead of being skipped.
 
-    The divisor ``count - 1`` gives the unbiased estimate of the variance of one outcome.
-    The standard error estimates the uncertainty of the mean of ``count`` independent
-    observations.
-
     The function updates the mean and the central sum of squares once per observation
     (Welford's recurrence). It centers every value at the first observation, so a small
-    spread around a large offset keeps its digits: ``[1e9 + 1, 1e9 + 2, 1e9 + 3]`` gives the
-    variance 1.0 exactly. It stores the central sum divided by the square of the largest
-    update seen so far and restores that scale only after the division by ``count - 1``, so
-    no intermediate sum overflows. DesignOptRs ``descriptive_statistics`` uses the same steps
-    and messages.
+    spread around a large offset keeps its digits. It stores the central sum divided by the
+    square of the largest update so far, and restores that scale only after the division by
+    ``count - 1``, so no intermediate sum overflows.
+
+    Examples
+    --------
+    >>> summary = descriptive_statistics([1e9 + 1, 1e9 + 2, 1e9 + 3, None])
+    >>> summary.count, summary.missing, summary.mean, summary.sample_variance
+    (3, 1, 1000000002.0, 1.0)
     """
     count = 0
     missing = 0
@@ -1588,9 +1425,10 @@ def paired_difference_statistics(
 ) -> DescriptiveStatistics:
     """Return the statistics of the paired differences ``case - reference``.
 
-    Each pair holds the outcome of one case and of its reference from the same replicate.
-    A pair with an unavailable member gives an unavailable difference, so it adds one to
-    ``missing``. The differences go to :func:`descriptive_statistics`.
+    Each pair holds the outcomes of one case and of its reference from the same replicate, so
+    the pairing keeps the covariance term of common random numbers (see the module
+    docstring). A pair with an unavailable member gives an unavailable difference, which adds
+    one to ``missing``.
 
     Parameters
     ----------
@@ -1601,29 +1439,16 @@ def paired_difference_statistics(
     Returns
     -------
     DescriptiveStatistics
-        Statistics of the available differences ``case - reference``.
+        :func:`descriptive_statistics` of the differences ``case - reference``.
 
     Raises
     ------
     TypeError
         If a member is a Boolean or not a real number.
     ValueError
-        If a member is NaN or infinite (``paired observations must be finite or
-        unavailable``), checked for every pair before any difference is summarized, or if
-        :func:`descriptive_statistics` rejects the differences, for example a difference
-        that overflows to infinity.
-
-    Notes
-    -----
-    Pairing keeps the covariance reduction that common random numbers can give. Both
-    outcomes of a replicate start from the same random state, so they can be correlated. The
-    variance of their difference is ``var(a) + var(b) - 2 cov(a, b)``. It is smaller than the
-    sum of the two variances only when the paired outcomes have positive covariance. A shared
-    random state does not guarantee this: outcomes that respond to the shared draws in
-    opposite directions have negative covariance, and their difference varies more than
-    either outcome. A pair must never be matched with the outcome of another replicate,
-    because that removes the covariance term. DesignOptRs ``paired_difference_statistics``
-    has the same contract.
+        If a member is NaN or infinite, checked for every pair before any difference is
+        summarized, or if :func:`descriptive_statistics` rejects the differences, for example
+        a difference that overflows to infinity.
     """
     differences: list[float | None] = []
     for case_value, reference_value in pairs:
@@ -1744,24 +1569,16 @@ _GROWTH_ADAPTATION_POLICIES: Mapping[str, GrowthAdaptationStrategy] = {
 class _SetNone:
     """Mark a table cell ``[]``, which sets an optional option field to ``None``.
 
-    A blank cell is ``None`` and inherits the fixed option. The empty matrix ``[]`` instead
-    replaces the fixed value with "no value". The two meanings must stay distinct until the
-    fixed and the case options are merged, so :func:`_options_from_table` returns this marker
-    for ``[]`` and :func:`_build_options` resolves it.
+    A blank cell is ``None`` and inherits the fixed option, while ``[]`` replaces the fixed
+    value with ``None``. The two meanings must stay distinct until the fixed and the case
+    options are merged, so :func:`_options_from_table` returns this marker for ``[]`` and
+    :func:`_build_options` resolves it.
     """
 
     __slots__ = ()
 
     def __repr__(self) -> str:
-        """Return the table text that the marker stands for.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        str
-            ``"[]"``.
-        """
+        """Return ``"[]"``, the table text that the marker stands for."""
         return "[]"
 
 
@@ -1769,19 +1586,7 @@ _SET_NONE = _SetNone()
 
 
 def _accepted_option_names(option_type: type[BoxSsoOptions | ComponentSsoOptions]) -> set[str]:
-    """Return the option names that a batch table or option mapping can use.
-
-    Parameters
-    ----------
-    option_type : type[BoxSsoOptions] | type[ComponentSsoOptions]
-        Option record of the selected workflow.
-
-    Returns
-    -------
-    set of str
-        Every init field of ``option_type``, and ``<field>_options`` for each configured-function
-        field of ``option_type``.
-    """
+    """Return the init fields of ``option_type`` and ``<field>_options`` of its functions."""
     names = {field.name for field in fields(option_type) if field.init}
     return names | {f"{name}_options" for name in names & _CONFIGURED_FUNCTIONS}
 
@@ -1793,9 +1598,7 @@ def _options_from_table[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
     """Check the option names of one table row and apply the table cell rules to its values.
 
     The function checks every name before it converts a value, so an unknown name fails also
-    when its cell is blank. Names are compared exactly: letter case, spaces, and punctuation
-    count, and no name has an alias. The accepted names are the init fields of
-    ``option_type`` and ``<field>_options`` for each of its configured-function fields.
+    when its cell is blank. Names are compared exactly, and no name has an alias.
 
     Parameters
     ----------
@@ -1807,21 +1610,14 @@ def _options_from_table[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
     Returns
     -------
     dict[str, object]
-        The same names, in input order, with converted values for :func:`_build_options`.
-        A blank cell stays ``None``. A cell ``[]`` becomes a marker that sets the field to
-        ``None``. Every other value goes through :func:`_table_value`.
+        The same names, in input order, for :func:`_build_options`. A blank cell stays
+        ``None``, a cell ``[]`` becomes the :class:`_SetNone` marker, and every other value goes
+        through :func:`_table_value`.
 
     Raises
     ------
     ValueError
         If a name is not an option of ``option_type``. The message lists every unknown name.
-
-    Notes
-    -----
-    A blank cell and ``[]`` differ. A blank cell gives no value, so the case inherits the fixed
-    option. ``[]`` gives the value "none", so it replaces the fixed option. For a work cap,
-    such as ``maximum_iterations``, ``None`` selects the automatic or unlimited setting. A field
-    that has no ``None`` setting rejects ``[]`` when :func:`_build_options` resolves it.
     """
     accepted = _accepted_option_names(option_type)
     unknown = sorted(name for name in columns if name not in accepted)
@@ -1843,38 +1639,23 @@ def _table_value(value: object) -> object:
 
     The spreadsheet literal parser reads every number as a float, every ``[...]`` literal as a
     two-dimensional matrix, and every ``{...}`` literal as a list of rows. Option records need
-    integer counts, one-dimensional schedules, and flat lists. The function applies these rules,
-    recursively, to every value inside a container:
+    integer counts, one-dimensional schedules, and flat lists. The function applies these
+    rules, recursively, to every value inside a container:
 
     - A finite whole float becomes the equal ``int``. Other floats stay unchanged.
-    - A numeric array with one row or one column becomes a tuple of converted entries, so
-      ``[2 4]`` and ``[2;4]`` both give ``(2, 4)``. A one-dimensional array gives the same.
-    - An array with more than one row and more than one column stays unchanged.
-    - An empty array inside a container becomes ``None``, the Python form of "no value".
-    - A list of rows with one row, the parsed form of ``{a,b}``, becomes the flat list
-      ``[a, b]``. A list of several rows keeps its rows, so ``{'a',1;'b',2}`` gives
-      ``[['a', 1], ['b', 2]]``.
-    - A tuple that holds one tuple becomes the flat tuple of its converted entries. This is
-      the same rule for the read-only copy of a cell: a ``BatchCase`` stores ``{2,4}`` as
-      ``((2.0, 4.0),)``, which gives the schedule ``(2, 4)``.
-    - Other lists and tuples keep their type; a mapping keeps its keys. Their items convert.
-    - Text, Booleans, integers, callables, and other objects stay unchanged.
+    - A numeric array with one row or one column, or with one dimension, becomes a tuple of
+      converted entries, so ``[2 4]`` and ``[2;4]`` both give ``(2, 4)``. Other nonempty
+      arrays stay unchanged.
+    - An empty array inside a container becomes ``None``.
+    - A list of one row, the parsed form of ``{a,b}``, becomes the flat list ``[a, b]``. A
+      list of several rows keeps its rows, so ``{'a',1;'b',2}`` gives ``[['a', 1], ['b', 2]]``.
+    - A tuple that holds one tuple becomes the flat tuple of its converted entries, because a
+      ``BatchCase`` stores the cell ``{2,4}`` as the read-only copy ``((2.0, 4.0),)``.
+    - Other lists and tuples keep their type, and a mapping keeps its keys; their items
+      convert. Every other value stays unchanged.
 
-    Parameters
-    ----------
-    value : object
-        Parsed cell value, or an item inside one.
-
-    Returns
-    -------
-    object
-        The converted value.
-
-    Notes
-    -----
-    Every rule keeps the meaning of the cell. A whole float and its integer compare equal, and a
-    vector keeps its entries in order. Integer conversion lets one cell set an iteration limit, a
-    sample count, or a callback keyword that validates an integer.
+    Every rule keeps the meaning of the cell: a whole float and its integer compare equal, and a
+    vector keeps its entries in order.
     """
     if isinstance(value, float):
         return int(value) if value.is_integer() else value
@@ -1901,32 +1682,19 @@ def _table_value(value: object) -> object:
 
 
 def _admits_none(option_type: type[BoxSsoOptions | ComponentSsoOptions], name: str) -> bool:
-    """Return whether an option field has a ``None`` ("no value") setting.
-
-    Parameters
-    ----------
-    option_type : type[BoxSsoOptions] | type[ComponentSsoOptions]
-        Option record that defines the field.
-    name : str
-        Init field name of ``option_type``.
-
-    Returns
-    -------
-    bool
-        True when the declared field type includes ``None``.
-    """
+    """Return whether the declared type of field ``name`` of ``option_type`` includes ``None``."""
     declared = next(item.type for item in fields(option_type) if item.name == name)
     return re.search(r"\bNone\b", str(declared)) is not None
 
 
 def _enum_value(name: str, value: object) -> object:
-    """Convert table-style option values to the typed values of the option records.
+    """Convert the infinity, enumeration, and policy-name values of the table cell rules.
 
-    An infinite value of a work cap in :data:`_UNLIMITED_WHEN_INFINITE` becomes ``None``, which
-    means "no limit" in the option records. Text of an enumerated option becomes the member that
-    it names. The text ``linear``, ``volume``, or ``volume-conservative`` of
-    ``growth_adaptation`` becomes the built-in policy of :data:`_GROWTH_ADAPTATION_POLICIES`.
-    Text matches under the choice-name rule of :mod:`designoptpy.core.choices`.
+    Positive infinity of a work cap in :data:`_UNLIMITED_WHEN_INFINITE` becomes ``None`` (no
+    limit). Text of an enumerated option becomes the member that it names, and a
+    ``growth_adaptation`` text becomes the policy of :data:`_GROWTH_ADAPTATION_POLICIES`. Every
+    other value stays unchanged, so the option record rejects ``-inf``, NaN, and infinity for
+    another option.
 
     Parameters
     ----------
@@ -1944,17 +1712,9 @@ def _enum_value(name: str, value: object) -> object:
     ------
     ValueError
         If a text value names no member of its enumeration, or a ``growth_adaptation`` text
-        names none of the three policies. ``"omega1"`` names ``Omega1`` and ``"Volume"`` names
-        ``volume``, but ``"volume conservative"`` names no policy.
+        names none of the three policies.
     TypeError
-        If a ``growth_adaptation`` value is neither text, a callable, nor ``None``, such as a
-        number, a Boolean, or a cell.
-
-    Notes
-    -----
-    Only positive infinity means "no limit". Negative infinity and NaN stay unchanged, and the
-    option record rejects them. Infinity for any other option also stays unchanged; the record
-    rejects it, because a finite setting is required there.
+        If a ``growth_adaptation`` value is neither text, a callable, nor ``None``.
     """
     if name in _UNLIMITED_WHEN_INFINITE and isinstance(value, Real) and value == np.inf:
         return None
@@ -1976,18 +1736,15 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
     fixed: Mapping[str, object],
     specific: Mapping[str, object],
 ) -> OptionsT:
-    """Merge, normalize, bind configured functions, and validate one typed option object.
+    """Merge fixed and case options, bind configured functions, and build one option record.
 
-    The names are the option field names, plus ``<field>_options`` for keywords of a configured
-    function. A name that is a field of the option record is always that field, so the
-    component field ``measure_options`` holds a :class:`~designoptpy.sso.regions.MeasureOptions`,
-    while ``measure_options`` of a box record binds keywords to the box ``measure`` function.
-    A case value replaces the fixed value of the same name. A blank (``None``) case
-    value keeps the fixed value, or the option default when no fixed value exists. The ``[]``
-    marker of :func:`_options_from_table` replaces the fixed value with ``None``. A
-    ``<field>_options`` entry binds its keywords to the configured function (sampler, trimmer,
-    or factory) with :func:`_configure_callback`; a component padding sampler is also bound
-    into the default candidate sampler.
+    A case value replaces the fixed value of the same name. A blank (``None``) case value keeps
+    the fixed value, or the option default without a fixed value. The :class:`_SetNone` marker
+    replaces the fixed value with ``None``. A ``<field>_options`` entry binds its keywords to
+    the configured function with :func:`_configure_callback`; without a function in the
+    options, the built-in default function of that field receives them. A given component
+    ``padding_sampler`` is also bound as the ``sampler`` keyword of the candidate sampler,
+    unless the candidate-sampler options set ``sampler`` themselves or are positional.
 
     Parameters
     ----------
@@ -2007,8 +1764,9 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
     ------
     ValueError
         If an option name is unknown, ``[]`` sets a field that has no ``None`` setting,
-        configured function options set a value that the workflow passes, or an option
-        validator rejects a value.
+        nonempty ``<field>_options`` meet a field without a function and without a built-in
+        default, configured function options set a value that the workflow passes, or an
+        option validator rejects a value.
     TypeError
         If options are given for a value that cannot be called, or an option validator
         rejects a value. An invalid option value raises ``ValueError`` or ``TypeError``,
@@ -2114,53 +1872,50 @@ def sso_stochastic_options(
 ) -> BoxSsoOptions | ComponentSsoOptions:
     """Build validated solution space optimization (SSO) options from batch-table names.
 
-    The names are the columns of a batch table: the field names of :class:`BoxSsoOptions` or
-    :class:`ComponentSsoOptions`, plus ``<field>_options`` for the keywords of a configured
-    function. Names are compared exactly, and an unknown name raises an error. The values follow
-    the table cell rules of a batch table, so ``5.0`` sets an integer count and ``[]`` sets a
-    field to ``None``. Configured function ``<field>_options`` values are saved in closures,
-    keeping the algorithm interface consistent with Python calling conventions and avoiding
-    ignored option cells. ``candidate_factories`` accepts a domain-to-region factory or a tuple
-    of component factories. Bind geometric configuration on those factories; each returned
-    candidate owns its initialization and trimming methods. ``growth_adaptation`` accepts a
-    callable or the text ``linear``, ``volume``, or ``volume-conservative``. Choice values
-    follow the choice-name rule of :mod:`designoptpy.core.choices`. The text
-    selects :func:`~designoptpy.sso.growth_rate_adaptation_linear`,
-    :func:`~designoptpy.sso.growth_rate_adaptation_volume`, or
-    :func:`~designoptpy.sso.growth_rate_adaptation_volume_conservative`, the same policies as
-    the DesignOptRs names. ``growth_adaptation_options`` then binds keywords, such as
-    ``minimum_growth_exponent``, to the selected policy.
-    A closure is a nested function that retains configuration from its enclosing function.
-    It applies saved options each time the algorithm calls the configured function.
+    The names and values follow the batch table and table cell rules of the module docstring.
+    For example, ``5.0`` sets an integer count, an empty array (the parsed cell ``[]``) sets a
+    field to ``None``, and the text ``volume`` of ``growth_adaptation`` selects
+    :func:`~designoptpy.sso.growth_rate_adaptation_volume`. Each ``<field>_options`` value is
+    bound to its configured function in a closure, so an option cell is never ignored.
 
     Parameters
     ----------
     solution_space_type : {"box", "component"}
-        Option subclass to construct, matched under the choice-name rule of
+        Option record to build, matched under the choice-name rule of
         :mod:`designoptpy.core.choices`.
-    options : mapping, optional
-        Base option names and values. A ``None`` value is blank and keeps the option
-        default, as an empty batch cell does. Use ``"off"``, not ``None``, to disable
-        ``logging_level`` records.
+    options : mapping or None, default=None
+        Option names and values. A ``None`` value is blank and keeps the option default, as an
+        empty batch cell does. Use ``"off"``, not ``None``, to disable ``logging_level``
+        records.
     **keywords : object
-        Values overriding duplicate keys in ``options``, with the same blank ``None`` rule.
+        Option values that replace equal names in ``options``, with the same ``None`` rule.
 
     Returns
     -------
     BoxSsoOptions or ComponentSsoOptions
-        Fully validated option object with configured function options captured in
-        closures.
+        Validated option record.
 
     Raises
     ------
     ValueError
-        If ``solution_space_type`` is not ``"box"`` or ``"component"``. If an option name is
-        unknown. If configured function options set a value that the workflow passes. If an
-        option validator rejects a value.
+        If ``solution_space_type`` is not ``"box"`` or ``"component"``, an option name is
+        unknown, ``<field>_options`` are given for a field without a function and without a
+        built-in default (such as ``geometry_change``), configured-function options set a
+        value that the workflow passes, or an option validator rejects a value.
     TypeError
         If options are given for a value that cannot be called, or an option validator
         rejects a value. An invalid option value raises ``ValueError`` or ``TypeError``,
         depending on the option and the value.
+
+    Examples
+    --------
+    >>> options = sso_stochastic_options(
+    ...     "box", {"maximum_iterations": 5.0, "growth_adaptation": "Volume"},
+    ...     maximum_function_evaluations=float("inf"))
+    >>> options.maximum_iterations, options.maximum_function_evaluations
+    (5, None)
+    >>> options.growth_adaptation.__name__
+    'growth_rate_adaptation_volume'
     """
 
     supplied = {**dict(options or {}), **keywords}
@@ -2196,59 +1951,32 @@ def _callback_keywords(
     -------
     dict[str, object] | None
         Keywords with their values, or ``None`` when ``raw_options`` has none of the forms.
-        Each name stays exactly as given; it must be a keyword of the configured function. The
-        text values of ``passes`` and ``mode`` become :class:`TrimmingPasses` and
-        :class:`TrimmingOrderMode` members. For ``candidate_sampler``, the two portable caps
-        are checked: ``maximum_batches`` is a positive integer, and
-        ``maximum_refill_batch_size`` is a positive integer or ``None``, where infinity also
-        gives ``None`` (no cap).
+        Each name stays exactly as given. The text values of ``passes`` and ``mode`` become
+        :class:`TrimmingPasses` and :class:`TrimmingOrderMode` members. For
+        ``candidate_sampler``, ``maximum_batches`` is a positive integer, and
+        ``maximum_refill_batch_size`` is a positive integer or ``None`` (no cap), which
+        infinity also gives.
 
     Raises
     ------
     ValueError
         If an option sets a value that the workflow passes to callbacks, such as a work cap
-        or the random generator. The message names the option and the SSO option to use. If
-        a ``passes`` or ``mode`` text is not exactly a member value. If a candidate-sampler
-        ``maximum_batches`` is infinite, ``None``, or below one, or a
-        ``maximum_refill_batch_size`` is below one.
+        or the random generator; the message names the SSO option to use. If a ``passes`` or
+        ``mode`` text names no member. If a candidate-sampler ``maximum_batches`` is infinite,
+        ``None``, or below one, or a ``maximum_refill_batch_size`` is below one.
     TypeError
         If a candidate-sampler cap is not an integer, for example ``2.5``, ``-inf``, or NaN.
 
     Notes
     -----
-    The early conversion of ``passes`` and ``mode`` rejects a wrong value before model work,
-    instead of at the first trimming call. The candidate-sampler caps are checked early for
-    the same reason. The two caps have the same meaning in DesignOptRs. ``maximum_batches``
-    (proposal batches per component, default 1000) has no unlimited setting, because a
-    rejection sampler without a batch cap need not end on an empty region. The total proposal
-    count has its own cap, ``maximum_sampler_evaluations``. ``maximum_refill_batch_size``
-    ``None`` means that one batch holds the requested row count, so infinity in a table cell
-    means no cap, as for the other work caps.
+    These checks reject a wrong value before model work, instead of at the first call of the
+    configured function. ``maximum_batches`` has no unlimited setting, because a rejection
+    sampler without a batch cap need not end on an empty region;
+    ``maximum_sampler_evaluations`` caps the total proposal count.
     """
 
     def item(name: str, value: object) -> tuple[str, object]:
-        """Check one keyword and convert its enumerated text value.
-
-        Parameters
-        ----------
-        name : str
-            Keyword name of the configured function.
-        value : object
-            Value paired with ``name``.
-
-        Returns
-        -------
-        tuple[str, object]
-            ``name`` and its value, with an enumerated text value converted to its member.
-
-        Raises
-        ------
-        ValueError
-            If the workflow passes ``name`` itself, an enumerated text value names no member,
-            or a candidate-sampler cap is outside its domain.
-        TypeError
-            If a candidate-sampler cap is not an integer.
-        """
+        """Check one keyword and convert its value under the rules of the enclosing function."""
         if name in _WORKFLOW_CALLBACK_VALUES:
             raise ValueError(
                 f"{callback_name} options cannot set {name!r}: the workflow passes it to the "
@@ -2313,32 +2041,28 @@ def _configure_callback(
     *,
     callback_name: str = "callback",
 ) -> object:
-    """Create a nested function that retains option values for later calls.
+    """Return a closure that applies bound options on every call of a configured function.
 
-    The workflow calls the supplied function during execution; this makes it a callback. The
-    enclosing wrapper retains options for later calls, a closure.
-
-    A mapping, a name/value sequence, or rows of name/value pairs bind keyword options (see
-    :func:`_callback_keywords`). A bound option replaces a workflow
-    keyword of the same name, such as ``passes`` or ``slack``. Options cannot set a value
-    that the workflow passes, such as ``controls``, a work cap, or ``rng``. A sequence that is
-    not name/value pairs is appended to the positional arguments.
+    The keyword forms of :func:`_callback_keywords` bind keywords. A bound keyword replaces a
+    workflow keyword of the same name, such as ``passes`` or ``slack``. A nested
+    ``<keyword>_options`` entry binds its own options to the nested function, or to the
+    built-in default of that keyword. A sequence that is not a keyword form is appended to the
+    positional arguments.
 
     Parameters
     ----------
     callback : object
         Configured function to wrap.
     raw_options : object
-        ``None`` or an empty sequence (no binding), a mapping, a name/value sequence, or a
-        positional sequence.
+        ``None`` or an empty sequence (no binding), a keyword form, or a positional sequence.
     callback_name : str, default="callback"
-        Configured function name used in error messages.
+        Configured function name, for error messages.
 
     Returns
     -------
     object
-        ``callback`` unchanged when there are no options; otherwise a wrapper with the same
-        name and documentation that applies the bound options on every call.
+        ``callback`` unchanged without options; otherwise a wrapper with the same name and
+        documentation.
 
     Raises
     ------
@@ -2360,18 +2084,10 @@ def _configure_callback(
     configured_callback = cast(Callable[..., object], callback)
 
     def bind_nested(mapping: dict[str, object]) -> dict[str, object]:
-        """Recursively bind option values for configured functions owned by configured functions.
+        """Bind each nested ``<keyword>_options`` entry of ``mapping`` in place; return ``mapping``.
 
-        Parameters
-        ----------
-        mapping : dict[str, object]
-            Option mapping in which a nested configured function and its keyword options are bound.
-
-        Returns
-        -------
-        dict[str, object]
-            ``mapping``, changed in place: each nested ``<keyword>_options`` entry is removed,
-            and its target configured function is replaced by a wrapper that binds those options.
+        The entry is removed, and its target function, the one in ``mapping`` or the default of
+        :data:`_NESTED_CALLBACK_DEFAULTS`, is replaced by a wrapper that binds the options.
         """
         for options_name, target_name in _NESTED_CALLBACK_OPTIONS.items():
             if options_name not in mapping:
@@ -2394,20 +2110,7 @@ def _configure_callback(
 
         @wraps(configured_callback)
         def configured_keywords(*args: object, **kwargs: object) -> object:
-            """Invoke the configured function; bound options replace equal workflow keywords.
-
-            Parameters
-            ----------
-            *args : object
-                Positional arguments supplied by the workflow at call time.
-            **kwargs : object
-                Workflow keywords; a bound option of the same name replaces one.
-
-            Returns
-            -------
-            object
-                Value returned by the configured function.
-            """
+            """Call the configured function; bound keywords replace equal workflow keywords."""
             return configured_callback(*args, **{**kwargs, **keywords})
 
         return configured_keywords
@@ -2416,20 +2119,7 @@ def _configure_callback(
 
         @wraps(configured_callback)
         def configured_positional(*args: object, **kwargs: object) -> object:
-            """Append an explicitly positional configured function option sequence.
-
-            Parameters
-            ----------
-            *args : object
-                Positional arguments supplied by the batch algorithm at call time.
-            **kwargs : object
-                Keywords forwarded unchanged to the configured function.
-
-            Returns
-            -------
-            object
-                Value returned by the configured function after appending ``options``.
-            """
+            """Call the configured function with ``options`` after the workflow arguments."""
             return configured_callback(*args, *options, **kwargs)
 
         return configured_positional
@@ -2462,19 +2152,8 @@ def _resolved_case_options(
     """Return equivalent options with explicit phase schedules and phase iteration limits.
 
     The resolved form states what each phase executes, so case limits can cap it and two
-    cases can be compared by their executed settings.
-
-    Parameters
-    ----------
-    options : BoxSsoOptions or ComponentSsoOptions
-        Validated case options.
-
-    Returns
-    -------
-    BoxSsoOptions or ComponentSsoOptions
-        Options of the same type with ``exploration_samples``, ``consolidation_samples``,
-        and both phase iteration limits explicit, and ``maximum_iterations=None``. The run
-        behavior does not change.
+    cases can be compared by their executed settings. The result has ``maximum_iterations=None``
+    and runs the same way as ``options``.
     """
     exploration, consolidation = options.phase_iterations()
     return replace(
@@ -2494,12 +2173,8 @@ def _apply_case_limits(
 ) -> list[BoxSsoOptions | ComponentSsoOptions]:
     """Apply common batch case limits and warn when they change or equalize cases.
 
-    The function resolves every case first (:func:`_resolved_case_options`). It then applies
-    the limits of :class:`BatchCaseLimits`. The sample limit is one factor,
-    ``min(1, sample_count / largest)``, applied to every phase schedule entry of every case,
-    rounded down and at least one. The iteration limit caps each phase iteration limit. The
-    evaluation limit caps the total evaluation cap. Options are validated again when they
-    are rebuilt.
+    The function resolves every case (:func:`_resolved_case_options`) and then applies the
+    limits that :class:`BatchCaseLimits` defines. The rebuilt options are validated again.
 
     Parameters
     ----------
@@ -2523,11 +2198,9 @@ def _apply_case_limits(
 
     Notes
     -----
-    One factor for the whole batch keeps the ratios between the declared sample counts
-    before rounding. A factor per case would make every case equal in size. The number of
-    samples ``number_samples`` scales with the same factor, so the executed options state
-    the limited values everywhere. Evaluation caps never change the iteration limits, so the
-    iteration cap and the evaluation cap act independently.
+    ``number_samples`` also scales, so the executed options state the limited values
+    everywhere. The evaluation cap never changes the iteration limits, so the two caps act
+    independently.
     """
     effective = [_resolved_case_options(item) for item in options]
     scale = 1.0
@@ -2641,116 +2314,99 @@ def iter_batch_sso_stochastic_analysis(
     case_limits: BatchCaseLimits | None = None,
     workers: int = 1,
 ) -> Iterator[BatchSsoRun]:
-    """Yield reproducible box or component solution space optimization (SSO) analyses.
+    """Run box or component solution space optimization (SSO) per case and yield each case.
+
+    For each case, the function builds the options from ``fixed_options`` and the case
+    options, runs the optimizer, and computes the metrics. Every case starts from its own
+    copy of one generator (see the module docstring, Common random numbers).
 
     Parameters
     ----------
-    cases : sequence of BatchCase or path-like
-        Constructed cases or a batch table accepted by :func:`read_batch_cases`. A table,
-        constructed cases, and ``fixed_options`` use the option field names of the selected SSO
-        workflow, and an unknown name raises ``ValueError`` before any model work. A table path
-        uses the suffix rule of :func:`read_batch_cases`. Call ``read_batch_cases`` first to
-        pass an explicit ``delimiter``.
+    cases : sequence of BatchCase or str or pathlib.Path
+        Constructed cases, or the path of a batch table that :func:`read_batch_cases` reads
+        with its suffix rule. To pass an explicit ``delimiter``, call ``read_batch_cases``
+        first. The table, the constructed cases, and ``fixed_options`` use the option names of
+        the module docstring (Batch tables).
     evaluator : DesignEvaluator
-        Shared evaluator; ``evaluator_factory`` can create isolated instances.
+        Evaluator of every case without ``evaluator_factory``.
     initial_design : object
-        Initial design forwarded to the selected optimizer.
+        Initial design for the optimizer.
     design_space_lower, design_space_upper : array-like, shape (n_variables,)
-        Full design-domain bounds.
-    component_layout : ComponentLayout, optional
-        Supplying a layout selects component SSO; omission selects box SSO.
-    fixed_options : mapping, optional
-        Options applied to every case before case-specific overrides.
-    evaluator_factory : callable, optional
-        Factory that receives each case and creates its isolated evaluator.
-        When omitted, the shared ``evaluator`` instance is reused.
-    box_optimizer : callable
-        Box-SSO optimizer used when ``component_layout`` is omitted.
-    box_postprocessor : callable
-        Converts each box optimization result to its batch metrics.
-    component_optimizer : callable
-        Component-SSO optimizer used when ``component_layout`` is supplied.
-    component_postprocessor : callable
-        Converts each component optimization result to its batch metrics.
-    input_limits : InputLimits or None, optional
-        Limits used only when ``cases`` is a comma-separated values (CSV) or workbook path.
-    rng : numpy.random.Generator | int | None
+        Design space bounds.
+    component_layout : ComponentLayout or None, default=None
+        A layout selects component SSO; ``None`` selects box SSO.
+    fixed_options : mapping or None, default=None
+        Options of every case, overridden by the nonblank case options.
+    evaluator_factory : CaseEvaluatorFactory or None, default=None
+        Factory of one evaluator per case. ``None`` shares ``evaluator`` among the cases.
+    box_optimizer : callable, default=optimize_box
+        Optimizer of box SSO.
+    box_postprocessor : callable, default=postprocess_box
+        Function that converts a box optimization result into its metrics.
+    component_optimizer : callable, default=optimize_components
+        Optimizer of component SSO.
+    component_postprocessor : callable, default=postprocess_components
+        Function that converts a component optimization result into its metrics.
+    input_limits : InputLimits or None, default=None
+        Limits for a batch table path; see :func:`read_batch_cases`. Unused for constructed
+        cases.
+    rng : numpy.random.Generator or int or None, default=None
         Source of the common starting generator, converted once by
-        ``numpy.random.default_rng``. Each case receives a full copy of that generator, made
-        with ``designoptpy.core.sampling.copy_generator``, so every case starts from the same
-        state and a supplied Generator does not advance.
-        An integer seed reproduces the starts across invocations. None draws fresh
-        operating-system entropy once for the whole batch.
+        ``numpy.random.default_rng``. A supplied Generator does not advance. An integer seed
+        reproduces the starts across calls. ``None`` draws fresh operating-system entropy once
+        for the whole batch.
     retain_optimization_results : bool, default=True
-        If true, each record includes the full optimization trace. Explicit ``False``
-        retains final spaces and metrics while yielding ``None`` for the trace. Optimization
-        and postprocessing still use complete evidence and unchanged options.
+        True keeps the complete optimization result in each record. False keeps only the
+        final space, the metrics, and the executed options, so later sample-level analysis is
+        not possible. The search and the metrics do not change.
     case_limits : BatchCaseLimits or None, default=None
-        Common limits on the executed options of every case. They are one ratio-preserving
-        sample factor, a cap on each phase iteration limit, and a cap on the total
-        evaluation cap. The limits take precedence over the fixed and case options. ``None``
-        applies no limit.
+        Common limits on the executed options of every case. ``None`` applies no limit.
     workers : int, default=1
-        Number of threads that run cases at the same time. The default 1 runs the cases one
-        after the other on the calling thread. A larger value runs up to ``workers`` cases
-        at once on worker threads and requires ``evaluator_factory``; see Notes.
+        Number of threads that run cases at the same time, at least 1. The default runs the
+        cases one after the other on the calling thread. A larger value requires
+        ``evaluator_factory``; see Notes. Example of the gain: eight box cases with a model
+        that releases the GIL for 20 ms per call took 3.4 s serially and 2.1 s with four
+        workers; with a cheap NumPy model, four workers gave no gain.
 
     Yields
-    -------
+    ------
     BatchSsoRun
-        One completed case, final space, metrics, executed options, and optionally its full
-        trace.
+        One completed case, in input order.
 
     Raises
     ------
     TypeError
-        If the retention flag is not Boolean, ``case_limits`` is not ``BatchCaseLimits`` or
-        ``None``, an evaluator violates its protocol, or ``workers`` is not an integer.
+        If ``retain_optimization_results`` is not Boolean, ``case_limits`` is not
+        ``BatchCaseLimits`` or ``None``, ``evaluator`` or a factory result is not a
+        ``DesignEvaluator``, ``workers`` is not an integer, or an option value has a wrong
+        type.
     ValueError
-        If cases, bounds, or options are invalid, ``workers`` is below one, or ``workers``
-        is above one without ``evaluator_factory``. Options are checked on first advancement.
+        If the cases, the table, the bounds, or the options are invalid, an option name is
+        unknown, ``workers`` is below one, or ``workers`` is above one without
+        ``evaluator_factory``.
 
     Warns
     -----
     CaseLimitsWarning
-        On first advancement, when ``case_limits`` changes the executed settings of a case,
-        and when it makes two cases with different options execute equal options.
+        When ``case_limits`` changes the executed options of a case, or makes two cases with
+        different options execute equal options.
 
     Notes
     -----
-    First advancement validates every case's options before any model work. With
-    ``case_limits``, it then resolves every case, applies the limits to all cases together,
-    and validates the executed options, also before any model work. A reduced batch that
-    keeps the declared sample ratios suits tutorials and quick checks. Fixed options cannot
-    do this, because case options override them. The reduction is cheaper and can give
-    lower-quality regions than the declared settings.
-    Subsequent advancement runs one case. Completed traces are not accumulated.
-    Every case receives a full copy (``designoptpy.core.sampling.copy_generator``) of one
-    starting random number generator (RNG) built from ``rng``, so all cases start from the
-    same state. Giving compared cases the same random stream is called common random
-    numbers. Matched starts do not guarantee identical later draws when cases consume
-    randomness differently. Pass an integer ``rng`` to reproduce the starts across batch
-    invocations.
-    Retain yielded records for later sample-level analysis, or retain only metrics
-    for comparison plots. Metrics-only retention removes later trace analysis;
-    it does not reduce search thoroughness or change the optimized result.
-    Optimizer progress remains live. Failures receive case notes and stop the iterator.
+    Creating the iterator does no work. The first advancement checks the arguments, builds
+    and validates the options of every case, and applies ``case_limits`` to all cases
+    together, all before any model work. Each advancement then runs one case, and the
+    iterator keeps no completed result. Optimizer progress stays live. A failure keeps its
+    exception type, receives a note with the case ID, and stops the iterator.
 
     With ``workers`` above one, the factory, the optimizer, the postprocessor, and the
-    evaluator of each case run on worker threads. The factory must give each case its own
-    evaluator, because an evaluator can keep state: a :class:`CompensationEvaluator` with
-    ``append_new_closest`` changes its store in every call. A factory that returns one
-    shared evaluator declares that this evaluator is safe for concurrent calls. Each case
-    still gets its own generator copy and its own evaluator, so its result equals the
-    serial result. The records still arrive in input order, and the earliest failing case in
-    input order raises after the running cases finish. Progress messages of concurrent cases
-    interleave without a case identifier, and the wall-clock diagnostics (iteration timings
-    and the ``time_elapsed`` metrics) grow under contention. Python threads share the global
-    interpreter lock (GIL), so threads save time only when the evaluator spends its time in
-    code that releases the lock, such as compiled models, external solvers, or large NumPy
-    operations. A pure-Python evaluator gains nothing. Example: eight box cases with a model
-    that releases the lock for 20 ms per call took 3.4 s serially and 2.1 s with four
-    workers; with a cheap NumPy model, four workers gave no gain.
+    evaluator of each case run on worker threads (see the module docstring, Parallel cases).
+    The factory must give each case its own evaluator, because an evaluator can keep state:
+    a :class:`~designoptpy.sso.evaluation.CompensationEvaluator` with ``append_new_closest``
+    changes its store in every call. A factory that returns one shared evaluator declares
+    that this evaluator is safe for concurrent calls. Progress messages carry no case ID, and
+    the wall-clock diagnostics (iteration timings and the ``time_elapsed`` metrics) grow under
+    contention.
     """
 
     if not isinstance(retain_optimization_results, bool):
@@ -2807,26 +2463,7 @@ def iter_batch_sso_stochastic_analysis(
     baseline = np.random.default_rng(rng)
 
     def run_case(index: int, generator: np.random.Generator) -> BatchSsoRun:
-        """Create the evaluator of one case, optimize, postprocess, and build its record.
-
-        Parameters
-        ----------
-        index : int
-            Zero-based case index in input order.
-        generator : numpy.random.Generator
-            Full copy of the common starting generator for this case.
-
-        Returns
-        -------
-        BatchSsoRun
-            The completed case record.
-
-        Raises
-        ------
-        Exception
-            A failure of the factory, the optimizer, or the postprocessor, with a note that
-            names the case.
-        """
+        """Optimize and postprocess case ``index``; a failure gets a note with the case ID."""
         case, prepared = processed[index], prepared_options[index]
         try:
             current_evaluator = (
@@ -2884,14 +2521,15 @@ def iter_batch_sso_stochastic_analysis(
 class BatchPlotFamily(StrEnum):
     """Figure family that the batch plotters draw.
 
+    The plotters of :mod:`designoptpy.sso.batch_plotting` take a collection of these values,
+    or their text under the choice-name rule of :mod:`designoptpy.core.choices`, in
+    ``plot_families``.
+
     - ``individual``: the single-run views of each drawn case.
     - ``comparison``: the cross-run views ``PerformanceComparison-Evaluations``,
       ``PerformanceComparison-Cost``, and ``PerformanceComparisonFinal``.
     - ``sensitivity``: the one-option views
       ``OptionSensitivity/<option>/<reference ID>/Sensitivity``.
-
-    The plotters of :mod:`designoptpy.sso.batch_plotting` take a collection of these values,
-    or their text (choice-name rule of :mod:`designoptpy.core.choices`), in ``plot_families``.
     """
 
     INDIVIDUAL = "individual"
@@ -2909,8 +2547,9 @@ class BatchSeriesStatus(StrEnum):
     - ``unavailable``: the run retained no history (zero iterations).
 
     The status describes the evidence, not the quality of the run. A missing value is not a
-    zero: a zero measure is a measured value, while a NaN measure is no measurement. The
-    batch plotters leave out only ``unavailable`` runs, because they have nothing to draw. A
+    zero: a zero measure is a measured value, while a NaN measure is no measurement, so a run
+    without retained history is ``unavailable``, not a run with a zero measure. The batch
+    plotters leave out only ``unavailable`` runs, because they have nothing to draw. A
     ``processed-unavailable`` run keeps its row and name, and its nonfinite values draw
     nothing.
     """
@@ -2925,8 +2564,8 @@ class MetricAvailability(ImmutableArrayRecord):
     """Finite-value masks of the three comparison series of one batch run.
 
     An entry is True where the series value is finite. False marks a missing or undefined
-    value: NaN, or plus or minus infinity. A mask keeps missing evidence apart from a numeric
-    zero, so a reader never takes an unmeasured value for a measured zero.
+    value: NaN, or plus or minus infinity. A mask keeps missing evidence apart from a measured
+    zero.
 
     Attributes
     ----------
@@ -2966,8 +2605,7 @@ class BatchMetricSeries(ImmutableArrayRecord):
     availability : MetricAvailability
         Finite-value masks of the three series.
     status : BatchSeriesStatus
-        ``unavailable`` for zero iterations; ``processed-unavailable`` when no iteration has
-        finite values of all three series; otherwise ``available``.
+        Availability of the series.
     run_status : SsoTerminationReason or None
         Primary termination reason of the run (``termination_reason`` of an optimization
         result), such as ``iteration-limit``. ``None`` for precomputed metrics, which hold no
@@ -3004,17 +2642,7 @@ class BatchMetricSeriesResult(ImmutableArrayRecord):
 
 
 def _check_case_ids(cases: Sequence[BatchCase]) -> None:
-    """Require batch cases with unique exact IDs.
-
-    Parameters
-    ----------
-    cases : Sequence[BatchCase]
-        Batch cases; an empty sequence is valid.
-
-    Returns
-    -------
-    None
-        No return value.
+    """Require batch cases with unique exact IDs; an empty sequence is valid.
 
     Raises
     ------
@@ -3171,10 +2799,9 @@ def batch_box_metric_series(
     """Return the comparison series of a box batch without drawing a figure.
 
     The function prepares the data that
-    :func:`designoptpy.sso.batch_plotting.plot_batch_box_metrics` draws for the same inputs.
-    For each selected case, it returns the measure before trimming, the sample purity, and the
-    cumulative evaluations of every retained iteration, with finite-value masks and an
-    availability status. It runs no model and draws no random number.
+    :func:`designoptpy.sso.batch_plotting.plot_batch_box_metrics` draws for the same inputs:
+    for each selected case, the measure before trimming, the sample purity, and the cumulative
+    evaluations of every retained iteration. It runs no model and draws no random number.
 
     Parameters
     ----------
@@ -3191,8 +2818,7 @@ def batch_box_metric_series(
     -------
     BatchMetricSeriesResult
         The series of the selected cases, ``box_series=None``, and ``normalization=None``:
-        the measures stay in the units of the configured measure function. The purity lies
-        in ``[0, 1]``, and the counts are float64.
+        the measures stay in the units of the configured measure function.
 
     Raises
     ------
@@ -3211,12 +2837,10 @@ def batch_box_metric_series(
 
     Notes
     -----
-    The statuses of :class:`BatchSeriesStatus` keep missing evidence apart from zero: a run
-    without retained history is ``unavailable``, not a run with a zero measure. A nonfinite
-    value (NaN or plus or minus infinity) is False in its mask; it does not raise. The count
-    check runs on the full batch, before the selection, so selecting fewer cases does not
-    repair a misaligned batch. IDs compare exactly. A ``reference_id`` that names no case is
-    accepted, because the series do not use it.
+    A nonfinite value is False in its mask (:class:`MetricAvailability`); it does not raise.
+    The length check runs on the full batch, before the selection, so selecting fewer cases
+    does not repair a misaligned batch. A ``reference_id`` that names no case is accepted,
+    because the series do not use it.
     """
     if len(cases) != len(results):
         raise ValueError("cases and metrics must have equal length")
@@ -3298,8 +2922,8 @@ def batch_component_metric_series(
     The function prepares the data that
     :func:`designoptpy.sso.batch_plotting.plot_batch_component_metrics` draws for the same
     inputs, with the series rules of :func:`batch_box_metric_series`. With a box measure, it
-    divides every measure, the box run's included, by that measure, so 1 means "as large as
-    the box". It runs no model and draws no random number.
+    divides every measure, that of the box run included, by the box measure, so 1 means "as
+    large as the box". It runs no model and draws no random number.
 
     Parameters
     ----------
@@ -3343,13 +2967,13 @@ def batch_component_metric_series(
 
     See Also
     --------
-    batch_box_metric_series : Statuses, masks, and the case selection rule.
+    batch_box_metric_series : Masks and the case selection rule.
 
     Notes
     -----
     Example: a component measure of 20 becomes 1 against a sampled box measure of 20, or 4
-    against a returned box measure of 5. The sample purity always belongs to the sampled
-    geometry, so it is never divided. A box run without retained history is accepted with
+    against a returned box measure of 5. The sample purity is a fraction, not a measure, so it
+    is never divided. A box run without retained history is accepted with
     ``box_measure_comparison``, or with ``"final_returned"`` and a ``final_measure``; its
     series is then ``unavailable``.
     """
@@ -3424,19 +3048,10 @@ class SensitivitySelection(ImmutableArrayRecord):
 
 
 def _same_value(left: object, right: object) -> bool:
-    """Compare scalar or array option values, treating aligned NaNs as equal.
+    """Return whether two option values have the same shape and elements, NaN matching NaN.
 
-    Parameters
-    ----------
-    left, right : object
-        Option values.
-
-    Returns
-    -------
-    bool
-        True when the values have the same shape and elements, NaN matching NaN. Values that
-        NumPy cannot compare fall back to ``==``. NumPy compares a Boolean as a number, so
-        ``True`` equals ``1``.
+    Values that NumPy cannot compare fall back to ``==``. NumPy compares a Boolean as a
+    number, so ``True`` equals ``1``.
     """
     try:
         return bool(np.array_equal(cast(Any, left), cast(Any, right), equal_nan=True))
@@ -3445,18 +3060,7 @@ def _same_value(left: object, right: object) -> bool:
 
 
 def _numeric_scalar(value: object) -> float | None:
-    """Return a finite numeric scalar, or ``None`` when unsupported.
-
-    Parameters
-    ----------
-    value : object
-        Option value.
-
-    Returns
-    -------
-    float | None
-        The value for a finite real number that is not a Boolean; otherwise ``None``.
-    """
+    """Return a finite real non-Boolean ``value`` as a float, and ``None`` for anything else."""
     if isinstance(value, bool) or not isinstance(value, Real):
         return None
     result = float(value)
@@ -3464,18 +3068,9 @@ def _numeric_scalar(value: object) -> float | None:
 
 
 def _single_entry(schedule: Schedule) -> Schedule:
-    """Return a one-entry sample schedule as its integer.
+    """Return ``c`` for the schedule ``(c,)`` and any other schedule unchanged.
 
-    Parameters
-    ----------
-    schedule : Schedule
-        Sample count or tuple of per-iteration sample counts.
-
-    Returns
-    -------
-    Schedule
-        ``c`` for ``(c,)``; any other schedule unchanged. A run gives ``(c,)`` and ``c`` the
-        same samples, so the two forms must compare equal.
+    A run gives ``(c,)`` and ``c`` the same samples, so the two forms must compare equal.
     """
     if isinstance(schedule, tuple) and len(schedule) == 1:
         return schedule[0]
@@ -3497,37 +3092,18 @@ def _executed_option_value(
     Returns
     -------
     tuple of (bool, object)
-        ``(False, None)`` when ``name`` is not a field of ``type(options)``, such as a
-        ``<field>_options`` keyword name that is not a field. Otherwise ``(True, value)`` with
-        the executed value:
-
-        - ``maximum_iterations``: ``sum(options.phase_iterations())``, the total that runs;
-        - ``maximum_exploration_iterations`` and ``maximum_consolidation_iterations``: the
-          entries of ``options.phase_iterations()``;
-        - ``exploration_samples`` and ``consolidation_samples``: the phase schedule, or
-          ``number_samples`` when the phase has none;
-        - ``number_samples``: the common phase schedule when the two phase schedules are equal,
-          else ``options.number_samples``;
-        - any other field: its value.
-
-        A one-entry schedule is its integer, also before the ``number_samples`` comparison, so
-        ``(20,)`` and ``20`` count as equal schedules.
+        ``(False, None)`` when ``name`` is not a field of ``type(options)``, such as the box
+        ``measure_options`` keyword name. Otherwise ``(True, value)`` with the executed value
+        of the table in :func:`sensitivity_selections`.
 
     Notes
     -----
-    The iteration and schedule rows agree with rules 1 to 3 of
-    :meth:`CommonSsoOptions.effective_options`. Three rows differ on purpose, because the
-    reference vectors of the selection follow this table:
-
-    - ``number_samples`` restates the common schedule also when it has several entries; rule 4
-      restates only one constant count.
-    - A one-entry schedule ``(20,)`` reads ``20``; ``effective_options()`` keeps the stored form.
-    - ``growth_rate`` is the requested rate. ``effective_options()`` clips it under adaptive
-      growth, but the sensitivity view shows a clipped start through the recorded first
-      exploration growth rate instead, and labels the axis "before clipping".
-
-    A component ``measure_options`` is a field, so it is held; a box ``measure_options`` is the
-    keyword mapping of the box ``measure`` function, so it is not held.
+    The table differs on purpose in three rows from
+    :meth:`~designoptpy.sso.models.CommonSsoOptions.effective_options`, because the reference
+    vectors of the selection follow it. ``number_samples`` restates the common schedule also
+    when it has several entries. A one-entry schedule reads as its integer. ``growth_rate`` is
+    the requested rate: the sensitivity view shows a clipped start through the recorded first
+    exploration growth rate instead, and labels the axis "before clipping".
     """
     if name not in {item.name for item in fields(options)}:
         return False, None
@@ -3552,19 +3128,7 @@ def _executed_option_value(
 def _checked_executed_options(
     executed_options: Sequence[BoxSsoOptions | ComponentSsoOptions] | None, count: int
 ) -> tuple[BoxSsoOptions | ComponentSsoOptions, ...] | None:
-    """Return validated executed options, one record per case.
-
-    Parameters
-    ----------
-    executed_options : Sequence[BoxSsoOptions | ComponentSsoOptions] or None
-        Executed options aligned with the cases, or ``None``.
-    count : int
-        Number of cases.
-
-    Returns
-    -------
-    tuple of options records, or None
-        The records in case order, or ``None`` when none were given.
+    """Return the executed options as a tuple of ``count`` records, or ``None`` for ``None``.
 
     Raises
     ------
@@ -3642,7 +3206,8 @@ def sensitivity_selections(
     that is not a field, keeps the declared presence and value and ``value_source="declared"``.
     The executed values state what ran:
 
-    - ``maximum_iterations``: the sum of :meth:`CommonSsoOptions.phase_iterations`;
+    - ``maximum_iterations``: the sum of
+      :meth:`~designoptpy.sso.models.CommonSsoOptions.phase_iterations`;
     - ``maximum_exploration_iterations`` and ``maximum_consolidation_iterations``: its entries;
     - ``exploration_samples`` and ``consolidation_samples``: the phase schedule, or
       ``number_samples`` when the phase has none;
@@ -3651,8 +3216,8 @@ def sensitivity_selections(
 
     A one-entry schedule ``(c,)`` reads ``c``, also before the ``number_samples`` comparison.
     The iteration and schedule rows agree with rules 1 to 3 of
-    :meth:`CommonSsoOptions.effective_options`; that method also clips ``growth_rate`` and
-    restates only a constant common count in ``number_samples``.
+    :meth:`~designoptpy.sso.models.CommonSsoOptions.effective_options`; that method also clips
+    ``growth_rate`` and restates only a constant common count in ``number_samples``.
 
     Executed values attribute an effect only to settings that ran. Example: cases with a
     declared ``maximum_iterations`` of 40 and 20 under a batch iteration cap of 3 both run
@@ -3671,21 +3236,7 @@ def sensitivity_selections(
     }
 
     def read(index: int, name: str) -> tuple[bool, object]:
-        """Return the presence and value of an option name in one case.
-
-        Parameters
-        ----------
-        index : int
-            Case position.
-        name : str
-            Option name.
-
-        Returns
-        -------
-        tuple of (bool, object)
-            ``(True, executed value)`` for a held name; otherwise the declared presence and
-            value (``None`` when absent).
-        """
+        """Return the presence and value of ``name`` in case ``index``: executed if held."""
         if executed is not None and held[name]:
             return True, _executed_option_value(executed[index], name)[1]
         return name in cases[index].options, cases[index].options.get(name)

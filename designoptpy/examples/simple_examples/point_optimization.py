@@ -3,17 +3,42 @@
 
 """Compare local, sequential, and population searches on formula-based example problems.
 
-The module provides reusable Rosenbrock, Himmelblau, and weighted
-paraboloid problem definitions.
-It runs a local search, a pattern-search and local-refinement
-sequence, and a mixed-integer genetic algorithm.
+The module defines reusable Rosenbrock, Himmelblau, and weighted paraboloid problems
+(:func:`make_problem`) and runs two workflows:
 
-Direct execution runs both workflows with their default settings. Each workflow call prints
-its results and records this console output in its own new ``RESULTS/<workflow>/<timestamp>``
-folder below the current folder: ``point_optimization`` for :func:`run` and
-``point_optimization_run_constrained_workflows`` for :func:`run_constrained_workflows`.
-``results_folder=None``, or the script option ``--no-save``, writes no file. The example draws
-no figure.
+- :func:`run` minimizes the bounded Rosenbrock function with a quasi-Newton method. A
+  quasi-Newton method approximates the curvature of the objective from successive gradient
+  changes, so it needs no second derivatives.
+- :func:`run_constrained_workflows` first searches a constrained quadratic objective with
+  pattern search, a derivative-free method, and refines the search result with sequential least
+  squares programming (SLSQP), a gradient method. It then solves a second quadratic objective
+  whose first variable is integral with a genetic algorithm, a population search.
+
+A callback is a caller-supplied function that another operation invokes. Every objective and
+constraint callback here takes a matrix with one design per row and evaluates the complete batch
+with array arithmetic; this is vectorization. Inequality callbacks follow the DesignOptPy
+convention ``c(x) <= 0``: a design is feasible when every residual is at most zero.
+
+:func:`run` prints the termination status, the final design, the objective value, and the number
+of objective evaluations. :func:`run_constrained_workflows` prints the hybrid design and
+objective, the status of each phase, and the returned phase, then the mixed-integer design and
+objective. Inspect the status of each phase before using a final point.
+
+Direct execution runs both workflows with their default settings. Each workflow call records its
+console output in its own new ``RESULTS/<workflow>/<timestamp>`` folder below the current folder:
+``point_optimization`` for :func:`run` and ``point_optimization_run_constrained_workflows`` for
+:func:`run_constrained_workflows`. ``results_folder=None``, or the script option ``--no-save``,
+writes no file. The example draws no figure.
+
+Interactive path, from a Python session started in ``designoptpy``::
+
+    from examples.simple_examples.point_optimization import make_problem, run
+    from designoptpy.point import solve
+
+    result = run(results_folder=None)
+    result.status, result.counts.objective
+    problem = make_problem("himmelblau_constrained")
+    solve(problem, "pattern-search").point
 """
 
 from __future__ import annotations
@@ -51,10 +76,10 @@ type FloatArray = NDArray[np.float64]
 
 
 def himmelblau(points: FloatArray) -> FloatArray:
-    """Return Himmelblau objective values for each two-variable design.
+    """Return the Himmelblau objective value of each two-variable design.
 
-    The sum of two squared polynomial residuals is
-    nonnegative and has four global minima with value zero.
+    The objective is the sum of two squared polynomial residuals, so it is nonnegative. It has
+    four global minima with value zero.
 
     Parameters
     ----------
@@ -64,8 +89,7 @@ def himmelblau(points: FloatArray) -> FloatArray:
     Returns
     -------
     ndarray of shape (n_samples,)
-        One nonnegative objective value per row. The function has four global
-        minima with value zero.
+        One nonnegative objective value per row.
 
     Raises
     ------
@@ -86,10 +110,8 @@ def himmelblau(points: FloatArray) -> FloatArray:
 def weighted_paraboloid(points: FloatArray) -> FloatArray:
     """Return weighted squared distances from the known two- or four-dimensional optimum.
 
-    Positive weights make the objective nonnegative. It reaches zero only at the documented center.
-    NumPy applies the same center and weight vectors to every sample row through
-    broadcasting, which expands compatible length-one or missing array axes.
-    Array arithmetic evaluates the complete batch together; this is vectorization.
+    Positive weights make the objective nonnegative. It reaches zero only at the center. NumPy
+    broadcasting applies the same center and weight vectors to every sample row.
 
     Parameters
     ----------
@@ -121,9 +143,8 @@ def weighted_paraboloid(points: FloatArray) -> FloatArray:
 def make_problem(family: ProblemFamily) -> OptimizationProblem:
     """Create the selected bounded objective problem and its optional nonlinear constraints.
 
-    The problem holds the objective, initial design, bounds, and descriptive name.
-    For constrained variants, the function attaches inequality residuals
-    whose nonpositive values identify feasible points.
+    The constrained Rosenbrock problem requires ``x[0] <= 0.5``; the constrained Himmelblau
+    problem requires ``x[0] <= 0`` and ``x[1] <= 2``.
 
     Parameters
     ----------
@@ -137,13 +158,6 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
     OptimizationProblem
         Fully specified objective, initial design, bounds, optional nonlinear
         constraints, and descriptive problem name.
-
-    Notes
-    -----
-    A callback is a caller-supplied function invoked by another operation.
-    Inequality callbacks follow the DesignOptPy convention ``c(x) <= 0``.
-    Consequently the constrained Rosenbrock problem requires ``x[0] <= 0.5``;
-    the constrained Himmelblau problem requires ``x[0] <= 0`` and ``x[1] <= 2``.
     """
 
     family = parse_choice(
@@ -161,22 +175,7 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
     if family.startswith("rosenbrock"):
 
         def rosenbrock_inequality(points: FloatArray) -> FloatArray:
-            """Return x0 - 0.5 as an (n_samples, 1) inequality matrix.
-
-            Parameters
-            ----------
-            points : FloatArray
-                Finite real design matrix of shape (n_samples, 2), one design per row.
-
-            Returns
-            -------
-            FloatArray
-                x0 - 0.5 as an (n_samples, 1) inequality matrix.
-
-            Notes
-            -----
-            Nonpositive residuals enforce x0 <= 0.5.
-            """
+            """Return the (n_samples, 1) residual ``x0 - 0.5``; at most zero is feasible."""
             return points[:, [0]] - 0.5
 
         constraints = (
@@ -195,22 +194,7 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
     if family.startswith("himmelblau"):
 
         def himmelblau_inequalities(points: FloatArray) -> FloatArray:
-            """Return [x0, x1 - 2] as an (n_samples, 2) inequality matrix.
-
-            Parameters
-            ----------
-            points : FloatArray
-                Finite real design matrix of shape (n_samples, 2), one design per row.
-
-            Returns
-            -------
-            FloatArray
-                [x0, x1 - 2] as an (n_samples, 2) inequality matrix.
-
-            Notes
-            -----
-            Nonpositive residuals enforce x0 <= 0 and x1 <= 2.
-            """
+            """Return the (n_samples, 2) residuals ``[x0, x1 - 2]``; at most zero is feasible."""
             return np.column_stack((points[:, 0], points[:, 1] - 2.0))
 
         constraints = (
@@ -239,11 +223,7 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
 def run(
     *, options: LocalOptions | None = None, results_folder: str | Path | None = "RESULTS"
 ) -> OptimizationResult:
-    """Minimize bounded Rosenbrock and print the final local-search outcome.
-
-    A quasi-Newton method approximates curvature from successive gradient changes.
-    The function returns its final design, termination information, evaluation counts, and
-    retained iterations.
+    """Minimize bounded Rosenbrock with quasi-Newton and print the final local-search outcome.
 
     Parameters
     ----------
@@ -258,11 +238,6 @@ def run(
     -------
     OptimizationResult
         Final design, objective, termination, counts and retained iterations.
-
-    Notes
-    -----
-    The function prints the termination status, solution, objective, and
-    objective-evaluation count so the file is useful as an executable script.
     """
     with (
         nullcontext()
@@ -293,14 +268,10 @@ def run_constrained_workflows(
 ) -> tuple[SequentialOptimizationResult, OptimizationResult]:
     """Print and return a sequential constrained search and a mixed-integer genetic search.
 
-    The function searches a quadratic objective with pattern search, then refines the search result
-    with SciPy Sequential Least Squares Programming (SLSQP) through the ``refinement`` option of
-    ``solve``. Both phases recover a feasible start and return the best retained feasible design.
-    The function solves a second quadratic objective with a genetic algorithm whose first variable
-    is integral. Its random generator starts from a fixed seed, so the result repeats. The
-    defaults are the default settings of each solver, so each phase runs until its own stopping
-    rules end it. The returned phase statuses are therefore those of complete solver runs.
-    The function prints both final designs, their objectives, and the phase statuses.
+    The pattern search and its SLSQP refinement (the ``refinement`` option of ``solve``) both
+    recover a feasible start and return the best retained feasible design. The genetic
+    algorithm starts from a fixed seed, so its result repeats. The defaults are the default
+    settings of each solver, so each phase runs until its own stopping rules end it.
 
     Parameters
     ----------
@@ -326,15 +297,11 @@ def run_constrained_workflows(
     Returns
     -------
     hybrid : SequentialOptimizationResult
-        Both search and refinement outcomes, logs and counts.
+        Both search and refinement outcomes, logs and counts. The refinement design is
+        returned only when it qualifies and costs no more than a qualified search design;
+        ``hybrid.returned_phase`` names the returned phase.
     population : OptimizationResult
         Genetic-algorithm outcome; the first design coordinate is integral.
-
-    Notes
-    -----
-    The refinement workflow returns the refinement design only when it qualifies and costs no
-    more than a qualified search design. ``hybrid.returned_phase`` names the returned phase.
-    Inspect the status of each phase before using the final point.
     """
     with (
         nullcontext()
@@ -347,37 +314,11 @@ def run_constrained_workflows(
             print(f"Run folder: {archive.path}", flush=True)
 
         def constrained_bowl(points: FloatArray) -> FloatArray:
-            """Return squared distance to [0.25, 0.25] as an (n_samples,) objective vector.
-
-            Parameters
-            ----------
-            points : FloatArray
-                Finite real design matrix of shape (n_samples, 2), one design per row.
-
-            Returns
-            -------
-            FloatArray
-                squared distance to [0.25, 0.25] as an (n_samples,) objective vector.
-            """
+            """Return the squared distance of each row to ``[0.25, 0.25]``, shape (n_samples,)."""
             return (points[:, 0] - 0.25) ** 2 + (points[:, 1] - 0.25) ** 2
 
         def bowl_inequality(points: FloatArray) -> FloatArray:
-            """Return x0 + x1 - 0.75 as an (n_samples, 1) inequality matrix.
-
-            Parameters
-            ----------
-            points : FloatArray
-                Finite real design matrix of shape (n_samples, 2), one design per row.
-
-            Returns
-            -------
-            FloatArray
-                x0 + x1 - 0.75 as an (n_samples, 1) inequality matrix.
-
-            Notes
-            -----
-            Nonpositive residuals retain designs at or below the diagonal constraint line.
-            """
+            """Return the (n_samples, 1) residual ``x0 + x1 - 0.75``; at most zero is feasible."""
             return points[:, [0]] + points[:, [1]] - 0.75
 
         constrained = OptimizationProblem.from_bounds(
@@ -406,21 +347,9 @@ def run_constrained_workflows(
             raise TypeError("a refinement phase must return SequentialOptimizationResult")
 
         def mixed_integer_bowl(points: FloatArray) -> FloatArray:
-            """Return squared distance to [2, 0.2] as an (n_samples,) objective vector.
+            """Return the squared distance of each row to ``[2, 0.2]`` as an (n_samples,) vector.
 
-            Parameters
-            ----------
-            points : FloatArray
-                Finite real design matrix of shape (n_samples, 2), one design per row.
-
-            Returns
-            -------
-            FloatArray
-                squared distance to [2, 0.2] as an (n_samples,) objective vector.
-
-            Notes
-            -----
-            The solver separately enforces integrality of the first coordinate.
+            The solver enforces the integrality of the first coordinate separately.
             """
             return (points[:, 0] - 2.0) ** 2 + (points[:, 1] - 0.2) ** 2
 

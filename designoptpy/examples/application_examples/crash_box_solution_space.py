@@ -20,8 +20,8 @@ feasibility requirement, so every good design is also valid.
 Steps of :func:`run`:
 
 1. The analytic reference :func:`engineering_applications.car_crash_good_geometry` gives the
-   closed polygon of good designs and the largest axis-aligned good box. With the defaults,
-   that box is ``F1 in [294480, 516720] N`` and ``F2 in [516720, 627840] N``, with the area
+   closed polygon of good designs and the largest axis-aligned good box. For the parameters
+   above, that box is ``F1 in [294480, 516720] N`` and ``F2 in [516720, 627840] N``, with the area
    ``2.47e10 N^2``.
 2. A mapping evaluator turns the three responses into normalized requirement deficits.
 3. The start design ``[405000, 405000] N`` is evaluated once. It is the tip of the good
@@ -161,25 +161,7 @@ class CrashBoxResult(ImmutableArrayRecord):
 
 
 def _force_vector(value: ArrayLike, name: str) -> FloatArray:
-    """Return a finite two-force vector, or raise an error that names the keyword.
-
-    Parameters
-    ----------
-    value : array_like
-        Candidate vector ``[F1, F2]`` in newtons.
-    name : str
-        Keyword name for the error message.
-
-    Returns
-    -------
-    FloatArray, shape (2,)
-        The forces as a new float64 vector.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a real vector with two finite entries.
-    """
+    """Return ``[F1, F2]`` as a new finite float64 vector, or raise a ValueError naming it."""
     vector = as_vector(value, name=name)
     if vector.shape != (2,) or not np.all(np.isfinite(vector)):
         raise ValueError(f"{name} must be a finite vector with two forces [F1, F2]")
@@ -187,19 +169,7 @@ def _force_vector(value: ArrayLike, name: str) -> FloatArray:
 
 
 def _nonnegative_real(value: object, name: str) -> float:
-    """Return a finite nonnegative real number, or raise an error that names the keyword.
-
-    Parameters
-    ----------
-    value : object
-        Candidate real number.
-    name : str
-        Keyword name for the error message.
-
-    Returns
-    -------
-    float
-        The value as a built-in float.
+    """Return a finite nonnegative real number as a float, or raise an error that names it.
 
     Raises
     ------
@@ -217,25 +187,7 @@ def _nonnegative_real(value: object, name: str) -> float:
 
 
 def _flag(value: object, name: str) -> bool:
-    """Return a Boolean keyword, or raise ``TypeError`` that names it.
-
-    Parameters
-    ----------
-    value : object
-        Candidate truth value.
-    name : str
-        Keyword name for the error message.
-
-    Returns
-    -------
-    bool
-        The value itself.
-
-    Raises
-    ------
-    TypeError
-        If the value is not a Python Boolean.
-    """
+    """Return a Python Boolean keyword unchanged, or raise a TypeError that names it."""
     if not isinstance(value, bool):
         raise TypeError(f"{name} must be a bool")
     return value
@@ -296,11 +248,9 @@ def run(
         advances, and None draws fresh operating-system entropy.
     results_folder : str | pathlib.Path | None, default="RESULTS"
         Parent of a new ``<results_folder>/crash_box_solution_space/<timestamp>`` run folder.
-        A relative path starts at the current folder. The run folder holds
-        ``Console Output.txt``, ``solution_box.png``, and the convergence views in
-        ``metrics``, as Portable Network Graphics (PNG) files, and last ``Results.json`` with
-        the settings and the numerical outcomes (no figure and no sampled design). None writes
-        no file.
+        A relative path starts at the current folder. The module docstring lists the files;
+        the figures are Portable Network Graphics (PNG) files. ``Results.json`` holds no
+        sampled design. None writes no file.
     show_figures : bool, default=True
         Show the figures after the run folder closes. Without ``keep_figures``, the call
         waits until the user closes the windows, and then closes the figures.
@@ -328,11 +278,8 @@ def run(
 
     Notes
     -----
-    A box above 100 percent of the largest good box must hold bad designs, because no larger
-    box of good designs exists. The exact share proves it for this model only, because only
-    this model has a known polygon of good designs. With ``results_folder=None`` and both
-    figure options false, no figure is drawn. A figure that fails to draw or save is closed
-    before the error propagates.
+    With ``results_folder=None`` and both figure options false, no figure is drawn. A figure
+    that fails to draw or save is closed before the error propagates.
     """
     started = time.perf_counter()
     # Check every input before the run folder exists, so an invalid call creates no folder.

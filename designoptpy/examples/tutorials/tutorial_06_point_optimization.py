@@ -3,10 +3,10 @@
 
 """Tutorial 06: minimize a distance, then a performance score, with one point solver.
 
-The problem. Three design variables lie in ``[-6, 6]``. The system function is the distance
-``d = |x|`` of a design from the origin, the system function idea of tutorial 01. A design
-is good when ``2 <= d <= 5``, so the good designs fill a hollow sphere. Two bounded point
-optimizations start at ``[3, 1, 1]`` with the same point solver:
+The problem. Three design variables lie in ``[-6, 6]``. The system function, the model that
+maps a design to its measures (tutorial 01), is the distance ``d = |x|`` of a design from the
+origin. A design is good when ``2 <= d <= 5``, so the good designs fill a hollow sphere. Two
+bounded point optimizations start at ``[3, 1, 1]`` with the same point solver:
 
 1. Distance minimization. The objective is ``d``, and the inequality residuals
    ``[d - 5, 2 - d]`` must be at most zero. The analytical answer is the inner radius,
@@ -19,14 +19,6 @@ optimizations start at ``[3, 1, 1]`` with the same point solver:
 
 An independent check then measures the distance of each returned candidate and compares it
 with its analytical answer.
-
-A call of :func:`run`, and also direct execution, prints one summary line per optimization,
-the comparison table, and the elapsed time. It records the console output in a new
-``RESULTS/tutorial_06_point_optimization/<timestamp>`` folder below the current folder, saves
-the figure ``candidates.png`` (the two limit spheres, the initial design, and both candidates
-in 3-D), writes ``Results.json`` (the settings, both runs, and both checks in one strict JSON
-file), and then shows the figure. ``results_folder=None``, or the script option
-``--no-save``, writes no file.
 
 Theory, in five parts:
 
@@ -45,7 +37,7 @@ Theory, in five parts:
    ``(3.5 - 2) / 3 = 0.5`` gives the score ``-0.5``. This score has a kink at the midpoint: its
    minimum is not smooth, so a gradient-based solver approaches a nonsmooth minimum. The
    default ``sqp`` still reaches it. The geometric score is invariant to a common positive
-   weight, so the performance weight 100 changes only the scores of bad designs and does not
+   weight, so the performance weight changes only the scores of bad designs and does not
    move this optimum. The physical feasibility weight scales only the physical constraint
    residuals; this problem has no physical requirement.
 4. The independent check measures each candidate again: its distance, whether every
@@ -76,6 +68,10 @@ Theory, in five parts:
 Limits: a returned design has no tolerance interval. Iteration and evaluation limits bound the
 work and do not establish global optimality. The same seed repeats a random solver.
 
+The output. The run prints one summary line per optimization, the comparison table, and the
+elapsed time. The figure ``candidates.png`` shows the two limit spheres, the initial design,
+and both candidates in 3-D.
+
 Measured with the default call (``"sqp"``, seed 4) on one development computer: distance
 minimization returned the distance 1.99999999996 (status ``converged``, 71 evaluations), so
 the exact requirement check reports it 4e-11 outside the inner sphere, and score
@@ -86,6 +82,12 @@ run): ``"pattern-search"`` 2.000004 and 3.499999; ``"genetic-algorithm"`` 2.0000
 ``max_evaluations`` after 1001 rows each); ``"mma"`` 2.0000001, but its score run stops at its
 iteration limit after 13001 evaluations with the distance 3.41; ``"trust-region"`` returns
 the origin for the distance run (status ``infeasible``).
+
+Run ``uv run python examples/tutorials/tutorial_06_point_optimization.py`` from
+``designoptpy``. The script prints the progress records of the optimizations, records the run
+in a new ``RESULTS/tutorial_06_point_optimization/<timestamp>`` folder below the current
+folder, writes ``Results.json`` (the settings, both runs, and both checks), and shows the
+figure. ``--no-save`` writes no file, and ``--no-show`` opens no window.
 
 Interactive path (from a Python session started in ``designoptpy``)::
 
@@ -192,7 +194,7 @@ def distance_objective(performance: FloatArray, physical: FloatArray) -> FloatAr
 
 
 def distance_limits(performance: FloatArray, physical: FloatArray) -> FloatArray:
-    """Return the inequality residuals of the shell ``2 <= d <= 5``.
+    """Return the inequality residuals ``[d - 5, 2 - d]`` of the shell ``2 <= d <= 5``.
 
     Parameters
     ----------
@@ -204,8 +206,8 @@ def distance_limits(performance: FloatArray, physical: FloatArray) -> FloatArray
     Returns
     -------
     ndarray of shape (n_samples, 2)
-        ``[d - 5, 2 - d]`` per design. A design satisfies both limits when every residual is
-        at most zero (the convention ``c(x) <= 0``).
+        Residuals per design. A design satisfies both limits when every residual is at most
+        zero.
     """
     del physical
     distance = performance[:, 0]
@@ -263,6 +265,9 @@ class PointLessonResult(ImmutableArrayRecord):
 def check_distance(design: ArrayLike, reference_distance: float) -> DistanceCheck:
     """Measure the distance of a candidate and compare it with an analytical reference.
 
+    The check uses no tolerance, so a candidate ``1e-11`` outside a limit fails the requirement
+    check. The bounds are inclusive.
+
     Parameters
     ----------
     design : array_like of shape (3,) or (1, 3)
@@ -284,18 +289,13 @@ def check_distance(design: ArrayLike, reference_distance: float) -> DistanceChec
 
     Notes
     -----
-    The check uses no tolerance: a candidate that lies ``1e-11`` outside a limit fails the
-    requirement check. The bounds are inclusive.
-
-    The distance is ``np.linalg.norm`` of the coordinates: the square root of their sum of
-    squares. This sum overflows to infinity for coordinates above about ``1e154``. Only then
-    the check uses ``math.hypot``, which divides the coordinates by the largest magnitude
-    before it squares them, so a finite design with a representable distance gives a finite
-    distance. The two calculations can differ in the last bit. At a limit, that bit decides
-    the requirement flag. For example, ``[-4.838667046891125, -1.002488839492492,
-    -0.7630971995905388]`` has the sum-of-squares distance 5.0, which satisfies the
-    requirements, and the ``math.hypot`` distance 5.000000000000001, which does not. The
-    check therefore keeps the sum of squares for every design whose sum does not overflow.
+    The distance is ``np.linalg.norm`` of the coordinates, as in the system function. Its sum
+    of squares overflows for coordinates above about ``1e154``; only then the check uses
+    ``math.hypot``, which scales the coordinates first. The two calculations can differ in the
+    last bit, and at a limit that bit decides the requirement flag. For example,
+    ``[-4.838667046891125, -1.002488839492492, -0.7630971995905388]`` has the sum-of-squares
+    distance 5.0, which satisfies the requirements, and the ``math.hypot`` distance
+    5.000000000000001, which does not.
     """
     values = np.asarray(design)
     if (
@@ -325,37 +325,14 @@ def check_distance(design: ArrayLike, reference_distance: float) -> DistanceChec
 
 
 def _yes_no(value: bool | None) -> str:
-    """Return ``"yes"``, ``"no"``, or ``"unavailable"`` for a printed flag.
-
-    Parameters
-    ----------
-    value : bool or None
-        Flag to print; None means unavailable.
-
-    Returns
-    -------
-    str
-        The printed word.
-    """
+    """Return ``"yes"``, ``"no"``, or ``"unavailable"`` (for None) for a printed flag."""
     if value is None:
         return "unavailable"
     return "yes" if value else "no"
 
 
 def _check_weight(value: float, name: str) -> float:
-    """Return a checked positive finite weight.
-
-    Parameters
-    ----------
-    value : float
-        Candidate weight.
-    name : str
-        Keyword name for the error messages.
-
-    Returns
-    -------
-    float
-        The weight as a float.
+    """Return a weight as a float after the checks.
 
     Raises
     ------
@@ -377,6 +354,10 @@ def _check_weight(value: float, name: str) -> float:
 def _draw_candidates(distance_design: FloatArray, score_design: FloatArray) -> Figure:
     """Draw the two limit spheres, the initial design, and both returned candidates in 3-D.
 
+    The spheres and the initial design are references in neutral grey. The candidates have item
+    colors without a good or bad meaning: blue for the distance candidate and purple for the
+    score candidate. Call it inside ``figure_style()``.
+
     Parameters
     ----------
     distance_design, score_design : ndarray of shape (3,)
@@ -387,13 +368,6 @@ def _draw_candidates(distance_design: FloatArray, score_design: FloatArray) -> F
     Figure
         A pyplot figure with one 3-D axes. The caller saves, shows, and closes it. The figure
         is closed when drawing fails.
-
-    Notes
-    -----
-    The spheres are requirement limits and the initial design is a reference, so they are
-    neutral grey. The candidates have item colors without a good or bad meaning: blue for
-    the distance candidate and purple for the score candidate. Call it inside
-    ``figure_style()``.
     """
     import matplotlib.pyplot as plt
 
@@ -479,6 +453,9 @@ def run(
 ) -> PointLessonResult:
     """Minimize the distance and the performance score with one solver, and check both.
 
+    The module docstring explains the problem, the theory, and the output. A figure that fails
+    to draw or save is closed before the error propagates.
+
     Parameters
     ----------
     solver : str, default="sqp"
@@ -502,21 +479,17 @@ def run(
         Nonnegative integer seed of a random solver, or None for fresh entropy. A Generator is
         not accepted, because solver options records hold their own seeds.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped run folder,
-        ``<results_folder>/tutorial_06_point_optimization/<timestamp>``. A relative path
-        starts at the current folder. The run folder holds ``Console Output.txt``, a copy of
-        the console output, the figure ``candidates.png``, a Portable Network Graphics (PNG)
-        file, and ``Results.json``, the settings, both runs, and both checks. The options
-        record has no JSON form, so the file records the solver name and the seed only. None
-        writes no file. Source files are never copied.
+        Parent of a new run folder ``<results_folder>/tutorial_06_point_optimization/<timestamp>``,
+        which holds ``Console Output.txt``, the figure ``candidates.png``, and ``Results.json``.
+        The options record has no JSON form, so the file records only the solver name and the
+        seed. A relative path starts at the current folder. None writes no file.
     show_figures : bool, default=True
-        Show the figure in a window after the run folder closes. Without ``keep_figures``,
-        the call waits until the user closes the window, and then closes the figure.
+        Show the figure in a window after the run folder closes. Without ``keep_figures``, the
+        call waits until the window closes, and then closes the figure.
     keep_figures : bool, default=False
-        Leave the figure open in pyplot after the call returns, for further interaction, for
-        example to rotate the view. With ``show_figures``, the window opens and the call
-        returns without waiting. Without ``show_figures``, nothing is displayed until the
-        caller calls ``matplotlib.pyplot.show()``.
+        Leave the figure open after the call returns, for example to rotate the view. With
+        ``show_figures``, the call does not wait; without it, call ``matplotlib.pyplot.show()``
+        to display the figure.
 
     Returns
     -------
@@ -530,13 +503,6 @@ def run(
         weight is not positive and finite, or if ``rng`` is negative.
     TypeError
         If ``evaluation_budget`` or ``rng`` is not an integer, or a weight is not a number.
-
-    Notes
-    -----
-    Every input is checked before the run folder is created, so an invalid input writes no
-    file. With ``results_folder=None`` and both figure options false, no figure is drawn and
-    Matplotlib is not imported. A figure that fails to draw or save is closed before the
-    error propagates.
     """
     specs = {spec.name: spec for spec in list_solvers(problem_family="scalar")}
     if solver not in specs:

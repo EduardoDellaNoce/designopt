@@ -3,32 +3,63 @@
 
 """Compare a box solution space with component solution spaces inside a hollow sphere.
 
-The design variables are ``x = (x, y, z)``. A design is good when its distance from the origin
-lies between an inner and an outer radius, both included. The good designs fill a hollow
-sphere, also called a spherical shell. The problem has no physical feasibility requirement, so
-every good design is also a valid design.
+The design variables are ``x = (x, y, z)``. A design is good when its distance ``||x||`` from
+the origin lies between an inner and an outer radius, both included. The good designs fill a
+hollow sphere, also called a spherical shell. The problem has no physical feasibility
+requirement, so every good design is also a valid design. The excluded inner ball makes this
+problem harder than the solid ball of the tutorial lessons.
 
-The study first searches one box solution space. It then splits the variables into two
-components, the xy plane (``x`` and ``y``) and the z axis (``z``), and searches component
-solution spaces with each selected candidate-region method: planar trimming, corner removal,
-and, on request, the convex hull. A component solution space is the Cartesian product of an xy
-region and a z interval, so it can follow the curved shell better than one box.
+The study first searches one box solution space. Box solution space optimization (SSO) samples
+designs in a candidate box and evaluates them. Exploration grows the box and trims it to exclude
+bad samples; consolidation only trims. A box cannot hold the excluded inner ball, so it fits in
+one side of the shell.
+
+The study then splits the variables into two components, the xy plane (``x`` and ``y``) and the
+z axis (``z``), and searches component solution spaces. Each component gets its own candidate
+region, and the solution space is the Cartesian product of an xy region and a z interval, so it
+can follow the curved shell better than one box. Each candidate-region method builds the xy
+region in another way:
+
+- Planar trimming cuts the region with lines. The region is convex: the intersection of the
+  retained half-planes and an envelope box.
+- Corner removal removes axis-aligned boxes at the corners. The region can be nonconvex.
+- The convex hull fits the hull of the accepted samples. Its first hull grows from the initial
+  design during exploration, and a component without enough accepted samples has no hull. The
+  hull can hold bad designs between good ones, because it holds every convex combination of its
+  accepted samples; cuts exclude bad samples directly.
+
+Every search starts from the same initial design and uses the same shared options: adaptive
+growth, a fixed number of iterations in each phase (no convergence stop), full trimming passes in
+the order "score ascending, then descending", and no leanness. The component searches also use
+padding samples in trimming and consolidation batches of new samples only. These are selected
+policies, not calibrated optima.
+
+The 3D view shows each component product as a sample envelope: the accepted xy samples, extruded
+between the smallest and the largest accepted z value and closed with a prism over their convex
+hull (see ``designoptpy.sso.plotting.component_product_mesh``). A point, line, or planar product
+has no closed surface.
+
+Limits: the spaces come from finite samples and do not prove that every design inside is good.
+Each component projection uses its own accepted evidence, so a component without evidence does
+not hide the other projection. The sample envelope does not certify a nonconvex product.
 
 A call of :func:`run`, and also direct execution, prints the run folder, one line for the box
 and one line for each component method, a line for each method without a closed product
-surface, and the elapsed time. It records a new
-``RESULTS/hollow_sphere_component_solution_spaces/<timestamp>`` folder below the current folder
-with ``Console Output.txt``, the summary figures ``spheres.png``, ``component_1_xy.png``,
-``component_2_z.png``, and ``solution_spaces_3d.png``, the box-versus-component comparison
-views in ``comparison/``, with case figures the metric views of each search in
-``metrics/box/`` and ``metrics/<method>/``, and ``Results.json``: the settings after the
-defaults, the box, and the measures and the product surface data of each component method.
-Then it shows the summary figures and the comparison views. ``results_folder=None``, or the
-script option ``--no-save``, writes no file; ``--no-show`` opens no window.
+surface, and the elapsed time. The planar-trimming measures are seeded Monte Carlo estimates, so
+their line adds a confidence interval; the corner-removal and convex-hull measures are exact.
+The comparison views show the measure, the growth rate, the sample counts, the purity (the
+fraction of good samples in a region), and the elapsed time per iteration of every search.
 
-The default study runs 20 exploration and 20 consolidation iterations of 100 samples for each
-search. ``FAST_FIRST_RUN`` (script option ``--fast-first-run``) runs 5 + 5 iterations of 50
-samples. Interactive path::
+The run records a new ``RESULTS/hollow_sphere_component_solution_spaces/<timestamp>`` folder
+below the current folder with ``Console Output.txt``, the summary figures ``spheres.png``,
+``component_1_xy.png``, ``component_2_z.png``, and ``solution_spaces_3d.png``, the comparison
+views in ``comparison/``, with case figures the metric views of each search in ``metrics/box/``
+and ``metrics/<method>/``, and ``Results.json``: the settings after the defaults, the box, and
+the measures and the product surface data of each component method. Then it shows the summary
+figures and the comparison views. ``results_folder=None``, or the script option ``--no-save``,
+writes no file; ``--no-show`` opens no window.
+
+``FAST_FIRST_RUN`` (script option ``--fast-first-run``) runs a smaller study. Interactive path::
 
     from examples.simple_examples.hollow_sphere_component_solution_spaces import (
         FAST_FIRST_RUN,
@@ -131,24 +162,8 @@ FAST_FIRST_RUN: Final[ComponentStudySettings] = {"maximum_iterations": 5, "numbe
 class _SharedOptions(TypedDict):
     """Name the options that the box search and every component search share.
 
-    Attributes
-    ----------
-    adaptive_growth : bool
-        Adapt the growth rate to the sampled purity.
-    number_samples : int
-        Samples per iteration.
-    growth_rate : float
-        Initial growth rate.
-    fixed_exploration_iterations, fixed_consolidation_iterations : bool
-        Run every scheduled iteration of the phase, without a convergence stop.
-    maximum_exploration_iterations, maximum_consolidation_iterations : int
-        Iterations of each phase.
-    trimming_passes : TrimmingPasses
-        Anchors that a trim tries.
-    trimming_order : TrimmingOrderMode
-        Order of the trimming anchors.
-    apply_leanness : LeannessPolicy
-        When leanness runs.
+    The module docstring explains the shared policy; :class:`designoptpy.sso.BoxSsoOptions`
+    defines each option.
     """
 
     adaptive_growth: bool
@@ -209,8 +224,7 @@ class HollowSphereComponentStudy(ImmutableArrayRecord):
         Result of each component search, keyed by method, in run order. Each result holds the
         xy region and the z region in ``candidate_regions``.
     product_meshes : Mapping[ComponentMethod, ComponentProductMesh]
-        Display surface of each method's product of the xy region and the z interval (see
-        ``designoptpy.sso.plotting.component_product_mesh``), with the same keys.
+        Sample envelope of each method's product (see the module docstring), with the same keys.
     elapsed_seconds : float
         Wall-clock time of the run after the input checks, including the figures, measured
         with ``time.perf_counter``.
@@ -230,18 +244,6 @@ class HollowSphereComponentStudy(ImmutableArrayRecord):
 def _positive_radius(value: float, name: str) -> float:
     """Return a radius as a positive finite float.
 
-    Parameters
-    ----------
-    value : float
-        Candidate radius.
-    name : str
-        Argument name for the error text.
-
-    Returns
-    -------
-    float
-        The radius.
-
     Raises
     ------
     TypeError
@@ -259,21 +261,7 @@ def _positive_radius(value: float, name: str) -> float:
 
 
 def _definition_arrays(region: CandidateRegion, width: int) -> tuple[FloatArray, BoolArray]:
-    """Return the definition samples and labels of a region, or empty arrays without them.
-
-    Parameters
-    ----------
-    region : CandidateRegion
-        Component region of a search result.
-    width : int
-        Coordinate count of the region, for the empty sample matrix.
-
-    Returns
-    -------
-    tuple[FloatArray, BoolArray]
-        ``(definition.samples, definition.is_inside)``, or ``(np.empty((0, width)),
-        np.empty(0, dtype=bool))`` when the region has retained no definition.
-    """
+    """Return the definition samples and labels of a region, or empty arrays without them."""
     definition = region.definition
     if definition is None:
         return np.empty((0, width)), np.empty(0, dtype=bool)
@@ -281,7 +269,7 @@ def _definition_arrays(region: CandidateRegion, width: int) -> tuple[FloatArray,
 
 
 def _measure_text(value: float | None, estimate: MeasureEstimate | None = None) -> str:
-    """Write a measure with four significant digits and, for an estimate, its interval.
+    """Write a measure with four significant digits and, for a sampled estimate, its interval.
 
     Parameters
     ----------
@@ -331,12 +319,9 @@ def run(
 ) -> HollowSphereComponentStudy:
     """Search a box and component solution spaces in a hollow sphere and compare them.
 
-    The function checks every input, then opens the run folder. It searches one box solution
-    space and, for each method in ``component_methods``, component solution spaces of the xy
-    plane and the z axis, all from the same initial design and with the same shared options.
-    It builds the display surface of each method's product, prints one line per search and
-    one line per method without a closed surface, draws the figures, and prints the elapsed
-    time.
+    The function checks every input before it opens the run folder. It runs one box search and
+    one component search per method, each with its own copy of the start generator, then draws
+    the figures. The module docstring explains the searches and the output.
 
     Parameters
     ----------
@@ -352,7 +337,8 @@ def run(
         0]``, a point in the middle of the shell (for example ``[4.5, 0, 0]`` for radii 4 and 5).
     maximum_iterations : int, default=20
         Nonnegative number of exploration iterations, and also of consolidation iterations, of
-        every search. Zero runs no search: each result is ``not-run``.
+        every search. Zero runs no search: each result is ``not-run``. A smaller budget is faster
+        and can reduce solution quality.
     number_samples : int, default=100
         Positive number of samples per iteration.
     growth_rate : float, default=0.1
@@ -363,28 +349,32 @@ def run(
     component_methods : sequence of str, default=("planar-trimming", "corner-removal")
         Distinct method names, in run order, from ``"planar-trimming"``, ``"corner-removal"``,
         and ``"convex-hull"``. The names follow the choice-name rule of
-        :mod:`designoptpy.core.choices`.
+        :mod:`designoptpy.core.choices`. The convex hull is much slower, because it fits a hull
+        for every trial trim: in one measurement it took about 25 times the time of the default
+        pair.
     case_figures : bool or None, default=None
-        Draw the metric views of each search. ``None`` draws them only with a run folder.
-        With a run folder they are saved in ``metrics/`` and closed at once, never shown or
-        kept. Without a run folder they are shown and kept with the summary figures.
+        Draw the metric views of each search: 9 for the box search (it keeps no candidate boxes
+        for the interval-bounds view) and 10 for each component search. ``None`` draws them only
+        with a run folder. With a run folder they are saved in ``metrics/`` and closed at once.
+        Without a run folder they are shown and kept with the summary figures, so ``True`` with
+        the default methods opens about 40 figures and Matplotlib warns that more than 20
+        figures are open. A view without its data is skipped.
     rng : numpy.random.Generator, int, or None, default=4
         Source of the start generator: a Generator, an integer seed, or None for fresh
         operating-system entropy. Every search receives its own copy of the start generator,
         so a supplied generator does not advance. NumPy's global random state stays unchanged.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/hollow_sphere_component_solution_spaces/<timestamp>``
-        run folder. A relative path starts at the current folder. The run folder holds
-        ``Console Output.txt``, the four summary PNG files, ``comparison/``, with case figures
-        ``metrics/``, and ``Results.json``, the settings and the measures of every search.
-        None writes no file.
+        run folder. A relative path starts at the current folder. None writes no file.
     show_figures : bool, default=True
         Show the summary figures and the comparison views after the run folder closes.
         Without ``keep_figures``, the call waits until the user closes the windows, and then
         closes the figures.
     keep_figures : bool, default=False
         Leave the shown figures open in pyplot after the call returns. With ``show_figures``,
-        the windows open and the call returns without waiting.
+        the windows open and the call returns without waiting. With ``results_folder=None`` and
+        both figure options false, no figure is drawn. A figure that fails to draw or save is
+        closed before the error propagates.
 
     Returns
     -------
@@ -397,66 +387,10 @@ def run(
         If a radius is not positive and finite, ``inner_radius >= outer_radius``,
         ``design_space`` does not have three coordinates, ``initial_design`` is not three
         finite real values inside ``design_space``, a count or a rate is outside its domain, or
-        ``component_methods`` is empty or holds an unknown or a repeated name. Every check
-        runs before the run folder is created.
+        ``component_methods`` is empty or holds an unknown or a repeated name.
     TypeError
         If a radius, a count, ``design_space``, ``case_figures``, ``show_figures``, or
         ``keep_figures`` has the wrong type.
-
-    Notes
-    -----
-    Shell model. ``distance_to_centers`` returns the distance ``d(x) = ||x||`` from the
-    origin. A design is good when ``inner_radius <= d(x) <= outer_radius``. Tutorial-level
-    solid-ball lessons study the ball of radius five; the excluded inner ball makes this
-    problem harder.
-
-    Shared options. Every search uses adaptive growth, ``number_samples`` samples per
-    iteration, ``growth_rate``, and exactly ``maximum_iterations`` exploration and
-    ``maximum_iterations`` consolidation iterations (no convergence stop). Trimming uses
-    every retained anchor (full passes) in the order "score ascending, then descending", and
-    leanness never runs. The component searches add ``target_accepted_fraction``, padding
-    samples that take part in trimming, and consolidation batches of new samples only (no
-    reuse of earlier evaluated samples). The methods share these selected policies; they are
-    not calibrated optima.
-
-    Box search. Box solution space optimization (SSO) samples designs in a candidate box and
-    evaluates them. Exploration grows the box and trims it to exclude bad samples;
-    consolidation only trims. A box cannot hold the excluded inner ball, so it fits in one side
-    of the shell.
-
-    Component searches. Each component gets its own candidate region, and the solution space
-    is the product of an xy region and a z interval. Planar trimming cuts the xy region with
-    lines; its region is convex: the intersection of retained half-planes and an envelope box.
-    Corner removal removes axis-aligned boxes at the corners and can be nonconvex. The convex
-    hull fits the hull of the accepted samples; its first hull grows from the initial design
-    during exploration, and a component without enough accepted samples has no hull. The
-    convex hull can hold bad designs between good ones, because it holds every convex
-    combination of its accepted samples; cuts exclude bad samples directly. In this study the
-    planar-trimming measures are seeded Monte Carlo estimates (the line prints their
-    confidence interval), and the corner-removal and convex-hull measures are exact.
-
-    Product surfaces. The 3D view extrudes the accepted xy samples between the smallest and the
-    largest accepted z value and closes them with a prism over their convex hull
-    (``component_product_mesh``). Its legend calls the surface a sample envelope.
-
-    Comparison. The comparison views show the measure, the growth rate, the sample counts, the
-    purity, and the elapsed time per iteration of every search. Purity is the fraction of good
-    samples in a region. ``case_figures`` adds 9 metric views for the box search (the
-    interval-bounds view needs retained candidate boxes, which the shared options do not keep)
-    and 10 for each component search, 29 with the default methods. A view without its data is
-    skipped.
-
-    Limits. The spaces come from finite samples and do not prove that every design inside is
-    good. Each component projection uses its own accepted evidence, so a component without
-    evidence does not hide the other projection. The product surface interpolates a sample
-    envelope and does not certify a nonconvex product; point, line, and planar products have no
-    closed surface. A smaller budget reduces effort and can reduce solution quality. The
-    convex-hull method is much slower, because it fits a hull for every trial trim: in one
-    measurement it took about 25 times the time of the default pair of methods.
-    With ``results_folder=None`` and both figure options false, no figure is drawn. With
-    ``case_figures=True`` and no run folder, the call opens about 40 figures, and Matplotlib
-    warns that more than 20 figures are open.
-    A figure that fails to draw or save is closed before the error propagates.
     """
     # Input checks: an invalid input raises before the run folder exists.
     inner_radius = _positive_radius(inner_radius, "inner_radius")
@@ -748,12 +682,6 @@ def _draw_figures(
     ------
     Exception
         Any error of drawing or saving. The figures of this call are closed first.
-
-    Notes
-    -----
-    Every figure follows the color roles: grey for the reference spheres and the box, one item
-    color per method. The comparison views are unmanaged figures, so ``plt.figure`` registers
-    each one with pyplot, which can then show it.
     """
     # Matplotlib and the plotting views load only when a figure is drawn.
     import matplotlib.pyplot as plt
@@ -781,20 +709,7 @@ def _draw_figures(
     figures: list[Figure] = []
 
     def save(figure: Figure, name: str) -> None:
-        """Save a summary figure as a PNG file in the run folder, when one exists.
-
-        Parameters
-        ----------
-        figure : Figure
-            Figure to save.
-        name : str
-            File stem in the run folder.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Save a summary figure as ``<name>.png`` in the run folder, when one exists."""
         if folder is not None:
             save_figure(figure, folder / f"{name}.png")
 

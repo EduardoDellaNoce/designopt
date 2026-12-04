@@ -1,15 +1,41 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Generate feasible designs from component candidate regions.
+"""Draw complete designs from the candidate regions of component solution space optimization.
 
-Uniform rejection sampling retains inside proposals and can preserve rejected rows as padding.
-Individual sampling assembles accepted local rows into complete designs. Hit-and-run sampling
-proposes points along approximate retained chords inside proposal boxes.
-Rejection samplers stop at their proposal-batch and proposal-count budgets. A sampler that
-reaches a budget before it fills the sample raises :class:`SamplingLimitError` with the
-completed work. The proposal unit of every budget and count is one component-region membership
-test.
+A complete design is a candidate when every component region accepts its component values.
+The candidate set is therefore the product of the component regions.
+
+Rejection sampling draws proposals from a box and keeps the proposals inside the region. With
+uniform proposals, the kept rows are uniform over the region, because a uniform distribution
+conditioned on a subset is uniform on that subset. The acceptance fraction sets the cost:
+
+- :func:`sample_all_feasible` draws complete designs and keeps a design that every component
+  region accepts. Its acceptance is the product of the component acceptances.
+- :func:`sample_individual_feasible` fills each component on its own and pairs the accepted
+  local rows by position. Independent uniform component rows give uniform complete designs,
+  and the cost is the sum of the component costs instead of their product.
+
+Padding rows are complete designs built from rejected proposals and, in independent sampling,
+from fresh untested fillers. The accepted rows and the padding of a request are both a prefix
+of the proposal stream. The rows after the last needed accepted row are tested but not used.
+
+The unit of every proposal budget and count is one component-region membership test, not a
+model evaluation. A rejection sampler that reaches a budget before it fills the sample raises
+:class:`SamplingLimitError` with the completed work.
+
+Hit-and-run sampling (:func:`sample_set_hit_and_run`) is a Markov-chain walk: the next point
+depends only on the current point and new random draws. Each transition draws a direction,
+finds the chord (the segment of the line through the current point that lies in the region),
+and proposes a uniform point on the chord. The default chord locator starts at the endpoints
+of the box ray and bisects toward the current point when an endpoint is outside. This finds the
+whole chord only when the line meets the region in one interval, as for a convex region. For a
+nonconvex region, holes cause rejected proposals, and separated intervals can stay
+unexplored. Every returned point still passes membership. A finite walk can give correlated
+samples and does not guarantee a uniform distribution. A selection step then reduces the chain
+endpoints to the requested count. The default greedy maximum-distance selection seeks spread,
+but it does not optimize the final set.
+
 Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
 formulas. The :mod:`designoptpy.sso.regions` docstring lists the errors outside it.
 """
@@ -46,24 +72,10 @@ from .layout import ComponentLayout
 def _validated_sampling_boxes(
     regions: Sequence[CandidateRegion], layout: ComponentLayout
 ) -> list[Box]:
-    """Return the sampling box of each region after checking it against its component width.
+    """Return the sampling box of each region, in layout order, read once per sampling call.
 
-    Callers check first that ``regions`` has one entry per layout component. A region is
-    immutable, so its sampling box stays the same during one sampling call. A box-region
-    sampling box summarizes all retained evidence, so the samplers read it once here instead
-    of once per proposal batch.
-
-    Parameters
-    ----------
-    regions : Sequence[CandidateRegion]
-        Component regions in layout order.
-    layout : ComponentLayout
-        Coordinates of each component.
-
-    Returns
-    -------
-    list of Box
-        Sampling box of each region, in layout order.
+    A sampling box can scan all evidence, and a region is immutable, so one read serves every
+    batch. Callers check first that ``regions`` has one entry per layout component.
 
     Raises
     ------
@@ -80,18 +92,7 @@ def _validated_sampling_boxes(
 
 
 def _check_sampling_cancelled(cancellation: Callable[[], bool] | None) -> None:
-    """Stop cooperatively before an owned proposal batch or direction step.
-
-    Parameters
-    ----------
-    cancellation : Callable[[], bool] | None
-        Function that returns True to stop, or ``None`` for no cancellation.
-
-    Raises
-    ------
-    RuntimeError
-        If ``cancellation`` returns True.
-    """
+    """Raise ``RuntimeError`` when ``cancellation`` is given and returns True."""
     if cancellation is not None and cancellation():
         raise RuntimeError("region sampling cancelled")
 
@@ -99,10 +100,8 @@ def _check_sampling_cancelled(cancellation: Callable[[], bool] | None) -> None:
 class SamplingLimitError(RuntimeError):
     """Report a rejection sampler that reached a work budget before it filled the sample.
 
-    A rejection sampler draws proposals and keeps the ones inside the regions. It can use its
-    proposal cap or its batch limit before it has accepted ``requested_count`` rows. It then
-    raises this error, which keeps the completed work, so a caller can charge that work and
-    stop with a work-limit status. Cancellation and invalid inputs raise other errors.
+    The error keeps the completed work, so a caller can charge that work and stop with a
+    work-limit status. Cancellation and invalid inputs raise other errors.
 
     Parameters
     ----------
@@ -138,34 +137,7 @@ class SamplingLimitError(RuntimeError):
         limit: str,
         component: int | None = None,
     ) -> None:
-        """Keep the message and the completed-work counts listed in the class parameters.
-
-        Parameters
-        ----------
-        message : str
-            Description of the exhausted sampling budget.
-        attempted_count : int
-            Completed component-region membership tests before stopping.
-        batches : int
-            Completed proposal batches.
-        accepted_count : int
-            Accepted complete-design rows, or local rows for the stopped component.
-        requested_count : int
-            Number of rows requested from the sampler.
-        limit : str
-            Exhausted control: maximum_evaluations, maximum_evaluations_per_component,
-            or maximum_batches.
-        component : int or None, default=None
-            Zero-based stopped component for independent sampling, or None for
-            complete-design sampling.
-
-        Returns
-        -------
-        None
-            The constructor returns no value. It stores the supplied counts and reason
-            unchanged. The sampler owns their consistency; constructing this error does not
-            run sampling.
-        """
+        """Store the message and the counts unchanged; the class docstring states them."""
         super().__init__(message)
         self.attempted_count = attempted_count
         self.batches = batches
@@ -177,29 +149,24 @@ class SamplingLimitError(RuntimeError):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SamplingResult(ImmutableArrayRecord):
-    """Generated samples, padding-generation diagnostics, and proposal work.
-
-    ``samples`` and ``padding_samples`` both have ``layout.dimension`` columns.
-    ``attempted_count`` counts proposals and ``batches`` counts
-    proposal batches or completed chains, depending on the sampler.
-    Candidate samplers return feasible samples. Shape samplers return boundary-shape rows
-    and no padding rows.
+    """Designs of a sampler call, its padding rows, and its proposal work.
 
     Attributes
     ----------
-    samples : FloatArray
-        Design values with one sample per row.
-    padding_samples : FloatArray
-        Rejected or auxiliary padding designs with one sample per row.
+    samples : FloatArray, shape (n_samples, layout.dimension)
+        Designs, one per row. A candidate sampler returns designs that every component region
+        accepts. A shape sampler of component SSO returns boundary-shape rows.
+    padding_samples : FloatArray, shape (n_padding, layout.dimension)
+        Padding rows (see the module docstring). Hit-and-run and shape samplers return none.
     attempted_count : int
-        Proposals of the sampler, including rejected rows. The rejection samplers count one
-        unit per component-region membership test, the unit of
-        :attr:`SamplingControls.maximum_evaluations`. A complete-design proposal of
-        :func:`sample_all_feasible` therefore counts once per component. Fresh padding fillers
-        of :func:`sample_individual_feasible` count one unit per component row. Hit-and-run
-        counts its seed candidates and direction draws.
+        Proposals, also the rejected ones. A rejection sampler counts one unit per
+        component-region membership test, the unit of
+        :attr:`SamplingControls.maximum_evaluations`, so a complete-design proposal of
+        :func:`sample_all_feasible` counts once per component. A fresh padding filler of
+        :func:`sample_individual_feasible` counts one unit per component row. Hit-and-run
+        counts its seed candidates and its direction draws.
     batches : int
-        Number of proposal batches or completed chains, depending on the sampler.
+        Proposal batches of a rejection sampler, or chains of hit-and-run.
     """
 
     samples: FloatArray
@@ -210,23 +177,21 @@ class SamplingResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True)
 class SamplingControls:
-    """Proposal and padding caps that a caller passes to a candidate-region sampler.
+    """Proposal and padding caps that a caller passes to a candidate sampler.
 
-    Component solution space optimization (SSO) calls every candidate sampler as
+    Component SSO calls every candidate sampler as
     ``sampler(regions, layout, number_samples, rng, *, controls=SamplingControls(...))``.
     Built-in and custom samplers receive the same object and must honor both caps.
-    The built-in samplers accept these caps only through ``controls``.
 
     Attributes
     ----------
     maximum_evaluations : int or None, default=None
-        Hard cap on proposals in one sampler call, in the unit of
-        ``SamplingResult.attempted_count``. A proposal is one component-region membership test,
-        not a model evaluation. A complete-design proposal therefore costs one unit per
-        component. ``None`` sets no cap.
+        Positive cap on the proposals of one sampler call, in the unit of
+        ``SamplingResult.attempted_count``: one component-region membership test. ``None``
+        sets no cap.
     maximum_padding : int or None, default=None
-        Hard cap on returned padding rows. ``None`` returns every padding row that the sampler
-        retains. Zero requests no padding.
+        Nonnegative cap on the returned padding rows. ``None`` returns every padding row that
+        the sampler keeps. Zero requests no padding.
 
     Raises
     ------
@@ -237,33 +202,18 @@ class SamplingControls:
 
     Notes
     -----
-    Component SSO applies one pre-check to every sampler. It stops with ``work-limit``
-    before the sampler call when ``number_samples * n_components`` exceeds
-    ``maximum_evaluations``. Both rejection samplers need at least that many membership tests.
-    Each accepted complete design passed one test per component. Independent sampling accepts
-    ``number_samples`` local rows in every component. The rule does not depend on how the
-    sampler is wrapped.
+    Component SSO stops with ``work-limit`` before the sampler call when
+    ``number_samples * n_components`` exceeds ``maximum_evaluations``, whatever the sampler.
+    Both rejection samplers need at least that many membership tests: each accepted complete
+    design passed one test per component, and independent sampling accepts ``number_samples``
+    local rows in every component.
     """
 
     maximum_evaluations: int | None = None
     maximum_padding: int | None = None
 
     def __post_init__(self) -> None:
-        """Require each cap to be an integer in its documented range or None.
-
-        No call-time inputs.
-
-        The method reads ``maximum_evaluations`` and ``maximum_padding`` from this record.
-        A supplied evaluation cap is a positive integer; a supplied padding cap is a
-        nonnegative integer. None leaves that cap disabled. The method normalizes valid
-        values to integers. Construction neither generates proposals nor consumes these
-        budgets.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the caps and store them as built-in integers; the class states the domains."""
         for name, minimum in (("maximum_evaluations", 1), ("maximum_padding", 0)):
             value = getattr(self, name)
             if value is not None:
@@ -275,23 +225,7 @@ _DEFAULT_SAMPLING_CONTROLS = SamplingControls()
 
 
 def _require_sampling_controls(controls: object) -> SamplingControls:
-    """Return ``controls`` after checking that it is a ``SamplingControls`` record.
-
-    Parameters
-    ----------
-    controls : object
-        Candidate control record.
-
-    Returns
-    -------
-    SamplingControls
-        The same record.
-
-    Raises
-    ------
-    TypeError
-        If ``controls`` is not a ``SamplingControls`` record.
-    """
+    """Return ``controls``, or raise ``TypeError`` when it is not a ``SamplingControls``."""
     if not isinstance(controls, SamplingControls):
         raise TypeError("controls must be SamplingControls")
     return controls
@@ -301,21 +235,12 @@ def _sampling_options(
     options: Mapping[str, object] | None,
     name: str,
 ) -> dict[str, object]:
-    """Copy and validate a sampler's scoped keyword options.
+    """Return a shallow copy of string-keyed sampler options; ``None`` gives an empty dict.
 
-    Only the outer dictionary is new; its option values remain shared. This is a shallow copy.
-
-    Parameters
-    ----------
-    options : mapping or None
-        String-keyed method options. ``None`` supplies no options.
-    name : str
-        Parameter name used in validation errors.
-
-    Returns
-    -------
-    dict
-        Independent outer mapping whose values remain unchanged.
+    Raises
+    ------
+    TypeError
+        If ``options`` is not a string-keyed mapping or ``None``. ``name`` labels the message.
     """
 
     if options is None:
@@ -328,30 +253,12 @@ def _sampling_options(
 def _needed_prefix(
     points: FloatArray, inside: BoolArray, need: int
 ) -> tuple[FloatArray, BoolArray]:
-    """Return the proposals of one batch up to the last accepted row that the sample needs.
+    """Return the rows and labels of one batch up to its ``need``-th accepted row.
 
-    A batch that does not fill the sample keeps every row. A batch that fills the sample
-    stops at its ``need``-th accepted row. The rows after that row are unused: they are
-    neither accepted rows nor padding, although their membership tests were charged.
-
-    Parameters
-    ----------
-    points : FloatArray
-        Proposal rows of one batch, in drawing order.
-    inside : BoolArray
-        Membership label of each proposal row.
-    need : int
-        Positive number of accepted rows that the sample still needs.
-
-    Returns
-    -------
-    tuple[FloatArray, BoolArray]
-        The kept proposal rows and their labels.
-
-    Notes
-    -----
-    The accepted rows and the padding are therefore both a prefix of the proposal stream.
-    The padding count of a stream does not depend on how the stream is divided into batches.
+    A batch with fewer accepted rows keeps every row. The rows after the cut are neither
+    accepted rows nor padding, although their membership tests are charged. The kept rows
+    form a prefix of the proposal stream, so the padding count does not depend on how the
+    stream is divided into batches.
     """
     accepted = np.flatnonzero(inside)
     if accepted.size < need:
@@ -367,37 +274,15 @@ def _sample_from_method(
     rng: np.random.Generator,
     options: Mapping[str, object],
 ) -> FloatArray:
-    """Invoke a box sampler and validate its sample matrix.
+    """Call a box sampler and return its validated ``(number_samples, box.dimension)`` matrix.
 
-    Parameters
-    ----------
-    sampler : SamplingMethod
-        Function accepting a box, row count, generator, and scoped keyword options.
-    box : Box
-        Inclusive proposal bounds.
-    number_samples : int
-        Required row count.
-    rng : numpy.random.Generator
-        Generator passed to the sampler.
-    options : mapping
-        Keyword options forwarded to this sampler only.
-
-    Returns
-    -------
-    FloatArray
-        Finite in-box matrix with shape ``(number_samples, box.dimension)``.
+    The built-in uniform sampler without options builds a valid matrix by construction, so it
+    skips the output checks.
 
     Raises
     ------
     ValueError
-        The sampler returns invalid coordinates, shape, or bounds.
-
-    Notes
-    -----
-    Proposal validation protects layout assembly before any membership classification.
-    The sampler's distribution remains the caller's scientific choice.
-    The built-in uniform sampler without options constructs the required shape and bounds
-    directly, so it needs no repeated output scan. Custom samplers retain every check.
+        The sampler returns rows that are not finite, have another shape, or leave ``box``.
     """
 
     if sampler is _sample_uniform and not options:
@@ -411,32 +296,17 @@ def _sample_from_method(
 
 
 def _adaptive_batch_rows(need: int, full: int, tested: int, accepted: int) -> int:
-    """Return the need-sized rows of a later rejection batch for ``adaptive_batch_size``.
+    """Return the size of a later batch under ``adaptive_batch_size``.
 
-    Parameters
-    ----------
-    need : int
-        Positive number of accepted rows still missing.
-    full : int
-        Positive size of the first batch, the largest batch of the rule.
-    tested : int
-        Proposals that this sampler tested so far for the same request.
-    accepted : int
-        Proposals among ``tested`` that were accepted.
-
-    Returns
-    -------
-    int
-        ``ceil(need * tested / accepted)``, the proposals that fill the need at the observed
-        acceptance fraction, clipped to ``[1, full]``. ``full`` when no proposal was accepted
-        yet, so a sampler without acceptance evidence keeps its first batch size.
+    The size is ``ceil(need * tested / accepted)``, the proposals expected to fill the
+    ``need`` at the acceptance fraction ``accepted / tested`` of the request so far, clipped
+    to ``[1, full]``. ``full`` is the size of the first batch. Without an accepted proposal,
+    the size is ``full``.
 
     Notes
     -----
-    The expected acceptance of a batch of this size equals the need. A batch therefore fills
-    the need in about half of the cases, and the rows after the last needed accepted row stay
-    few. A low acceptance fraction gives the full batch, so the rule never makes a batch larger
-    than the first one. The integer form avoids rounding of the fraction.
+    A batch of this size fills the need in about half of the cases, so few rows follow the
+    last needed accepted row. The integer form avoids rounding of the fraction.
     """
     if accepted == 0:
         return full
@@ -458,81 +328,70 @@ def sample_all_feasible(
     cancellation: Callable[[], bool] | None = None,
     adaptive_batch_size: bool = False,
 ) -> SamplingResult:
-    """Rejection-sample complete designs feasible in every component region.
+    """Rejection-sample complete designs that every component region accepts.
 
-    The function draws proposals from component boxes and keeps only designs inside every
-    component region. This is rejection sampling.
-    With uniform proposals, conditioning on acceptance gives a uniform distribution over the
-    retained region.
-
-    Each complete-design proposal is tested against all ``k`` component regions, so it costs
-    ``k`` units of the proposal count: ``n`` proposals report ``attempted_count = k * n``.
-
-    A batch holds the designs still needed, at most ``maximum_refill_batch_size`` designs and
-    at most the remaining allowance divided by ``k``. The accepted designs and the padding are
-    a prefix of the proposal stream, so with the built-in uniform sampler the refill cap
-    changes the batch count and the end state of ``rng``, not the returned designs.
+    Each complete-design proposal costs ``k`` units of the proposal count, one membership test
+    per component region. A batch holds the designs still needed, at most
+    ``maximum_refill_batch_size``, and at most the remaining ``maximum_evaluations`` divided by
+    ``k``. With the built-in uniform sampler, the refill cap changes the batch count and the
+    final state of ``rng``, not the returned designs.
 
     Parameters
     ----------
     regions : sequence of CandidateRegion
-        One region per component in ``layout``.
+        One region per component of ``layout``.
     layout : ComponentLayout
-        Complete, disjoint zero-based variable partition.
+        Complete, disjoint, zero-based partition of the design variables into components.
     number_samples : int
-        Required number of accepted complete designs.
+        Nonnegative number of accepted complete designs.
     rng : numpy.random.Generator
-        Generator used for every proposal.
+        Generator of every proposal. Sampling advances it.
     controls : SamplingControls, default=SamplingControls()
-        ``maximum_evaluations`` caps the total count of membership tests, ``k`` per
-        complete-design proposal. Refills use only the remaining needed rows, at most
-        ``maximum_refill_batch_size`` designs, and the remaining allowance; a remaining
-        allowance below ``k`` admits no further proposal.
-        ``maximum_padding`` caps the rejected complete designs retained as padding. ``None``
-        keeps every rejected row of the proposal stream up to the last needed accepted row.
-        Retained padding memory grows with the number of rejected proposals.
+        ``maximum_evaluations`` caps the membership tests; a remaining allowance below ``k``
+        admits no further proposal. ``maximum_padding`` caps the rejected designs kept as
+        padding. Without that cap, the padding memory grows with the rejected proposals.
     maximum_batches : int, default=1000
-        Hard proposal-batch limit.
-    maximum_refill_batch_size : int | None, default=None
-        Optional positive cap on the complete designs of one batch, independent of the total
-        allowance and of ``number_samples``. ``None`` sets no cap. A smaller cap needs more
-        batches at low acceptance and draws fewer unused designs at high acceptance.
+        Positive cap on the proposal batches.
+    maximum_refill_batch_size : int or None, default=None
+        Positive cap on the designs of one batch. ``None`` sets no cap. A smaller cap needs
+        more batches at low acceptance and draws fewer unused designs at high acceptance.
     sample_design_space : bool, default=False
-        Sample full region bounds instead of tighter sampling boxes.
+        Draw from each region's ``bounds`` instead of its ``sampling_box``.
+    sampler : SamplingMethod or None, default=None
+        Proposal sampler of the complete-design box. ``None`` draws uniform proposals.
+    sampling_method_options : mapping or None, default=None
+        Keyword options passed only to ``sampler``.
+    cancellation : callable or None, default=None
+        Zero-argument predicate, checked before each batch. True stops the sampling.
     adaptive_batch_size : bool, default=False
-        If false, every batch holds the designs still needed, at most
-        ``maximum_refill_batch_size``. If true, the first batch holds
-        ``full = min(number_samples, maximum_refill_batch_size)`` designs (``number_samples``
-        without a cap), and a later batch holds the designs expected to fill the need at the
-        joint acceptance fraction observed so far, at most ``full`` (see
-        :func:`_adaptive_batch_rows`). At low joint acceptance this needs fewer batches: in an
-        example at 0.8 percent joint acceptance, 115 instead of 694. Tradeoff: more designs
-        are drawn after the last needed one, so the generator ends in another state and later
-        seeded draws, ``attempted_count``, ``batches``, and the point of a sampling limit
-        change.
-    sampler : callable, optional
-        Proposal sampler returning ``(batch_size, layout.dimension)``.
-    sampling_method_options : mapping, optional
-        Scoped keyword arguments forwarded only to ``sampler``.
-    cancellation : callable or None
-        Cooperative zero-argument predicate checked before owned sampling work.
+        False makes every batch hold the designs still needed, at most
+        ``maximum_refill_batch_size``. True makes the first batch hold
+        ``full = min(number_samples, maximum_refill_batch_size)`` designs and a later batch the
+        designs expected to fill the need at the joint acceptance observed so far, at most
+        ``full``. At low joint acceptance, this needs fewer batches: in an example at 0.8
+        percent joint acceptance, 115 instead of 694. Tradeoff: more designs are drawn after
+        the last needed one, so the final state of ``rng``, later seeded draws,
+        ``attempted_count``, ``batches``, and the point of a sampling limit change.
 
     Returns
     -------
     SamplingResult
-        Accepted and rejected complete designs plus attempt diagnostics.
+        Accepted designs, padding rows, and proposal work.
 
     Raises
     ------
     TypeError
-        ``number_samples`` or ``maximum_batches`` is not an integer, or
-        ``maximum_refill_batch_size`` is neither an integer nor None.
+        ``number_samples`` or ``maximum_batches`` is not an integer,
+        ``maximum_refill_batch_size`` is neither an integer nor None, a flag is not a Boolean,
+        or ``controls``, ``sampler``, ``sampling_method_options``, or ``cancellation`` has the
+        wrong type.
     ValueError
         ``number_samples`` is negative, ``maximum_batches`` or ``maximum_refill_batch_size``
-        is below one, or the regions do not match a complete layout.
+        is below one, the regions do not match a complete layout, or ``sampler`` returns
+        invalid rows.
     SamplingLimitError
         ``maximum_evaluations`` or ``maximum_batches`` is reached before ``number_samples`` rows
-        are accepted. The error keeps the completed counts. It is a ``RuntimeError``.
+        are accepted. The error is a ``RuntimeError``.
     RuntimeError
         ``cancellation`` stops the sampling.
     """
@@ -650,94 +509,80 @@ def sample_individual_feasible(
     require_complete_component_partition: bool = True,
     adaptive_batch_size: bool = False,
 ) -> SamplingResult:
-    """Sample each component independently, then assemble complete design rows.
+    """Rejection-sample each component on its own, then pair the rows into complete designs.
 
-    Rejection sampling continues until each component has ``number_samples`` accepted rows.
-    Rows with matching positions combine into full designs. Rejected local points supply optional
-    padding.
-    Fresh box proposals fill missing component values in padding rows, within the remaining proposal
-    allowances.
-    If an incomplete partition is permitted, uncovered columns remain ``NaN``.
-
-    Each component accepts proposals only when they lie inside its region. This is rejection
-    sampling, applied separately before assembling complete designs.
+    Row ``i`` of the result joins the ``i``-th accepted row of every component. A padding row
+    joins the rejected rows of each component at the same position. Fresh box proposals fill
+    the components with fewer rejected rows, as far as the remaining allowances admit.
 
     Each batch of a component holds ``number_samples`` proposals, limited by
     ``maximum_refill_batch_size`` and the remaining allowances. The batch size stays constant
     while a component fills, so 1000 batches tolerate an acceptance rate near ``1/1000``. A
     batch of only the rows still needed would exhaust near ``ln(number_samples)/1000``. The
-    tradeoff is more membership tests per filled sample at high acceptance, because the rows
-    after the last needed accepted row are tested and not used. The accepted rows and the
-    padding are both a prefix of the proposal stream.
+    cost is more unused membership tests at high acceptance.
 
     Parameters
     ----------
-    regions : Sequence[CandidateRegion]
-        Candidate regions in component order.
+    regions : sequence of CandidateRegion
+        One region per component of ``layout``, in component order.
     layout : ComponentLayout
-        Zero-based mapping from component to full-design coordinates.
+        Zero-based mapping from component to design coordinates.
     number_samples : int
-        Number of feasible rows required from each component and therefore in
-        the assembled full-design sample matrix.
-    rng : np.random.Generator
-        Random generator used for sampling. Sampling advances its state.
+        Nonnegative number of accepted rows of each component, and of complete designs.
+    rng : numpy.random.Generator
+        Generator of every proposal. Sampling advances it.
     controls : SamplingControls, default=SamplingControls()
-        ``maximum_evaluations`` is a hard operation total that counts local proposals across
-        all components and padding completion. Each local proposal is one membership test of
-        its component region; each fresh padding filler counts one unit per component row.
-        ``maximum_padding`` caps the retained padding rows. ``None`` retains every rejected
-        row of each component's proposal stream up to its last needed accepted row. Retained
-        padding memory grows with the number of rejected proposals.
-    maximum_batches : int
-        Maximum proposal batches permitted for each component.
-    maximum_evaluations_per_component : int | None
-        Additional optional proposal cap for each component, in the same unit.
-    maximum_refill_batch_size : int | None
-        Optional positive cap on the proposals of one batch. A smaller cap saves membership
-        tests at high acceptance and needs more batches at low acceptance. ``None`` sets no
-        cap, so one batch holds ``number_samples`` proposals.
+        ``maximum_evaluations`` caps the local proposals of all components and the padding
+        fillers together. ``maximum_padding`` caps the padding rows. Without that cap, the
+        padding memory grows with the rejected proposals.
+    maximum_batches : int, default=1000
+        Positive cap on the proposal batches of each component.
+    maximum_evaluations_per_component : int or None, default=None
+        Positive cap on the proposals of each component, padding fillers included. ``None``
+        sets no cap.
+    maximum_refill_batch_size : int or None, default=None
+        Positive cap on the proposals of one batch. A smaller cap saves membership tests at
+        high acceptance and needs more batches at low acceptance. ``None`` sets no cap.
+    sample_design_space : bool, default=False
+        Draw from each region's ``bounds`` instead of its ``sampling_box``.
+    sampler : SamplingMethod or None, default=None
+        Proposal sampler of each component box. ``None`` draws uniform proposals.
+    sampling_method_options : mapping or None, default=None
+        Keyword options passed only to ``sampler``.
+    cancellation : callable or None, default=None
+        Zero-argument predicate, checked before each batch. True stops the sampling.
+    require_complete_component_partition : bool, default=True
+        Require the components to cover every design column. With False, the uncovered
+        columns are ``NaN``.
     adaptive_batch_size : bool, default=False
-        If false, every batch holds the full batch size. If true, the first batch of a
-        component keeps that size, and a later batch holds the proposals expected to fill
-        the remaining need at the acceptance fraction observed in that component, at most the
-        full size (see :func:`_adaptive_batch_rows`). At high acceptance this tests fewer
-        proposals that are not used: in an example at 90 percent acceptance, 1134 instead of
-        2000. Tradeoff: fewer proposals are drawn, so the generator
-        ends in another state and later seeded draws, ``attempted_count``, ``batches``, and the
+        False keeps the full batch size. True keeps it for the first batch of a component and
+        sizes a later batch to fill the remaining need at the acceptance observed in that
+        component, at most the full size. At high acceptance, this tests fewer unused
+        proposals: in an example at 90 percent acceptance, 1134 instead of 2000. Tradeoff: the
+        final state of ``rng``, later seeded draws, ``attempted_count``, ``batches``, and the
         work charged to the caps change. More batches can be needed, so ``maximum_batches``
         can stop a request that the default fills.
-    sample_design_space : bool
-        Sample each outer design box instead of its current proposal box. Region membership still
-        determines accepted rows.
-    sampler : SamplingMethod | None
-        Optional box sampling function. ``None`` selects uniform sampling.
-    sampling_method_options : Mapping[str, object] | None
-        Keyword options forwarded only to the sampling method.
-    require_complete_component_partition : bool
-        Require components to cover every design column. If false, uncovered columns remain ``NaN``.
-    cancellation : callable or None
-        Cooperative zero-argument predicate checked before owned sampling work.
 
     Returns
     -------
     SamplingResult
-        Complete design rows and assembled padding diagnostics.
+        Complete designs, padding rows, and proposal work.
 
     Raises
     ------
     TypeError
-        ``number_samples`` or ``maximum_batches`` is not an integer, or
+        ``number_samples`` or ``maximum_batches`` is not an integer,
         ``maximum_evaluations_per_component`` or ``maximum_refill_batch_size`` is neither an
-        integer nor None.
+        integer nor None, a flag is not a Boolean, or ``controls``, ``sampler``,
+        ``sampling_method_options``, or ``cancellation`` has the wrong type.
     ValueError
         ``number_samples`` is negative, ``maximum_batches``,
         ``maximum_evaluations_per_component``, or ``maximum_refill_batch_size`` is below one,
-        or the regions do not match the layout.
+        the regions do not match the layout, or ``sampler`` returns invalid rows.
     SamplingLimitError
         A component reaches ``maximum_evaluations``, ``maximum_evaluations_per_component``, or
-        ``maximum_batches`` before it accepts ``number_samples`` rows. The error keeps the
-        completed counts of the whole operation and names the component. It is a
-        ``RuntimeError``.
+        ``maximum_batches`` before it accepts ``number_samples`` rows. The error holds the
+        counts of the whole call and names the component. It is a ``RuntimeError``.
     RuntimeError
         ``cancellation`` stops the sampling.
     """
@@ -897,28 +742,12 @@ def _sample_uniform(
     rng: np.random.Generator,
     **options: object,
 ) -> FloatArray:
-    """Draw uniform box samples and reject unsupported keyword options.
-
-    Parameters
-    ----------
-    box : Box
-        Finite box to sample.
-    number_samples : int
-        Nonnegative number of rows.
-    rng : numpy.random.Generator
-        Generator advanced by the draw.
-    **options : object
-        Must be empty; the uniform sampler has no options.
-
-    Returns
-    -------
-    FloatArray, shape (number_samples, box.dimension)
-        Independent uniform rows in ``[box.lower, box.upper)``.
+    """Return ``number_samples`` independent uniform rows in ``box``; the default sampler.
 
     Raises
     ------
     ValueError
-        If any keyword option is given.
+        If any keyword option is given. The uniform sampler has no options.
     """
     if options:
         unknown = ", ".join(sorted(options))
@@ -931,26 +760,10 @@ def _validate_sampling_limits(
     maximum_batches: int,
     maximum_evaluations_per_component: int | None = None,
 ) -> tuple[int, int, int | None]:
-    """Validate the requested row count and the sampler's own batch and component caps.
+    """Return the row count and the batch and component caps as built-in integers.
 
-    ``SamplingControls`` validates the caller's proposal and padding caps when it is built.
-    The callers use the returned built-in integers, so a NumPy integer input such as
-    ``np.int8(64)`` cannot overflow in the attempt and row arithmetic.
-
-    Parameters
-    ----------
-    number_samples : int
-        Requested accepted rows, zero or more.
-    maximum_batches : int
-        Positive cap on proposal batches.
-    maximum_evaluations_per_component : int or None, optional
-        Positive cap on membership tests of one component, or None for no cap.
-
-    Returns
-    -------
-    tuple[int, int, int | None]
-        ``number_samples``, ``maximum_batches``, and ``maximum_evaluations_per_component`` as
-        built-in integers. The component cap stays None when no cap is given.
+    Built-in integers keep a NumPy input such as ``np.int8(64)`` from overflowing in the
+    count arithmetic. A component cap of ``None`` stays ``None``.
 
     Raises
     ------
@@ -998,142 +811,105 @@ def sample_set_hit_and_run(
     selection_distance_options: Sequence[object] | Mapping[str, object] | None = None,
     batch_chains: bool = False,
 ) -> SamplingResult:
-    """Sample component regions with bounded set hit-and-run walks.
+    """Sample each component region with hit-and-run walks, then select complete designs.
 
-    Each component runs separately seeded chains. Known active designs supply
-    seeds; if none is available, bounded rejection sampling locates a seed.
-    A chain is a sequence of designs. A chord is a bounded line segment along
-    a sampled direction. Each proposal draws a uniform position between the
-    locator's chord endpoints, then must pass candidate-region membership.
-
-    The default locator starts with box-ray endpoints. If an endpoint is
-    outside the region, membership bisection shortens that ray to an approximate
-    inside endpoint. This is a retained-chord approximation under a convex,
-    single-interval assumption. Nonconvex searches do not enumerate disconnected
-    line intervals. Holes can cause rejected proposals, and separated intervals
-    can remain unexplored even though every returned point passes membership.
-
-    Each chain requests up to ``steps_per_sample`` transitions. If attempts fail
-    to find a valid proposal, end that chain early and return its current point.
-    The result can repeat points or return an unchanged seed. Feasibility does
-    not establish that every requested transition occurred.
-    Default box draws and chord draws use endpoint interpolation. The default
-    chord locator requires finite box side lengths, the supported domain of
-    ordinary engineering magnitudes. Custom boundary locators keep their
-    physical signed-distance contract.
-
-    Under the default rules, the next accepted point depends on the current point and newly sampled
-    randomness. This is a Markov-chain walk. Finite walks and candidate selection can produce
-    correlated or nonuniform samples; they do not guarantee independent uniform output.
+    The module docstring states the walk and its limits. Each component starts
+    ``number_candidate_samples`` chains at random seeds. The seeds are the retained inside
+    evidence rows that the region still accepts. Without such a row, up to
+    ``maximum_direction_attempts`` rejection batches look for a seed. A transition that fails
+    all its attempts ends its chain at the current point, so the result can repeat points or
+    return an unchanged seed. A selection then reduces the chain endpoints of each component
+    to ``number_samples`` rows. Every returned row passes membership.
 
     Parameters
     ----------
     regions : sequence of CandidateRegion
-        One region per complete-layout component.
+        One region per component of ``layout``.
     layout : ComponentLayout
-        Complete, disjoint variable partition.
+        Complete, disjoint partition of the design variables into components.
     number_samples : int
-        Number of final full designs.
+        Nonnegative number of complete designs.
     rng : numpy.random.Generator
-        Generator for seeds, directions, chord positions, and selection.
+        Generator of the seeds, directions, chord positions, and selection.
     controls : SamplingControls, default=SamplingControls()
-        Caller caps. This sampler returns no padding rows, so it honors every
-        ``maximum_padding``. Its walk budgets limit its work, so it rejects a
-        ``maximum_evaluations`` cap.
-    number_candidate_samples : int, optional
-        Candidate chain count per component, at least ``number_samples``. If omitted,
-        use ``10 * number_samples`` chains. More chains increase walk work and the
-        selection pool; they do not guarantee better coverage.
+        Caller caps. The sampler returns no padding, so it honors every ``maximum_padding``.
+        Its walk limits bound its work, so it rejects a ``maximum_evaluations`` cap.
+    number_candidate_samples : int or None, default=None
+        Chains per component, at least ``number_samples``. ``None`` uses
+        ``10 * number_samples``. More chains increase the walk work and the selection pool;
+        they do not guarantee better coverage.
     steps_per_sample : int, default=3
-        Maximum requested transitions per chain. Failed direction/proposal
-        attempts end the chain early at its current point, possibly its seed.
+        Positive number of transitions that each chain requests. Longer walks can explore
+        farther, at more direction and membership work.
     maximum_direction_attempts : int, default=100
-        Limit for finding each valid direction/proposal and any initial seed.
+        Positive cap on the attempts of each transition, and on the seed batches.
+    cancellation : callable or None, default=None
+        Zero-argument predicate, checked before each attempt (once per round with
+        ``batch_chains``). True stops the sampling.
     boundary_refinement_steps : int, default=8
-        Bisection iterations used when a box-ray endpoint lies outside the
-        region. More iterations cost more membership checks and refine the
-        detected chord endpoint; they do not find all disconnected intervals.
+        Positive number of bisections of the default chord locator for an endpoint outside the
+        region. More steps cost more membership tests and refine the chord endpoint; they do
+        not find separated intervals.
     sample_design_space : bool, default=False
-        If true, initialize and bound chains with each region's outer design
-        bounds instead of its potentially tighter sampling box.
-    sampler : callable, optional
-        Direction sampler. It receives a centered box with lower -1 and upper 1
-        on every component coordinate, a count, and the generator. Returned
-        directions are normalized before chord construction. It has the same
-        interface as the proposal sampler of :func:`sample_individual_feasible`.
-        ``None`` draws uniform directions in the centered box.
-    sampling_method_options : mapping, optional
-        Keyword options forwarded only to the direction sampler.
-    boundary_locator : callable, optional
-        Returns lower and upper signed chord distances for a region, current
-        point, unit direction, bounding box, and refinement-step count.
+        Seed and bound the chains with each region's ``bounds`` instead of its
+        ``sampling_box``.
+    sampler : SamplingMethod or None, default=None
+        Direction sampler. It receives the box ``[-1, 1]`` in every component coordinate, a
+        count, and the generator. The directions are normalized before use. ``None`` draws
+        uniform directions in that box.
+    sampling_method_options : mapping or None, default=None
+        Keyword options passed only to ``sampler``.
+    boundary_locator : callable or None, default=None
+        Function ``(region, point, unit_direction, box, refinement_steps)`` that returns the
+        lower and upper signed chord distances. ``None`` uses the default chord locator, which
+        requires finite box side lengths.
     selection : {"max_distance", "random"}, default="max_distance"
-        Policy for reducing chain endpoints to requested samples. Max-distance
-        greedily chooses the largest nearest distance to seeds and earlier
-        selections. Random chooses distinct chain indices without that coverage
-        preference. Neither guarantees independent uniform finite-walk output.
-    selection_strategy : callable, optional
-        Custom selector returning ``number_samples`` distinct zero-based integer
-        indices into the candidate-chain rows. Real values must be exact integers;
-        a value such as ``0.9`` raises ``ValueError`` instead of being truncated.
-    selection_distance_options : sequence or mapping, optional
-        Name-value controls for maximum-distance selection, including
-        normalization, SciPy metric name, and metric keyword arguments.
-        Defaults use Euclidean distance after scaling pooled seeds and chain
-        endpoints by each coordinate range. Equal fractions of nonzero ranges
-        then have equal weight; changing this policy can change selected rows.
+        ``"max_distance"`` greedily selects the endpoint with the largest nearest distance to
+        the seeds and the earlier selections
+        (:func:`designoptpy.core.regions.select_max_distance`). ``"random"`` selects distinct
+        chains without that distance work or that coverage preference.
+    selection_strategy : callable or None, default=None
+        Function ``(seeds, endpoints, number_samples, rng)`` that returns ``number_samples``
+        distinct zero-based chain indices. It replaces ``selection``. A real index must be an
+        exact integer; ``0.9`` raises ``ValueError`` instead of being truncated.
+    selection_distance_options : sequence, mapping, or None, default=None
+        Name-value controls of ``"max_distance"``: ``NormalizeDimensions`` (bool),
+        ``Distance`` or ``Metric`` (a SciPy metric name), and metric keyword arguments. Case,
+        underscores, and hyphens in a name are ignored. ``None`` uses the Euclidean distance
+        after scaling the seeds and endpoints by each coordinate range, so equal fractions of
+        the ranges have equal weight.
     batch_chains : bool, default=False
-        If false, the chains of a component advance one after the other, and every
-        direction, chord search, and proposal uses its own calls with one row. If true,
-        all chains of a component advance together in rounds: one direction call, one chord
-        search, and one proposal test serve every chain that still needs its current
-        transition (see :func:`_advance_chains_together`). Each chain keeps its transition
-        and retry rule, so the sampling distribution is the same, and the work per round is
-        paid once instead of once per chain. Tradeoff: the generator is read in another
-        order, so the same seed gives other samples. A custom ``sampler`` receives one call
-        with one row per pending chain instead of one call per row, which can change a
-        sampler with correlated rows. Cancellation is checked once per round. It requires
-        the default chord locator, because ``boundary_locator`` takes one point per call.
-        ``attempted_count`` still counts drawn directions, and ``batches`` counts chains.
-        Only the exact built-in box, hull, corner, and planar regions receive grouped
-        membership calls. Every other region, also a subclass, can label a row by the other
-        rows of a call, so it receives one row per call, as in the chain-by-chain walk.
-    cancellation : callable or None
-        Cooperative zero-argument predicate checked before owned sampling work.
+        False advances the chains of a component one after the other, with one-row calls.
+        True advances them together in rounds: one direction call, one chord search, and one
+        proposal test serve every chain that still needs its current transition. Each chain
+        keeps its transition and retry rule, so the sampling distribution is the same, and the
+        fixed cost of a call is paid once per round. In a measurement with 200 chains of three
+        steps on a planar region with 20 cuts in three coordinates, it took 23 ms instead of
+        2.1 s. Tradeoff: the generator is read in another order, so the same seed gives other
+        samples, and a custom ``sampler`` receives one call with one row per pending chain,
+        which can change a sampler whose rows are correlated. It
+        requires the default chord locator. Only the exact built-in box, hull, corner, and
+        planar classes receive grouped membership calls; every other region receives one row
+        per call.
 
     Returns
     -------
     SamplingResult
-        Selected feasible full designs, no padding rows, and proposal/chain
-        diagnostics. Repeated designs and unchanged seeds can occur.
+        Selected designs, no padding rows, the seed candidates and direction draws as
+        ``attempted_count``, and the chains as ``batches``.
 
     Raises
     ------
     RuntimeError
-        If no feasible seed can be found.
+        No seed is found, or ``cancellation`` stops the sampling.
     TypeError
-        If ``number_samples``, ``number_candidate_samples``, or a walk limit is not an integer.
+        A count or a walk limit is not an integer, a flag is not a Boolean, or a function
+        argument is not callable.
     ValueError
-        If limits, layout, strategy options, or caller-supplied configured function outputs are
-        invalid, or if ``controls.maximum_evaluations`` is set. The default chord locator also
-        raises it when a proposal box side length is outside the floating-point range. Also if
-        ``batch_chains`` is true with a ``boundary_locator``.
-
-    Notes
-    -----
-    The default selection uses
-    :func:`designoptpy.core.regions.select_max_distance`. It first compares every
-    candidate with the seed set, then updates nearest distances after each
-    choice. This greedy rule seeks spread without globally optimizing the final
-    set. More chains increase these distance comparisons as well as walk work.
-    Random selection removes this explicit coverage objective and its distance
-    work, while retaining the same finite-walk limitations.
-    Longer walks can explore farther but cost more direction and membership
-    work. Their finite length does not establish convergence to a uniform
-    distribution. Disconnected or narrow geometry can restrict exploration.
-    In a measurement with 200 chains of three steps, ``batch_chains=True`` took 23 ms
-    instead of 2.1 s for a planar region with 20 cuts in three coordinates; most of the
-    chain-by-chain time is the fixed cost of the many one-row calls.
+        A limit, the layout, the selection options, or the output of a function argument is
+        invalid. Also when ``controls.maximum_evaluations`` is set, when ``batch_chains`` is
+        combined with ``boundary_locator``, and when a proposal-box side length is not finite
+        for the default chord locator.
     """
 
     number_samples = validate_integer(number_samples, "number_samples", minimum=0)
@@ -1305,28 +1081,16 @@ def sample_set_hit_and_run(
 
 
 def _selection_indices(value: object) -> IntArray:
-    """Return the candidate-row indices of a custom selection strategy as an integer vector.
+    """Return the output of a custom selection strategy as flattened ``int64`` indices.
 
-    Parameters
-    ----------
-    value : object
-        Strategy output: integer indices, or real values that are exact integers.
-
-    Returns
-    -------
-    IntArray
-        Flattened ``int64`` indices. The caller checks their count, range, and uniqueness.
+    A plain integer cast would truncate ``[0.9, 1.9]`` to ``[0, 1]`` and silently select other
+    rows, so real values must be exact integers. The caller checks the count, the range, and
+    the uniqueness.
 
     Raises
     ------
     ValueError
-        The output contains a value that is not an exact integer, such as ``0.9``.
-
-    Notes
-    -----
-    A cast to an integer type truncates toward zero, so ``[0.9, 1.9]`` would silently select
-    rows ``[0, 1]``. Converting without a type and then checking the values keeps such an output
-    an error instead of a different selection.
+        The output holds a value that is not an exact integer.
     """
     raw = np.asarray(value).reshape(-1)
     if raw.dtype.kind in "iu":
@@ -1343,39 +1107,35 @@ def _region_chord(
     box: Box,
     refinement_steps: int,
 ) -> tuple[float, float]:
-    """Return signed physical chord distances around an inside point.
+    """Return the signed chord limits of the default chord locator around an inside point.
+
+    The module docstring states the search. A region that labels rows independently (see
+    :func:`~designoptpy.sso.regions.base._labels_are_row_independent`) is searched on both
+    sides together by :func:`_region_chords`, with the same limits. Every other region
+    receives one row per call, side after side.
 
     Parameters
     ----------
     region : CandidateRegion
-        Region queried at box endpoints and refinement points.
-    current : FloatArray
-        Inside physical point with shape ``(box.dimension,)``.
-    direction : FloatArray
-        Finite nonzero physical direction. Unit length makes distances Euclidean lengths.
+        Region queried at the box-ray endpoints and the bisection points.
+    current : FloatArray, shape (box.dimension,)
+        Inside point inside ``box``.
+    direction : FloatArray, shape (box.dimension,)
+        Finite nonzero direction. A unit direction makes the limits Euclidean lengths.
     box : Box
-        Proposal bounds containing ``current``.
+        Proposal bounds.
     refinement_steps : int
         Positive bisection depth for an endpoint outside the region.
 
     Returns
     -------
     tuple of float and float
-        Nonpositive lower and nonnegative upper ray parameters. Finite-width box rays give
-        finite limits.
+        Nonpositive lower and nonnegative upper ray parameters.
 
-    Notes
-    -----
-    The search first finds each box-ray endpoint. If the endpoint is outside, it bisects
-    between the endpoint and the inside seed. It keeps the inside half after each membership
-    query. For a nonconvex region, this search does not enumerate every disconnected interval
-    on the line. Each sampled proposal is checked again.
-
-    A built-in region labels each row independently of the other rows of a call (see
-    :func:`~designoptpy.sso.regions.base._labels_are_row_independent`). For such a region the
-    search queries both endpoints in one call and then bisects both sides in lockstep, with one
-    call per bisection round. Each side receives the same midpoints and labels as alone, so
-    the limits are the same. Every other region receives one row per call, side after side.
+    Raises
+    ------
+    ValueError
+        ``direction`` is zero or not finite, or ``current`` lies outside ``box``.
     """
     if not np.any(direction) or np.any(~np.isfinite(direction)):
         raise ValueError("direction must be finite and nonzero")
@@ -1390,18 +1150,7 @@ def _region_chord(
     chord_lower, chord_upper = -float(limits[0]), float(limits[1])
 
     def inside_limit(limit: float) -> float:
-        """Return the signed scalar limit used by a region chord search.
-
-        Parameters
-        ----------
-        limit : float
-            Signed chord distance from the current point along the unit direction.
-
-        Returns
-        -------
-        float
-            Signed scalar distance to the active region boundary.
-        """
+        """Return ``limit`` when its endpoint is inside, else the bisected inside limit."""
         endpoint = current + limit * direction
         if _inside_labels(region, endpoint[None, :])[0]:
             return limit
@@ -1431,14 +1180,19 @@ def _region_chords(
     box: Box,
     refinement_steps: int,
 ) -> tuple[FloatArray, FloatArray]:
-    """Return the signed chord limits of many chains with one membership call per round.
+    """Return the chord limits of :func:`_region_chord` for many chains, one call per round.
+
+    All ray endpoints are labeled in one call. The sides whose endpoint is outside then bisect
+    in lockstep, with one membership call per round. Each side receives the same midpoints as
+    a search of its own chain alone, so the limits are equal when the region labels each row
+    on its own.
 
     Parameters
     ----------
     region : CandidateRegion
-        Region queried at the box-ray endpoints and the refinement points.
+        Region queried at the box-ray endpoints and the bisection points.
     current : FloatArray, shape (n_chains, box.dimension)
-        Inside physical points, one per chain, inside ``box``.
+        Inside points, one per chain, inside ``box``.
     direction : FloatArray, shape (n_chains, box.dimension)
         Finite nonzero unit directions, one per chain.
     box : Box
@@ -1450,16 +1204,6 @@ def _region_chords(
     -------
     tuple of FloatArray and FloatArray, each of shape (n_chains,)
         Nonpositive lower and nonnegative upper ray parameters of each chain.
-
-    Notes
-    -----
-    This is the search of :func:`_region_chord` for all chains at once. The box-ray limits of
-    every chain come from one box-only line search. All ray endpoints are then labeled in one
-    call. The sides whose endpoint is outside bisect in lockstep between the chain point and
-    the endpoint, with one call per bisection round, and keep the inside half after each
-    round. Each side receives the same midpoints as in a search of its own chain alone. The
-    region receives the rows of all chains in one call, so the limits equal those of a search
-    per chain when the region labels each row on its own.
     """
     count = current.shape[0]
     start = np.vstack((current, current))
@@ -1481,27 +1225,16 @@ def _region_chords(
 
 
 def _chord_points(lower: FloatArray, upper: FloatArray, unit: FloatArray) -> FloatArray:
-    """Map unit coordinates to points between per-row bounds by endpoint interpolation.
+    """Return ``Box(lower_row, upper_row).interpolate(unit_row)`` for each row, bit for bit.
 
-    Parameters
-    ----------
-    lower, upper : FloatArray, shape (n_rows, dimension)
-        Finite bounds of each row, with ``lower <= upper``.
-    unit : FloatArray, shape (n_rows, dimension)
-        Unit coordinates in ``[0, 1]``.
-
-    Returns
-    -------
-    FloatArray, shape (n_rows, dimension)
-        Points between the bounds of their rows.
+    ``lower``, ``upper``, and ``unit`` have shape ``(n_rows, dimension)``, with finite
+    ``lower <= upper`` and ``unit`` in ``[0, 1]``.
 
     Notes
     -----
-    Each element uses the rule of :meth:`~designoptpy.core.geometry.Box.interpolate`, so a row
-    gets the bits of ``Box(lower_row, upper_row).interpolate(unit_row)``. Bounds of the same
-    sign use ``lower + u * (upper - lower)``, whose side length cannot overflow. Bounds of
-    opposite sign use the convex combination ``(1 - u) * lower + u * upper``. A unit
-    coordinate of zero or one gives the bound exactly, and a fixed coordinate gives its value.
+    Bounds of the same sign use ``lower + u * (upper - lower)``, whose side length cannot
+    overflow. Bounds of opposite sign use ``(1 - u) * lower + u * upper``. A unit coordinate
+    of zero or one gives the bound exactly, and a fixed coordinate gives its value.
     """
     same_sign = ((lower >= 0.0) & (upper >= 0.0)) | ((lower <= 0.0) & (upper <= 0.0))
     # Both forms are evaluated for every element; only the selected form is kept.
@@ -1562,25 +1295,17 @@ def _advance_chains_together(
 
     Notes
     -----
-    Each chain follows the transition rule of the chain-by-chain walk of
-    :func:`sample_set_hit_and_run`. One transition of a chain draws a direction, locates the
-    chord through the chain point, draws one uniform position on the chord, and accepts it
-    when it is inside the region. A rejected or unusable draw is one failed attempt, and a
-    chain whose attempts all fail ends at its current point. Here, one round makes the next
-    attempt of every pending chain at once, in four stages: draw the directions, locate the
-    chords (:func:`_region_chords`), propose the chord points, and accept the proposals. A
-    pending chain is a chain that still needs the current transition. The chains are
-    independent and keep their own retry rule, so each chain has the same distribution as
-    in the chain-by-chain walk. The generator is read in another order: all directions of a
-    round, then all chord positions. So the same seed gives other samples.
+    One round makes the next attempt of every pending chain at once, in four stages: draw
+    the directions, locate the chords (:func:`_region_chords`), propose the chord points, and
+    accept the proposals. A pending chain still needs the current transition. The chains are
+    independent and keep their own retry rule, so each chain has the distribution of the
+    chain-by-chain walk. The generator is read in another order: all directions of a round,
+    then all chord positions.
 
-    The grouped membership calls of the chord search and the proposal test need a region
-    that labels each row independently of the other rows of a call (see
-    :func:`~designoptpy.sso.regions.base._labels_are_row_independent`). Every other region,
-    also a subclass of a built-in class, receives one row per membership call, chain after
-    chain, as in the chain-by-chain walk (:func:`_region_chord`). Its labels then do not
-    depend on the other chains, so the chains stay independent. Such a region saves only the
-    work of the grouped direction draws.
+    A region that does not label rows independently (see
+    :func:`~designoptpy.sso.regions.base._labels_are_row_independent`) receives one row per
+    membership call, chain after chain, so its labels do not depend on the other chains. Such
+    a region saves only the work of the grouped direction draws.
     """
     free_coordinates = box.upper > box.lower
     direction_box = Box(-np.ones(box.dimension), np.ones(box.dimension))
@@ -1659,22 +1384,18 @@ def _advance_chains_together(
 def _selection_distance_config(
     options: Sequence[object] | Mapping[str, object] | None,
 ) -> tuple[bool, str, Mapping[str, object] | None]:
-    """Parse scoped selection options into normalized SciPy distance controls.
+    """Return the normalization flag, metric name, and metric keyword arguments of selection.
 
-    Parameters
-    ----------
-    options : sequence, mapping, or None
-        Mapping or alternating name-value pairs. ``None`` selects normalized Euclidean distance.
+    ``options`` is a mapping, alternating name-value pairs, or ``None``; the
+    ``selection_distance_options`` entry of :func:`sample_set_hit_and_run` states the names.
 
-    Returns
-    -------
-    tuple of bool, str, and mapping or None
-        Coordinate-normalization flag, metric name, and remaining metric keyword arguments.
-
-    Notes
-    -----
-    Case, underscores, and hyphens do not distinguish option names.
-    The selector applies these controls when comparing candidate distances to retained seeds.
+    Raises
+    ------
+    TypeError
+        ``options`` has another type, ``NormalizeDimensions`` is not a Boolean, or the metric
+        is not text.
+    ValueError
+        A sequence does not hold name-value pairs with text names.
     """
 
     if options is None:

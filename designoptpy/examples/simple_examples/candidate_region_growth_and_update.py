@@ -270,23 +270,7 @@ class CandidateRegionLessons(ImmutableArrayRecord):
 
 
 def _checked_method(candidate_method: object) -> CandidateMethod:
-    """Return a representation name after its check.
-
-    Parameters
-    ----------
-    candidate_method : object
-        Candidate representation name.
-
-    Returns
-    -------
-    {"planar-trimming", "convex-hull"}
-        The checked name.
-
-    Raises
-    ------
-    ValueError
-        If ``candidate_method`` is not an entry of :data:`CANDIDATE_METHODS`.
-    """
+    """Return a representation name of :data:`CANDIDATE_METHODS`, or raise ``ValueError``."""
     for name in CANDIDATE_METHODS:
         if name == candidate_method:
             return name
@@ -294,21 +278,7 @@ def _checked_method(candidate_method: object) -> CandidateMethod:
 
 
 def _checked_real(value: object, name: str, *, positive: bool) -> float:
-    """Return a finite nonnegative, or positive, real setting as a ``float``.
-
-    Parameters
-    ----------
-    value : object
-        Candidate setting.
-    name : str
-        Keyword name for the error messages.
-    positive : bool
-        True requires a value above zero; false accepts zero too.
-
-    Returns
-    -------
-    float
-        The checked value.
+    """Return a finite nonnegative, or with ``positive`` a positive, real setting as a ``float``.
 
     Raises
     ------
@@ -327,23 +297,7 @@ def _checked_real(value: object, name: str, *, positive: bool) -> float:
 
 
 def _checked_passes(passes: object) -> TrimmingPasses:
-    """Return a trimming-passes setting after its check.
-
-    Parameters
-    ----------
-    passes : object
-        Candidate setting.
-
-    Returns
-    -------
-    TrimmingPasses
-        The checked setting.
-
-    Raises
-    ------
-    TypeError
-        If ``passes`` is not a :class:`~designoptpy.sso.TrimmingPasses` value.
-    """
+    """Return a :class:`~designoptpy.sso.TrimmingPasses` value, or raise ``TypeError``."""
     if not isinstance(passes, TrimmingPasses):
         raise TypeError("passes must be a TrimmingPasses value")
     return passes
@@ -450,11 +404,8 @@ def fit_and_grow(
         If ``candidate_method`` names no representation, ``number_samples`` is below 4, or
         ``growth_rate`` is not finite or is negative. For ``"convex-hull"``, also if the
         acceptable samples hold fewer than three points that do not lie on one line (three
-        noncollinear points): a two-dimensional hull with an area needs three such points.
-        The hull fit of :class:`~designoptpy.sso.ConvexHullRegion` raises this error after
-        the draw, for example
-        ``"a full-dimensional convex hull needs at least dimension + 1 points"``.
-        With ``number_samples=4`` and ``rng=4``, none of the four samples is acceptable.
+        noncollinear points), which a two-dimensional hull with an area needs. With
+        ``number_samples=4`` and ``rng=4``, none of the four samples is acceptable.
     TypeError
         If ``number_samples`` is not an integer, ``growth_rate`` is not a real number, or
         ``passes`` is not a :class:`~designoptpy.sso.TrimmingPasses` value.
@@ -464,9 +415,8 @@ def fit_and_grow(
     Every input check runs before the first draw, so a supplied generator does not advance on
     invalid input. The hull requirement depends on the drawn labels, so the hull fit checks it
     after the draw, and a supplied generator has then advanced. The annulus covers the area
-    ``pi * (0.4**2 - 0.2**2)``, about 38 percent of the domain, so about 38 percent of the
-    samples are acceptable on average. Planar trimming uses ``SINGLE`` passes because they are
-    fast. With seed 4, ``SINGLE`` keeps 109 of 361 acceptable samples and ``REDUCED`` keeps 119.
+    ``pi * (0.4**2 - 0.2**2)``, about 38 percent of the domain. With seed 4, ``SINGLE`` passes
+    keep 109 of 361 acceptable samples and ``REDUCED`` passes keep 119.
     """
     method = _checked_method(candidate_method)
     count = validate_integer(number_samples, "number_samples", minimum=4)
@@ -528,27 +478,21 @@ def fit_and_update(
     ------
     ValueError
         If ``candidate_method`` names no representation, or ``number_samples`` is below 4.
-        For ``"convex-hull"``, also if a hull has no area: a two-dimensional hull needs at
-        least three points that do not lie on one line (three noncollinear points). The
-        first fit needs three such points among the acceptable first-batch samples. The
-        update needs three such points among the acceptable second-batch samples when the
+        For ``"convex-hull"``, also if a hull has no area, because it has fewer than three
+        noncollinear points. The first fit needs them among the acceptable first-batch
+        samples. The update needs them among the acceptable second-batch samples when the
         second batch also holds not acceptable samples, because the hull of these points
-        restricts the earlier evidence. The refit needs three such points in the merged
-        acceptable evidence. The hull functions of :class:`~designoptpy.sso.ConvexHullRegion`
-        raise this error after the draw, for example
-        ``"a full-dimensional convex hull needs at least dimension + 1 points"`` with
-        ``number_samples=4`` and ``rng=4``.
+        restricts the earlier evidence. The refit needs them in the merged acceptable
+        evidence. ``number_samples=4`` with ``rng=4`` gives this error.
     TypeError
         If ``number_samples`` is not an integer, or ``passes`` is not a
         :class:`~designoptpy.sso.TrimmingPasses` value.
 
     Notes
     -----
-    Planar trimming only adds cuts, so the updated planar region lies inside the fitted region.
-    The hull update gives no such guarantee: it removes the earlier acceptable samples that the
-    new outside labels contradict and refits the hull of the merged evidence. Every input check
-    runs before the first draw. The hull requirements depend on the drawn labels, so the hull
-    functions check them after the draw, and a supplied generator has then advanced.
+    Every input check runs before the first draw. The hull requirements depend on the drawn
+    labels, so the hull functions check them after the draw, and a supplied generator has then
+    advanced.
     """
     method = _checked_method(candidate_method)
     count = validate_integer(number_samples, "number_samples", minimum=4)
@@ -634,12 +578,11 @@ def trim_grow_trim(
 
     Notes
     -----
-    The default acceptance radius is 4, not the reference value 5 of the original lesson.
-    Only 0.024 percent of ``[-3, 3]^3`` lies outside the ball of radius 5, so a batch of 50
-    samples holds about 0.012 rejected samples, and the lesson would almost never trim, which
-    is its subject. With radius 4, 7.9 percent of the cube lies outside the ball, about four
-    rejected samples per batch. ``acceptance_radius=5.0`` restores the reference value. Every
-    check runs before the first draw.
+    The default acceptance radius is 4 so that the lesson trims, which is its subject. With
+    radius 4, 7.9 percent of ``[-3, 3]^3`` lies outside the ball, about four rejected samples
+    per batch. With radius 5, only 0.024 percent lies outside, about 0.012 rejected samples per
+    batch of 50, so the lesson would almost never trim. Every check runs before the first
+    draw.
     """
     count = validate_integer(number_samples, "number_samples", minimum=4)
     rate = _checked_real(growth_rate, "growth_rate", positive=False)
@@ -709,18 +652,7 @@ def _measure_text(value: float | None) -> str:
 
 
 def _optional_text(value: int | bool | None) -> str:
-    """Return a count or a flag as text, or ``unavailable`` for None.
-
-    Parameters
-    ----------
-    value : int, bool, or None
-        Count, flag, or None when the producer did not report it.
-
-    Returns
-    -------
-    str
-        ``yes`` or ``no`` for a flag, the decimal count, or ``unavailable``.
-    """
+    """Return a count as decimal text, a flag as ``yes`` or ``no``, or ``unavailable`` for None."""
     if value is None:
         return "unavailable"
     if isinstance(value, bool):
@@ -729,36 +661,15 @@ def _optional_text(value: int | bool | None) -> str:
 
 
 def _plural(count: int, noun: str) -> str:
-    """Return ``"<count> <noun>"`` with an ``s`` for every count but one.
-
-    Parameters
-    ----------
-    count : int
-        Nonnegative count.
-    noun : str
-        Singular noun.
-
-    Returns
-    -------
-    str
-        For example ``"1 corner cut"`` or ``"3 corner cuts"``.
-    """
+    """Return ``"<count> <noun>"`` with an ``s`` for every count but one."""
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
 def _shape_text(region: PlanarRegion | ConvexHullRegion) -> str:
     """Return the size of a region's definition: its cuts or its hull vertices.
 
-    Parameters
-    ----------
-    region : PlanarRegion or ConvexHullRegion
-        Fitted, grown, or updated region.
-
-    Returns
-    -------
-    str
-        ``"<k> cuts"`` for a planar region, ``"convex hull with <k> vertices"`` for a hull,
-        with ``unavailable`` for an unfitted hull.
+    The text is ``"<k> cuts"`` or ``"convex hull with <k> vertices"``; an unfitted hull has
+    ``unavailable`` vertices.
     """
     if isinstance(region, PlanarRegion):
         return _plural(len(region.cuts), "cut")
@@ -770,20 +681,7 @@ def _shape_text(region: PlanarRegion | ConvexHullRegion) -> str:
 def _inside(
     region: PlanarRegion | ConvexHullRegion | CornerRemovalRegion, rows: FloatArray
 ) -> BoolArray:
-    """Return which rows a region classifies as inside.
-
-    Parameters
-    ----------
-    region : PlanarRegion, ConvexHullRegion, or CornerRemovalRegion
-        Region in the coordinates of ``rows``.
-    rows : FloatArray
-        Points of shape ``(n, region.bounds.dimension)``.
-
-    Returns
-    -------
-    BoolArray
-        Membership labels of shape ``(n,)``.
-    """
+    """Return the membership labels of shape ``(n,)`` of rows in the coordinates of a region."""
     return np.asarray(region.classify(rows).is_inside, dtype=bool)
 
 
@@ -798,11 +696,6 @@ def _print_growth(lesson: GrowthLesson, passes: TrimmingPasses, seconds: float) 
         Executed trimming passes; printed for planar trimming only.
     seconds : float
         Elapsed seconds of the lesson call: sampling, fitting, and growing.
-
-    Returns
-    -------
-    None
-        No return value. The function prints to standard output with ``flush=True``.
 
     Notes
     -----
@@ -849,11 +742,6 @@ def _print_update(lesson: UpdateLesson, seconds: float) -> None:
         Lesson of :func:`fit_and_update`.
     seconds : float
         Elapsed seconds of the lesson call: sampling, fitting, and updating.
-
-    Returns
-    -------
-    None
-        No return value. The function prints to standard output with ``flush=True``.
 
     Notes
     -----
@@ -904,11 +792,6 @@ def _print_growth_update(lesson: GrowthUpdateLesson) -> None:
     lesson : GrowthUpdateLesson
         Lesson of :func:`trim_grow_trim`.
 
-    Returns
-    -------
-    None
-        No return value. The function prints to standard output with ``flush=True``.
-
     Notes
     -----
     "Left inside the product" is ``ComponentTrimResult.residual_exclusions``: the rejected
@@ -916,20 +799,7 @@ def _print_growth_update(lesson: GrowthUpdateLesson) -> None:
     """
 
     def trimmed(regions: Sequence[CornerRemovalRegion], result: ComponentTrimResult) -> str:
-        """Return the cut counts and measures of trimmed regions and the residual count.
-
-        Parameters
-        ----------
-        regions : sequence of CornerRemovalRegion
-            Trimmed component regions in layout order.
-        result : ComponentTrimResult
-            Trimming result of these regions.
-
-        Returns
-        -------
-        str
-            One item for each component, then the residual count.
-        """
+        """Return the cut count and measure of each component, then the residual count."""
         items = [
             f"component {index}: {_plural(len(region.cuts), 'corner cut')}, measure "
             f"{_measure_text(region.measure)}"
@@ -941,18 +811,7 @@ def _print_growth_update(lesson: GrowthUpdateLesson) -> None:
         )
 
     def batch(labels: BoolArray) -> str:
-        """Return the acceptable and not acceptable counts of one batch.
-
-        Parameters
-        ----------
-        labels : BoolArray
-            Acceptance labels of the batch.
-
-        Returns
-        -------
-        str
-            For example ``"46 acceptable, 4 not acceptable"``.
-        """
+        """Return the counts of one batch, for example ``"46 acceptable, 4 not acceptable"``."""
         accepted = int(np.count_nonzero(labels))
         return f"{accepted} acceptable, {labels.size - accepted} not acceptable"
 
@@ -1012,11 +871,6 @@ def _draw_stage(
         Lower and upper limit of both axes.
     title : str
         Panel title; it names the region.
-
-    Returns
-    -------
-    None
-        No return value.
 
     Notes
     -----
@@ -1270,17 +1124,7 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
 
 
 def _checked_methods(candidate_methods: object) -> tuple[CandidateMethod, ...]:
-    """Return the requested representations after their checks.
-
-    Parameters
-    ----------
-    candidate_methods : object
-        Candidate sequence of representation names.
-
-    Returns
-    -------
-    tuple of CandidateMethod
-        The names in request order.
+    """Return the requested representation names in request order after their checks.
 
     Raises
     ------

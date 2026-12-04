@@ -5,12 +5,13 @@
 
 Run from designoptpy with ``python examples/research_studies/growth_rate_update_factors.py``.
 
-Problem. With adaptive growth, an SSO search changes its growth rate after each batch of
-samples. It multiplies the rate by a factor that depends on the observed purity ``p`` (the
-fraction of acceptable samples) and the target purity ``t``. A factor above 1 makes the
-region grow faster in the next iteration; a factor below 1 makes it grow slower. Purity above
-the target increases the rate, and purity below the target decreases it. Every policy gives
-the factor 1 at ``p = t``. The study draws the factor of each policy over the purity.
+Problem. With adaptive growth, a solution space optimization (SSO) search changes its growth
+rate after each batch of samples. It multiplies the rate by a factor that depends on the
+observed purity ``p`` (the fraction of acceptable samples) and the target purity ``t``. A
+factor above 1 makes the region grow faster in the next iteration; a factor below 1 makes it
+grow slower. Purity above the target increases the rate, and purity below the target
+decreases it. Every policy gives the factor 1 at ``p = t``. The study draws the factor of each
+policy over the purity.
 
 The three policies of :mod:`designoptpy.sso`, with the growth exponent ``e``:
 
@@ -26,30 +27,33 @@ The policies compute the exponent ``e = d - (d - m) a`` from the number of desig
 ``d``, the minimum growth exponent ``m``, and the estimated acceptable fraction ``a`` of the
 added volume. The study calls the library policies with ``a = 0``, so ``e = d``; it passes the
 growth exponent as the dimension argument and gets exactly the factors of that exponent. A
-larger exponent makes every factor closer to 1.
+larger exponent moves the volume and conservative factors closer to 1.
 
 Comparison. For ``t < p < 1``, the conservative factor increases the rate less than the volume
 factor. For ``0 < p < t``, it decreases the rate less. The volume factors grow without bound as
-``p`` approaches 1, so the purity grid ``k / number_points`` stops below ``p = 1``. At ``p = 0``,
-outside the documented policy domain ``(0, 1)``, the volume factor is 0 and the conservative
-factor is ``(1 - t)^(1/e)``: 0.3, 0.669, and 0.875 for ``e = 1, 3, 9`` and ``t = 0.7``.
+``p`` approaches 1, so the purity grid ``k / number_points`` stops below ``p = 1``. At
+``p = 0``, outside the domain ``(0, 1)`` of the volume policies, the volume factor is 0 and
+the conservative factor is ``(1 - t)^(1/e)``: 0.3, 0.669, and 0.875 for ``e = 1, 3, 9`` and
+``t = 0.7``.
 
-The figure does not show three clips of the optimizer. Before the policy call, the purity is
-clipped to ``[minimum_purity_for_adaptation, maximum_purity_for_adaptation]`` (default
-``[0.001, 0.999]``). The factor is clipped to ``[minimum_growth_factor, maximum_growth_factor]``
-(default ``[0.2, 1.5]``), and the new rate to ``[minimum_growth_rate, maximum_growth_rate]``
-(default ``[0.0, 0.2]``), all options of :class:`designoptpy.sso.CommonSsoOptions`. With the
-defaults, every factor of the figure above 1.5 is applied as 1.5, and every factor below 0.2
-as 0.2. See also the example ``simple_examples/growth_and_measure_alternatives.py``: it runs
-the policies inside complete box searches, where these clips apply.
+The figure does not show three clips of the optimizer, all options of
+:class:`designoptpy.sso.CommonSsoOptions`. Before the policy call, the purity is clipped to
+``[minimum_purity_for_adaptation, maximum_purity_for_adaptation]``. The factor is clipped to
+``[minimum_growth_factor, maximum_growth_factor]``, and the new rate to
+``[minimum_growth_rate, maximum_growth_rate]``. With the default factor clip ``[0.2, 1.5]``,
+every factor of the figure above 1.5 is applied as 1.5, and every factor below 0.2 as 0.2.
+See also the example ``simple_examples/growth_and_measure_alternatives.py``: it runs the
+policies inside complete box searches, where these clips apply.
 
 What a run prints, saves, and shows. A call of :func:`run`, and also direct execution, prints
 a table of the linear factor and, per exponent, the volume and conservative factors at the
-purities 0.1, 0.5, ``t``, and 0.9. It records the console output in a new
+purities 0.1, 0.5, ``t``, and 0.9, without repeats. It records the console output in a new
 ``RESULTS/growth_rate_update_factors/<timestamp>`` folder below the current folder and saves
 the figures ``growth_factor_volume_versus_linear.png`` (the volume factors beside the linear
 factor) and ``growth_factor_all_policies.png`` (all three policies), and ``Results.json``, the
-settings and the printed table. Then it shows the figures and waits until their windows close.
+settings and the printed table. The figures show the factors in ``[0, 2]``; the volume
+factors leave that range near ``p = 1``. The thin dashed horizontal line marks the factor 1
+(no change). Then the run shows the figures and waits until their windows close.
 ``results_folder=None``, or the script option ``--no-save``, writes no file.
 ``show_figures=False``, or ``--no-show``, opens no window.
 
@@ -119,24 +123,12 @@ class GrowthFactorCurves(ImmutableArrayRecord):
 
 
 def _checked_real(value: object, name: str) -> float:
-    """Return a finite real input as a float.
-
-    Parameters
-    ----------
-    value : object
-        Candidate value.
-    name : str
-        Keyword name for the error messages.
-
-    Returns
-    -------
-    float
-        The checked value.
+    """Return a finite real ``value`` as a float; the error messages call it ``name``.
 
     Raises
     ------
     TypeError
-        If ``value`` is not a real number (a Boolean is not a number here).
+        If ``value`` is not a real number (a Boolean is not one).
     ValueError
         If ``value`` is NaN or infinite.
     """
@@ -159,9 +151,8 @@ def run(
 ) -> GrowthFactorCurves:
     """Evaluate the three growth policies over the purity grid, print a table, and draw them.
 
-    The function calls the library policies for each grid purity as a Python float, with the
-    acceptable fraction of the added volume ``a = 0`` and the growth exponent as the
-    dimension argument, so the policy exponent equals the growth exponent.
+    The policy calls use ``a = 0``, so the policy exponent equals the growth exponent (see the
+    module docstring).
 
     Parameters
     ----------
@@ -204,10 +195,8 @@ def run(
 
     Notes
     -----
-    The grid excludes ``p = 1``, where the volume formulas divide by zero. The printed table
-    uses the purities 0.1, 0.5, ``t``, and 0.9, without repeats. Every factor at ``p = t`` is
-    1. The figures show the factors in ``[0, 2]``; the volume factors leave that range near
-    ``p = 1``. A figure that fails to draw or save is closed before the error propagates.
+    The grid excludes ``p = 1``, where the volume formulas divide by zero. A figure that fails
+    to draw or save is closed before the error propagates.
     """
     target = _checked_real(target_purity, "target_purity")
     if not 0.0 < target < 1.0:
@@ -364,11 +353,6 @@ def _print_table(table: list[dict[str, float | list[float]]], exponents: tuple[i
         Rows of :func:`_factor_table`.
     exponents : tuple of int
         Growth exponents of the rows.
-
-    Returns
-    -------
-    None
-        No return value. The function prints to standard output with ``flush=True``.
     """
     exponent_text = ", ".join(str(exponent) for exponent in exponents)
     print(
@@ -401,18 +385,11 @@ def _draw_factors(axes: Axes, curves: GrowthFactorCurves, *, include_conservativ
     include_conservative : bool
         Also draw the conservative volume factors.
 
-    Returns
-    -------
-    None
-        The function adds the curves, the reference lines, the axis labels, the legend, and the
-        grid.
-
     Notes
     -----
     The line style names the policy: solid for volume, dash-dot for volume conservative, and
-    dashed grey for linear. The color and the marker name the exponent, so the curves stay apart
-    in grayscale print. A light item color draws its line in a darker shade. The thin dashed
-    line marks the factor 1 (no change), and the dotted line the target purity.
+    dashed for linear. The color and the marker name the exponent, so the curves stay apart in
+    grayscale print.
     """
     from designoptpy.core.plotting.style import (
         NEUTRAL_COLOR,

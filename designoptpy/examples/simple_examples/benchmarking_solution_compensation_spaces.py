@@ -44,12 +44,13 @@ and evaluator metadata for inspection.
 Theory.
 
 1. Preparation. A solve minimizes a score of the deficits with the point solver (default: SLSQP,
-   Sequential Least Squares Programming). The preparation uses the default score of
+   Sequential Least Squares Programming). SLSQP solves a sequence of local quadratic models of
+   the score with linearized constraints. It has no evaluation limit and no objective limit, so
+   :class:`LimitedSolve` adds both around every solve. The preparation uses the default score of
    :class:`~designoptpy.sso.CompensationScoring`: the negative weighted geometric mean of the
    margins for a good design, and the weighted Euclidean norm of the violations for a bad
    design. It checks each solver result again with the model and keeps only a valid one. It
-   stops before the next start once it holds the target number of prepared designs (default:
-   one per design variable).
+   stops before the next start once it holds the target number of prepared designs.
 2. Compensation search. :class:`~designoptpy.sso.CompensationEvaluator` visits the A-space
    designs of a batch along a short path through the A-space (the A-space visit path). For each
    one it collects B-space starts: stored nearby designs, the additional starts, and the B-space
@@ -64,13 +65,13 @@ Theory.
    feasible design with a score below :data:`OLD_OBJECTIVE_LIMIT` (0), a valid design. ModeA
    stores the prepared designs and the valid results of earlier A-space designs of the same run,
    and reuses the one stored design nearest in the A-space. ModeB reuses every stored design,
-   also the results of failed searches, and refines at most three starts. The preparation and
-   Old use the SLSQP tolerance :data:`DEFAULT_TOLERANCE` (1e-6, the SciPy default). ModeA and
-   ModeB use the looser :data:`REUSE_TOLERANCE` (1e-3). This tolerance is the absolute change
-   of the score at which SLSQP stops (``ftol``), so its effect depends on the score scale of
-   each benchmark. Part of the cost difference between the policies therefore comes from these
-   stopping rules, not from the start reuse. Every solve also has an iteration limit and an
-   evaluation limit (:class:`LimitedSolve`).
+   also the results of failed searches, and has its own refinement cap. The preparation and
+   Old use the SLSQP tolerance :data:`DEFAULT_TOLERANCE`. ModeA and ModeB use the looser
+   :data:`REUSE_TOLERANCE`. This tolerance is the absolute change of the score at which SLSQP
+   stops (``ftol``), so its effect depends on the score scale of each benchmark. Part of the
+   cost difference between the policies therefore comes from these stopping rules, not from the
+   start reuse. Every solve also has an iteration limit and an evaluation limit
+   (:class:`LimitedSolve`).
 4. Independent check. :func:`search_compensation_witnesses` draws uniform B-space values for
    each A-space design, in batches of :data:`WITNESS_BATCH_SIZE` rows, up to a budget, and stops
    at the first batch with a valid row. It uses no policy and no solver, so it can expose a
@@ -82,8 +83,8 @@ Theory.
 6. Stream identities. Every random draw comes from a stream with its own identity: the seed, the
    benchmark key, the run, and the purpose (``"preparation"`` or ``"witness-samples"``; see
    :func:`benchmark_streams.rng_stream_identity`). The order and the choice of the other selected
-   benchmarks therefore do not change the results of a benchmark. An executor does not change
-   them either.
+   benchmarks therefore do not change the results of a benchmark. Every unit of work builds its
+   own evaluators, so an executor does not change them either.
 
 Limits. A failed policy search and a witness search without a witness prove nothing: both are
 bounded searches. The evidence is one-sided: a witness proves that a valid design exists, and a
@@ -93,10 +94,10 @@ miss is inconclusive. ``N`` uniform B-space samples miss a good region that fill
 hypercube divides each coordinate range into equal strata and samples each stratum once. This
 spreads the A-space designs across each coordinate range while randomizing their combinations.
 
-A call without options, ``run_compensation_sweep()``, runs the full study: the 23 benchmarks of
-:data:`DEFAULT_BENCHMARK_KEYS`, 10 runs of 100 A-space designs each, and a witness budget of
-1,000,000 rows per A-space design. This run is very long (see ``examples/README.md``, "Relative
-run times"). ``run_compensation_sweep(**FAST_FIRST_RUN)`` runs the reduced settings of
+A call without options, ``run_compensation_sweep()``, runs the full study with the defaults of
+:func:`run_compensation_sweep`: every benchmark of :data:`DEFAULT_BENCHMARK_KEYS` and a large
+witness budget. This run is very long (see ``examples/README.md``, "Relative run times").
+``run_compensation_sweep(**FAST_FIRST_RUN)`` runs the reduced settings of
 :data:`FAST_FIRST_RUN`, a short run. A bounded call without files, whose result the reader can
 inspect::
 
@@ -287,20 +288,11 @@ def slsqp_solver(
     """Minimize the score with SciPy SLSQP, the default solver of the study.
 
     The function calls :func:`~designoptpy.sso.scipy_compensation_optimizer` with
-    ``method="SLSQP"`` and ``minimize_options={"maxiter": max_iterations, "ftol": tolerance}``.
+    ``method="SLSQP"``. The physical feasibility deficits become SLSQP inequality constraints.
+    The inputs are those of :class:`StudySolver`; two of them map to SLSQP options.
 
     Parameters
     ----------
-    evaluate : callable
-        Evaluates one vector of the searched variables and returns a one-row evaluation.
-    initial_design : FloatArray, shape (n,)
-        Start inside the bounds.
-    lower_bound, upper_bound : FloatArray, shape (n,)
-        Finite bounds with ``lower_bound <= upper_bound``.
-    scoring : CompensationScoring
-        Score that SLSQP minimizes.
-    noisy_repeats : bool
-        True disables the reuse of evaluations of identical points within the solve.
     max_iterations : int
         Positive SLSQP iteration limit (``maxiter``).
     tolerance : float
@@ -311,15 +303,6 @@ def slsqp_solver(
     CompensationOptimizationStep
         The returned SLSQP design, its evaluation and score, and the raw
         ``scipy.optimize.OptimizeResult`` as ``optimizer_output``.
-
-    Notes
-    -----
-    SLSQP (Sequential Least Squares Programming) solves a sequence of local quadratic models of
-    the score with linearized constraints. ``maxiter`` caps its iterations, and ``ftol`` stops it
-    when the score changes by less than this absolute amount. The physical feasibility deficits
-    become SLSQP inequality constraints, as :func:`~designoptpy.sso.scipy_compensation_optimizer`
-    documents. SLSQP has no evaluation limit and no objective limit; :class:`LimitedSolve` adds
-    both around any study solver.
     """
     return scipy_compensation_optimizer(
         evaluate,
@@ -335,45 +318,16 @@ def slsqp_solver(
 
 # The class is a stop signal, not an error, so its name has no "Error" suffix.
 class _SolveStopped(Exception):  # noqa: N818
-    """End one limited solve from inside its evaluation guard.
-
-    Parameters
-    ----------
-    reason : {"evaluation-limit", "objective-limit"}
-        The stop reason that :class:`LimitedSolve` reports.
-    """
+    """End one limited solve from inside its evaluation guard."""
 
     def __init__(self, reason: SolveStopReason) -> None:
-        """Store the stop reason.
-
-        Parameters
-        ----------
-        reason : {"evaluation-limit", "objective-limit"}
-            The stop reason that :class:`LimitedSolve` reports.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Store the stop reason that :class:`LimitedSolve` reports."""
         super().__init__(reason)
         self.reason: SolveStopReason = reason
 
 
 def _is_physically_feasible(evaluation: DesignEvaluation) -> bool:
-    """Return whether a one-row evaluation is usable and meets every physical requirement.
-
-    Parameters
-    ----------
-    evaluation : DesignEvaluation
-        Evaluation of one design.
-
-    Returns
-    -------
-    bool
-        True when no deficit is ``+inf`` (no model rejection) and every physical feasibility
-        deficit is at or below zero.
-    """
+    """Return whether a one-row evaluation has no model rejection and is physically feasible."""
     return bool(
         not np.any(evaluation.model_rejected)
         and np.all(evaluation.physical_feasibility_deficit <= 0)
@@ -383,16 +337,7 @@ def _is_physically_feasible(evaluation: DesignEvaluation) -> bool:
 def _is_valid(evaluation: DesignEvaluation) -> bool:
     """Return whether a one-row evaluation is a valid design: good and physically feasible.
 
-    Parameters
-    ----------
-    evaluation : DesignEvaluation
-        Evaluation of one design.
-
-    Returns
-    -------
-    bool
-        True when the design is physically feasible and every performance deficit is at or
-        below zero. ``-inf`` satisfies a requirement; ``+inf`` rejects the design.
+    A ``-inf`` deficit satisfies a requirement; ``+inf`` rejects the design.
     """
     return _is_physically_feasible(evaluation) and bool(np.all(evaluation.performance_deficit <= 0))
 
@@ -433,13 +378,9 @@ class LimitedSolve:
     A call wraps the evaluation function in a guard and runs ``solver`` with it. The guard
     counts the evaluation requests of the solve and keeps the best evaluated step under the
     ranking of ``CompensationEvaluator``: valid first, then physically feasible, then lower
-    ``scoring.score``. Earlier steps win ties. The guard ends the solve in two cases:
-
-    - When the count already equals ``max_evaluations``, a further request ends the solve with
-      the stop reason ``"evaluation-limit"`` and evaluates nothing. Reaching the limit does not
-      end a solve; only a request beyond it does.
-    - When an evaluated design is physically feasible and its score is below
-      ``objective_limit``, the solve ends with the stop reason ``"objective-limit"``.
+    ``scoring.score``. Earlier steps win ties. The guard ends the solve at a request beyond
+    ``max_evaluations``, which it does not evaluate, or at a physically feasible design with a
+    score below ``objective_limit``. :class:`LimitedSolveOutput` reports the stop reason.
 
     Attributes
     ----------
@@ -455,14 +396,21 @@ class LimitedSolve:
         Score below which an evaluated, physically feasible design ends the solve. ``-inf``
         never ends a solve. Not NaN.
 
+    Raises
+    ------
+    TypeError
+        If ``solver`` is not callable, a limit is not an integer (a Boolean or a float is not
+        one), or ``tolerance`` or ``objective_limit`` is not a real number.
+    ValueError
+        If a limit is below 1, ``tolerance`` is not finite and positive, or ``objective_limit``
+        is NaN.
+
     Notes
     -----
     The count is the number of evaluation requests of the solve, the solver's own view. The
     costs that the study reports come from the evaluator (``number_of_evaluations`` of the
     evaluator metadata), which reuses a stored evaluation of an identical B-space design
-    without a model row. With the worst-case score, a score below zero means that every
-    performance deficit is negative, so the objective limit 0 ends a solve at a valid design.
-    Returning the best evaluated step at the evaluation limit is safe:
+    without a model row. Returning the best evaluated step at the evaluation limit is safe:
     ``CompensationEvaluator`` evaluates every returned design again and ranks it with the
     starts. The guard checks every evaluated design, also the finite-difference probes of
     SLSQP, so it can stop a solve one iterate earlier than a test of the iterates only.
@@ -482,24 +430,7 @@ class LimitedSolve:
     objective_limit: float = -math.inf
 
     def __post_init__(self) -> None:
-        """Validate the limits before any solve.
-
-        No explicit inputs. The method reads the fields of this record.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Raises
-        ------
-        TypeError
-            If ``solver`` is not callable, a limit is not an integer (a Boolean or a float is
-            not one), or ``tolerance`` or ``objective_limit`` is not a real number.
-        ValueError
-            If a limit is below 1, ``tolerance`` is not finite and positive, or
-            ``objective_limit`` is NaN.
-        """
+        """Validate the fields before any solve; the class docstring lists the errors."""
         if not callable(self.solver):
             raise TypeError("solver must be callable.")
         validate_integer(self.max_iterations, "max_iterations", minimum=1)
@@ -529,19 +460,9 @@ class LimitedSolve:
     ) -> CompensationOptimizationStep:
         """Run one solve under the evaluation limit and the objective limit.
 
-        Parameters
-        ----------
-        evaluate_b_space : callable
-            Evaluates one vector of the searched variables, shape ``(n,)``, and returns a
-            one-row evaluation. In a policy solve, the vector holds the B-space variables.
-        initial_design : FloatArray, shape (n,)
-            Start inside the bounds.
-        lower_bound, upper_bound : FloatArray, shape (n,)
-            Finite bounds with ``lower_bound <= upper_bound``.
-        scoring : CompensationScoring
-            Score that the solver minimizes and that ranks the evaluated steps.
-        noisy_repeats : bool
-            Passed to the solver.
+        The inputs are those of :class:`StudySolver` without the two limits of the solver.
+        ``evaluate_b_space`` takes the role of ``evaluate``. ``scoring`` also ranks the
+        evaluated steps.
 
         Returns
         -------
@@ -566,16 +487,6 @@ class LimitedSolve:
 
         def guard(design: FloatArray) -> DesignEvaluation:
             """Evaluate one requested design, keep the best step, and end the solve at a limit.
-
-            Parameters
-            ----------
-            design : FloatArray, shape (n,)
-                Design that the solver requests.
-
-            Returns
-            -------
-            DesignEvaluation
-                One-row evaluation of ``design``.
 
             Raises
             ------
@@ -714,28 +625,12 @@ class WitnessSearchResult(ImmutableArrayRecord):
 
     @property
     def witness_count(self) -> int:
-        """Return the number of A-space designs with a witness.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        int
-            Nonnegative count, at most the number of A-space designs.
-        """
+        """Number of A-space designs with a witness."""
         return int(np.count_nonzero(self.witness_found))
 
     @property
     def total_evaluations(self) -> int:
-        """Return the model rows of the whole check.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        int
-            Nonnegative sum of ``number_of_evaluations``.
-        """
+        """Model rows of the whole check, also of the A-space designs without a witness."""
         return int(np.sum(self.number_of_evaluations))
 
 
@@ -754,10 +649,9 @@ def search_compensation_witnesses(
 
     For each A-space design, in row order, the function draws uniform B-space values in batches
     of at most ``batch_size`` rows until it finds a valid row or has drawn ``n_samples`` rows.
-    It assembles each full design from the fixed A-space values of the row and the drawn
-    B-space values, and evaluates each batch with one call of ``evaluator``. The first valid row
-    of the first batch that holds one is the witness of the A-space design. It uses no solver and
-    no earlier result, so it is an independent check of a compensation search.
+    It evaluates each batch of full designs with one call of ``evaluator``. The first valid row
+    of the first batch that holds one is the witness of the A-space design. The module docstring
+    explains why a miss is inconclusive.
 
     Parameters
     ----------
@@ -774,10 +668,11 @@ def search_compensation_witnesses(
     n_samples : int
         Nonnegative budget of B-space rows per A-space design. Zero evaluates nothing.
     rng : numpy.random.Generator, int, or None
-        Source of the uniform draws, converted once by ``numpy.random.default_rng``. A Generator
-        is used directly and advances.
+        Source of the uniform draws: a Generator, which advances, an integer seed, or None for
+        a fresh generator.
     batch_size : int, default=WITNESS_BATCH_SIZE
-        Positive largest number of rows of one batch.
+        Positive largest number of rows of one batch. It limits the memory of one batch. It
+        also changes the random sequence, because the function draws whole batches.
 
     Returns
     -------
@@ -802,14 +697,6 @@ def search_compensation_witnesses(
     ``-inf`` (an inactive requirement) does not prevent a witness; ``+inf`` (a model rejection)
     does. A NaN deficit is malformed data: :class:`~designoptpy.core.DesignEvaluation` raises
     ``ValueError``, and the search propagates it, as the compensation searches do.
-
-    The evidence is one-sided. A witness proves that the B-space can compensate the A-space
-    design. A miss is inconclusive: ``N`` uniform samples miss a good region that fills the
-    fraction ``p`` of the B-space with the probability ``(1 - p)**N``, about ``exp(-1)`` for
-    ``p = 1/N``. The evaluation count includes the rows of designs without a witness, so it is
-    the full cost of the check. ``batch_size`` limits the memory of one batch. It also changes
-    the random sequence, because the function draws whole batches, so the study keeps it at
-    :data:`WITNESS_BATCH_SIZE`.
     """
     mask = np.asarray(a_space_mask)
     if mask.ndim != 1 or mask.dtype != np.bool_:
@@ -903,67 +790,27 @@ class PolicyRunResult(ImmutableArrayRecord):
 
     @property
     def valid_count(self) -> int:
-        """Return the number of searches that found a valid design.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        int
-            Nonnegative count.
-        """
+        """Number of searches that found a valid design."""
         return int(np.count_nonzero(self.valid))
 
     @property
     def valid_evaluations(self) -> int:
-        """Return the model rows of the searches that found a valid design.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        int
-            Nonnegative sum.
-        """
+        """Model rows of the searches that found a valid design."""
         return int(np.sum(self.number_of_evaluations[self.valid]))
 
     @property
     def failed_search_count(self) -> int:
-        """Return the number of failed searches.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        int
-            Nonnegative count.
-        """
+        """Number of failed searches."""
         return int(np.count_nonzero(~self.valid))
 
     @property
     def failed_search_evaluations(self) -> int:
-        """Return the model rows of the failed searches.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        int
-            Nonnegative sum.
-        """
+        """Model rows of the failed searches."""
         return int(np.sum(self.number_of_evaluations[~self.valid]))
 
     @property
     def false_negative_count(self) -> int:
-        """Return the number of witnessed false negatives.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        int
-            Nonnegative count, at most ``failed_search_count``.
-        """
+        """Number of witnessed false negatives, at most ``failed_search_count``."""
         return int(self.false_negative_samples.size)
 
 
@@ -974,8 +821,7 @@ def summarize_policy_run(
 
     The function evaluates no model. It labels each A-space design valid when every
     performance and physical feasibility deficit of the returned design is at or below zero,
-    and failed otherwise. A witnessed false negative is a row with a witness but a failed
-    search.
+    and failed otherwise.
 
     Parameters
     ----------
@@ -1004,11 +850,8 @@ def summarize_policy_run(
 
     Notes
     -----
-    A failed search is inconclusive: it is a bounded search miss, not a proof that no valid
-    design exists. A witnessed false negative needs positive independent evidence, the witness.
     The costs come from the evaluator metadata, because the solver records do not describe
-    every model row: the starts, the reused evaluations, and the final checks also count. NaN
-    cannot reach this function, because ``DesignEvaluation`` rejects it.
+    every model row: the starts, the reused evaluations, and the final checks also count.
     """
     if not isinstance(policy, str):
         raise TypeError("policy must be a str.")
@@ -1281,18 +1124,7 @@ class _StudySettings:
 
 
 def _base_evaluator(entry: BenchmarkDefinition) -> MappingEvaluator:
-    """Return the full-design evaluator of a benchmark: its function and requirement limits.
-
-    Parameters
-    ----------
-    entry : BenchmarkDefinition
-        Registry entry.
-
-    Returns
-    -------
-    MappingEvaluator
-        Evaluator whose performance deficits measure the distance of each output to its limits.
-    """
+    """Return the full-design evaluator of a benchmark: its function and requirement limits."""
     return MappingEvaluator(
         entry.function,
         performance_lower=entry.desired_output_lower_limit,
@@ -1301,53 +1133,22 @@ def _base_evaluator(entry: BenchmarkDefinition) -> MappingEvaluator:
 
 
 def _preparation_start_count(settings: _StudySettings, n_variables: int) -> int:
-    """Return the number of preparation starts of a benchmark.
-
-    Parameters
-    ----------
-    settings : _StudySettings
-        Checked study settings.
-    n_variables : int
-        Number of design variables of the benchmark.
-
-    Returns
-    -------
-    int
-        ``settings.n_preparation_starts``, or ``PREPARATION_STARTS_PER_VARIABLE * n_variables``
-        when it is ``None``.
-    """
+    """Return the number of preparation starts of a benchmark with ``n_variables`` variables."""
     if settings.n_preparation_starts is None:
         return PREPARATION_STARTS_PER_VARIABLE * n_variables
     return settings.n_preparation_starts
 
 
 def _prepare_benchmark(key: str, settings: _StudySettings) -> PreparationResult:
-    """Solve from Latin hypercube starts in the whole design space and keep the valid results.
+    """Run the preparation of one benchmark (see the module docstring).
 
-    Parameters
-    ----------
-    key : str
-        Key in :data:`~designoptpy.point.benchmarks.BENCHMARK_REGISTRY`.
-    settings : _StudySettings
-        Checked study settings.
-
-    Returns
-    -------
-    PreparationResult
-        Starts, solves, prepared designs, model rows, and time of the preparation.
+    The function is module level and takes plain values, so an executor can run it in another
+    process.
 
     Raises
     ------
     ValueError
         If the solver returns a nonfinite design or one outside the design-space bounds.
-
-    Notes
-    -----
-    The function is module level and takes plain values, so an executor can run it in another
-    process. Each start is solved in order with the default score and the preparation
-    tolerance. The loop stops before the next start once ``target`` designs are prepared.
-    Each solver result is evaluated again with the model (one more row), and only a valid
-    result becomes a prepared design.
     """
     started = time.perf_counter()
     entry = BENCHMARK_REGISTRY[key]
@@ -1376,18 +1177,7 @@ def _prepare_benchmark(key: str, settings: _StudySettings) -> PreparationResult:
     )
 
     def evaluate_design(design: FloatArray) -> DesignEvaluation:
-        """Evaluate one whole design with the model: one row per call.
-
-        Parameters
-        ----------
-        design : FloatArray, shape (n_variables,)
-            Design inside the design-space bounds.
-
-        Returns
-        -------
-        DesignEvaluation
-            One-row evaluation.
-        """
+        """Evaluate one whole design with the model: one row per call."""
         return coerce_evaluation(base.evaluate(design[None, :]), 1)
 
     prepared: list[FloatArray] = []
@@ -1439,21 +1229,9 @@ def _prepare_benchmark(key: str, settings: _StudySettings) -> PreparationResult:
 def _policy_evaluators(
     entry: BenchmarkDefinition, prepared_designs: FloatArray, settings: _StudySettings
 ) -> dict[PolicyName, CompensationEvaluator]:
-    """Build new compensation evaluators of the three policies for one run.
+    """Build new compensation evaluators of the three policies for one run, by policy name.
 
-    Parameters
-    ----------
-    entry : BenchmarkDefinition
-        Registry entry of the benchmark.
-    prepared_designs : FloatArray, shape (n_prepared, n_variables)
-        Prepared designs of the benchmark; zero rows are allowed.
-    settings : _StudySettings
-        Checked study settings.
-
-    Returns
-    -------
-    dict of str to CompensationEvaluator
-        ``"Old"``, ``"ModeA"``, and ``"ModeB"``, in the order of :data:`POLICY_NAMES`.
+    ``prepared_designs`` can have zero rows.
 
     Notes
     -----
@@ -1531,31 +1309,14 @@ def _run_repetition(
 ) -> CompensationRunResult:
     """Run the independent check and the three policies on the A-space designs of one run.
 
-    Parameters
-    ----------
-    key : str
-        Key in :data:`~designoptpy.point.benchmarks.BENCHMARK_REGISTRY`.
-    run : int
-        One-based run number.
-    prepared_designs : FloatArray, shape (n_prepared, n_variables)
-        Prepared designs of the benchmark.
-    settings : _StudySettings
-        Checked study settings.
-    stage_started : callable, optional
-        Called with ``"witness-search"`` and then with each policy name, immediately before
-        the work of that stage.
-
-    Returns
-    -------
-    CompensationRunResult
-        The A-space designs, the check, one result per policy, and the time of the run.
+    ``run`` is one-based. ``stage_started``, when given, is called with ``"witness-search"``
+    and then with each policy name, immediately before the work of that stage. The function is
+    module level and takes plain values, so an executor can run it in another process.
 
     Notes
     -----
-    The function is module level and takes plain values, so an executor can run it in another
-    process. The stream of the run draws the A-space designs first and then the witness-search
-    samples. Every policy evaluates the same A-space designs, so the policies form a paired
-    comparison.
+    The stream of the run draws the A-space designs first and then the witness-search samples.
+    Every policy evaluates the same A-space designs, so the policies form a paired comparison.
     """
     started = time.perf_counter()
     entry = BENCHMARK_REGISTRY[key]
@@ -1597,46 +1358,14 @@ def _run_repetition(
 def _report_stage(
     progress: Callable[[str, str, int], None], key: str, run: int, stage: str
 ) -> None:
-    """Forward the start of one stage of a run to the study progress callback.
-
-    Parameters
-    ----------
-    progress : callable
-        Study callback, called as ``progress(key, stage, run)``.
-    key : str
-        Benchmark key.
-    run : int
-        One-based run number.
-    stage : str
-        ``"witness-search"`` or a policy name.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Forward the start of one stage of a run as ``progress(key, stage, run)``."""
     progress(key, stage, run)
 
 
 def _benchmark_result(
     key: str, preparation: PreparationResult, runs: Sequence[CompensationRunResult]
 ) -> CompensationBenchmarkResult:
-    """Collect the preparation and the runs of one benchmark into its result record.
-
-    Parameters
-    ----------
-    key : str
-        Key in :data:`~designoptpy.point.benchmarks.BENCHMARK_REGISTRY`.
-    preparation : PreparationResult
-        Preparation of the benchmark.
-    runs : sequence of CompensationRunResult
-        Finished runs, in run order.
-
-    Returns
-    -------
-    CompensationBenchmarkResult
-        The record, with the work time of the preparation and the runs.
-    """
+    """Collect the preparation and the finished runs of one benchmark into its result record."""
     entry = BENCHMARK_REGISTRY[key]
     return CompensationBenchmarkResult(
         benchmark_key=key,
@@ -1667,21 +1396,9 @@ def _study_document(
     only lists, numbers, Booleans, text, and ``None``, so
     :func:`~designoptpy.core.io.write_run_results` accepts them.
 
-    Parameters
-    ----------
-    settings : CompensationSweepSettings
-        Every study keyword after the defaults, as :class:`CompensationStudy` stores it.
-    selected : sequence of str
-        Keys of the benchmarks that run, in run order.
-    skipped : sequence of str
-        Selected keys without an A-space or without a B-space variable, in selection order.
-    finished : sequence of CompensationBenchmarkResult
-        Records of the benchmarks whose summary is printed, in run order.
-    in_progress : CompensationBenchmarkResult or None
-        Record of the benchmark that is running, with its finished runs so far, or ``None``.
-        A record without a finished run is left out of the document.
-    complete : bool
-        True for the final document of a finished study, False for a checkpoint.
+    ``finished`` holds the records whose summary is printed. ``in_progress`` is the record of
+    the running benchmark with its finished runs so far, or None. A record without a finished
+    run is left out. ``complete`` is True for the final document and False for a checkpoint.
 
     Returns
     -------
@@ -1884,16 +1601,9 @@ def run_compensation_sweep(
 ) -> CompensationStudy:
     """Compare the policies Old, ModeA, and ModeB on each selected benchmark.
 
-    For each selected benchmark, the function runs one preparation, then ``n_runs`` runs. Each
-    run draws ``n_points_per_run`` Latin hypercube A-space designs, runs the independent check,
-    and evaluates the same designs with the three policies. After the runs of a benchmark, the
-    function prints its summary table and draws its figure. At the end it prints
-    ``Elapsed time: <t> s.``. The module docstring explains the policies, the stopping rules,
-    and the counts.
-
-    The defaults run the full study, which is very long.
-    ``run_compensation_sweep(**FAST_FIRST_RUN)`` runs the reduced study of
-    :data:`FAST_FIRST_RUN`.
+    The module docstring describes the steps, the policies, the stopping rules, and the counts.
+    At the end, the function prints ``Elapsed time: <t> s.``. The defaults run the full study,
+    which is very long; :data:`FAST_FIRST_RUN` holds a reduced one.
 
     Parameters
     ----------
@@ -1909,7 +1619,7 @@ def run_compensation_sweep(
         Base of every stream identity, an integer in ``[0, 2**32)``.
     n_preparation_starts : int or None, default=None
         Nonnegative number of Latin hypercube preparation starts. ``None`` uses
-        ``PREPARATION_STARTS_PER_VARIABLE`` (10) per design variable. Zero prepares no design.
+        :data:`PREPARATION_STARTS_PER_VARIABLE` per design variable. Zero prepares no design.
     n_prepared_designs : int, "all", or None, default=None
         Positive number of prepared designs after which the preparation stops. ``None`` uses one
         per design variable. ``"all"`` solves every start.
@@ -1930,21 +1640,21 @@ def run_compensation_sweep(
         independent check off, so no witnessed false negative can appear.
     solver : StudySolver, default=slsqp_solver
         Point solver of every solve of the preparation and of the policies.
-    progress : callable, optional
+    progress : callable or None, default=None
         Called as ``progress(benchmark_key, stage, count)`` immediately before the work of each
         stage: ``"preparation"`` with ``count`` = the number of preparation starts, then for
         each run ``"witness-search"``, ``"Old"``, ``"ModeA"``, and ``"ModeB"`` with ``count`` =
         the one-based run number. The callback runs synchronously; its exception stops the
         study and propagates. With an ``executor``, it runs in this process after the result
-        of a unit arrives, in the same sequence as without one. Omitted reports no progress.
-    executor : concurrent.futures.Executor, optional
-        Runs each preparation and each run as an independent task. ``None`` (default) runs them
-        one after another in this process. The searches are many small Python-level calls that
-        hold the interpreter lock, so a :class:`~concurrent.futures.ProcessPoolExecutor` is the
-        useful choice; a supplied ``solver`` must then be picklable. The total work does not
-        fall. In one measurement with four processes, :data:`FAST_FIRST_RUN` took 2.7 s instead
-        of 5.8 s. The workers must not print, because a recorded run keeps only the console of
-        this process.
+        of a unit arrives, in the same sequence as without one. ``None`` reports no progress.
+    executor : concurrent.futures.Executor or None, default=None
+        Runs each preparation and each run as an independent task. ``None`` runs them one
+        after another in this process. The results do not depend on the executor. The
+        searches are many small Python-level calls that hold the interpreter lock, so a
+        :class:`~concurrent.futures.ProcessPoolExecutor` is the useful choice; a supplied
+        ``solver`` must then be picklable. The total work does not fall. In one measurement
+        with four processes, :data:`FAST_FIRST_RUN` took 2.7 s instead of 5.8 s. The workers
+        must not print, because a recorded run keeps only the console of this process.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new run folder ``<results_folder>/<run name>/<timestamp>``, where the run
         name is ``benchmarking_solution_compensation_spaces_run_compensation_sweep``. A
@@ -1998,15 +1708,11 @@ def run_compensation_sweep(
     With windows or ``keep_figures``, the figure of each benchmark stays open until the show
     step, so the default study holds 23 figures at once. Matplotlib warns ("More than 20
     figures have been opened") when it creates a pyplot figure while
-    ``figure.max_open_warning`` figures (20 by default) are open, because figures that are
-    never closed waste memory. The study keeps its figures open on purpose. It therefore draws
-    each figure with this limit set to the number of figures that were open before the call
-    plus one per benchmark that runs. Unless other code opens figures during the call, the
-    open figures stay below this limit, so the warning does not report the study figures.
+    ``figure.max_open_warning`` figures are open. The study keeps its figures open on purpose,
+    so it draws each figure with this limit set to the figures open before the call plus one per
+    benchmark that runs. Unless other code opens figures during the call, the warning does not
+    report the study figures.
     After each draw, the setting of the caller applies again.
-
-    The results do not depend on the executor or on the other selected benchmarks: every
-    stream comes from its identity, and every unit builds its own evaluators.
 
     Tradeoff: smaller refinement caps, fewer reused stored designs, a smaller witness budget,
     and lower solver limits reduce the work. They can also change the counts and the costs, and
@@ -2131,23 +1837,10 @@ def run_compensation_sweep(
             def finish_benchmark(
                 key: str, preparation: PreparationResult, runs: Sequence[CompensationRunResult]
             ) -> None:
-                """Print the summary of one benchmark, then draw and save its figure.
+                """Record and print the result of one benchmark, then draw and save its figure.
 
-                Parameters
-                ----------
-                key : str
-                    Benchmark key.
-                preparation : PreparationResult
-                    Preparation of the benchmark.
-                runs : sequence of CompensationRunResult
-                    Finished runs, in run order.
-
-                Returns
-                -------
-                None
-                    The result is appended to the benchmark list. A figure that is shown
-                    or kept is appended to the figure list of the call; a figure that is
-                    only saved is closed at once.
+                A figure that is shown or kept joins the figure list of the call; a figure
+                that is only saved is closed at once.
                 """
                 result = _benchmark_result(key, preparation, runs)
                 benchmarks.append(result)
@@ -2175,22 +1868,7 @@ def run_compensation_sweep(
             def write_checkpoint(
                 key: str, preparation: PreparationResult, runs: Sequence[CompensationRunResult]
             ) -> None:
-                """Replace ``Results.json`` with the study so far, after one finished run.
-
-                Parameters
-                ----------
-                key : str
-                    Key of the benchmark that is running.
-                preparation : PreparationResult
-                    Preparation of that benchmark.
-                runs : sequence of CompensationRunResult
-                    Its finished runs, in run order.
-
-                Returns
-                -------
-                None
-                    Without a run folder, the function writes nothing.
-                """
+                """Replace ``Results.json`` with the study so far, if there is a run folder."""
                 if run_folder is None:
                     return
                 document_settings, document_results = _study_document(
@@ -2340,11 +2018,6 @@ def print_compensation_summary(results: Sequence[CompensationBenchmarkResult]) -
     ----------
     results : sequence of CompensationBenchmarkResult
         Benchmark results, for example ``study.benchmarks``.
-
-    Returns
-    -------
-    None
-        No return value. The function prints with ``flush=True``.
 
     Notes
     -----
@@ -2535,22 +2208,7 @@ def plot_policy_evaluations(result: CompensationBenchmarkResult) -> Figure:
 if __name__ == "__main__":
 
     def print_compensation_progress(key: str, stage: str, count: int) -> None:
-        """Print the benchmark, the stage, and its count before the work of that stage.
-
-        Parameters
-        ----------
-        key : str
-            Selected benchmark key.
-        stage : str
-            ``"preparation"``, ``"witness-search"``, or a policy name.
-        count : int
-            Number of preparation starts, or the one-based run number.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Print the benchmark, the stage, and its count before the work of that stage."""
         print(f"Starting {key}: {stage}, count {count}", flush=True)
 
     parser = argparse.ArgumentParser(

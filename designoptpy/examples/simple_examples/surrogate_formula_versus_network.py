@@ -19,7 +19,9 @@ Two models learn the same training data:
   neural network is a flexible family of functions whose weights are fitted iteratively. In a
   cascade-forward network, the output layer receives the hidden activations and also the inputs
   directly. These direct input-to-output connections are the cascade-forward connections. The
-  network can represent the cross term. It trains on all 40 rows, without a validation split.
+  network can represent the cross term. It trains on all 40 rows, without a validation split,
+  with the limited-memory Broyden-Fletcher-Goldfarb-Shanno method with bounds (L-BFGS-B) and at
+  most 500 iterations.
 
 The smallest error of a formula without interaction. Write
 ``x_1 x_2 = (x_1 - 1/2)(x_2 - 1/2) + x_1/2 + x_2/2 - 1/4``. Under the uniform distribution on
@@ -31,7 +33,10 @@ the default formula, with ``b = [-0.25, 0.5, 1, 1, 0]``. So the best default for
 residual ``r``, with mean square ``E[r^2] = (1/12)(1/12) = 1/144``. Its smallest possible RMSE over
 the unit square is exactly ``1/12``, about 0.0833. The same bound holds for every additive
 function ``g(x_1) + h(x_2)``, because ``r`` is orthogonal to all of them. The formula fitted to 40
-rows and tested on 200 rows scatters around this value. The network can go far below it.
+rows and tested on 200 rows scatters around this value. The estimation error of the five
+parameters from 40 rows adds to the bound, so the test RMSE usually lies above it. The 200 test
+designs estimate the error over the whole square from a finite sample, so the test RMSE can also
+lie a little below ``1/12``. The network can go far below it.
 
 The formula is nonlinear in the design variables but linear in its five parameters. Its
 least-squares problem therefore has one minimum, which the solver finds from any start. A formula
@@ -122,13 +127,9 @@ def run(
 ) -> FormulaVersusNetworkResult:
     """Fit the formula and the network to the same data and print their test errors.
 
-    The function draws the training designs with ``generator.random((n_train, 2))`` and then
-    the test designs with ``generator.random((n_test, 2))``. It fits the default
-    :class:`designoptpy.surrogate.NonlinearSurrogate` and a
-    :class:`designoptpy.surrogate.CascadeForwardSurrogate` with one hidden layer, whose initial
-    weights come from the same generator. It prints the fitted formula parameters, whether the
-    formula used its linear fallback, both test errors next to the ``1/12`` bound, and the network
-    fit status.
+    One generator draws the training designs first, with ``generator.random((n_train, 2))``,
+    then the test designs, with ``generator.random((n_test, 2))``, and then the initial network
+    weights. The function also prints whether the formula used its linear fallback.
 
     Parameters
     ----------
@@ -160,14 +161,6 @@ def run(
     ValueError
         If a count lies below its minimum, or if ``rng`` is a negative integer seed. The checks
         run before the run folder is created, so an invalid input writes no file.
-
-    Notes
-    -----
-    The formula test RMSE estimates the population error over the unit square from a finite
-    sample, so it can lie a little below ``1/12``. The estimation error of the five parameters
-    from 40 rows adds to the population bound, so the RMSE usually lies above it.
-    The network trains with the limited-memory Broyden-Fletcher-Goldfarb-Shanno method with
-    bounds (L-BFGS-B), at most 500 iterations, on all training rows.
     """
     number_training_samples = validate_integer(
         number_training_samples, "number_training_samples", minimum=10

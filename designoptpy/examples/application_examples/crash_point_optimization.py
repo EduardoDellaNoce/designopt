@@ -33,12 +33,12 @@ constraint ``F1 + F2 >= E/0.3`` gives the smallest ``F2`` at ``F1 = F2``. The sc
 the score is ``-9.51854``.
 
 Normalization. A common factor for all three scales keeps the score order, but a gradient
-solver still sees the size of the gradient in its stopping test. The default factors
-``[5.3e3, 3.1392, 1.7e4]`` are 1/100 of the factors of ``crash_score_landscape.py``. With the
-100 times larger factors, the score gradient at the bad start is below the optimality
-tolerance of the solver. The solver then reports convergence at the bad start, and the check
-reports the candidate as not valid. The check exists because a convergence signal alone does
-not show that a candidate is good.
+solver still sees the size of the gradient in its stopping test. The default factors of
+:func:`run` are 1/100 of the factors of ``crash_score_landscape.py``. With the 100 times
+larger factors, the score gradient at the bad start is below the optimality tolerance of the
+solver. The solver then reports convergence at the bad start, and the check reports the
+candidate as not valid. The check exists because a convergence signal alone does not show
+that a candidate is good.
 
 Solver settings. Both searches use Sequential Least Squares Programming (SLSQP) through
 ``"scipy-minimize"`` with :data:`BASE_SOLVER_OPTIONS`: the objective tolerance ``ftol=1e-12``
@@ -144,6 +144,8 @@ class CandidateCheck(ImmutableArrayRecord):
         ``inside_design_space and good and physically_feasible``.
     converged : bool
         ``result.optimization.converged``: True for the statuses CONVERGED and OPTIMAL.
+        BEST_FEASIBLE_SELECTED, STALLED, a budget stop, and a failed final qualification give
+        False.
     useful_completion : bool
         ``converged and valid``.
     """
@@ -228,12 +230,9 @@ def check_candidate(
     Notes
     -----
     A deficit at most zero meets its requirement. The tolerance accepts a small positive
-    deficit, as a solver accepts a small constraint violation. The model is evaluated only for
-    a finite design inside the bounds. ``converged`` is ``result.optimization.converged``, the
-    library property that is true for the statuses CONVERGED and OPTIMAL. A comparison with
-    CONVERGED alone would report a solver that certifies optimality with OPTIMAL as a
-    budget-like stop. BEST_FEASIBLE_SELECTED, STALLED, a budget stop, and a failed final
-    qualification give ``converged=False``.
+    deficit, as a solver accepts a small constraint violation. ``converged`` uses the library
+    property instead of a comparison with CONVERGED alone, which would report a solver that
+    certifies optimality with OPTIMAL as a budget-like stop.
     """
     if not np.isfinite(tolerance) or tolerance < 0.0:
         raise ValueError("tolerance must be a finite real number of at least 0")
@@ -267,63 +266,17 @@ def check_candidate(
 
 
 def _peak_acceleration(performance: FloatArray, physical: FloatArray) -> FloatArray:
-    """Return the objective of the quantity search: the peak acceleration of each design.
-
-    Parameters
-    ----------
-    performance : FloatArray, shape (n, 3)
-        Crash responses: remaining energy [J], peak acceleration [m/s^2], and order [N].
-    physical : FloatArray, shape (n, 0)
-        Physical feasibility responses; the crash model has none.
-
-    Returns
-    -------
-    FloatArray, shape (n,)
-        Peak acceleration in metres per second squared.
-    """
+    """Return the objective of the quantity search: the peak acceleration [m/s^2] of each row."""
     return performance[:, 1]
 
 
 def _energy_and_order(performance: FloatArray, physical: FloatArray) -> FloatArray:
-    """Return the inequality constraints ``c(x) <= 0`` of the quantity search.
-
-    Parameters
-    ----------
-    performance : FloatArray, shape (n, 3)
-        Crash responses: remaining energy [J], peak acceleration [m/s^2], and order [N].
-    physical : FloatArray, shape (n, 0)
-        Physical feasibility responses; the crash model has none.
-
-    Returns
-    -------
-    FloatArray, shape (n, 2)
-        Remaining energy [J] and deformation order ``F1 - F2`` [N]. Both must be at most zero.
-    """
+    """Return the quantity-search constraints ``c(x) <= 0``: ``E_rem`` [J] and ``F1 - F2`` [N]."""
     return performance[:, [0, 2]]
 
 
 def _finite_vector(value: ArrayLike, size: int, name: str) -> FloatArray:
-    """Return a finite real vector of a given length, or raise an error that names the keyword.
-
-    Parameters
-    ----------
-    value : array_like
-        Candidate vector.
-    size : int
-        Required number of entries.
-    name : str
-        Keyword name for the error message.
-
-    Returns
-    -------
-    FloatArray, shape (size,)
-        The entries as a new float64 vector.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a real vector with ``size`` finite entries.
-    """
+    """Return a new float64 vector of ``size`` finite entries, or raise a ValueError naming it."""
     vector = as_vector(value, name=name)
     if vector.shape != (size,) or not np.all(np.isfinite(vector)):
         raise ValueError(f"{name} must be a finite vector with {size} entries")
@@ -331,19 +284,7 @@ def _finite_vector(value: ArrayLike, size: int, name: str) -> FloatArray:
 
 
 def _nonnegative_real(value: object, name: str) -> float:
-    """Return a finite nonnegative real number, or raise an error that names the keyword.
-
-    Parameters
-    ----------
-    value : object
-        Candidate real number.
-    name : str
-        Keyword name for the error message.
-
-    Returns
-    -------
-    float
-        The value as a built-in float.
+    """Return a finite nonnegative real number as a float, or raise an error that names it.
 
     Raises
     ------
@@ -361,25 +302,7 @@ def _nonnegative_real(value: object, name: str) -> float:
 
 
 def _flag(value: object, name: str) -> bool:
-    """Return a Boolean keyword, or raise ``TypeError`` that names it.
-
-    Parameters
-    ----------
-    value : object
-        Candidate truth value.
-    name : str
-        Keyword name for the error message.
-
-    Returns
-    -------
-    bool
-        The value itself.
-
-    Raises
-    ------
-    TypeError
-        If the value is not a Python Boolean.
-    """
+    """Return a Python Boolean keyword unchanged, or raise a TypeError that names it."""
     if not isinstance(value, bool):
         raise TypeError(f"{name} must be a bool")
     return value
@@ -390,7 +313,7 @@ def _effective_solver_options(
     solver_options: SolverOptions | None,
     max_iterations: int | None,
 ) -> SolverOptions | None:
-    """Return the options record of both searches after the lesson rules.
+    """Return the options record of both searches from the solver choice and the keywords.
 
     Parameters
     ----------
@@ -507,12 +430,10 @@ def run(
         a 2 x 2 grid.
     results_folder : str | pathlib.Path | None, default="RESULTS"
         Parent of a new ``<results_folder>/crash_point_optimization/<timestamp>`` run folder.
-        A relative path starts at the current folder. The run folder holds
-        ``Console Output.txt``, ``crash_candidates.png``, and last ``Results.json`` with the
-        settings and both candidate checks. The file holds no options record:
-        ``base_solver_options`` is true when the default solver ran without explicit
-        ``solver_options``, also with ``max_iterations``, which the file records apart. None
-        writes no file.
+        A relative path starts at the current folder. The module docstring lists the files.
+        ``Results.json`` holds no options record: ``base_solver_options`` is true when the
+        default solver ran without explicit ``solver_options``, also with ``max_iterations``,
+        which the file records apart. None writes no file.
     show_figures : bool, default=True
         Show the figure after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the window, and then closes the figure.

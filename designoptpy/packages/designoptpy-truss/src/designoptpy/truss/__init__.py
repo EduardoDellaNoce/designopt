@@ -1,15 +1,17 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Export truss analysis, plotting, parametric application models, and topology catalogues.
+"""Truss analysis, application models, and topology catalogues.
 
-The analysis solver computes linear axial equilibrium. Application models convert design rows
-into solver inputs and return performance and physical feasibility measures as a mapping result.
-One tube model takes bar properties and movable node coordinates together, with materials as
-functions of Young's modulus and an optional local (thin-shell) buckling ratio.
-The topology catalogues of :mod:`designoptpy.truss.topologies` provide named truss geometries
-with the start, design spaces, and settings of the truss teaching studies, and a research table
-of SSO tuning values per topology (:func:`truss_topology_tuning`).
+- :mod:`designoptpy.truss.analysis` solves the linear equilibrium of pin-jointed trusses.
+- :mod:`designoptpy.truss.models` evaluates design rows and returns performance and physical
+  feasibility measures as a mapping result.
+- :mod:`designoptpy.truss.topologies` provides named truss geometries, the settings of the
+  truss teaching studies, and a research table of solution space optimization (SSO) settings.
+- :mod:`designoptpy.truss.plotting` draws trusses with Matplotlib. This package does not
+  re-export it; import it from its module.
+
+The package namespace re-exports the main names of the first three modules.
 """
 
 from designoptpy.truss.analysis import (

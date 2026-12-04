@@ -1,14 +1,46 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Select samples by distance, estimate label boundaries, and search along bounded rays.
+"""Distance-based sample selection, class-boundary estimation, and line searches along rays.
 
-The functions use fixed metric parameters from one reference population, so block size does
-not change distance comparisons. A metric is either a SciPy distance name or a caller-defined
-distance function (:class:`DistanceFunction`, also called a custom metric). Nearest
-opposite-class samples approximate boundaries. A predicate is a function returning true or
-false for region membership. Line searches find two steps with different membership states,
-then narrow the interval between them.
+A distance metric is either a SciPy distance name, as accepted by
+:func:`scipy.spatial.distance.cdist`, or a distance function (:class:`DistanceFunction`, also
+called a custom metric). Names match under the choice-name rule of
+:mod:`designoptpy.core.choices`. An alias, such as ``"se"``, or a ``test_`` form (the SciPy
+reference implementation in Python) selects the same metric as its name. The standardized
+Euclidean metric (``"seuclidean"``) divides each squared coordinate difference by the variance
+``V`` of that coordinate. The Mahalanobis metric (``"mahalanobis"``) uses the inverse covariance
+``VI``, so it also accounts for coordinates that vary together.
+
+The operations compute distances in blocks of rows, to bound memory. If SciPy estimated ``V``
+or ``VI`` itself, the estimate would change from block to block. :func:`prepare_distance_metric`
+therefore estimates them once, from all rows of the operation (the pooled reference
+population), and every block uses the same fixed values. The block size then changes memory
+use only, not the result. A covariance close to singular is rejected: its inverse has a large
+relative error, so distances along its weak direction would be dominated by rounding.
+
+``normalize_dimensions`` maps the bounding box of the pooled points to the unit box before the
+distances are computed, so that coordinates with large ranges do not dominate. This affine map
+moves the origin. It therefore changes origin-sensitive metrics such as ``"cosine"`` and can
+create a zero vector, for which the cosine distance is undefined.
+
+For samples with two class labels, the samples nearest to the opposite class approximate the
+class boundary (:func:`closest_points_with_different_labels`). :func:`boundary_samples` joins
+these selections over several metrics, so the estimate includes different notions of
+proximity. :func:`select_max_distance` and :func:`sort_min_distance` make each choice from the
+current distances, without planning later choices. This greedy rule is a heuristic: its result
+need not be globally optimal.
+
+A region criterion is a function that receives candidate rows in one call and returns one
+Boolean membership state per row, optionally as the first element of a tuple.
+:func:`region_limit_line_search` finds where this state changes along a ray
+``initial + s * direction``, for steps ``s`` from 0 to the box face (the box-boundary step).
+Steps are in units of the direction vector. A first search probes increasing steps until the
+state differs from the state at the start, which gives a bracket. Bisection then halves the
+bracket repeatedly and keeps one endpoint in each state. The bracket is the nearest boundary
+only if the state changes once along the ray: a narrow region or several crossings between two
+probes can be missed. A search without a state change does not prove that the state is
+constant along the ray.
 """
 
 from __future__ import annotations
@@ -75,67 +107,50 @@ def _scipy_metric_name(metric: str) -> str:
     Parameters
     ----------
     metric : str
-        User-supplied SciPy distance name, an alias, or a ``test_`` name, in any ASCII letter
-        case and with ``-`` or ``_`` in the ``test_`` prefix.
+        SciPy distance name, alias, or ``test_`` name.
 
     Returns
     -------
     str
-        The matched name as SciPy spells it, for example ``"euclidean"`` for ``"Euclidean"``
-        and ``"test_euclidean"`` for ``"TEST-EUCLIDEAN"``. The misspelling ``"chebychev"``
-        becomes ``"chebyshev"``.
+        The matched name as SciPy spells it, for example ``"euclidean"`` for ``"Euclidean"`` and
+        ``"test_euclidean"`` for ``"TEST-EUCLIDEAN"``. An alias stays an alias. The misspelling
+        ``"chebychev"`` becomes ``"chebyshev"``.
 
     Raises
     ------
     ValueError
         If ``metric`` names no SciPy distance. The message lists the valid names.
-
-    Notes
-    -----
-    The choice-name rule of :mod:`designoptpy.core.choices` lowers only ASCII letters and
-    reads ``_`` as ``-``. The names go to SciPy in its own spelling, so SciPy selects the same
-    metric, with the same results, as for the name typed in that spelling. An alias stays an
-    alias in the returned name: SciPy maps it to its metric for the distance computation.
-    :func:`prepare_distance_metric` looks up the metric of the name in
-    ``_SCIPY_METRIC_OF_NAME`` to prepare its parameters.
     """
     name = parse_choice(metric, _SCIPY_METRIC_NAMES, name="metric")
     return "chebyshev" if name == "chebychev" else name
 
 
 class DistanceMetricError(ValueError):
-    """Report a distance that is undefined or cannot be represented in floating-point storage.
+    """A distance is NaN, infinite, or negative, so points cannot be ranked by it.
 
-    The operation cannot rank points from NaN or infinite implementation distances. Select a
-    defined metric/domain, disable origin-changing normalization for an origin-sensitive metric,
-    or rescale coordinates before retrying.
+    Choose a metric that is defined on the data, disable ``normalize_dimensions`` for an
+    origin-sensitive metric, or rescale the coordinates.
     """
 
 
 class DistanceFunction(Protocol):
-    """Define a callable interface that returns the distances between two blocks of point rows.
+    """Interface of a custom distance metric between two blocks of point rows.
 
-    A distance function, also called a custom metric, replaces a SciPy distance name in
+    A distance function can replace a SciPy distance name in
     :func:`closest_points_with_different_labels`, :func:`boundary_samples`,
-    :func:`select_max_distance`, :func:`sort_min_distance`, and
-    :func:`prepare_distance_metric`. A callable is a function or object that Python can call
-    with parentheses. Objects satisfy this interface without inheriting from a common class.
-    This capability-based interface uses structural typing, expressed through a Python protocol.
+    :func:`select_max_distance`, :func:`sort_min_distance`, and :func:`prepare_distance_metric`.
+    A class or function satisfies this protocol without inheriting from it. The contract:
 
-    Contract:
+    - The inputs are two ``float64`` matrices ``(n_first, d)`` and ``(n_second, d)`` in the
+      coordinates of the operation, after any normalization. They are read-only views.
+    - The function returns ``(n_first, n_second)`` finite nonnegative distances. Entry ``(i, j)``
+      is the distance from row ``i`` of ``first`` to row ``j`` of ``second``.
+    - Each entry must depend only on its own two rows. The operations pass blocks of rows of any
+      size, so this makes the selections independent of the block size.
 
-    - The inputs are two float64 matrices ``(n_first, d)`` and ``(n_second, d)`` in the
-      coordinates of the operation, after any normalization of the selector. They are
-      read-only views; the function must not modify them.
-    - The function returns ``(n_first, n_second)`` finite nonnegative distances. Entry
-      ``(i, j)`` is the distance from row ``i`` of ``first`` to row ``j`` of ``second``.
-    - Each entry must depend only on its own two rows. The selectors pass blocks of rows, and
-      the block size is not part of the contract. A row-independent function therefore gives
-      the same selections for every block size.
-
-    Bind extra settings of a distance function with a closure or ``functools.partial``. The
-    selectors check every returned distance: a wrong shape raises ``ValueError``, and NaN,
-    infinity, or a negative entry raises :class:`DistanceMetricError`.
+    Bind extra settings with a closure or ``functools.partial``. The operations check every
+    returned distance: a wrong shape raises ``ValueError``, and NaN, infinity, or a negative entry
+    raises :class:`DistanceMetricError`.
     """
 
     def __call__(self, first: FloatArray, second: FloatArray, /) -> ArrayLike:
@@ -144,9 +159,9 @@ class DistanceFunction(Protocol):
         Parameters
         ----------
         first : numpy.ndarray
-            Read-only float64 matrix of shape ``(n_first, d)``, one point per row.
+            Read-only ``float64`` matrix of shape ``(n_first, d)``, one point per row.
         second : numpy.ndarray
-            Read-only float64 matrix of shape ``(n_second, d)``, one point per row.
+            Read-only ``float64`` matrix of shape ``(n_second, d)``, one point per row.
 
         Returns
         -------
@@ -164,56 +179,44 @@ def closest_points_with_different_labels(
     distance_options: Mapping[str, object] | None = None,
     maximum_pairwise_distances: int | None = 1_000_000,
 ) -> BoolArray:
-    """Select samples that are nearest to at least one sample with the opposite label.
-
-    Fixed metric parameters keep nearest-neighbor comparisons consistent across processing
-    blocks.
+    """Select each sample that is the nearest opposite-label sample of some sample.
 
     Parameters
     ----------
     samples : array_like
-        Finite points stored with one sample per row.
+        Finite points, one per row.
     labels : array_like of bool
-        One binary class label per row.
+        One Boolean label per row.
     metric : str or DistanceFunction, default="euclidean"
-        Distance metric understood by :func:`scipy.spatial.distance.cdist`, or a
-        :class:`DistanceFunction`. The function receives blocks of the negative and positive
-        rows in the given coordinates; each entry must depend only on its own two rows.
-    distance_options : mapping, optional
-        Additional metric-specific keyword arguments. Only ``"seuclidean"``, its aliases, and
-        its ``test_`` form use the variance ``V``. Only ``"mahalanobis"``, its aliases, and its
-        ``test_`` form use the inverse covariance ``VI``. Other metrics ignore them, as
-        described for :func:`prepare_distance_metric`. A distance function accepts only ``V``
-        and ``VI``, which it ignores.
-    maximum_pairwise_distances : int | None, default=1000000
-        Positive maximum count of distance values stored in one block. ``None`` stores the
-        complete matrix of opposite-class distances in one block.
+        SciPy distance name or distance function (see the module docstring).
+    distance_options : mapping or None, default=None
+        Keyword arguments of a named metric. ``V`` and ``VI`` go only to their own metrics, as
+        in :func:`prepare_distance_metric`. A distance function accepts only ``V`` and ``VI``,
+        which it ignores. None estimates ``V`` or ``VI`` from all samples when the metric needs
+        them.
+    maximum_pairwise_distances : int or None, default=1000000
+        Largest number of distances in one block, at least 1. Tradeoff: a smaller block uses
+        less memory and more distance calls, with the same result. None computes all distances
+        between the two classes in one block.
 
     Returns
     -------
     numpy.ndarray
-        Boolean selection mask. For every point in each class, its nearest point in the
-        opposite class is marked. A single-class input returns an all-false mask.
+        Boolean mask over the rows. For each sample, its nearest sample of the opposite label is
+        True. A tie selects the lower row index. Input with one label only gives an all-False
+        mask.
 
     Raises
     ------
     ValueError
-        If samples are not finite or labels are not one Boolean per row. Also if
-        ``maximum_pairwise_distances`` is not a positive integer or None. Also if the metric
-        settings are invalid, singular, or ill-conditioned, as for
-        :func:`prepare_distance_metric`. Also if a distance function returns another shape
-        than its block.
+        If a sample is not finite, the labels are not one Boolean per row,
+        ``maximum_pairwise_distances`` is not None or a positive integer, or the metric settings
+        are invalid, as for :func:`prepare_distance_metric`. Also if a distance function returns
+        another shape than its block.
     TypeError
         If ``distance_options`` is not a mapping or None.
     DistanceMetricError
         If a distance is undefined, negative, or not representable.
-
-    Notes
-    -----
-    The block size changes memory use, not the result. Each block uses the same fixed metric
-    parameters, and running minima keep the nearest point found so far. A tie keeps the
-    point with the lower index. A distance function receives the same blocks as a named
-    metric, so it must be row-independent.
     """
 
     points = as_samples(samples)
@@ -294,56 +297,42 @@ def boundary_samples(
     distance_options: Mapping[str, object] | None = None,
     maximum_pairwise_distances: int | None = 1_000_000,
 ) -> BoolArray:
-    """Estimate a class boundary by selecting nearest opposite-class samples under several metrics.
-
-    The function returns the union of those selections, so the estimate includes different
-    geometric notions of proximity.
+    """Estimate a class boundary from the nearest opposite-label samples under several metrics.
 
     Parameters
     ----------
     samples : array_like
-        Finite points stored with one sample per row.
+        Finite points, one per row.
     labels : array_like of bool
-        One class label per row.
-    metrics : sequence of str or DistanceFunction
-        Distance metrics combined into the estimate: SciPy distance names, distance functions
-        (:class:`DistanceFunction`), or both.
-    distance_options : mapping, optional
-        One shared list of metric keyword arguments. The variance vector ``V`` goes only to
-        ``"seuclidean"``, and the inverse covariance ``VI`` goes only to ``"mahalanobis"``,
-        each also under its aliases and its ``test_`` form.
-        Every other key goes to every named metric, so a list with a distance function accepts
-        only ``V`` and ``VI``. ``None`` estimates ``V`` and ``VI`` from the pooled samples.
-    maximum_pairwise_distances : int | None, default=1000000
-        Positive maximum count of distance values stored in one metric block. ``None``
-        stores each complete distance matrix in one block.
+        One Boolean label per row.
+    metrics : sequence of str or DistanceFunction, optional
+        Metrics of the union: SciPy distance names, distance functions, or both. The default is
+        ``("euclidean", "seuclidean", "cityblock", "chebyshev", "mahalanobis")``.
+    distance_options : mapping or None, default=None
+        One shared mapping of metric keyword arguments. ``V`` goes only to ``"seuclidean"`` and
+        ``VI`` only to ``"mahalanobis"``, in any spelling. Every other key goes to every named
+        metric, so a list with a distance function accepts only ``V`` and ``VI``. None estimates
+        ``V`` and ``VI`` from all samples.
+    maximum_pairwise_distances : int or None, default=1000000
+        Largest number of distances in one block of one metric, at least 1. None computes each
+        distance matrix in one block.
 
     Returns
     -------
     numpy.ndarray
-        Boolean mask equal to the union of the :func:`closest_points_with_different_labels`
-        selections for ``metrics``. The defaults combine Euclidean, standardized Euclidean,
-        city-block, Chebyshev, and Mahalanobis distance.
+        Boolean mask: the union of the :func:`closest_points_with_different_labels` selections
+        for ``metrics``.
 
     Raises
     ------
     ValueError
         If an input or a metric setting is invalid, as for
-        :func:`closest_points_with_different_labels`. Singular pooled statistics raise; select
-        a metric list without ``"seuclidean"`` or ``"mahalanobis"`` (in any spelling), or
-        supply ``V`` or ``VI``.
+        :func:`closest_points_with_different_labels`. Singular pooled statistics raise; remove
+        ``"seuclidean"`` and ``"mahalanobis"`` from ``metrics``, or supply ``V`` or ``VI``.
     TypeError
         If ``distance_options`` is not a mapping or None.
     DistanceMetricError
         If a distance is undefined, negative, or not representable.
-
-    Notes
-    -----
-    Each statistic belongs to one metric. :func:`prepare_distance_metric` forwards it only to
-    that metric, so one explicit option list stays valid with the default list of several
-    metrics. A distance function adds its own selection to the union, as a named metric does.
-    It receives the row blocks of :func:`closest_points_with_different_labels`, so each entry
-    must depend only on its own two rows.
     """
 
     points = as_samples(samples)
@@ -368,37 +357,34 @@ def _distances(
     metric: str | DistanceFunction,
     options: Mapping[str, object] | None = None,
 ) -> FloatArray:
-    """Calculate finite distances using validated, fixed metric parameters.
+    """Return the checked distance matrix of two row blocks.
 
     Parameters
     ----------
     first, second : numpy.ndarray
-        Coordinate matrices with one sample per row with matching widths.
+        Point matrices of equal width, one point per row.
     metric : str or DistanceFunction
-        Effective SciPy metric selected for the operation, in the SciPy spelling that
-        :func:`prepare_distance_metric` returns, or a distance function.
+        SciPy name as :func:`prepare_distance_metric` returns it, or a distance function.
     options : mapping or None
-        Operation-fixed keyword parameters from :func:`prepare_distance_metric`. A distance
-        function receives none.
+        Fixed keyword arguments from :func:`prepare_distance_metric`. A distance function
+        receives none.
 
     Returns
     -------
     numpy.ndarray
-        Finite nonnegative matrix with one row per first point and one column per second
-        point. Legitimate zero distances are retained.
+        Finite nonnegative matrix of shape ``(n_first, n_second)``. Zero distances stay.
 
     Raises
     ------
     ValueError
-        If a distance function returns complex values or a shape other than
-        ``(n_first, n_second)``.
+        If a distance function returns complex values or another shape.
     DistanceMetricError
-        If the implementation yields NaN, infinity, or a negative distance.
+        If a distance is NaN, infinite, or negative.
 
     Notes
     -----
-    A distance function receives read-only views of the two blocks, so it cannot change the
-    coordinates of the operation by accident.
+    A distance function receives read-only views, so it cannot change the coordinates of the
+    operation by accident.
     """
     if not isinstance(metric, str):
         first_view = first.view()
@@ -436,22 +422,7 @@ def prepare_distance_metric(
     metric: str,
     distance_options: Mapping[str, object] | None = None,
 ) -> tuple[str, dict[str, object]]:
-    """Prepare the parameters of a named metric for this typed result form.
-
-    Parameters
-    ----------
-    samples : array_like
-        Finite coordinates of every row of the operation.
-    metric : str
-        SciPy distance metric name.
-    distance_options : mapping, optional
-        Authoritative metric options.
-
-    Returns
-    -------
-    tuple[str, dict[str, object]]
-        The effective metric name and its fixed options. The implementation documents both.
-    """
+    """Typed form for a metric name; the implementation below documents the function."""
     ...
 
 
@@ -461,22 +432,7 @@ def prepare_distance_metric(
     metric: DistanceFunction,
     distance_options: Mapping[str, object] | None = None,
 ) -> tuple[DistanceFunction, dict[str, object]]:
-    """Prepare a distance function for this typed result form.
-
-    Parameters
-    ----------
-    samples : array_like
-        Finite coordinates of every row of the operation.
-    metric : DistanceFunction
-        Caller-defined distance function.
-    distance_options : mapping, optional
-        ``None`` or a mapping with only ``V`` and ``VI``, which the function ignores.
-
-    Returns
-    -------
-    tuple[DistanceFunction, dict[str, object]]
-        The same distance function and an empty option dictionary.
-    """
+    """Typed form for a distance function; the implementation below documents the function."""
     ...
 
 
@@ -485,100 +441,71 @@ def prepare_distance_metric(
     metric: str | DistanceFunction,
     distance_options: Mapping[str, object] | None = None,
 ) -> tuple[str | DistanceFunction, dict[str, object]]:
-    """Prepare distance parameters from one pooled reference population.
+    """Fix the metric parameters of an operation from one pooled reference population.
 
-    The function estimates variances or covariance once, so later blocks use the same metric.
-    Singular, nonfinite, or ill-conditioned statistics raise ``ValueError``. The function never
-    replaces the metric.
-
-    Variance measures squared spread along one coordinate. Covariance also measures how
-    coordinates vary together. Standardized Euclidean distance divides squared coordinate
-    differences by variances. Mahalanobis distance uses inverse covariance to account for that
-    joint variation. A positive-definite matrix gives a positive quadratic form for every
-    nonzero difference. A singular covariance has a zero direction and no ordinary inverse.
+    The module docstring explains why the parameters are fixed. The function estimates ``V`` or
+    ``VI`` once, if the metric needs them and the caller does not supply them. It never replaces
+    the metric.
 
     Parameters
     ----------
     samples : array_like
-        Finite coordinates with one sample per row of all rows participating in the
-        operation. Apply any coordinate normalization before preparing this metric, then use
-        the same coordinates and returned parameters for every distance block or traversal
-        step.
+        Finite coordinates of all rows of the operation, one per row. Normalize them first, if
+        the operation normalizes, and use the same coordinates and the returned parameters for
+        every block.
     metric : str or DistanceFunction
-        SciPy distance metric name, or a :class:`DistanceFunction`. A name matches a SciPy
-        name, alias, or ``test_`` form under the choice-name rule: ASCII letter case does not
-        count, and ``_`` equals ``-``. An alias and a ``test_`` form get the same preparation
-        and checks as their metric name, so ``"se"``, ``"s"``, and ``"test_seuclidean"``
-        prepare like ``"seuclidean"``, and ``"mahal"``, ``"mah"``, and
-        ``"test_mahalanobis"`` prepare like ``"mahalanobis"``.
-    distance_options : mapping, optional
-        Authoritative metric options. Standardized Euclidean accepts a finite positive
-        variance vector V; Mahalanobis accepts a finite, symmetric, positive-definite,
-        well-conditioned inverse covariance VI. Only ``"seuclidean"``, its aliases, and its
-        ``test_`` form use ``V``. Only ``"mahalanobis"``, its aliases, and its ``test_`` form
-        use ``VI``. Other metrics ignore them without validation. A distance function accepts
-        only ``V`` and ``VI``, which it ignores like every other metric that does not use them.
+        SciPy distance name, alias, or ``test_`` form, under the choice-name rule; or a
+        :class:`DistanceFunction`. An alias or a ``test_`` form gets the preparation and checks
+        of its metric, so ``"se"`` and ``"test_seuclidean"`` prepare like ``"seuclidean"``.
+    distance_options : mapping or None, default=None
+        Metric keyword arguments. A supplied ``V`` (finite positive variances) or ``VI`` (inverse
+        covariance that passes the matrix test in the Notes) is used as given. Only
+        ``"seuclidean"`` uses ``V`` and only ``"mahalanobis"`` uses ``VI``, in any spelling; the
+        other metrics ignore them without a check. A distance function accepts only ``V`` and
+        ``VI``, which it ignores.
 
     Returns
     -------
     metric : str or DistanceFunction
-        Effective metric: the SciPy distance name, alias, or ``test_`` name that ``metric``
-        names under the choice-name rule of :mod:`designoptpy.core.choices`, in the SciPy
-        spelling. For example, ``"SEuclidean"`` gives ``"seuclidean"`` and ``"SE"`` gives
-        ``"se"``. The misspelling ``"chebychev"`` becomes ``"chebyshev"``. A distance
-        function is returned unchanged.
+        The matched SciPy name in its SciPy spelling, for example ``"seuclidean"`` for
+        ``"SEuclidean"`` and ``"se"`` for ``"SE"``. The misspelling ``"chebychev"`` becomes
+        ``"chebyshev"``. A distance function is returned unchanged.
     options : dict
-        Fixed options suitable for scipy.spatial.distance.cdist. They contain ``V`` only for
-        ``"seuclidean"`` and ``VI`` only for ``"mahalanobis"``, each also under its aliases and
-        its ``test_`` form. A distance function gets an empty dictionary.
+        Fixed keyword arguments for :func:`scipy.spatial.distance.cdist`, with ``V`` only for
+        ``"seuclidean"`` and ``VI`` only for ``"mahalanobis"``. Empty for a distance function.
 
     Raises
     ------
     ValueError
-        If ``metric`` is neither nonempty text nor callable, names no SciPy distance (the
-        message lists the valid names), or the samples are not finite.
-        Also if a distance function comes with an option other than ``V`` and ``VI``; bind
-        its settings with a closure instead. Also if a supplied
-        ``V`` has the wrong shape or a variance that is not positive and finite. Also if a
-        supplied ``VI`` has the wrong shape or fails the matrix test in the Notes. Also if a
-        pooled variance is not positive and finite, or a pooled covariance fails the matrix
-        test. The message names the metric and suggests an explicit metric such as
+        If ``metric`` is neither nonempty text nor callable, or names no SciPy distance (the
+        message lists the valid names), or a sample is not finite. Also if a distance function
+        comes with an option other than ``V`` and ``VI``; bind its settings with a closure
+        instead. Also if a supplied ``V`` has the wrong shape or a variance that is not positive
+        and finite, or a supplied ``VI`` has the wrong shape or fails the matrix test. Also if
+        a pooled variance is not positive and finite, or a pooled covariance fails the matrix
+        test; the message names the metric and suggests an explicit metric such as
         ``"euclidean"``.
     TypeError
         If ``distance_options`` is not a mapping or None.
 
     Notes
     -----
-    User-supplied ``V`` and ``VI`` values remain authoritative. Otherwise the standardized
-    variance or covariance inverse is derived exactly once from all reference and query rows
-    participating in a selection operation. The variance and covariance use the unbiased
-    ``n - 1`` divisor. Fewer than two rows give a zero estimate, which counts as singular.
+    The pooled variance and covariance use the unbiased ``n - 1`` divisor. Fewer than two rows
+    give a zero estimate, which counts as singular.
 
-    A covariance or a supplied ``VI`` passes the matrix test when all of these hold:
+    A covariance or a supplied ``VI`` passes the matrix test if:
 
-    - It is finite.
-    - It is symmetric within ``100 * spacing(max|matrix|)``.
-    - It has a Cholesky factorization, which exists exactly for a symmetric positive-definite
-      matrix.
-    - Its reciprocal 1-norm condition number ``1 / cond(matrix, 1)`` is above ``100 * eps``,
+    - it is finite;
+    - it is symmetric within ``100 * spacing(max|matrix|)``;
+    - it has a Cholesky factorization, which exists exactly for a symmetric positive-definite
+      matrix;
+    - its reciprocal 1-norm condition number ``1 / cond(matrix, 1)`` is above ``100 * eps``,
       where ``eps`` is the machine epsilon.
 
-    A nonsingular matrix can still be ill-conditioned. With a reciprocal condition near
-    ``1e-14``, its inverse has a large relative error, so Mahalanobis distances along the weak
-    direction are dominated by rounding. The test rejects such a metric instead of returning a
-    weakly founded ranking. A matrix and its inverse have the same condition number, so the
-    test applies equally to a covariance and to ``VI``.
-
-    Each statistic belongs to one metric, so the function forwards ``V`` and ``VI`` only to
-    their own metric. One shared option mapping then stays valid for a list of metrics, as in
-    :func:`boundary_samples`. SciPy would otherwise reject ``V`` or ``VI`` as an unexpected
-    keyword of another metric.
-
-    Without a prepared ``V`` or ``VI``, SciPy would estimate the statistic from the two blocks
-    of each call. That estimate would change with the block and would skip the checks above.
-    So the function decides the preparation by the metric that a name selects, not by its
-    spelling. An alias or a ``test_`` form keeps its spelling in the result, because SciPy
-    accepts ``V`` and ``VI`` under every spelling of their metric.
+    A matrix and its inverse have the same condition number, so the test applies equally to a
+    covariance and to ``VI``. ``V`` and ``VI`` go only to their own metric, so one shared option
+    mapping stays valid for a list of metrics, as in :func:`boundary_samples`; SciPy would reject
+    them as unexpected keywords of another metric.
     """
 
     if not (isinstance(metric, str) and metric) and not callable(metric):
@@ -651,25 +578,10 @@ def prepare_distance_metric(
 
 
 def _positive_definite_failure(matrix: FloatArray) -> str:
-    """Return why a square matrix is not a usable covariance, or an empty string.
+    """Return why a square matrix fails the matrix test of :func:`prepare_distance_metric`, or "".
 
-    Parameters
-    ----------
-    matrix : numpy.ndarray
-        Square matrix to test, a covariance or an inverse covariance.
-
-    Returns
-    -------
-    str
-        Empty when the matrix passes all of these tests. It is finite, symmetric within
-        ``100 * spacing(max|matrix|)``, and positive definite (a Cholesky factorization
-        exists). Its reciprocal 1-norm condition number is above ``100 * eps``. Otherwise
-        the string is a short reason for the error message.
-
-    Notes
-    -----
-    The function computes the reciprocal 1-norm condition number as ``1 / cond(matrix, 1)``.
-    A matrix without rows has nothing to test.
+    An empty matrix passes. A failure gives a short reason for the error message: ``"not
+    finite"``, ``"not symmetric"``, ``"not positive definite"``, or ``"ill-conditioned"``.
     """
     if matrix.shape[0] == 0:
         return ""
@@ -698,58 +610,42 @@ def select_max_distance(
     metric: str | DistanceFunction = "euclidean",
     distance_options: Mapping[str, object] | None = None,
 ) -> IntArray:
-    """Select query rows one at a time, each farthest from the references and earlier choices.
+    """Select query rows one at a time, each farthest from the references and the earlier choices.
 
     Each step chooses the query row whose nearest distance to the current reference set is
-    largest. The chosen row then joins the reference set. Fixed metric parameters preserve the
-    distance scale throughout the selection.
-
-    Normalization subtracts a coordinate offset and multiplies by a scale, an affine
-    transformation. The next row is chosen from current distances without planning later
-    choices; this is a greedy selection rule. It need not maximize overall separation globally.
+    largest; the chosen row then joins the reference set. This greedy rule need not maximize the
+    overall separation.
 
     Parameters
     ----------
     reference, query : array_like
-        Point matrices with one sample per row with equal column counts. ``reference`` may
-        have zero rows.
-    n_select : int, optional
-        Number of query rows to select; defaults to all rows.
+        Point matrices of equal width, one point per row. ``reference`` can have zero rows.
+    n_select : int or None, default=None
+        Number of query rows to select, in ``[0, n_query]``. None selects all rows.
     normalize_dimensions : bool, default=True
-        Translate and scale pooled points before measuring distances. This changes
-        origin-sensitive metrics such as cosine and can create a zero vector for which
-        cosine is undefined; disable normalization when the original origin is meaningful.
-    metric, distance_options : optional
-        SciPy distance name or :class:`DistanceFunction`, and keyword arguments. When
-        standardized Euclidean or Mahalanobis parameters are omitted, the function computes
-        them once from the pooled reference rows and all query rows. It holds them fixed
-        throughout selection, which chooses the farthest available row at each step. A singular
-        pooled estimate raises. Only ``"seuclidean"`` uses ``V`` and only ``"mahalanobis"``
-        uses ``VI``, each also under its aliases and its ``test_`` form. A distance function
-        receives the coordinates after the optional normalization: blocks of query rows
-        against the references, then the query rows against each selected row. Each entry
-        must depend only on its own two rows.
+        True maps the bounding box of the pooled rows to the unit box first (see the module
+        docstring). Use False when the origin of the coordinates is meaningful.
+    metric : str or DistanceFunction, default="euclidean"
+        SciPy distance name or distance function. A distance function receives blocks of query
+        rows against the references, then the query rows against each selected row.
+    distance_options : mapping or None, default=None
+        Metric keyword arguments, as in :func:`prepare_distance_metric`. None estimates ``V`` or
+        ``VI`` once from the pooled reference and query rows, after normalization.
 
     Returns
     -------
     numpy.ndarray
-        ``n_select`` distinct query-row indices starting at zero, in selection order. Each
-        chosen row maximizes its minimum distance to references and earlier selections.
-        A tie selects the lowest index.
+        ``n_select`` distinct zero-based query-row indices, in selection order. A tie selects the
+        lowest index. Without reference rows, the first choice is query row 0.
 
     Raises
     ------
     ValueError
-        If the widths differ, ``n_select`` is not an integer in ``[0, n_query]``, a point is
-        not finite, or the metric settings are invalid. Also if a distance function returns
-        another shape than its block.
+        If the widths differ, ``n_select`` is not an integer in ``[0, n_query]``, a point is not
+        finite, or the metric settings are invalid. Also if a distance function returns another
+        shape than its block.
     DistanceMetricError
-        If an implementation distance is undefined, negative, or unrepresentable.
-
-    Notes
-    -----
-    With no reference rows, every query row starts at infinite distance, so the first choice
-    is query row zero.
+        If a distance is undefined, negative, or not representable.
     """
 
     query_points = as_samples(query)
@@ -804,59 +700,50 @@ def sort_min_distance(
     metric: str | DistanceFunction = "euclidean",
     distance_options: Mapping[str, object] | None = None,
 ) -> tuple[IntArray, FloatArray]:
-    """Order samples along a nearest-neighbor path with the smallest longest segment.
+    """Order samples along a nearest-neighbor path with the shortest longest segment.
 
-    From each tested starting row, the function builds a path that repeatedly moves to the
-    nearest unvisited sample. Each path visits every sample once. The function returns the
-    path whose longest segment is shortest.
-
-    Choosing the nearest available row at each step is a greedy rule: it uses the current choice
-    without planning future segments. Comparing the tested starts improves this heuristic but
+    From each tested start row, the function builds a path that always moves to the nearest
+    unvisited sample, and returns the path whose longest segment is shortest. This greedy rule
     does not guarantee a globally optimal path.
 
     Parameters
     ----------
     query : array_like
-        Points stored with one sample per row, to be ordered.
-    n_initial_points : int, optional
-        Number of leading rows to try as starting points. Values are clipped to ``[1,
-        n_samples]``; all rows are tried by default.
+        Finite points, one per row.
+    n_initial_points : int or None, default=None
+        Number of leading rows tried as start, clipped to ``[1, n_samples]``. None tries all
+        rows. Tradeoff: fewer starts cost less work but can give a worse path.
     normalize_dimensions : bool, default=True
-        Translate and scale columns before distance calculation. This changes cosine
-        geometry and can create a zero vector; disable it when the original origin is
-        meaningful.
-    metric, distance_options : optional
-        SciPy distance name or :class:`DistanceFunction`, and keyword arguments. A singular
-        pooled estimate raises. Only ``"seuclidean"`` uses ``V`` and only ``"mahalanobis"``
-        uses ``VI``, each also under its aliases and its ``test_`` form. A distance function
-        receives all rows twice, as one ``(n, n)`` call in the coordinates after the optional
-        normalization.
+        True maps the bounding box of the rows to the unit box first (see the module
+        docstring). Use False when the origin of the coordinates is meaningful.
+    metric : str or DistanceFunction, default="euclidean"
+        SciPy distance name or distance function. A distance function receives all rows twice,
+        in one ``(n, n)`` call.
+    distance_options : mapping or None, default=None
+        Metric keyword arguments, as in :func:`prepare_distance_metric`.
 
     Returns
     -------
     order : numpy.ndarray
-        Row indices, starting at zero, of the best path from the tested starts.
+        Zero-based row indices of the best path.
     path_distance : numpy.ndarray
-        Nonnegative distance from the preceding row; the first entry is zero.
+        Distance of each row from the preceding row of the path; the first entry is zero.
 
     Raises
     ------
     ValueError
-        If ``n_initial_points`` is not an integer, a point is not finite, or the metric
-        settings are invalid. Also if a distance function returns another shape than
-        ``(n, n)``.
+        If ``n_initial_points`` is not an integer, a point is not finite, or the metric settings
+        are invalid. Also if a distance function returns another shape than ``(n, n)``.
     DistanceMetricError
-        If any implementation distance is undefined, negative, or unrepresentable.
+        If a distance is undefined, negative, or not representable.
 
     Notes
     -----
-    The default tries every input row. Reduce ``n_initial_points`` to bound traversal work at a
-    possible cost in path quality. The effective count is clipped to the available rows, which
-    are tried in their given order. Equal longest segments keep the earlier start, and equal
-    nearest distances choose the lower row index. A start therefore stops as soon as one of
-    its segments reaches the longest segment of the best earlier path, because it can no
-    longer replace that path. The full pairwise distance matrix is kept in memory, so memory
-    grows with the square of the row count.
+    The starts are tried in row order. Equal longest segments keep the earlier start, and equal
+    nearest distances choose the lower row index. A start stops as soon as one of its segments
+    reaches the longest segment of the best earlier path, because it can no longer replace that
+    path. The full distance matrix is kept in memory, so memory grows with the square of the row
+    count.
 
     Examples
     --------
@@ -926,108 +813,74 @@ def region_limit_line_search(
     initial_state: ArrayLike | None = None,
     batch_first_search: bool = False,
 ) -> tuple[FloatArray, FloatArray | None]:
-    """Search bounded rays for an interval with different membership states at its endpoints.
+    """Find, along bounded rays, a bracket where the region criterion changes state.
 
-    The function finds two steps with different membership states, then refines their
-    interval. It returns the initial-state endpoint first and the changed-state endpoint
-    second.
-
-    The predicate is a callback returning true or false for region membership. It receives all
-    candidate rows in one call, called vectorized evaluation.
+    The module docstring explains the search and its limits.
 
     Parameters
     ----------
     region_criterion : callable or None
-        Vectorized predicate returning one Boolean per sample, optionally as the first
-        element of a tuple. ``None`` searches only for the box boundary.
+        Region criterion (see the module docstring). None finds only the box-boundary step.
     initial_points, directions : array_like
-        Equally shaped matrices. Each row defines ``initial + step * direction``.
+        Matrices of equal shape, one ray per row: ``initial + step * direction``.
     design_space : Box
-        Inclusive bounds containing all initial points.
+        Bounds, included, that contain all initial points.
     max_iterations : int, default=20
-        Maximum iterations in the initial search and binary refinement (repeated interval
-        halving).
+        Largest number of probes after the first, and of bisection steps, at least 1.
     first_search : {"bracketing", "linear", "none"}, default="bracketing"
-        Initial probing strategy. ``"bracketing"`` starts at the box-boundary step divided
-        by ``2**min(max_iterations, 52)`` and doubles toward that boundary. ``"linear"`` uses
-        steps spaced by the box-boundary step divided by ``max_iterations``. ``"none"``
-        probes only the box boundary before refinement.
-    tolerance : float, optional
-        Positive absolute step-width stopping tolerance for bisection.
-    initial_state : array_like of bool, shape (n_rays,), optional
-        Known criterion states at the initial points. None (the default) evaluates the
-        criterion at the initial points. A caller that already evaluated these points
-        passes their states and saves one criterion call. The states must be the values
-        that the criterion returns for these points; a wrong state gives a wrong bracket.
-        It requires a ``region_criterion``.
+        First search. ``"bracketing"`` starts at the box-boundary step divided by
+        ``2**min(max_iterations, 52)`` and doubles the step up to the box-boundary step.
+        ``"linear"`` adds the box-boundary step divided by ``max_iterations`` at each probe.
+        ``"none"`` probes only the box-boundary step.
+    tolerance : float or None, default=None
+        Bisection stops when every bracket is at most this wide, positive and finite. None sets
+        no tolerance, so bisection runs up to ``max_iterations`` steps.
+    initial_state : array_like of bool or None, default=None
+        Known criterion states at the initial points, shape ``(n_rays,)``. None evaluates the
+        criterion there. Passing known states saves one criterion call, but a wrong state gives
+        a wrong bracket. It requires a ``region_criterion``.
     batch_first_search : bool, default=False
-        Evaluate the complete probe ladder of the first search in one criterion call,
-        instead of one call per probe step. The ladder has the same probe steps, built by
-        the same recurrence, and the search takes the first state change of each ray, so
-        the brackets are the same. Bisection is unchanged. This needs a row-independent
-        criterion: the state of a point must not depend on the other rows of the call.
-        Tradeoff: a default search makes at most 22 calls instead of 42, but the ladder
-        also evaluates the probes after an early state change, which the sequential
-        search skips, so it evaluates more rows. If a point of the full ladder is not
-        finite, the search falls back to the sequential first search, which evaluates
-        only the probes it needs. ``first_search="none"`` has one probe, so the option
-        changes nothing there.
+        True evaluates all probes of the first search in one criterion call instead of one call
+        per probe. The probes and the brackets are the same; bisection does not change. It
+        requires a criterion whose state of a point does not depend on the other rows of the
+        call. Tradeoff: the default search then makes at most 22 calls instead of 42, but it
+        also evaluates the probes after an early state change, so more rows. If a probe point is
+        not finite, the search uses the sequential first search. It has no effect with
+        ``first_search="none"``.
 
     Returns
     -------
     inside_step : numpy.ndarray
-        Refined endpoint retaining the initial predicate state.
-        If no sampled state change was found, this is the box-boundary step.
+        Bracket endpoint with the initial state, one step per ray. Without a state change, the
+        box-boundary step.
     outside_step : numpy.ndarray or None
-        Refined endpoint with a changed state. Rows without a sampled change are NaN.
-        If ``region_criterion`` is absent, this is ``None``.
+        Bracket endpoint with the changed state, NaN for a ray without a state change. None if
+        ``region_criterion`` is None.
 
     Raises
     ------
     TypeError
         If ``first_search`` is not a string.
     ValueError
-        If the point and direction shapes disagree with the design space, or a point or
-        direction is not finite. Also if an initial point lies outside the design space.
-        Also if ``max_iterations`` is not positive or ``first_search`` names no strategy.
-        Also if ``tolerance`` is not positive and finite, or the criterion does not return one
-        Boolean per sample. Also if ``initial_state`` is not one Boolean per ray, or it is
-        given without a ``region_criterion``. Also if a distance to a box face along a
-        nonzero direction component, a box-boundary step, or a ray point
-        ``initial + step * direction`` is not finite. Rescale the coordinates or the
-        direction in that case.
+        If the shapes of the points, directions, and design space disagree, a point or direction
+        is not finite, or an initial point lies outside the design space. Also if
+        ``max_iterations`` is below 1, ``first_search`` names no strategy, ``tolerance`` is not
+        positive and finite, the criterion does not return one Boolean per row, or
+        ``initial_state`` is not one Boolean per ray or comes without a ``region_criterion``.
+        Also if a distance to a box face, a box-boundary step, or a ray point is not finite;
+        rescale the coordinates or the direction then.
 
     Notes
     -----
-    Repeatedly halving the detected interval is bisection. It preserves the endpoint states and
-    narrows their bracket to the tolerance or iteration limit. The initial state can be true or
-    false. Endpoint names refer to agreement with that initial state. Bisection also stops
-    when every midpoint equals one of its endpoints in floating-point arithmetic, because no
-    further halving can change a bracket.
+    Bisection also stops when every midpoint equals one of its endpoints in floating-point
+    arithmetic, because no further halving can change a bracket. The bracketing start uses at
+    most 52 halvings: a smaller step cannot be resolved relative to the box-boundary step, so
+    more halvings would only add criterion calls. A zero direction has a box-boundary step of 0.
 
-    The bracketing start uses at most 52 halvings. A step below ``2**-52`` of the
-    box-boundary step is not resolvable relative to that step, so more halvings would only
-    add criterion calls. The start ``maximum * 2**-k`` uses :func:`numpy.ldexp`, which scales
-    by a power of two without forming ``2**max_iterations``, so a large ``max_iterations``
-    cannot overflow.
-
-    To interpret the bracket as the nearest boundary, membership must change only once along
-    the bounded ray. Multiple crossings or narrow intervals can lie between probes. The search
-    can then skip an earlier transition or miss every transition. No sampled state change does
-    not prove constant membership along the ray.
-
-    Steps are measured in units of each direction vector, so the point at step ``s`` is
-    ``initial + s * direction``. A zero direction has a box-boundary step of zero.
-
-    The criterion receives only points inside the inclusive design space. A step never
-    exceeds the box-boundary step, so the exact ray point lies in the box, but rounding of
-    ``initial + s * direction`` can place a face point a few units in the last place outside
-    it. The search clips each finite ray point to the box bounds before every criterion call:
-    in the sequential first search, the batched first search, and the bisection. The clip
-    changes only such rounded points. Without it, a criterion that maps rows to other
-    coordinates can reject a face point; the hit-and-run sampler, for example, then raised a
-    domain error for every region that reaches a box face. The Rust hit-and-run chain uses
-    the same rule (free coordinates are clipped to ``[0, 1]``).
+    The exact ray point lies in the box, but rounding of ``initial + s * direction`` can place a
+    point on a face a few units in the last place outside it. Every finite ray point is clipped to
+    the box before the criterion call, so the criterion receives only in-box rows. A criterion that
+    maps rows to other coordinates then does not reject a face point.
     """
 
     initial = as_samples(initial_points)
@@ -1162,7 +1015,7 @@ def _probe_ladder(
     increments: FloatArray | None,
     max_iterations: int,
 ) -> FloatArray:
-    """Return every first-search probe step of each ray, as the sequential search forms them.
+    """Return all first-search probe steps of each ray, as the sequential search forms them.
 
     Parameters
     ----------
@@ -1173,19 +1026,18 @@ def _probe_ladder(
     increments : numpy.ndarray of shape (n_rays,) or None
         Step increment of the linear search. None doubles each step (bracketing).
     max_iterations : int
-        Maximum number of probe steps after the first.
+        Largest number of probe steps after the first.
 
     Returns
     -------
     numpy.ndarray of shape (n_rays, n_probes)
-        Probe steps in search order. A ray stops at its box-boundary step; the entries
-        after its last probe are NaN.
+        Probe steps in search order. A ray stops at its box-boundary step; the entries after its
+        last probe are NaN.
 
     Notes
     -----
-    The recurrence is the one of the sequential search: ``min(2 * step, maximum)`` for
-    bracketing and ``min(step + increment, maximum)`` for the linear search. The probe
-    steps are therefore bit-identical to the steps that the sequential search evaluates.
+    The recurrence equals that of the sequential search, so the probe steps are bit-identical to
+    the steps that it evaluates.
     """
     probes = [first_probe]
     active = first_probe < maximum
@@ -1212,12 +1064,12 @@ def _batched_first_search(
     box_lower: FloatArray,
     box_upper: FloatArray,
 ) -> tuple[FloatArray, FloatArray, BoolArray] | None:
-    """Evaluate a complete probe ladder in one criterion call and bracket the first change.
+    """Evaluate a full probe ladder in one criterion call and bracket the first state change.
 
     Parameters
     ----------
     criterion : callable
-        Row-independent region predicate, as for :func:`_criterion_state`.
+        Row-independent region criterion.
     origins, directions : numpy.ndarray of shape (n_rays, n_dimensions)
         Ray origins and directions.
     initial_state : numpy.ndarray of bool, shape (n_rays,)
@@ -1225,21 +1077,19 @@ def _batched_first_search(
     ladder : numpy.ndarray of shape (n_rays, n_probes)
         Probe steps from :func:`_probe_ladder`; NaN marks no probe.
     box_lower, box_upper : numpy.ndarray of shape (n_dimensions,)
-        Inclusive bounds of the design space.
+        Bounds of the design space.
 
     Returns
     -------
     tuple or None
-        ``(lower, upper, has_boundary)``: for each ray with a state change, the probe step
-        before the first change (0 for the first probe) and the step of the first change.
-        The entries of rays without a change are not used by the caller. None when a
-        ladder point is not finite; the caller then runs the sequential first search.
+        ``(lower, upper, has_boundary)``: for each ray with a state change, the probe step before
+        the first change (0 for the first probe) and the step of the first change. The entries of
+        rays without a change are not used. None if a ladder point is not finite.
 
     Notes
     -----
-    The ray points use the expression of :func:`_ray_state`, including the clip to the
-    inclusive box bounds after the finiteness check. Each point therefore has the bits of
-    the point that the sequential search evaluates at the same step.
+    The points use the expression and the clip of :func:`_ray_state`, so each point has the bits
+    of the point that the sequential search evaluates at the same step.
     """
     rays, columns = np.nonzero(~np.isnan(ladder))
     steps = ladder[rays, columns]
@@ -1265,17 +1115,16 @@ def _nearest_distances(
     metric: str | DistanceFunction,
     options: Mapping[str, object] | None,
 ) -> FloatArray:
-    """Calculate nearest distances in bounded blocks using the same fixed metric parameters.
+    """Return the distance from each query row to its nearest reference row, computed in blocks.
 
     Parameters
     ----------
     query, reference : numpy.ndarray
-        Finite coordinate matrices with equal widths. References must have at least one row.
+        Finite point matrices of equal width. ``reference`` has at least one row.
     metric : str or DistanceFunction
-        Effective SciPy distance metric or distance function from
-        :func:`prepare_distance_metric`.
+        Metric from :func:`prepare_distance_metric`.
     options : mapping or None
-        Fixed metric parameters for every block.
+        Fixed metric parameters of every block.
 
     Returns
     -------
@@ -1285,15 +1134,12 @@ def _nearest_distances(
     Raises
     ------
     DistanceMetricError
-        If a calculated distance is undefined or unrepresentable.
+        If a distance is undefined or not representable.
 
     Notes
     -----
-    Each pairwise block holds at most 1024 reference rows and at most ``1024 * 1024``
-    distances, so it uses at most 8 MiB of float64 distances. The query rows of a block fill
-    this budget: one reference row allows about one million query rows in one block. Running
-    minima retain one value per query and preserve dense tie behavior. Each pair distance
-    and its minimum do not depend on the block size.
+    A block holds at most 1024 reference rows and ``1024 * 1024`` distances (8 MiB of
+    ``float64``). Each distance and each minimum are independent of the block size.
     """
     reference_block = 1024
     query_block = (1024 * 1024) // min(reference.shape[0], reference_block)
@@ -1312,25 +1158,13 @@ def _nearest_distances(
 
 
 def _labels(value: ArrayLike, size: int) -> BoolArray:
-    """Require one Boolean label for each sample.
-
-    Parameters
-    ----------
-    value : array_like
-        Candidate label vector.
-    size : int
-        Number of samples.
-
-    Returns
-    -------
-    numpy.ndarray
-        Boolean vector with ``size`` entries.
+    """Return the labels as a Boolean vector with one entry per sample.
 
     Raises
     ------
     ValueError
-        If the labels do not have a Boolean data type, are not one-dimensional, or have
-        another length. Numeric zeros and ones are rejected; convert them to Boolean first.
+        If the labels are not a one-dimensional Boolean array of length ``size``. Numeric zeros
+        and ones are rejected; convert them to Boolean first.
     """
     labels = np.asarray(value)
     if labels.dtype != np.bool_ or labels.ndim != 1 or labels.size != size:
@@ -1339,29 +1173,28 @@ def _labels(value: ArrayLike, size: int) -> BoolArray:
 
 
 def _criterion_state(criterion: RegionCriterion, samples: FloatArray) -> BoolArray:
-    """Extract the primary region-predicate output and require Boolean state values.
+    """Call the region criterion once and return its Boolean states as a flat vector.
 
     Parameters
     ----------
     criterion : callable
-        Region predicate called once with all ``samples``. A tuple result stores the
-        membership mask first; later entries are ignored.
+        Region criterion. Of a tuple result, only the first entry is used.
     samples : numpy.ndarray
         Points to classify, one per row.
 
     Returns
     -------
     numpy.ndarray
-        Flattened Boolean membership vector with one entry per sample.
+        One Boolean state per sample.
 
     Raises
     ------
     ValueError
-        If the mask does not have a Boolean data type or has another entry count.
+        If the states do not have a Boolean data type or have another entry count.
 
     Notes
     -----
-    Requiring a Boolean data type keeps a numeric score, such as a signed distance, from being
+    The Boolean data type is required so that a numeric score, such as a signed distance, is not
     read as a membership state.
     """
     value = criterion(samples)
@@ -1381,45 +1214,35 @@ def _ray_state(
     box_lower: FloatArray,
     box_upper: FloatArray,
 ) -> BoolArray:
-    """Evaluate the region predicate at the ray points ``origin + step * direction``.
+    """Return the region-criterion state at the ray points ``origin + step * direction``.
 
     Parameters
     ----------
     criterion : callable
-        Region predicate, as for :func:`_criterion_state`.
+        Region criterion.
     origins, directions : numpy.ndarray
-        Ray origins and directions with one ray per row.
+        Ray origins and directions, one ray per row.
     steps : numpy.ndarray
-        One step per ray, at most the box-boundary step of that ray.
+        One step per ray, at most its box-boundary step.
     box_lower, box_upper : numpy.ndarray
-        Inclusive bounds of the design space, one entry per coordinate.
+        Bounds of the design space, one entry per coordinate.
 
     Returns
     -------
     numpy.ndarray
-        One Boolean membership state per ray.
+        One Boolean state per ray.
 
     Raises
     ------
     ValueError
-        If a ray point is not finite, before the predicate is called, or if the predicate
-        output is invalid.
+        If a ray point is not finite (checked before the criterion call), or the criterion
+        result is invalid.
 
     Notes
     -----
-    The exact ray point lies inside the finite box, because the step never exceeds the box
-    limit. Rounding of ``step * direction`` at a face near the float64 limit can still
-    overflow. The finiteness check keeps an infinite coordinate from reaching the predicate.
-    Rounding can also place a face point a few units in the last place outside the box. The
-    function therefore clips each finite point to the inclusive box bounds before the
-    predicate call. The clip changes only such rounded points, so the predicate always
-    receives in-box rows. A predicate that maps the rows to other coordinates, such as
-    :meth:`Box.interpolate` of the hit-and-run sampler, then does not reject a face point.
-    The Rust hit-and-run chain applies the same rule: free coordinates are clipped to
-    ``[0, 1]``. The clip runs after the finiteness check, so an overflowed coordinate still
-    raises instead of becoming a face value.
-    The points are formed in one buffer: the product, then the sum in place. Products and
-    sums commute exactly, so the points equal ``origins + steps * directions``.
+    Near the ``float64`` limit, rounding of ``step * direction`` can overflow at a face. The
+    finiteness check runs before the clip to the box (see :func:`region_limit_line_search`), so
+    an overflowed coordinate raises instead of becoming a face value.
     """
     with np.errstate(over="ignore", invalid="ignore"):
         points = np.multiply(directions, steps[:, None])

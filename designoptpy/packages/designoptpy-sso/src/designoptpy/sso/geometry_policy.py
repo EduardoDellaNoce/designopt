@@ -1,12 +1,19 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Limit geometry enumeration and optional convex comparison solve work.
+"""Bound the work of geometry comparisons, and report geometry that is unavailable.
 
-Read-only policies carry a positive integer limit for each comparison, its rounding precision,
-and the solver tolerance of its convex comparisons.
-Comparisons check cell and combination limits before enumeration. The optional solve limit
-applies before linear-program construction. None leaves that limit disabled.
+Solution space optimization (SSO) compares candidate regions, for example to test convergence
+or containment. A comparison describes each region in normalized domain coordinates: a box by its
+corners, a convex region by its vertices, a corner-removal region by its exposed faces. It then
+compares the descriptions, for convex geometry with linear programs. This work can grow
+combinatorially with the dimension.
+
+:class:`GeometryWorkPolicy` sets limits on this work. A comparison checks its limits before it
+enumerates or builds the linear programs. A limit never selects a cheaper, weaker proof: a
+comparison that would exceed a limit reports the geometry as unavailable
+(:class:`GeometryUnavailableError`, :class:`GeometryEvidence`). An unavailable comparison is
+never reported as zero change.
 """
 
 import math
@@ -15,51 +22,47 @@ from numbers import Real
 
 
 class GeometryUnavailableError(ValueError):
-    """Report geometry that cannot be certified within the configured work budgets.
+    """Report geometry that cannot be computed or certified.
+
+    Invalid user inputs raise ordinary validation errors instead, so a caller can tell an
+    unavailable proof from a wrong input.
 
     Parameters
     ----------
     message : str
         Description of the unavailable operation.
     status : str
-        ``work-limit``, ``arithmetic-unavailable``, ``membership-tolerance``, or
-        ``hull-consistency``. Invalid user inputs use ordinary validation errors instead.
+        Reason, kept unchanged in the ``status`` attribute:
+
+        - ``"work-limit"``: the work would exceed a work limit, such as a limit of
+          :class:`GeometryWorkPolicy` or a ``maximum_candidates`` cap.
+        - ``"arithmetic-unavailable"``: a value is outside the floating-point range, or a
+          Qhull or distance computation of the geometry failed.
+        - ``"membership-tolerance"``: a region with a positive membership tolerance cannot be
+          certified from its nominal geometry.
+        - ``"hull-consistency"``: the fit of a convex hull region failed in Qhull, or the hull
+          facets disagree with the inside evidence.
     """
 
     def __init__(self, message: str, *, status: str) -> None:
-        """Initialize an unavailable-geometry error and its evidence status.
-
-        Parameters
-        ----------
-        message : str
-            Explanation of the unavailable geometry calculation.
-        status : str
-            Evidence token: work-limit, arithmetic-unavailable, membership-tolerance,
-            or hull-consistency. The constructor stores the supplied token unchanged.
-
-        Returns
-        -------
-        None
-            No return value. Initialize the ValueError message and retain status for
-            callers that distinguish unavailable proof from invalid user inputs.
-        """
+        """Store the message and the status (see the class docstring)."""
         super().__init__(message)
         self.status = status
 
 
 @dataclass(frozen=True, slots=True)
 class GeometryEvidence:
-    """Store a geometric comparison without replacing unavailable work by zero.
+    """Result of one geometry comparison; an unavailable comparison is not zero change.
 
     Attributes
     ----------
     change : float | None
-        Normalized set change, or ``None`` when comparison was unavailable.
+        Normalized set change, or ``None`` when the comparison was unavailable.
     complete : bool
-        Whether the change was calculated and can support convergence.
+        Whether the change was computed and can support convergence.
     status : str
-        ``complete``, ``work-limit``, ``arithmetic-unavailable``, ``membership-tolerance``, or
-        ``hull-consistency``.
+        ``"complete"``, or the status of the :class:`GeometryUnavailableError` that stopped
+        the comparison.
     """
 
     change: float | None
@@ -69,25 +72,25 @@ class GeometryEvidence:
 
 @dataclass(frozen=True, slots=True)
 class GeometryWorkPolicy:
-    """Bound geometry cells and optional convex comparison work, and set the comparison precision.
+    """Work limits, rounding, and solver tolerance of geometry comparisons.
 
-    Geometry cells are coordinate intervals and their multidimensional combinations used to compare
-    region membership.
+    A geometry cell is a product of coordinate intervals that a comparison enumerates to compare
+    region membership. A limit that a comparison would exceed makes the comparison unavailable
+    (see the module docstring).
 
     Parameters
     ----------
     maximum_cells : int, default=100000
-        Positive hard cap on a geometry comparison's cell enumeration. The cells are corner
-        partition cells and points, and the corners of a box compared with convex geometry.
+        Positive cap on the cells that one comparison enumerates: corner partition cells and
+        points, and the corners of a box compared with convex geometry.
     maximum_linear_programs : int | None, default=None
-        Optional cap on the total convex-distance solves for one comparison.
-        A symmetric comparison counts both directed solves.
-        Limits produce unavailable proof; they do not select a cheaper proof.
+        Positive cap on the convex-distance solves of one comparison. A symmetric comparison
+        counts both directed solves. ``None`` sets no cap.
     precision_digits : int, default=12
         Decimal places, from 0 to 15, to which every comparison description is rounded in
         normalized domain coordinates: box endpoints, convex vertices, and corner faces.
     maximum_combinations : int, default=1000000
-        Positive hard cap on the plane-intersection candidates of one planar reconstruction.
+        Positive cap on the plane-intersection candidates of one planar reconstruction.
     linear_program_tolerance : float, default=1e-9
         Real tolerance in ``[1e-10, 1e-3]``, in normalized domain units. It sets the
         feasibility and optimality (dual feasibility) tolerances of every convex-distance
@@ -114,12 +117,12 @@ class GeometryWorkPolicy:
 
     ``linear_program_tolerance`` does not change the metric, the box-to-box comparisons (rounded
     endpoints without a tolerance), the corner comparisons, or the planar redundancy proofs,
-    which use their own ``redundancy_margin``. The default keeps every earlier result. The
-    containment allowance follows the solver tolerance, because the allowance exists to absorb
-    solver error: a solve at tolerance ``t`` can report a boundary vertex at a distance of order
-    ``t``. The lower end of the domain is the smallest feasibility tolerance that the HiGHS
-    solver of SciPy accepts. Above ``1e-3`` a containment claim would admit vertices a
-    thousandth of a domain width outside the container.
+    which use their own ``redundancy_margin``. The containment allowance follows the solver
+    tolerance, because the allowance exists to absorb solver error: a solve at tolerance ``t``
+    can report a boundary vertex at a distance of order ``t``. The lower end of the domain is
+    the smallest feasibility tolerance that the HiGHS solver of SciPy accepts. Above ``1e-3``,
+    a containment claim would admit vertices a thousandth of a domain width outside the
+    container.
     """
 
     maximum_cells: int = 100_000
@@ -129,28 +132,7 @@ class GeometryWorkPolicy:
     linear_program_tolerance: float = 1e-9
 
     def __post_init__(self) -> None:
-        """Require positive non-Boolean limits, or None for optional controls.
-
-        No call-time inputs.
-
-        The method reads ``maximum_cells``, ``maximum_combinations``,
-        ``maximum_linear_programs``, ``precision_digits``, and ``linear_program_tolerance``.
-        Required caps are positive non-Boolean integers. The solve cap may be None. Precision
-        is a non-Boolean integer from 0 through 15. The tolerance is a non-Boolean real number
-        in ``[1e-10, 1e-3]``, stored as a built-in float. These controls limit certification work
-        without turning unavailable geometry into zero change.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Raises
-        ------
-        ValueError
-            A limit, the precision, or the tolerance is outside its domain; see the class
-            documentation.
-        """
+        """Check the field domains and store the tolerance as a built-in float."""
         for name in ("maximum_cells", "maximum_combinations"):
             limit = getattr(self, name)
             if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:

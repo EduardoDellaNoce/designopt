@@ -34,15 +34,18 @@ the target and the cut anchor apart: the plane passes through the cut anchor.
 
 What a run prints, saves, and shows. A call of :func:`run`, and also direct execution, prints,
 for each dimension of the preferential diagrams, the target row, the cut anchor, the unit
-normal, and the rows outside the trimmed region (marking good designs). It records the console
-output in a new ``RESULTS/trimming_method_schematics/<timestamp>`` folder below the current
-folder and saves 13 figures: ``planar_1d.png``, ``planar_2d.png``, ``planar_3d.png``,
-``planar_preferential_1d.png``, ``planar_preferential_2d.png``,
+normal, and the rows outside the trimmed region (marking good designs). The default run prints
+the targets 1, 2, and 2 (zero-based rows); the one-dimensional cut at 0.33 also removes the
+good design 0.12, and the two-dimensional cut also removes the good design ``(0.12, 0.61)``.
+The run records the console output in a new ``RESULTS/trimming_method_schematics/<timestamp>``
+folder below the current folder and saves 13 figures: ``planar_1d.png``, ``planar_2d.png``,
+``planar_3d.png``, ``planar_preferential_1d.png``, ``planar_preferential_2d.png``,
 ``planar_preferential_3d.png``, ``corner_1d.png``, ``corner_2d.png``,
 ``corner_3d_separate.png``, ``corner_3d_overlay.png``, ``hole_1d.png``, ``hole_2d.png``, and
-``hole_3d.png``, and ``Results.json``, the settings and the printed values. Then it shows the
-figures and waits until their windows close. ``results_folder=None``, or the script option
-``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, opens no window.
+``hole_3d.png``. It also saves ``Results.json``, the settings and the printed values. Then it
+shows the figures and waits until their windows close. ``results_folder=None``, or the script
+option ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, opens no
+window.
 
 Interactive path. Import the module and inspect the cuts, or split a box yourself:
 
@@ -184,27 +187,7 @@ _VIEW_AZIMUTH: Final = -127.5
 
 
 def _checked_real(value: object, name: str) -> float:
-    """Return a finite real input as a float.
-
-    Parameters
-    ----------
-    value : object
-        Candidate value.
-    name : str
-        Keyword name for the error messages.
-
-    Returns
-    -------
-    float
-        The checked value.
-
-    Raises
-    ------
-    TypeError
-        If ``value`` is not a real number (a Boolean is not a number here).
-    ValueError
-        If ``value`` is NaN or infinite.
-    """
+    """Return a finite real number as a float; raise TypeError for a Boolean or a non-number."""
     if isinstance(value, bool) or not isinstance(value, numbers.Real):
         raise TypeError(f"{name} must be a real number; received {type(value).__name__}")
     number = float(value)
@@ -214,35 +197,12 @@ def _checked_real(value: object, name: str) -> float:
 
 
 def _unit_box(dimension: int) -> Box:
-    """Return the unit domain ``[0, 1]^dimension``.
-
-    Parameters
-    ----------
-    dimension : int
-        Number of coordinates, at least 1.
-
-    Returns
-    -------
-    Box
-        The unit box.
-    """
+    """Return the unit domain ``[0, 1]^dimension``."""
     return Box(np.zeros(dimension), np.ones(dimension))
 
 
 def _is_full_dimensional(points: FloatArray) -> bool:
-    """Return whether points span their whole coordinate space.
-
-    Parameters
-    ----------
-    points : FloatArray
-        Points of shape ``(k, d)``.
-
-    Returns
-    -------
-    bool
-        True when the points hold ``d + 1`` affinely independent rows, so their convex hull
-        has a positive ``d``-dimensional volume.
-    """
+    """Return whether ``(k, d)`` points hold ``d + 1`` affinely independent rows."""
     if points.shape[0] < points.shape[1] + 1:
         return False
     return bool(np.linalg.matrix_rank(points[1:] - points[0], tol=1e-12) == points.shape[1])
@@ -280,26 +240,20 @@ def split_box_by_plane(
 
     Notes
     -----
-    The function evaluates the signed value ``s = normal . (corner - anchor)`` at the ``2^d``
-    box corners. The kept vertices are the corners with ``s >= 0`` plus the point where the
-    plane crosses each box edge whose end values have opposite signs,
-    ``corner_1 + t (corner_2 - corner_1)`` with ``t = s_1 / (s_1 - s_2)``. The removed vertices
-    are the corners with ``s <= 0`` plus the same edge points. Repeated rows are removed, and a
-    corner on the plane belongs to both sets. The convex hull of each set is the part, because
-    the intersection of a box and a half-space is convex and its vertices are box corners or
-    edge crossings. This exact edge intersection replaces a search with sample rays. A side
-    with no full-dimensional part, for example a plane through a corner that touches the box
-    only there, is still returned; a drawing skips it.
+    The intersection of a box and a half-space is convex, and its vertices are box corners or
+    the points where the plane crosses a box edge. Each part is therefore the convex hull of its
+    corners (signed value ``s = normal . (corner - anchor)`` of the right sign) and the edge
+    crossings, without a search. A corner on the plane belongs to both parts, and each vertex
+    array has no repeated rows. A side with no
+    full-dimensional part, for example a plane that touches the box only at a corner, is still
+    returned; a drawing skips it.
 
-    The function computes ``s`` and the crossings in exact rational arithmetic
-    (:class:`fractions.Fraction`). Each float is a ratio of two integers, so the sums,
-    products, and quotients have no rounding, underflow, or overflow. Thus each sign of ``s``
-    is exact, and each crossing coordinate is rounded once, to the nearest float. The parts
-    therefore depend only on the direction of the normal, also for a tiny or huge normal and
-    for a box with sides of very different lengths. Floating-point arithmetic can lose a term
-    that decides a sign: a product can underflow or overflow, and a sum can absorb a small term
-    next to a large one. The exact path stays fast, because a box has at most eight corners and
-    twelve edges.
+    The signs and crossings use exact rational arithmetic (:class:`fractions.Fraction`). In
+    floating point, a product can underflow or overflow and a sum can absorb a small term, which
+    can flip a sign. With exact arithmetic, each sign is exact and each crossing coordinate is
+    rounded once. The parts therefore depend only on the direction of the normal, also for a
+    tiny or huge normal and for a box with sides of very different lengths. A box has at most
+    eight corners and twelve edges, so the exact path stays fast.
     """
     lower, upper = box.lower, box.upper
     dimension = lower.size
@@ -481,34 +435,12 @@ def _draw_part(
 
 
 def _is_3d(axes: Axes) -> bool:
-    """Return whether ``axes`` are three-dimensional axes.
-
-    Parameters
-    ----------
-    axes : Axes
-        Matplotlib axes.
-
-    Returns
-    -------
-    bool
-        True for ``mpl_toolkits.mplot3d`` axes.
-    """
+    """Return whether ``axes`` are ``mpl_toolkits.mplot3d`` axes."""
     return getattr(axes, "name", "") == "3d"
 
 
 def _hide_ticks(axes: Axes) -> None:
-    """Hide the tick marks and tick labels of every axis.
-
-    Parameters
-    ----------
-    axes : Axes
-        Two- or three-dimensional axes.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Hide the tick marks and tick labels of every axis."""
     axes.set_xticks([])
     axes.set_yticks([])
     if _is_3d(axes):
@@ -531,14 +463,15 @@ def draw_planar_cut_diagram(
     good designs (green open circles), the rejected designs (red crosses), the target rejected
     design (a larger red cross), the cut anchor (a grey dot; the plane passes through it), the
     normal arrow from the cut anchor into the kept part, and in three dimensions the wireframe
-    of the domain box. One- and two-coordinate designs go on two-dimensional axes (a
-    one-coordinate diagram draws at ``y = 0``), three-coordinate designs on three-dimensional
-    axes.
+    of the domain box. It sets equal axis scales for two coordinates and a cube box for three,
+    and it hides the ticks.
 
     Parameters
     ----------
     axes : Axes
-        Caller axes. The function adds artists and never clears or replaces earlier content.
+        Caller axes: two-dimensional for one or two coordinates (a one-coordinate diagram draws
+        at ``y = 0`` and keeps the caller's vertical scale), three-dimensional for three. The
+        function adds artists and never clears or replaces earlier content.
     design_space : Box
         Domain of dimension ``d`` in ``{1, 2, 3}``.
     cut : PlanarCut
@@ -572,12 +505,9 @@ def draw_planar_cut_diagram(
 
     Notes
     -----
-    The diagram shows the half-space of the cut inside ``design_space``. It is a picture of
-    one cut, not of the full :class:`~designoptpy.sso.PlanarRegion`: the region membership
-    also intersects the cuts with the envelope box of the inside evidence. The function sets
-    equal axis scales for two coordinates and a cube box for three, and it hides the ticks. A
-    one-coordinate diagram keeps the caller's vertical scale, because its vertical axis holds
-    no coordinate.
+    The diagram shows the half-space of one cut inside ``design_space``, not the full
+    :class:`~designoptpy.sso.PlanarRegion`: the region membership also intersects the cuts with
+    the envelope box of the inside evidence.
     """
     from designoptpy.core.plotting.style import (
         BAD_COLOR,
@@ -618,18 +548,7 @@ def draw_planar_cut_diagram(
     removed_region = _draw_part(axes, removed_points, color=PHASE_COLOR, alpha=_REMOVED_ALPHA)
 
     def coordinates(points: FloatArray) -> list[FloatArray]:
-        """Return the plotted coordinate arrays of points: ``y = 0`` for one coordinate.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Points of shape ``(k, d)``.
-
-        Returns
-        -------
-        list of FloatArray
-            Two arrays for ``d`` in ``{1, 2}``, three for ``d = 3``.
-        """
+        """Return the plotted coordinate arrays of points; one coordinate adds ``y = 0``."""
         if dimension == 1:
             return [points[:, 0], np.zeros(points.shape[0])]
         return [points[:, index] for index in range(dimension)]
@@ -779,12 +698,14 @@ def run(
     For each dimension, the function trims a fresh planar region of the unit domain with the
     first rejected design as the only target, so the region holds exactly the cut made for it.
     The one- and two-dimensional designs are fixed; the nine three-dimensional designs are a
-    Latin hypercube sample of ``[0, 1]^3``.
+    Latin hypercube sample of ``[0, 1]^3``. The printed removed rows are the rows outside the
+    trimmed region.
 
     Parameters
     ----------
     trimming_slack : float, default=0.5
-        Trimming slack of the preferential cuts; a real number in ``[0, 1)``.
+        Trimming slack of the preferential cuts; a real number in ``[0, 1)``. Slack 1 is
+        rejected, because the inclusive plane then keeps its target and no cut exists to draw.
     rng : numpy.random.Generator, int, or None, default=4
         Source of the three-dimensional designs, converted once with
         ``numpy.random.default_rng``. An integer seed gives reproducible designs. A Generator
@@ -822,12 +743,7 @@ def run(
 
     Notes
     -----
-    At slack 1 the inclusive plane keeps its target, so no cut exists to draw; the function
-    rejects that value before the run folder exists. The default run prints the targets 1, 2,
-    and 2 (zero-based rows); the one-dimensional cut at 0.33 also removes the good design
-    0.12, and the two-dimensional cut also removes the good design ``(0.12, 0.61)``. The
-    removed rows are the rows outside the trimmed region. A figure that fails to draw or save
-    is closed before the error propagates.
+    A figure that fails to draw or save is closed before the error propagates.
     """
     slack = _checked_real(trimming_slack, "trimming_slack")
     if not 0.0 <= slack < 1.0:
@@ -938,6 +854,9 @@ def run(
 def _legend(figure: Figure, entries: list[str], *, one_dimensional: bool = False) -> None:
     """Add one legend below the panels with proxies for the named roles.
 
+    A region surface, a polygon, and an arrow have no clean legend glyph of their own in every
+    view, so every entry uses a proxy artist without data.
+
     Parameters
     ----------
     figure : Figure
@@ -947,16 +866,6 @@ def _legend(figure: Figure, entries: list[str], *, one_dimensional: bool = False
         region, a normal vector, a removed design, or one of the diagram layers.
     one_dimensional : bool, default=False
         Draw region proxies as thick lines, as the one-dimensional views draw the regions.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A region surface, a polygon, and an arrow have no clean legend glyph of their own in every
-    view, so every entry uses a proxy artist without data.
     """
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
@@ -970,37 +879,13 @@ def _legend(figure: Figure, entries: list[str], *, one_dimensional: bool = False
     )
 
     def region(color: str, alpha: float) -> Artist:
-        """Return the proxy of a region in the role color ``color``.
-
-        Parameters
-        ----------
-        color : str
-            Role color.
-        alpha : float
-            Opacity of a filled region.
-
-        Returns
-        -------
-        Artist
-            A thick line for one-dimensional views, else a filled patch.
-        """
+        """Return a region proxy: a thick line in one dimension, else a patch."""
         if one_dimensional:
             return Line2D([], [], color=color, linewidth=3.0)
         return Patch(facecolor=color, alpha=alpha)
 
     def arrow(color: str) -> Artist:
-        """Return a proxy that shows an arrow glyph in ``color``.
-
-        Parameters
-        ----------
-        color : str
-            Arrow color.
-
-        Returns
-        -------
-        Artist
-            A ``Line2D`` without data whose marker is a right arrow.
-        """
+        """Return a data-free ``Line2D`` proxy whose marker is a right arrow in ``color``."""
         return Line2D([], [], color=color, marker=r"$\rightarrow$", markersize=14, linestyle="none")
 
     proxies: dict[str, Artist] = {
@@ -1043,21 +928,7 @@ def _legend(figure: Figure, entries: list[str], *, one_dimensional: bool = False
 
 
 def _removed_design(axes: Axes, point: FloatArray) -> None:
-    """Mark the rejected design of a pure schematic with the bad marker.
-
-    Parameters
-    ----------
-    axes : Axes
-        Two- or three-dimensional axes.
-    point : FloatArray
-        Plotted coordinates of the design: two values on two-dimensional axes, three on
-        three-dimensional axes.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Mark the rejected design of a pure schematic at the plotted coordinates ``point``."""
     from designoptpy.core.plotting.style import BAD_COLOR
 
     axes.plot(
@@ -1073,16 +944,8 @@ def _removed_design(axes: Axes, point: FloatArray) -> None:
 def _finish_3d(axes: Axes) -> None:
     """Set the view of a three-dimensional schematic of the unit domain.
 
-    Parameters
-    ----------
-    axes : Axes
-        Three-dimensional axes.
-
-    Returns
-    -------
-    None
-        No return value. The function sets the limits ``[0, 1]`` on every axis, a cube box,
-        the camera, and hidden axes, and it draws the artists in the order added.
+    The function sets the limits ``[0, 1]`` on every axis, a cube box, the camera, and hidden
+    axes, and it draws the artists in the order added.
 
     Notes
     -----
@@ -1104,6 +967,8 @@ def _draw_rows_1d(
 ) -> None:
     """Draw one-dimensional kept and removed segments on horizontal rows.
 
+    The function also marks the rejected design on each row and hides the ticks.
+
     Parameters
     ----------
     axes : Axes
@@ -1111,12 +976,6 @@ def _draw_rows_1d(
     rows : list of tuple
         ``(y, kept, removed)`` per row; ``kept`` and ``removed`` list ``(start, stop)``
         segments of ``[0, 1]``.
-
-    Returns
-    -------
-    None
-        No return value. The function also marks the rejected design on each row and hides
-        the ticks.
     """
     from designoptpy.core.plotting.style import ITEM_COLORS, PHASE_COLOR
 
@@ -1130,18 +989,7 @@ def _draw_rows_1d(
 
 
 def _draw_planar_1d(figure: Figure) -> None:
-    """Draw the two orientations of a one-dimensional planar cut.
-
-    Parameters
-    ----------
-    figure : Figure
-        Empty figure.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Draw the two orientations of a one-dimensional planar cut."""
     from designoptpy.core.plotting.style import ITEM_COLORS
 
     axes = figure.subplots()
@@ -1174,23 +1022,15 @@ def _draw_planar_1d(figure: Figure) -> None:
 
 
 def _normal_title(normal: tuple[float, ...]) -> str:
-    """Return a panel title that states an unnormalized normal, for example ``$n = (1, 1)$``.
-
-    Parameters
-    ----------
-    normal : tuple of float
-        Normal before normalization.
-
-    Returns
-    -------
-    str
-        Math text; math text draws the minus sign of a negative entry.
-    """
+    """Return a math-text panel title of an unnormalized normal, for example ``$n = (1, 1)$``."""
     return "$n = (" + ", ".join(f"{value:g}" for value in normal) + ")$"
 
 
 def _draw_planar_panels(figure: Figure, normals: tuple[tuple[float, ...], ...]) -> None:
     """Draw one planar cut per normal through the anchor ``0.3`` of the unit domain.
+
+    Two-coordinate panels draw filled polygons and an arrow of length 0.2; three-coordinate
+    panels draw hull surfaces and an arrow of length 0.3.
 
     Parameters
     ----------
@@ -1198,12 +1038,6 @@ def _draw_planar_panels(figure: Figure, normals: tuple[tuple[float, ...], ...]) 
         Empty figure.
     normals : tuple of tuple of float
         Six normals of two or three coordinates, before normalization.
-
-    Returns
-    -------
-    None
-        No return value. Two-coordinate panels draw filled polygons and an arrow of length
-        0.2; three-coordinate panels draw hull surfaces and an arrow of length 0.3.
     """
     from designoptpy.core.plotting.style import ITEM_COLORS, PHASE_COLOR
 
@@ -1265,11 +1099,6 @@ def _draw_preferential(
         Zero-based index of the dimension: 0, 1, or 2 for one, two, or three coordinates.
     normal_scale : float
         Length of the normal arrow.
-
-    Returns
-    -------
-    None
-        No return value.
     """
     dimension = index + 1
     axes = figure.subplots(subplot_kw={"projection": "3d" if dimension == 3 else None})
@@ -1308,15 +1137,7 @@ def _draw_preferential(
 def _draw_corner_1d(figure: Figure) -> None:
     """Draw the two corner directions of a one-dimensional corner cut.
 
-    Parameters
-    ----------
-    figure : Figure
-        Empty figure.
-
-    Returns
-    -------
-    None
-        No return value. The lower row removes above the anchor, the upper row below it.
+    The lower row removes above the anchor, the upper row below it.
     """
     axes = figure.subplots()
     domain = _unit_box(1)
@@ -1340,17 +1161,9 @@ def _draw_corner_1d(figure: Figure) -> None:
 def _draw_corner_2d(figure: Figure) -> None:
     """Draw the four corner directions of a two-dimensional corner cut.
 
-    Parameters
-    ----------
-    figure : Figure
-        Empty figure.
-
-    Returns
-    -------
-    None
-        No return value. The panel at row ``r`` (0 at the top) and column ``c`` (0 at the left)
-        removes the corner with the direction ``(c == 1, r == 0)``, so the position of the
-        panel equals the position of the removed corner.
+    The panel at row ``r`` (0 at the top) and column ``c`` (0 at the left) removes the corner
+    with the direction ``(c == 1, r == 0)``, so the position of the panel equals the position of
+    the removed corner.
     """
     from designoptpy.core.plotting.style import ITEM_COLORS, PHASE_COLOR
     from designoptpy.sso.box_plotting import plot_box
@@ -1380,23 +1193,14 @@ def _draw_corner_2d(figure: Figure) -> None:
 
 
 def _signs_title(direction: BoolArray) -> str:
-    """Return a corner direction as a math-text title of signs, for example ``$(-, -, +)$``.
-
-    Parameters
-    ----------
-    direction : BoolArray
-        Corner direction; true (``+``) removes above the anchor.
-
-    Returns
-    -------
-    str
-        Math text with one sign per coordinate.
-    """
+    """Return a corner direction as a math-text title of signs, for example ``$(-, -, +)$``."""
     return "$(" + ", ".join("+" if entry else "-" for entry in direction) + ")$"
 
 
 def _draw_corner_3d(figure: Figure, *, overlay: bool) -> None:
     """Draw the eight corner directions of a three-dimensional corner cut.
+
+    Panel ``k`` (row-major) removes ``all_corner_directions(3)[k]``.
 
     Parameters
     ----------
@@ -1405,11 +1209,6 @@ def _draw_corner_3d(figure: Figure, *, overlay: bool) -> None:
     overlay : bool
         False draws all eight sub-boxes, the removed one grey. True draws the whole domain,
         enlarged by 0.001 per face, as kept, and then the removed sub-box over it.
-
-    Returns
-    -------
-    None
-        No return value. Panel ``k`` (row-major) removes ``all_corner_directions(3)[k]``.
     """
     from designoptpy.core.plotting.style import ITEM_COLORS, PHASE_COLOR
     from designoptpy.sso.box_plotting import plot_box
@@ -1443,21 +1242,10 @@ def _draw_corner_3d(figure: Figure, *, overlay: bool) -> None:
 
 
 def _draw_hole(figure: Figure, dimension: int) -> None:
-    """Draw a bounded hole of half-size 0.1 around the rejected design.
+    """Draw a bounded hole of half-size 0.1 around the rejected design in ``dimension`` (1 to 3).
 
-    Parameters
-    ----------
-    figure : Figure
-        Empty figure.
-    dimension : int
-        Number of coordinates, 1, 2, or 3.
-
-    Returns
-    -------
-    None
-        No return value. The hole is a concept for comparison; DesignOptPy has no hole-removal
-        trimming method. A caption above the view states this, so a saved figure carries the
-        notice.
+    A caption above the view states that DesignOptPy has no hole-removal trimming method, so a
+    saved figure carries the notice.
     """
     from designoptpy.core.plotting.style import ITEM_COLORS, PHASE_COLOR
     from designoptpy.sso.box_plotting import plot_box

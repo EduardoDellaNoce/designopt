@@ -16,7 +16,9 @@ space ``[-2, 2]^2``.
 
 A call of :func:`run`, and also direct execution, prints the sample counts, the bounds of
 the strict and the relaxed box, the count of excluded samples inside the strict box, and the
-counts of boundary and shape-definition samples. It records this console output in a new
+counts of boundary and shape-definition samples. With the default seed, 21 excluded samples lie
+inside the strict box, and the run marks 94 boundary samples and 8 shape-definition samples.
+These counts depend on the random draws. The run records the console output in a new
 ``RESULTS/bounding_box_samples/<timestamp>`` folder below the current folder and saves one
 figure, ``bounding_boxes.png``: the labeled samples, both boxes, the boundary samples, and
 the shape-definition samples. Then it shows the figure and waits until its window closes.
@@ -108,8 +110,7 @@ def run(
     rng : numpy.random.Generator, int, or None, default=4
         Random generator, integer seed, or None for fresh operating-system entropy.
         ``numpy.random.default_rng`` converts it once. It draws the included rows first and
-        the excluded rows second. The fixed default seed makes a run repeat. A supplied
-        generator advances. NumPy's global random state is never used.
+        the excluded rows second. A supplied generator advances.
     number_included : int, default=200
         Number of included samples, uniform in ``[-1, 1]^2``; a positive integer. With
         ``number_excluded``, the run needs at least three samples in total (see Notes).
@@ -128,7 +129,7 @@ def run(
         Keep the figure open as a pyplot figure after the call. With ``show_figures``, the
         window opens without waiting. Without ``show_figures``, nothing is displayed until
         the caller calls ``pyplot.show()``. With ``results_folder=None`` and both options
-        False, the call draws no figure.
+        false, the call draws no figure.
 
     Returns
     -------
@@ -152,10 +153,7 @@ def run(
     nonsingular covariance, so the run needs at least three samples in total. Samples that
     lie almost on one line can still fail the conditioning test of the boundary selection,
     which then raises ``ValueError``; uniform draws make this very unlikely.
-
-    With the default seed, the run marks 94 boundary samples and 8 shape-definition samples,
-    and 21 excluded samples lie inside the strict box. These counts depend on the random
-    draws. A figure that fails to draw or save is closed before the error propagates.
+    A figure that fails to draw or save is closed before the error propagates.
     """
     number_included = validate_integer(number_included, "number_included", minimum=1)
     number_excluded = validate_integer(number_excluded, "number_excluded", minimum=1)
@@ -253,21 +251,16 @@ def _draw_boxes(axes: Axes, evidence: BoundingBoxEvidence) -> None:
     Parameters
     ----------
     axes : matplotlib.axes.Axes
-        Empty destination axes, created inside the figure style.
+        Empty destination axes, created inside the figure style. The function adds six
+        labeled layers, the axis labels, and the title to ``axes`` and the legend to its
+        figure.
     evidence : BoundingBoxEvidence
         Result to draw.
 
-    Returns
-    -------
-    None
-        The function adds six labeled layers, the axis labels, the legend, and the title.
-
     Notes
     -----
-    Green circles mark included samples and red crosses excluded samples, so the labels stay
-    apart also without color. The marked samples are drawn on top: boundary samples as
-    larger grey rings and shape-definition samples as purple stars. Each box is a rectangle
-    outline without fill. A light outline color (cyan) gets a darker shade, as in the library
+    Circles mark included samples and crosses excluded samples, so the labels stay apart
+    also without color. A light box outline color gets a darker shade, as in the library
     views, so that it stays visible on white.
     """
     from matplotlib.patches import Rectangle

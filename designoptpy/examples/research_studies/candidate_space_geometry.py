@@ -55,17 +55,20 @@ planar proposal cannot remove it and the trimming adds no cut.
 What a run prints, saves, and shows. A call of :func:`run`, and also direct execution, prints
 the hull membership and growth, the planar cuts, the corner cuts and the good designs that they
 remove, the anchor displacements of corner growth, and the good designs that each trimming
-order keeps. It records the console output in a new
-``RESULTS/candidate_space_geometry/<timestamp>`` folder below the current folder and saves eight
-figures: ``hull_membership.png``, ``hull_growth.png``, ``hull_score.png``,
-``planar_score.png``, ``corner_removal.png``, ``corner_growth.png``, ``corner_score.png``, and
-``trimming_order.png``, and ``Results.json``, the settings and the printed values. Then it
-shows the figures and waits until their windows close. ``results_folder=None``, or the script
-option ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, opens no window.
+order keeps. The default run prints 10 of 20 hull designs inside a hull of 6 vertices, 4
+planar cuts, 5 corner cuts that remove the rows 5, 6, 9, 11, 12, 17, 21, 22, 25, 27, 28, and
+29, and 8 (listed order) and 9 (shuffled order) of 17 good designs kept. The run records the
+console output in a new ``RESULTS/candidate_space_geometry/<timestamp>`` folder below the
+current folder and saves eight figures: ``hull_membership.png``, ``hull_growth.png``,
+``hull_score.png``, ``planar_score.png``, ``corner_removal.png``, ``corner_growth.png``,
+``corner_score.png``, and ``trimming_order.png``. It also saves ``Results.json``, the
+settings and the printed values. Then it shows the figures and waits until their windows
+close. ``results_folder=None``, or the script option ``--no-save``, writes no file.
+``show_figures=False``, or ``--no-show``, opens no window.
 
-The default score grids have 1000 by 1000 points. :data:`FAST_FIRST_RUN` uses 201 by 201
-points: ``run(**FAST_FIRST_RUN)`` or ``python candidate_space_geometry.py --fast-first-run``.
-A coarser grid draws coarser contours and boundaries; it changes no printed number.
+For a quick first look, use ``run(**FAST_FIRST_RUN)`` or
+``python candidate_space_geometry.py --fast-first-run``. :data:`FAST_FIRST_RUN` draws coarser
+score grids and changes no printed number.
 
 Interactive path. Import the module and inspect the regions without figures:
 
@@ -146,8 +149,8 @@ SCORE_LEVELS: Final[FloatArray] = np.linspace(-0.5, 2.5, 31)
 class CandidateSpaceGeometrySettings(TypedDict, total=False):
     """Name the settings of :func:`run` that a fast first run replaces.
 
-    Each key is a keyword of :func:`run`, with the same meaning and type. A typed dictionary
-    declares the value type of each key, so ``run(**settings)`` passes type-checked keywords.
+    Each key is a keyword of :func:`run`, with the same meaning and type, so ``run(**settings)``
+    passes type-checked keywords.
     """
 
     grid_points: int
@@ -160,8 +163,6 @@ FAST_FIRST_RUN: Final[CandidateSpaceGeometrySettings] = {"grid_points": 201}
 
 def load_candidate_space_designs() -> FloatArray:
     """Read the 30 fixed designs of the corner-removal and trimming-order parts.
-
-    No inputs.
 
     Returns
     -------
@@ -367,27 +368,7 @@ class CandidateSpaceGeometry(ImmutableArrayRecord):
 
 
 def _checked_real(value: object, name: str) -> float:
-    """Return a finite real input as a float.
-
-    Parameters
-    ----------
-    value : object
-        Candidate value.
-    name : str
-        Keyword name for the error messages.
-
-    Returns
-    -------
-    float
-        The checked value.
-
-    Raises
-    ------
-    TypeError
-        If ``value`` is not a real number (a Boolean is not a number here).
-    ValueError
-        If ``value`` is NaN or infinite.
-    """
+    """Return a finite real number as a float; raise TypeError for a Boolean or a non-number."""
     if isinstance(value, bool) or not isinstance(value, numbers.Real):
         raise TypeError(f"{name} must be a real number; received {type(value).__name__}")
     number = float(value)
@@ -399,24 +380,7 @@ def _checked_real(value: object, name: str) -> float:
 def _trimmed_region[R: CandidateRegion](
     designs: FloatArray, is_good: BoolArray, order: Sequence[int], region: R
 ) -> R:
-    """Trim one fresh region of all variables with the rejected designs in one order.
-
-    Parameters
-    ----------
-    designs : FloatArray
-        Designs of shape ``(n, 2)``.
-    is_good : BoolArray
-        Labels of shape ``(n,)``.
-    order : Sequence[int]
-        Zero-based rows of the rejected designs, in the order of trimming.
-    region : CandidateRegion
-        Fresh region to trim.
-
-    Returns
-    -------
-    CandidateRegion
-        The trimmed region, of the type of ``region``.
-    """
+    """Trim a fresh region of both variables with the rejected rows in ``order``; keep its type."""
     layout = ComponentLayout((np.arange(2),), 2)
     trimmed = trim_components(designs, is_good, np.asarray(order), [region], layout).regions[0]
     assert isinstance(trimmed, type(region))
@@ -452,7 +416,8 @@ def run(
         Trimming slack of the planar and corner regions, in ``[0, 1]``.
     grid_points : int, default=1000
         Points per axis of each score grid over ``[-1, 2]^2``, and of the filled regions;
-        an integer of at least 2.
+        an integer of at least 2. Fewer points draw coarser contours and boundaries and
+        change no printed number.
     rng : numpy.random.Generator, int, or None, default=4
         Source of the hull designs, converted once with ``numpy.random.default_rng``. An
         integer seed gives reproducible designs. A Generator is used directly and advances.
@@ -494,11 +459,8 @@ def run(
     when both lists have the same length and the same direction at every position. Otherwise
     growth dropped a cut (with the fixed data, for example at the rate 0.5), and the run prints
     ``corner growth changed the cut list (<n> of <m> cuts remain); anchor displacements are
-    not drawn``. A valid growth rate never makes the run fail. The default run prints 10 of 20
-    hull designs inside a hull of 6 vertices, 4 planar cuts, 5 corner cuts that remove the rows
-    5, 6, 9, 11, 12, 17, 21, 22, 25, 27, 28, and 29, and 8 (listed) and 9 (shuffled) of 17 good
-    designs kept. When a figure fails to draw or save, the call closes all of its figures
-    before the error propagates.
+    not drawn``. A valid growth rate never makes the run fail. When a figure fails to draw or
+    save, the call closes all of its figures before the error propagates.
     """
     n_hull_designs = validate_integer(n_hull_designs, "n_hull_designs", minimum=4)
     n_defining_designs = validate_integer(n_defining_designs, "n_defining_designs", minimum=3)
@@ -658,34 +620,12 @@ def run(
 
 
 def _signs(direction: BoolArray) -> str:
-    """Return a corner direction as signs, for example ``(-, +)``.
-
-    Parameters
-    ----------
-    direction : BoolArray
-        Corner direction; true removes above the anchor.
-
-    Returns
-    -------
-    str
-        One ``+`` (above) or ``-`` (below) per coordinate, in parentheses.
-    """
+    """Return a corner direction as signs, such as ``(-, +)``; ``+`` removes above the anchor."""
     return "(" + ", ".join("+" if entry else "-" for entry in direction) + ")"
 
 
 def _point(values: FloatArray) -> str:
-    """Return a point as text with five decimals, for example ``(0.31281, 0.24174)``.
-
-    Parameters
-    ----------
-    values : FloatArray
-        Finite vector.
-
-    Returns
-    -------
-    str
-        Parenthesized, comma-separated values.
-    """
+    """Return a point as text with five decimals, for example ``(0.31281, 0.24174)``."""
     return "(" + ", ".join(f"{float(value):.5f}" for value in values) + ")"
 
 
@@ -794,19 +734,7 @@ def _print_geometry(geometry: CandidateSpaceGeometry) -> dict[str, object]:
 
 
 def _line_color(color: str) -> str | tuple[float, float, float]:
-    """Return the line color of a role color: a darker shade of a light color.
-
-    Parameters
-    ----------
-    color : str
-        Matplotlib color of a role.
-
-    Returns
-    -------
-    str or tuple of float
-        ``color`` itself, or its shade at 0.75 brightness when the color is light, so that thin
-        lines, outlines, and arrows stay visible on white.
-    """
+    """Return ``color``, or a darker shade of a light color, so thin lines show on white."""
     from designoptpy.core.plotting.style import darker_color, is_light_color
 
     return darker_color(color, 0.75) if is_light_color(color) else color
@@ -860,16 +788,8 @@ def _score_grid(region: CandidateRegion, grid_points: int) -> tuple[FloatArray, 
 def _arrow_handle(color: str | tuple[float, float, float]) -> Artist:
     """Return a legend handle that shows an arrow glyph.
 
-    Parameters
-    ----------
-    color : str or tuple of float
-        Arrow color.
-
-    Returns
-    -------
-    Artist
-        A ``Line2D`` without data whose marker is a right arrow. A legend draws a quiver as a
-        filled box, so this handle replaces it.
+    A legend draws a quiver as a filled box, so this data-free ``Line2D`` with a right-arrow
+    marker replaces it.
     """
     from matplotlib.lines import Line2D
 
@@ -877,22 +797,7 @@ def _arrow_handle(color: str | tuple[float, float, float]) -> Artist:
 
 
 def _set_view(axes: Axes, points: FloatArray, margin: float) -> None:
-    """Set equal axis scales, the view of a bounding box with a margin, and the axis labels.
-
-    Parameters
-    ----------
-    axes : Axes
-        Two-dimensional axes.
-    points : FloatArray
-        Points of shape ``(n, 2)`` that the view must contain.
-    margin : float
-        Margin added on every side of the bounding box.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Set equal scales, the view of the box of ``points`` plus ``margin``, and the labels."""
     lower = points.min(axis=0) - margin
     upper = points.max(axis=0) + margin
     axes.set_xlim(lower[0], upper[0])
@@ -919,11 +824,6 @@ def _plot_designs(
         Legend label.
     clip : bool, default=True
         False keeps a marker whole at the axes edge.
-
-    Returns
-    -------
-    None
-        No return value.
     """
     from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR
 
@@ -982,20 +882,7 @@ def _draw_figures(
     drawn: list[tuple[str, Figure]] = []
 
     def new_axes(stem: str, size: tuple[float, float]) -> Axes:
-        """Create a figure with one axes, record it under ``stem``, and return the axes.
-
-        Parameters
-        ----------
-        stem : str
-            File stem of the figure.
-        size : tuple of float
-            Figure width and height in inches.
-
-        Returns
-        -------
-        Axes
-            The axes of the new figure.
-        """
+        """Create a figure of ``size`` inches with one axes; record it under ``stem``."""
         figure = plt.figure(figsize=size)
         drawn.append((stem, figure))
         return figure.subplots()
@@ -1041,22 +928,7 @@ def _draw_figures(
 def _draw_hull_membership(
     axes: Axes, geometry: CandidateSpaceGeometry, n_defining_designs: int
 ) -> None:
-    """Draw the hull boundary and the designs inside and outside it.
-
-    Parameters
-    ----------
-    axes : Axes
-        Empty two-dimensional axes.
-    geometry : CandidateSpaceGeometry
-        Result of the run.
-    n_defining_designs : int
-        Number of designs that define the hull, for the legend.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Draw the hull boundary and the designs inside and outside it."""
     from designoptpy.core.plotting.style import ITEM_COLORS
 
     assert geometry.hull.vertices is not None
@@ -1080,20 +952,6 @@ def _draw_hull_membership(
 def _draw_hull_growth(axes: Axes, geometry: CandidateSpaceGeometry) -> None:
     """Draw the vertex centroid, the original and expanded hulls, and the expansion vectors.
 
-    Parameters
-    ----------
-    axes : Axes
-        Empty two-dimensional axes.
-    geometry : CandidateSpaceGeometry
-        Result of the run.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
     The vectors start at the hull vertices and have their exact lengths in data units, so each
     vector ends at a vertex of the expanded hull.
     """
@@ -1163,11 +1021,6 @@ def _draw_score(axes: Axes, grid: tuple[FloatArray, ...], *, boundary: FloatArra
         Closed boundary polygon of shape ``(k, 2)``, or None to draw the zero level line of the
         score, which also follows a region that is not convex.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Notes
     -----
     The score is signed (at most zero inside), so the contours take the signed colormap with
@@ -1226,11 +1079,6 @@ def _draw_corner_removal(
         Score grid of the trimmed corner region, for its outline.
     step_size : float
         Grid step of the region fill, as a fraction of the plotted interval.
-
-    Returns
-    -------
-    None
-        No return value.
     """
     from matplotlib.patches import Patch
 
@@ -1284,6 +1132,9 @@ def _draw_corner_growth(
 ) -> None:
     """Draw the trimmed and grown corner regions, both anchor sets, and the grown evidence.
 
+    The displacement vectors are drawn only when ``corner_anchor_displacement`` is not None. The
+    grown evidence points are constructed points of the grown region, not evaluated designs.
+
     Parameters
     ----------
     axes : Axes
@@ -1294,17 +1145,6 @@ def _draw_corner_growth(
         Score grids of the trimmed and the grown corner region, for their outlines.
     step_size : float
         Grid step of the region fill, as a fraction of the plotted interval.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The displacement vectors are drawn only when the cut lists pair
-    (``corner_anchor_displacement`` is not None). The grown evidence points are constructed
-    points of the grown region, not evaluated designs.
     """
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
@@ -1400,6 +1240,9 @@ def _draw_trimming_order(
 ) -> None:
     """Draw the regions of both trimming orders side by side.
 
+    Each rejected design carries its one-based position in the order of its panel, so the
+    panels show which cut came first.
+
     Parameters
     ----------
     figure : Figure
@@ -1408,17 +1251,6 @@ def _draw_trimming_order(
         Result of the run.
     step_size : float
         Grid step of the region fill, as a fraction of the plotted interval.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each rejected design carries its one-based position in the order of its panel, so the
-    panels show which cut came first. Both regions exclude every rejected design but keep
-    different good designs.
     """
     from matplotlib import patheffects
     from matplotlib.patches import Patch

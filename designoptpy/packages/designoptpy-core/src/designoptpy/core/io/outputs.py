@@ -1,14 +1,29 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Write a set of output files through temporary files beside their destinations.
+"""Replace output files only with complete files, and recover the old files after a failure.
 
-On normal completion, replace the destinations with the completed files. On a handled failure,
-restore previous file contents. Sibling temporary files support filesystem replacement. Backups
-allow recovery after a later replacement fails. A transaction groups file replacements with
-recovery after a handled failure. Readers can see intermediate replacements. Recovery does not
-cover process termination. :func:`rename_staged` renames one staged file or folder onto its
-destination and retries a rename that Windows refuses for a short time.
+A program that writes directly into an output file leaves a partial file when it fails during
+the write. Staging avoids this. The program writes each output into a temporary file beside its
+destination, and a rename then moves the complete file onto the destination. A rename on one
+filesystem is atomic: a reader sees the old file or the new file, never a partial one. The
+temporary file must be a sibling of the destination, because a rename cannot move a file to
+another filesystem.
+
+:func:`staged_output_files` stages a set of outputs as one transaction: a group of
+replacements with recovery after a failure. Before the first rename, it copies each existing
+destination to a backup beside it. If a later rename fails, it renames the backups back and
+removes the destinations that it created. Limits: each file is replaced atomically, but the
+set is not, so a reader can see some new and some old files. No lock keeps other writers
+away, and nothing recovers the old files after the process is terminated.
+
+Windows refuses to rename a file while another process holds it open without permission to
+delete or rename it. A folder rename fails in the same way while a file in the folder is open.
+Virus scanners and the search indexer open newly written files for a short time, usually well
+under one second. :func:`rename_staged` therefore retries such a refusal with a bounded
+exponential backoff: each wait doubles the previous one, up to a cap. A short hold costs
+little time, a longer hold is still covered, and a lasting refusal, such as a missing
+permission, still raises after a bounded wait. Other systems allow the rename of an open file.
 """
 
 from __future__ import annotations
@@ -40,46 +55,28 @@ def rename_staged(
 ) -> None:
     """Rename a staged file or folder onto its destination, and retry a rename that Windows refuses.
 
-    Behavior: the function calls ``staged.replace(destination)`` once, or ``rename(staged,
-    destination)`` when ``rename`` is given. On Windows, a rename that fails with the
-    access-denied error (Windows error 5) or the sharing violation (Windows error 32) is tried
-    again after waits of 10, 20, 40, 80, 160, 320, 640, and 640 milliseconds: at most nine
-    attempts and 1.91 s of waiting in all. The first successful attempt ends the call. When the
-    last attempt also fails, its error propagates unchanged. On other systems, and for every
-    other error, the function makes one attempt and propagates its error at once.
-
-    Theory: Windows refuses to rename a file while another process holds it open without
-    permission to delete or rename it. A folder rename fails in the same way while a file in
-    the folder is open. Virus scanners and the search indexer open newly written files for a
-    short time, usually well under one second, so a short retry usually succeeds. Each wait
-    doubles the previous one up to a cap (a bounded exponential backoff): a short hold costs
-    little time, and a longer hold is still covered. The bound keeps a lasting refusal, such as
-    a missing permission or a program that keeps the file open, from stalling the caller: the
-    same error arrives after about 2 s instead of at once. Other systems allow the rename of an
-    open file, so the retry rule does not apply there. DesignOptRs
-    ``designopt_core::rename_staged`` has the same behavior.
+    The function makes one rename attempt. On Windows, an attempt that fails with error 5
+    (access denied) or error 32 (sharing violation) is retried after waits of 10, 20, 40, 80,
+    160, 320, 640, and 640 ms: at most nine attempts and 1.91 s of waiting. The first successful
+    attempt ends the call. On other systems, and for every other error, the first error
+    propagates at once. The module docstring explains the retry.
 
     Parameters
     ----------
     staged : pathlib.Path
-        Complete staged file or folder. The method ``staged.replace`` performs the default
-        rename, so a ``Path`` subclass keeps its own ``replace``.
+        Complete staged file or folder.
     destination : pathlib.Path
         Final path on the same filesystem. An existing file is replaced; the rules of
         ``Path.replace`` apply to an existing folder.
-    rename : callable, optional
-        Function that receives ``staged`` and ``destination`` and performs one rename attempt.
-        ``None`` uses ``staged.replace(destination)``. Supply it for controlled failure tests.
+    rename : callable or None, default=None
+        Function that receives ``staged`` and ``destination`` and makes one rename attempt.
+        None calls ``staged.replace(destination)``, so a ``Path`` subclass keeps its own
+        ``replace``. Supply it for controlled failure tests.
     is_windows : bool, default=whether the interpreter runs on Windows
         Whether the Windows retry rule applies. Supply it for controlled failure tests.
     wait : callable, default=time.sleep
         Function that receives one wait in seconds and waits for it. Supply it for controlled
         failure tests.
-
-    Returns
-    -------
-    None
-        No value. The staged path has moved to ``destination``.
 
     Raises
     ------
@@ -110,21 +107,10 @@ def rename_staged(
 
 
 def _temporary_sibling(destination: Path, *, suffix: str) -> Path:
-    """Create and close a temporary file beside the destination.
+    """Create and close an empty temporary file beside ``destination``; the caller removes it.
 
-    A shared filesystem allows the completed file to replace the destination.
-
-    Parameters
-    ----------
-    destination : pathlib.Path
-        Output whose parent already exists.
-    suffix : str
-        Temporary suffix, preserving a file writer's format for temporary output.
-
-    Returns
-    -------
-    pathlib.Path
-        Existing empty file that the transaction owns and must clean up.
+    The name starts with ``.<stem>-`` and ends with ``suffix``, so a writer that infers the
+    format from the suffix still works.
     """
     with NamedTemporaryFile(
         dir=destination.parent, prefix=f".{destination.stem}-", suffix=suffix, delete=False
@@ -138,56 +124,41 @@ def staged_output_files(
     *,
     replace_output: Callable[[Path, Path], object] | None = None,
 ) -> Iterator[tuple[Path, ...]]:
-    """Stage outputs in temporary files and replace the destinations on a normal block exit.
+    """Stage outputs in temporary files and replace the destinations when the ``with`` block ends.
 
-    The context manager backs up existing destinations before replacement. It restores prior
-    contents if a handled replacement fails.
-
-    An object that manages entry and exit from a with block is a context manager. This context
-    manager owns temporary files: it creates them and attempts to remove them during exit,
-    including after an exception.
+    The context manager yields one temporary sibling file per destination; write the complete
+    outputs there. A normal exit from the ``with`` block replaces every destination, as a
+    transaction with backups (see the module docstring). An exception inside the block leaves
+    every destination unchanged. The temporary files and backups are removed on exit, also
+    after an exception; only a backup that a failed recovery could not restore is kept.
 
     Parameters
     ----------
     destinations : sequence of path_like
-        Distinct regular-file destinations in requested order. Missing parent directories
-        are created. Existing directories and symbolic links are rejected before yielding
-        staging files.
-    replace_output : callable, optional
-        Supplied function receiving a temporary path and destination. It must replace one
-        file atomically: readers see either the old file or the completed replacement, as
-        with ``Path.replace``. The default and all recovery replacements use
-        :func:`rename_staged`, which retries a rename that Windows refuses for a short time.
-        Supplying this function allows controlled filesystem-failure tests.
+        Distinct regular-file destinations. Missing parent folders are created. An existing
+        folder or symbolic link is rejected before the files are staged, and again before
+        the replacement.
+    replace_output : callable or None, default=None
+        Function that receives a temporary path and its destination and replaces the
+        destination atomically, as ``Path.replace`` does. None uses :func:`rename_staged`.
+        Recovery always uses :func:`rename_staged`. Supply it for controlled failure tests.
 
     Yields
     ------
     tuple of pathlib.Path
-        Temporary sibling files in destination order, with matching suffixes. Write complete
-        outputs there. A normal exit from the ``with`` block replaces every destination; an
-        exception inside the context leaves prior destinations untouched.
+        Temporary sibling files in destination order, each with the suffix of its destination.
 
     Raises
     ------
     ValueError
-        If destinations overlap or include a directory or symbolic link.
+        If destinations are not distinct, or one is or becomes a folder or a symbolic link.
     OSError
-        If staging, backup, or replacement fails and recovery succeeds.
+        If staging, backup, or replacement fails and the recovery succeeds.
     BaseExceptionGroup
-        If recovery also fails. Its message lists retained backup paths for manual recovery;
-        the original failure and recovery failures are kept. Cleanup failures are also
-        grouped after attempting every removal.
-
-    Notes
-    -----
-    Before the first replacement, existing destination bytes and metadata are copied to sibling
-    backups. A handled destination-replacement failure restores those files and removes newly
-    created destinations. Temporary outputs and recovered backups are removed on exit. The
-    context does not lock destinations or provide recovery after process termination, and
-    readers may observe intermediate replacements. Callers must control their destinations and
-    prevent other writers during the ``with`` block. Archive hierarchies require their separate
-    archive recovery procedure. A temporary-file cleanup failure after a successful replacement
-    leaves the completed outputs available and reports the retained temporary paths.
+        If the recovery also fails. The message lists the retained backup paths for manual
+        recovery, and the group holds the original failure and the recovery failures. Also
+        raised when a temporary file or backup cannot be removed; after a successful
+        replacement, the new outputs are then in place.
     """
     outputs = tuple(Path(destination) for destination in destinations)
     identities = tuple(normcase(str(output.resolve())) for output in outputs)

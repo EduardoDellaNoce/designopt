@@ -1,14 +1,35 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Solve a constrained point problem or search a design region with explicit work limits.
+"""Starting recipes: solve a point problem and search a region, with explicit work limits.
 
-The recipes check each result with independent formula-based or sampled evidence.
-Designs and responses are dimensionless; physical models must preserve consistent units.
+The script holds three short workflows to copy into your own work. Each one limits its work
+and checks its result with independent evidence:
 
-Each recipe prints its result and, by default, records its own timestamped run folder below
-``RESULTS`` in the current folder. Direct execution runs the point recipe and the region
-recipe, so it creates two run folders. It then shows the region figure in a window.
+- :func:`run_point` minimizes the squared distance to ``[1, 1]`` subject to ``x + y <= 1``
+  inside ``[0, 2] ** 2`` with sequential least squares programming (SLSQP). The constraint
+  moves the optimum to ``[0.5, 0.5]``, with the objective 0.5. The recipe rejects a result
+  that did not succeed or that violates the constraint.
+- :func:`run_budget_limited_point` gives pattern search a one-row objective budget. The
+  search stops at once and returns the feasible initial design. This incumbent is the best
+  evaluated design, not an optimum.
+- :func:`run_region` searches a box of good designs inside the unit disk
+  ``x**2 + y**2 <= 1`` with Solution Space Optimization (SSO). It then estimates the purity of
+  the box: the fraction of acceptable designs among new uniform validation designs.
+
+A seed sets the initial state of a random generator, so a run repeats exactly. The region
+recipe gives the search and the validation separate seeds. The validation therefore does not
+reuse the evidence that shaped the box. Finite validation samples estimate the purity; they
+cannot certify every design in the box.
+
+Designs and responses are dimensionless. A physical model must use consistent units.
+
+Run ``uv run python examples/tutorials/starting_recipes.py`` from ``designoptpy``. It calls
+:func:`run_point` and then :func:`run_region`. Each recipe records its own timestamped run
+folder below ``RESULTS`` in the current folder, so a run creates two folders. The script
+then shows the region figure: the validation designs, colored by their acceptable label.
+``--no-save`` writes no file, and ``--no-show`` opens no window. Import
+:func:`run_budget_limited_point` to call it.
 """
 
 from __future__ import annotations
@@ -42,13 +63,19 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CheckedRegion(ImmutableArrayRecord):
-    """Store a box-search result and independently sampled acceptance evidence.
+    """Box-search result with independent validation evidence.
 
-    validation_samples and validation_acceptable use a separate seed from optimization.
-    Their acceptable fraction is purity. Finite samples cannot certify every point in the region.
-
-    A seed sets the initial random-generator state. Separate seeds keep validation
-    sampling independent of optimization.
+    Attributes
+    ----------
+    optimization : BoxOptimizationResult
+        The box search.
+    validation_samples : FloatArray, shape (n, 2)
+        Uniform validation designs in the returned box, drawn with a seed that the search
+        does not use.
+    validation_acceptable : ndarray of bool, shape (n,)
+        True for a validation design with ``x**2 + y**2 <= 1``.
+    purity : float
+        Fraction of acceptable validation designs, in ``[0, 1]``.
     """
 
     optimization: BoxOptimizationResult
@@ -58,53 +85,22 @@ class CheckedRegion(ImmutableArrayRecord):
 
 
 def _point_problem() -> OptimizationProblem:
-    """Create a dimensionless quadratic objective with ``x+y <= 1`` and bounds ``[0,2]^2``.
-
-    No inputs.
-
-    Squared distance to ``[1, 1]`` measures the objective.
-    The constraint places the optimum at ``[0.5, 0.5]``.
+    """Return the constrained quadratic problem of the point recipes.
 
     Returns
     -------
     OptimizationProblem
-        Sample-major quadratic objective, feasible initial design, bounds, and nonlinear inequality.
-        The work budget permits 400 callback rows in total, objective and constraint rows
-        together.
+        The objective (squared distance to ``[1, 1]``), the feasible initial design
+        ``[0.25, 0.25]``, the bounds ``[0, 2] ** 2``, the inequality ``x0 + x1 - 1 <= 0``,
+        and an evaluation budget of 400 callback rows, objective and constraint rows together.
     """
 
     def point_objective(designs: FloatArray) -> FloatArray:
-        """Return squared distance to [1, 1] as an (n_samples,) objective vector.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Finite real design matrix of shape (n_samples, 2), one design per row.
-
-        Returns
-        -------
-        FloatArray
-            squared distance to [1, 1] as an (n_samples,) objective vector.
-        """
+        """Return the squared distance of each design row to ``[1, 1]``, shape (n_samples,)."""
         return np.sum((designs - 1.0) ** 2, axis=1)
 
     def point_inequality(designs: FloatArray) -> FloatArray:
-        """Return x0 + x1 - 1 as an (n_samples, 1) inequality matrix.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Finite real design matrix of shape (n_samples, 2), one design per row.
-
-        Returns
-        -------
-        FloatArray
-            x0 + x1 - 1 as an (n_samples, 1) inequality matrix.
-
-        Notes
-        -----
-        Nonpositive residuals enforce the half-plane x0 + x1 <= 1.
-        """
+        """Return the residual ``x0 + x1 - 1`` of each design row, shape (n_samples, 1)."""
         return np.sum(designs, axis=1, keepdims=True) - 1.0
 
     return OptimizationProblem(
@@ -119,34 +115,29 @@ def _point_problem() -> OptimizationProblem:
 def run_point(*, results_folder: str | Path | None = "RESULTS") -> OptimizationResult:
     """Solve the constrained quadratic and reject an unsuccessful or infeasible result.
 
-    Squared distance to ``[1, 1]``, residual ``x+y-1 <= 0``, and bounds ``[0, 2]^2``
-    give the analytic optimum ``[0.5, 0.5]`` with objective 0.5.
-    Sequential least squares programming (SLSQP) receives at most 40 iterations.
-    One total limit permits at most 400 objective and constraint rows together.
-    The function prints the status, point, and objective beside the analytic optimum.
-    It then checks termination and the final residual independently before accepting
-    the result.
+    SLSQP runs at most 40 iterations, and the problem budget allows at most 400 objective and
+    constraint rows together. The function prints the status, the point, and the objective beside
+    the analytic optimum.
 
     Parameters
     ----------
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped run folder,
-        ``<results_folder>/starting_recipes_run_point/<timestamp>``. A relative path starts
-        at the current folder. The run folder holds ``Console Output.txt``, a copy of the
-        console output. None writes no file. Source files are never copied.
+        Parent of a new run folder ``<results_folder>/starting_recipes_run_point/<timestamp>``,
+        which holds ``Console Output.txt``. A relative path starts at the current folder. None
+        writes no file.
 
     Returns
     -------
     OptimizationResult
-        Successful constrained result with retained evidence. Compare its point and objective
-        with the analytic optimum.
+        The successful, feasible result.
 
     Raises
     ------
     TypeError
-        If the selected solver returns an incompatible result type.
+        If the solver returns another result type.
     RuntimeError
-        If termination is unsuccessful or the independent inequality check fails.
+        If the solver reports no success, or the independent check finds the residual
+        ``x0 + x1 - 1`` above ``1e-6``.
     """
     with (
         nullcontext()
@@ -177,31 +168,29 @@ def run_point(*, results_folder: str | Path | None = "RESULTS") -> OptimizationR
 def run_budget_limited_point(
     *, results_folder: str | Path | None = "RESULTS"
 ) -> OptimizationResult:
-    """Return the feasible initial design after a one-row objective budget ends pattern search.
+    """Return the feasible initial design after a one-row objective budget stops pattern search.
 
-    The retained point is [0.25,0.25] with objective 1.125 and status MAX_EVALUATIONS.
-    This feasible incumbent is the best evaluated design so far. It does not establish an optimum.
-    The problem budget still allows 400 objective and constraint rows in total.
-    The function prints the status, point, and objective, the budget and convergence flags,
-    and the number of objective rows.
+    The result holds the point ``[0.25, 0.25]``, the objective 1.125, and the status
+    ``max_evaluations``. The function prints them, the budget and convergence flags, and the
+    number of objective rows.
 
     Parameters
     ----------
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped run folder,
-        ``<results_folder>/starting_recipes_run_budget_limited_point/<timestamp>``. A relative
-        path starts at the current folder. The run folder holds ``Console Output.txt``, a copy
-        of the console output. None writes no file. Source files are never copied.
+        Parent of a new run folder
+        ``<results_folder>/starting_recipes_run_budget_limited_point/<timestamp>``, which holds
+        ``Console Output.txt``. A relative path starts at the current folder. None writes no
+        file.
 
     Returns
     -------
     OptimizationResult
-        Feasible incumbent, evaluation counts, and budget-exhausted termination status.
+        The feasible incumbent, its evaluation counts, and the budget-exhausted status.
 
     Raises
     ------
     TypeError
-        If the selected solver returns an incompatible result type.
+        If the solver returns another result type.
     """
     with (
         nullcontext()
@@ -233,57 +222,43 @@ def run_region(
     show_figures: bool = True,
     keep_figures: bool = False,
 ) -> CheckedRegion:
-    """Return a box search and its validation samples from an independent generator.
+    """Search a box inside the unit disk and validate it with an independent generator.
 
-    Squared radius must be no greater than one.
-    Each Solution Space Optimization (SSO) iteration samples 100 designs from the current box.
-    The search starts from the feasible origin.
-    The final validation uses a separate seed and does not consume search work.
-    The function prints the returned box and the sampled purity. It then draws one figure:
-    the validation samples, colored by their acceptable label.
+    The search starts from the origin in ``[-1.25, 1.25] ** 2`` and samples 100 designs per
+    iteration with the seed 7. The validation uses the seed 23 and costs no search work. The
+    function prints the returned box and the sampled purity, and draws one figure of the
+    validation designs, colored by their acceptable label. A figure that fails to draw or save
+    is closed before the error propagates.
 
     Parameters
     ----------
     iterations : int, default=6
-        At least two total iterations. The search gives ``iterations // 2`` to exploration and
-        the remainder to consolidation.
+        Total iterations, at least 2. The search gives ``iterations // 2`` to exploration and
+        the rest to consolidation.
     validation_samples : int, default=500
-        Positive number of independent uniform validation rows inside the returned box.
+        Positive number of uniform validation designs in the returned box.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped run folder,
-        ``<results_folder>/starting_recipes_run_region/<timestamp>``. A relative path starts
-        at the current folder. The run folder holds ``Console Output.txt``, a copy of the
-        console output, and the figure as ``figure.png``, a Portable Network Graphics (PNG)
-        file. None writes no file. Source files are never copied.
+        Parent of a new run folder ``<results_folder>/starting_recipes_run_region/<timestamp>``,
+        which holds ``Console Output.txt`` and ``figure.png``. A relative path starts at the
+        current folder. None writes no file.
     show_figures : bool, default=True
-        Show the figure in a window after the run folder closes. Without ``keep_figures``,
-        the call waits until the user closes the window, and then closes the figure.
+        Show the figure in a window after the run folder closes. Without ``keep_figures``, the
+        call waits until the window closes, and then closes the figure.
     keep_figures : bool, default=False
-        Leave the figure open in pyplot after the call returns, for further interaction.
-        With ``show_figures``, the window opens and the call returns without waiting.
-        Without ``show_figures``, nothing is displayed until the caller calls
-        ``matplotlib.pyplot.show()``.
+        Leave the figure open after the call returns. With ``show_figures``, the call does not
+        wait; without it, call ``matplotlib.pyplot.show()`` to display the figure.
 
     Returns
     -------
     CheckedRegion
-        Box-search evidence, validation coordinates, acceptable labels, and their fraction.
-        Coordinates have shape ``(validation_samples, 2)``. Labels have one entry per row.
+        The box search, the validation designs of shape ``(validation_samples, 2)``, their
+        labels, and the purity.
 
     Raises
     ------
     ValueError
-        If iterations is not an integer of at least two or validation_samples is not positive.
-        The checks run before the run folder is created, so invalid settings write no file.
-
-    Notes
-    -----
-    A seed sets the initial state of a random generator, so a run can be repeated exactly.
-    The search generator uses seed 7 and validation uses seed 23. Separate generators keep
-    validation draws outside the search sequence.
-    Finite validation samples estimate acceptable fraction; they do not certify the whole box.
-    With ``results_folder=None`` and both figure options false, no figure is drawn.
-    A figure that fails to draw or save is closed before the error propagates.
+        If ``iterations`` is not an integer of at least 2, or ``validation_samples`` is not a
+        positive integer.
     """
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 2:
         raise ValueError("iterations must be an integer of at least two")
@@ -304,22 +279,7 @@ def run_region(
         domain = Box(np.full(2, -1.25), np.full(2, 1.25))
 
         def squared_radius(designs: FloatArray) -> FloatArray:
-            """Return squared radius as an (n_samples, 1) raw-performance matrix.
-
-            Parameters
-            ----------
-            designs : FloatArray
-                Finite real design matrix of shape (n_samples, 2), one design per row.
-
-            Returns
-            -------
-            FloatArray
-                squared radius as an (n_samples, 1) raw-performance matrix.
-
-            Notes
-            -----
-            Summing squared coordinates gives squared Euclidean distance from the origin.
-            """
+            """Return the squared radius of each design row, shape (n_samples, 1)."""
             return np.sum(designs**2, axis=1, keepdims=True)
 
         evaluator = MappingEvaluator(squared_radius, performance_upper=1.0)

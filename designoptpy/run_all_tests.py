@@ -1,29 +1,29 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Run selected DesignOptPy behavior tests.
+"""Run selected DesignOptPy behavior tests and keep their timing and outcome reports.
 
-The runner starts pytest in a separate process (a subprocess) with private temporary folders.
-The root
-``conftest.py`` loads the shared strict-skip policy and selects the noninteractive Agg
-plotting backend. The ``tests/conftest.py`` of each component that makes pyplot figures closes
-the figures that each test creates. The test output streams while the tests run.
+Run it from the ``designoptpy`` folder: ``uv run python run_all_tests.py [test paths]``.
+``--help`` lists the options. The runner starts pytest in a separate process tree with
+private temporary folders. The test output streams while the tests run. A selected folder
+is searched without its generated ``results``, ``reports``, and ``artifacts`` folders, in
+any letter case (``norecursedirs`` in ``pyproject.toml``).
 
-With ``--fail-on-skips`` (strict execution), a skipped test or a selected test without a
-call-phase outcome fails the run. Collection discovers tests; a call-phase outcome shows
-that a test body ran. Strict runs also remove ambient pytest options and import
-redirectors. Diagnostic runs keep ambient pytest options and do not establish strict
-qualification.
+A strict run is a qualification run: its result counts as evidence that the selected tests
+pass. ``--fail-on-skips`` or the environment variable ``DESIGNOPTPY_QUALIFICATION=1``
+selects it. In a strict run, a skipped test fails the run, and so does a selected test
+without a call-phase outcome. Collection only discovers a test; a call-phase outcome shows
+that its body ran. A strict run also removes ambient pytest options and import redirectors
+from the environment, so local settings cannot change what runs. A diagnostic run keeps
+them, for deliberate local selections, and is not qualification evidence.
 
-The run records the duration of each test file in ``--timing-file`` and prints the slowest
-files. Strict runs also write a JUnit report, an Extensible Markup Language (XML) file of
-test outcomes. By default both files go to a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_tests``
-folder, so each run keeps its own evidence. The runner prints report paths before the tests.
-Folder discovery skips generated RESULTS, reports, and artifacts folders in any letter case.
-Optional coverage reports measure the
-exercised source without a pass or fail threshold. ``--sample-profile`` samples the Python
-stack of the test process and writes where the time goes (see ``tooling.sampling_profile``).
-While it samples, the requested interpreter switch interval is 0.1 ms instead of 5 ms.
+The root ``conftest.py`` loads the skip policy and selects a noninteractive plotting
+backend. The run writes the duration of each test file and prints the slowest files. A
+strict run also writes a JUnit report, an Extensible Markup Language (XML) file of test
+outcomes. The runner prints the report paths before the tests start. Coverage reports
+measure the exercised source without a pass or fail threshold. ``--sample-profile`` samples
+the Python stack of the test process to show where the time goes (see
+``tooling.sampling_profile``).
 """
 
 from __future__ import annotations
@@ -43,16 +43,7 @@ PYTHON_ROOT = Path(__file__).resolve().parent
 
 
 def _parser() -> argparse.ArgumentParser:
-    """Build the command-line parser for local test and coverage selection.
-
-    No inputs.
-
-    Returns
-    -------
-    argparse.ArgumentParser
-        Argument parser for the runner's documented options. Construction does not parse
-        arguments or start subprocesses.
-    """
+    """Build the command-line parser of the runner."""
 
     parser = argparse.ArgumentParser(
         description="Run the strict DesignOptPy workspace tests locally.",
@@ -123,18 +114,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _prepare_parent(path: Path) -> Path:
-    """Create the output parent directory and return the absolute output path.
-
-    Parameters
-    ----------
-    path : Path
-        Desired output-file path. Missing parents are created recursively.
-
-    Returns
-    -------
-    Path
-        Resolved absolute output-file path. The file itself is not created.
-    """
+    """Create the parent folders of an output file and return its absolute path."""
 
     absolute = path.resolve()
     absolute.parent.mkdir(parents=True, exist_ok=True)
@@ -142,32 +122,25 @@ def _prepare_parent(path: Path) -> Path:
 
 
 def _select_outputs(options: argparse.Namespace, strict: bool) -> None:
-    """Fill in the default timing and JUnit paths of this run in ``options``.
+    """Set the default timing and JUnit report paths of this run in ``options``.
+
+    A default path lies in a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_tests`` folder. The folder is
+    created with ``exist_ok=False``, so two runs never share one folder. It is created only when
+    a default path is used, so explicit paths leave the workspace unchanged.
 
     Parameters
     ----------
     options : argparse.Namespace
-        Parsed options. ``timing_file`` becomes an absolute path; for a strict run without
-        ``--junit-file``, ``junit_file`` is also set.
+        Parsed options, changed in place. ``timing_file`` becomes an absolute path. For a strict
+        run without ``--junit-file``, ``junit_file`` is also set.
     strict : bool
-        Whether the run is strict. Strict runs always write a JUnit report.
-
-    Returns
-    -------
-    None
-        No return value.
+        Whether the run is strict. A strict run always writes a JUnit report.
 
     Raises
     ------
     FileExistsError
-        If the new default run folder already exists, because another run of this lane
-        started within the same second.
-
-    Notes
-    -----
-    A default path lies in a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_tests`` folder, created
-    with ``exist_ok=False`` so that two runs never share one folder. The folder is created
-    only when a default path is used, so explicit paths leave the workspace unchanged.
+        If the new default run folder already exists, because another run started within the
+        same second.
     """
     if options.timing_file is None or (strict and options.junit_file is None):
         folder = dated_artifact_root("tests")
@@ -180,18 +153,7 @@ def _select_outputs(options: argparse.Namespace, strict: bool) -> None:
 
 
 def _coverage_requested(options: argparse.Namespace) -> bool:
-    """Return whether any parsed option requests coverage measurement or reporting.
-
-    Parameters
-    ----------
-    options : argparse.Namespace
-        Parsed coverage, coverage_html, and coverage_xml runner options.
-
-    Returns
-    -------
-    bool
-        True when measurement or either optional coverage report was requested.
-    """
+    """Return whether any parsed option requests coverage measurement or a coverage report."""
 
     return bool(
         options.coverage or options.coverage_html is not None or options.coverage_xml is not None
@@ -199,26 +161,22 @@ def _coverage_requested(options: argparse.Namespace) -> bool:
 
 
 def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[str, str]:
-    """Return child-process settings with private plotting caches and temporary files.
-
-    Strict runs remove ambient selectors and import redirectors through the shared sanitizer.
-    Diagnostic runs keep ambient settings for deliberate local selections.
-    The root ``conftest.py`` selects the Agg plotting backend, so tests run without a display.
-    Coverage data goes beside the first requested report: XML, HTML, JUnit, or timing.
+    """Return the environment of the pytest process, with private caches and temporary files.
 
     Parameters
     ----------
     options : argparse.Namespace
-        Parsed runner options after _select_outputs resolves the timing and default report
-        paths.
-    base_temp : Path
-        Private temporary directory for this run's files and caches.
+        Parsed options, after :func:`_select_outputs` has set the report paths.
+    base_temp : pathlib.Path
+        Private temporary folder of this run.
 
     Returns
     -------
-    dict[str, str]
-        Complete child environment, with private caches and optional coverage-data location.
-        Strict runs remove ambient test selectors; diagnostic runs retain them.
+    dict of str to str
+        Complete environment of the pytest process. A strict run starts from the sanitized
+        environment of ``tooling.qualification.qualification_environment``. A diagnostic run
+        starts from the ambient environment. With coverage, ``COVERAGE_FILE`` lies beside the
+        first requested output in this order: XML report, HTML report, JUnit report, timing file.
     """
 
     environment: dict[str, str]
@@ -248,25 +206,22 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
 def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, ...]:
     """Return the pytest command for the parsed runner options.
 
-    The function translates test paths, private caches, the timing report, the sampling
-    profile, coverage outputs, and the skip policy into explicit arguments. JUnit is a
-    test-report format in Extensible Markup Language (XML). The root ``conftest.py`` registers
-    the skip policy, which defines ``--fail-on-skips``. The timing and profile plugins are
-    registered here, so they also work in strict runs, which remove ambient pytest options.
+    The timing and profile plugins are named in the command, not in ambient pytest options,
+    so they also work in a strict run, which removes the ambient options. The root
+    ``conftest.py`` registers the skip policy, which defines ``--fail-on-skips``.
 
     Parameters
     ----------
     options : argparse.Namespace
-        Parsed runner options after _select_outputs resolves the timing and default report
-        paths.
-    base_temp : Path
-        Private temporary directory for this run's files and caches.
+        Parsed options, after :func:`_select_outputs` has set the report paths.
+    base_temp : pathlib.Path
+        Private temporary folder of this run.
 
     Returns
     -------
-    tuple[str, ...]
-        Executable and pytest argument tokens for the selected tests, plugins, and reports.
-        Report parent directories are prepared, but pytest does not start here.
+    tuple of str
+        Executable and arguments. The parent folders of the reports exist after the call;
+        pytest does not start.
     """
 
     command = [
@@ -312,25 +267,28 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the selected tests and return their status.
 
+    pytest runs in its own process tree (see ``tooling.process_tree``). The tree is killed when
+    pytest exits, when the deadline expires, and when the run is cancelled, so no test process
+    outlives the run. The deadline bounds the operation. It does not assess algorithm speed or
+    numerical quality. Coverage reports do not change test outcomes.
+
     Parameters
     ----------
-    argv : sequence of str or None, optional
-        Command-line arguments without the executable name. ``None`` reads :data:`sys.argv`.
+    argv : sequence of str or None, default=None
+        Command-line arguments without the executable name. None reads :data:`sys.argv`.
 
     Returns
     -------
     int
-        The pytest exit status: zero when every selected test passes. With
-        ``--fail-on-skips``, skipped or unexecuted selected tests fail the run.
-        124 means the suite deadline expired. 2 means that the new default run folder
-        already exists.
+        The pytest exit status: zero when every selected test passes. In a strict run, skipped
+        or unexecuted selected tests fail the run. 124 means that the deadline
+        (``--timeout-seconds``) expired. 2 means that the new default run folder already exists.
 
-    Notes
-    -----
-    pytest runs in its own process tree (see ``tooling.process_tree``). The tree is killed
-    when pytest exits, when the deadline expires, and when the run is cancelled, so no test
-    process outlives the run. The deadline bounds the operation; it does not assess
-    algorithm speed or numerical quality. Coverage reports do not change test outcomes.
+    Raises
+    ------
+    SystemExit
+        If the arguments are invalid, for example a ``--timeout-seconds`` value that is not
+        positive.
     """
 
     options = _parser().parse_args(argv)

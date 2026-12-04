@@ -4,28 +4,59 @@
 """Decide whether planar and box regions share a design with one linear program (LP).
 
 A planar-trimming region keeps the points of its membership box that satisfy every plane
-inequality, and a bounding-box region keeps its box. Both describe membership with linear
-inequalities, so the common part of several such regions is a polyhedron: the common bounds cut
-by every plane. Optional caller rows ``A @ x <= b`` and ``E @ x = e`` describe a physical
-feasibility constraint from outside. :func:`polyhedral_intersection` solves one LP for that
-polyhedron and returns one of four decisions:
+inequality ``(a - x) @ w <= 0``, and a bounding-box region keeps its box. Both describe
+membership with linear inequalities, so the common part of several such regions is a polyhedron:
+the common bounds ``[lower, upper]`` (the intersection of the declared bounds and membership
+boxes) cut by every plane. Optional caller rows ``A @ x <= b`` and ``E @ x = e`` describe a
+physical feasibility constraint from outside: every physically feasible design satisfies them
+within ``feasibility_tolerance``. :func:`polyhedral_intersection` solves one LP for that
+polyhedron. It finds a robust interior point, proves that the polyhedron is empty, or leaves the
+question undecided (see :class:`PolyhedralIntersection`).
 
-- ``"interior"``: a point with a positive margin to every plane, caller inequality row, and box
-  face. The caller verifies it like any other witness.
-- ``"empty"``: a checked certificate (Farkas multipliers) proves that no design exists that the
-  regions accept and that meets the caller rows within ``feasibility_tolerance``, also with the
-  rounding allowances of the membership tests.
-- ``"undecided"``: neither holds, for example for an intersection of zero volume. The LP point,
-  the design of smallest largest normalized residual (``minimax_point``), can still be a common
-  design: the common-design search checks it like any witness.
-- ``"not-applicable"``: a region is neither a planar nor a bounding-box region, or no coordinate
-  is free.
+Chebyshev center. The LP works in the unit-box coordinates ``u = (x - lower) / (upper - lower)``
+of the free coordinates. It scales each row by its largest absolute coefficient and then by its
+Euclidean norm. The LP minimizes ``s`` subject to every normalized inequality residual at most
+``s``, every box-face distance ``-u_j`` and ``u_j - 1`` at most ``s``, and every normalized
+equality row exactly (no ``s`` term). Without equality rows, its solution is the center of the
+largest ball inside the polyhedron (the Chebyshev center), and ``-s`` is the ball radius; with
+them, the ball lies in the plane of the equality rows. ``s < 0`` puts the center at a positive
+distance from every inequality boundary, so rounding cannot move it outside. The LP point of
+every optimum is the minimax-residual point: the design whose largest normalized residual is
+smallest. An equality row without a free coefficient is constant over the box. An exactly zero
+offset ``e - E_row @ lower`` holds everywhere, so the row is dropped. Another offset leaves the
+test undecided without an LP, because the row can still hold within ``feasibility_tolerance``.
 
-The certificate trusts no solver output: any multipliers that pass the check prove emptiness, so
-a solver error can only make the decision ``"undecided"``.
+Emptiness certificate. Farkas' lemma gives a proof of emptiness from nonnegative multipliers
+``y`` of the inequality rows ``P @ x <= q`` and multipliers ``z`` of any sign of the equality
+rows ``E @ x = e``. For ``g = y @ P + z @ E`` and ``R = y @ (q + delta) + z @ e + |z| @ delta_e``,
+every accepted design satisfies ``g @ x <= R``. Every ``x`` in the box satisfies
+``g @ x >= M = sum_j min(g_j * lower_j, g_j * upper_j)``. ``M > R`` therefore proves that no
+accepted design exists. The test takes the multipliers from the LP and checks this inequality in
+design units. The allowances ``delta`` and ``delta_e`` cover what the membership tests accept:
 
-The module also owns the default residual allowance of the family searches,
-``DEFAULT_FEASIBILITY_TOLERANCE``, because it imports no other family module.
+- a plane row: ``t + 2 * K * eps * L_max``, with the region tolerance ``t`` (0 for the
+  automatic allowance), ``K = max(10, d + 2)``, and the largest term magnitude ``L_max`` of
+  ``|a - x| @ |w|`` over the box;
+- a caller inequality row: ``feasibility_tolerance + K * eps * (|A_row| @ reach + |b|)``;
+- a caller equality row: ``feasibility_tolerance + K * eps * (|E_row| @ reach + |e|)``,
+
+with ``reach = max(|lower|, |upper|)``. A design that a region accepts, or that meets a caller
+row within ``feasibility_tolerance``, therefore satisfies its relaxed row. The check adds the
+rounding allowance ``(n_rows + n_equalities + d + 3) * eps`` times the sum of the magnitudes of
+all its terms, including the terms ``|w| @ |a|`` that define each plane right-hand side
+``-w @ a``. A rounded check therefore cannot certify a feasible system: ``R - M + rounding < 0``
+proves emptiness. LP duality of the center problem gives such multipliers whenever ``s > 0``,
+with the margin ``s`` in unit-box coordinates. The check trusts no solver output: any
+multipliers that pass it prove emptiness, so a solver error can only leave the test undecided.
+
+Limits. The Chebyshev center is a robust witness. A thin overlap of positive volume, which a
+local score search can miss, still gives ``s < 0``. Regions whose boxes overlap but whose planes
+exclude each other give ``s > 0``, and their multipliers prove emptiness. An intersection of
+zero volume, such as two regions that touch at one plane, gives ``s = 0`` and stays undecided;
+its minimax-residual point lies on the shared plane. A system that is empty only by a margin
+below the allowance of its caller rows stays undecided too, because a design that the physical
+check accepts can violate a caller row by up to ``feasibility_tolerance``. All arithmetic uses
+float64, because every region array is float64.
 """
 
 from __future__ import annotations
@@ -53,13 +84,13 @@ _LINEAR_PROGRAM_STATUS: dict[int, LinearProgramStatus] = {
     3: "unbounded",
     4: "numerical_error",
 }
-"""Status name of each SciPy ``linprog`` status integer.
+"""Status name of each SciPy ``linprog`` status integer; any other integer is "numerical_error".
 
-The names are the ``OptimizationStatus`` values of DesignOptPy and DesignOptRs. The SciPy
-integer is a detail of one backend, so the evidence stores the name. Any other integer maps
-to ``"numerical_error"``, as in the point linear-program adapter.
+The names are values of :class:`~designoptpy.point.OptimizationStatus`. The evidence stores the
+name, because the integer is a detail of one backend.
 """
 
+# This module imports no other family module, so every family module can import the default here.
 DEFAULT_FEASIBILITY_TOLERANCE = 1e-6
 """Default absolute allowance of inequality and equality residuals in family verification."""
 
@@ -96,20 +127,33 @@ def _validate_feasibility_tolerance(value: object) -> float:
 class PolyhedralIntersection(ImmutableArrayRecord):
     """Decision and evidence of the linear-program intersection test.
 
+    The module docstring defines the Chebyshev center, the minimax-residual point, and the
+    emptiness certificate.
+
     Attributes
     ----------
     decision : {"interior", "empty", "undecided", "not-applicable"}
-        Outcome of the test (see :func:`polyhedral_intersection`).
+        Outcome of the test:
+
+        - ``"interior"``: ``point`` has a positive margin to every plane, caller inequality
+          row, and box face. The caller still verifies it like any other witness.
+        - ``"empty"``: a checked certificate proves that no design exists that the regions
+          accept and that meets the caller rows within ``feasibility_tolerance``, also with the
+          rounding allowances of the membership tests.
+        - ``"undecided"``: neither holds, for example for an intersection of zero volume.
+          ``minimax_point`` can still be a common design.
+        - ``"not-applicable"``: a region is neither a planar nor a bounding-box region, or no
+          coordinate is free.
     point : FloatArray | None
         Chebyshev center of the polyhedron in design coordinates for ``"interior"``, otherwise
         ``None``. It is not verified yet. With caller equality rows, it meets them only up to
-        the LP solver tolerance.
+        the LP solver tolerance, so a direct caller checks ``|E @ x - e| <= feasibility_tolerance``
+        before use.
     row_count : int
         Number of linear inequality rows: plane rows of the regions and caller inequality rows.
     solver_status : LinearProgramStatus | None
         Status name of the LP solve: ``"optimal"``, ``"max_iterations"``, ``"infeasible"``,
         ``"unbounded"``, or ``"numerical_error"``. ``None`` without an LP.
-        DesignOptRs ``PolyhedralEvidence.solver_status`` holds the same names.
     largest_normalized_residual : float | None
         Optimal value ``s`` of the LP: the largest normalized row residual of the center, in
         unit-box coordinates. Negative for ``"interior"``. ``None`` without an optimum.
@@ -125,13 +169,13 @@ class PolyhedralIntersection(ImmutableArrayRecord):
     equality_count : int, default=0
         Number of caller equality rows ``E @ x = e`` of the test.
     minimax_point : FloatArray | None, default=None
-        LP point in design coordinates whenever the LP reports an optimum, for every decision:
-        the design of smallest largest normalized residual ``s`` (the minimax-residual point),
-        clipped to the common bounds, with the fixed coordinates at their bound. It equals
-        ``point`` for ``"interior"``. ``None`` without an LP optimum, for example for
-        ``"not-applicable"``, an inconsistent equality system, or a program without a float64
-        form. The test does not verify it. :func:`~designoptpy.sso.family.find_common_design`
-        checks it as the witness candidate of an ``"undecided"`` test.
+        Minimax-residual point in design coordinates whenever the LP reports an optimum, for
+        every decision. It is clipped to the common bounds, with the fixed coordinates at their
+        bound. It equals ``point`` for ``"interior"``. ``None`` without an LP optimum, for
+        example for ``"not-applicable"``, an inconsistent equality system, or a program without
+        a float64 form. The test does not verify it.
+        :func:`~designoptpy.sso.family.find_common_design` checks it as the witness candidate
+        of an ``"undecided"`` test.
     """
 
     decision: IntersectionDecision
@@ -156,51 +200,11 @@ def polyhedral_intersection(
 ) -> PolyhedralIntersection:
     """Find a robust common design of planar and box regions, or prove that none exists.
 
-    The function applies when every region is a :class:`~designoptpy.sso.PlanarRegion` or a
-    :class:`~designoptpy.sso.BoundingBoxRegion`. Their memberships are the common bounds
-    ``[lower, upper]`` (the intersection of the declared bounds and membership boxes) cut by the
-    plane inequalities ``(a - x) @ w <= 0`` of the planar regions. Optional caller rows
-    ``A @ x <= b`` and ``E @ x = e`` describe a physical feasibility constraint from outside:
-    every physically feasible design satisfies them within ``feasibility_tolerance``, that is,
-    ``A @ x - b <= feasibility_tolerance`` and ``|E @ x - e| <= feasibility_tolerance``.
-
-    Step 1, the Chebyshev center. In unit-box coordinates ``u = (x - lower) / (upper - lower)``
-    of the free coordinates, each row is scaled by its largest absolute coefficient and then by
-    its Euclidean norm. The LP minimizes ``s`` subject to every normalized inequality residual
-    at most ``s``, every box-face distance ``-u_j`` and ``u_j - 1`` at most ``s``, and every
-    normalized equality row exactly (no ``s`` term). Without equality rows, its solution is the
-    center of the largest ball inside the polyhedron (the Chebyshev center), and ``-s`` is the
-    ball radius; with them, the ball lies in the plane of the equality rows. ``s < 0`` gives
-    ``"interior"`` with that center: it lies at a positive distance from every inequality
-    boundary, so rounding cannot move it outside. The LP point of every optimum is kept as
-    ``minimax_point``: the design whose largest normalized residual is smallest.
-
-    An equality row without a free coefficient is constant over the box. The function drops it
-    when its offset ``e - E_row @ lower`` is exactly zero. Otherwise it returns ``"undecided"``
-    without an LP, because the row can still hold within ``feasibility_tolerance``.
-
-    Step 2, the emptiness certificate. Otherwise the function takes the LP multipliers
-    ``y >= 0`` of the inequality rows and ``z`` (any sign) of the equality rows and checks, in
-    design units, Farkas' lemma. For ``g = y @ P + z @ E`` and
-    ``R = y @ (q + delta) + z @ e + |z| @ delta_e`` of the rows ``P @ x <= q`` and ``E @ x = e``,
-    every accepted design satisfies ``g @ x <= R``, and every ``x`` in the box satisfies
-    ``g @ x >= M = sum_j min(g_j * lower_j, g_j * upper_j)``. ``M > R`` therefore proves that no
-    accepted design exists. The allowances ``delta`` and ``delta_e`` cover what the tests accept:
-
-    - a plane row: ``t + 2 * K * eps * L_max``, with the region tolerance ``t`` (0 for the
-      automatic allowance), ``K = max(10, d + 2)``, and the largest term magnitude ``L_max`` of
-      ``|a - x| @ |w|`` over the box;
-    - a caller inequality row: ``feasibility_tolerance + K * eps * (|A_row| @ reach + |b|)``;
-    - a caller equality row: ``feasibility_tolerance + K * eps * (|E_row| @ reach + |e|)``,
-
-    with ``reach = max(|lower|, |upper|)``. A design that a region accepts, or that meets a caller
-    row within ``feasibility_tolerance``, therefore satisfies its relaxed row. The check adds the
-    rounding allowance ``(n_rows + n_equalities + d + 3) * eps`` times the sum of the magnitudes
-    of all its terms, including the terms ``|w| @ |a|`` that define each plane right-hand side
-    ``-w @ a``, so a rounded check cannot certify a feasible system. ``R - M + rounding < 0``
-    gives ``"empty"``. The LP duality of the center problem gives such multipliers whenever
-    ``s > 0``, with the margin ``s`` in unit-box coordinates. Otherwise the decision is
-    ``"undecided"``.
+    The test applies when every region is a :class:`~designoptpy.sso.PlanarRegion` or a
+    :class:`~designoptpy.sso.BoundingBoxRegion`. It solves one LP for the Chebyshev center of
+    the common polyhedron. A negative LP value gives ``"interior"``; otherwise the test checks
+    the LP multipliers as an emptiness certificate. The module docstring explains both steps
+    and their limits.
 
     Parameters
     ----------
@@ -223,8 +227,10 @@ def polyhedral_intersection(
     Returns
     -------
     PolyhedralIntersection
-        Decision, the unverified center for ``"interior"``, the LP point ``minimax_point`` of
-        every LP optimum, and the LP and certificate evidence.
+        Decision, the unverified center for ``"interior"``, the minimax-residual point of every
+        LP optimum, and the LP and certificate evidence. With equality rows, the LP can be
+        infeasible (for example ``x_0 = 3`` in the box ``[0, 1]``); the decision is then
+        ``"undecided"`` without a point.
 
     Raises
     ------
@@ -233,23 +239,6 @@ def polyhedral_intersection(
     ValueError
         The caller rows do not match the dimension or are not finite, or
         ``feasibility_tolerance`` is negative or not finite.
-
-    Notes
-    -----
-    The Chebyshev center is a robust witness: it is far from every inequality boundary in the
-    unit box. A thin overlap with no retained sample, which a local score search can miss, still
-    gives a negative ``s`` when it has a positive volume. Regions whose boxes overlap but whose
-    planes exclude each other give a positive ``s``, and their multipliers prove emptiness. An
-    intersection of zero volume, such as two regions that touch at one plane, gives ``s = 0``
-    and is undecided; its minimax point lies on the shared plane. A system that is empty only by
-    a margin below the allowance of its caller rows is undecided too, because a design that the
-    physical check accepts can violate a caller row by up to ``feasibility_tolerance``.
-
-    An ``"interior"`` point meets the equality rows only up to the LP solver tolerance, so a
-    direct caller checks ``|E @ x - e| <= feasibility_tolerance`` before use. With equality rows,
-    the LP can also be infeasible (for example ``x_0 = 3`` in the box ``[0, 1]``); the decision is
-    then ``"undecided"`` without a point. All arithmetic uses float64, because every region array
-    is float64.
     """
     tolerance = _validate_feasibility_tolerance(feasibility_tolerance)
     dimension = lower.size
@@ -318,24 +307,7 @@ def polyhedral_intersection(
         residual: float | None = None,
         minimax: FloatArray | None = None,
     ) -> PolyhedralIntersection:
-        """Return an ``"undecided"`` test with the evidence found so far.
-
-        Parameters
-        ----------
-        status : LinearProgramStatus | None, default=None
-            Status name of the LP solve, or ``None`` without an LP.
-        value : float | None, default=None
-            LP optimum ``s``, or ``None`` without an optimum.
-        residual : float | None, default=None
-            Checked certificate value, or ``None`` when no multipliers were checked.
-        minimax : FloatArray | None, default=None
-            LP point in design coordinates, or ``None`` without an optimum.
-
-        Returns
-        -------
-        PolyhedralIntersection
-            Undecided test without a Chebyshev center.
-        """
+        """Return an ``"undecided"`` test with the evidence found so far; ``None`` marks none."""
         return PolyhedralIntersection(
             "undecided",
             None,
@@ -547,9 +519,8 @@ def _certificate_core(
     The certificate combines the rows with a positive multiplier, and it bounds the combined
     row ``g @ x`` from below over the common box with the lower bound of each coordinate where
     ``g_j > 0`` and the upper bound where ``g_j < 0``. The regions that own those rows and one
-    region that sets each such bound therefore give the same combination. This is the
-    infeasible core of the certificate. It is a candidate only: the core has a larger common
-    box, so the rounding allowances of its rows grow, and a new test must prove it.
+    region that sets each such bound therefore give the same combination
+    (see :attr:`PolyhedralIntersection.core`).
 
     Parameters
     ----------

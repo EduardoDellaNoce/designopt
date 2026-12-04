@@ -35,16 +35,13 @@ only the contours and the line profiles evaluate the objective again, outside th
 
 What a run prints, saves, and shows: a call of :func:`run`, and also direct execution, prints
 each search (status, iterations, final design, and reference) and one sentence per view on what
-to look at. It records the console output in ``Console Output.txt`` and saves the four views
-as Portable Network Graphics (PNG) files in a new ``RESULTS/point_progress_views/<timestamp>``
-folder below the current folder: ``gradient_progress.png``, ``line_search_progress.png``,
-``constraint_progress.png``, and ``scalarized_objectives.png``. Then it shows the views and
-waits until their windows close. When the views are shown or kept with ``animate=True``, the
-first three views have a slider that steps through the saved iterations; such a view is saved at
-its displayed frame, the last one, and the slider is part of the image.
+to look at. It records the console output and the four views in a new
+``RESULTS/point_progress_views/<timestamp>`` folder below the current folder. Then it shows the
+views and waits until their windows close. When the views are shown or kept with
+``animate=True``, the first three views have a slider that steps through the saved iterations;
+such a view is saved at its displayed frame, the last one, and the slider is part of the image.
 ``results_folder=None``, or the script option ``--no-save``, writes no file.
-``show_figures=False``, or ``--no-show``, shows no window. The lesson writes no other result
-file.
+``show_figures=False``, or ``--no-show``, shows no window.
 
 Interactive path, from a Python session started in ``designoptpy``::
 
@@ -87,50 +84,19 @@ if TYPE_CHECKING:
 
 
 def shifted_bowl(points: FloatArray) -> FloatArray:
-    """Return ``(x1 - 2)^2 + (x2 - 1)^2`` for each design row.
-
-    Parameters
-    ----------
-    points : FloatArray
-        Finite design matrix of shape (n_samples, 2).
-
-    Returns
-    -------
-    FloatArray
-        Objective values, shape (n_samples,); the unconstrained minimum is ``[2, 1]``.
-    """
+    """Return ``(x1 - 2)^2 + (x2 - 1)^2`` for each design row; the minimum is at ``[2, 1]``."""
     return (points[:, 0] - 2.0) ** 2 + (points[:, 1] - 1.0) ** 2
 
 
 def sum_at_most_two(points: FloatArray) -> FloatArray:
-    """Return the inequality residual ``x1 + x2 - 2`` (feasible at or below zero).
-
-    Parameters
-    ----------
-    points : FloatArray
-        Finite design matrix of shape (n_samples, 2).
-
-    Returns
-    -------
-    FloatArray
-        Residuals, shape (n_samples, 1).
-    """
+    """Return the inequality residual ``x1 + x2 - 2``, shape (n_samples, 1); feasible at most 0."""
     return points[:, [0]] + points[:, [1]] - 2.0
 
 
 def two_distances(points: FloatArray) -> FloatArray:
-    """Return the two objective columns of the scalarized search.
+    """Return the objective columns ``[(x1 - 1)^2 + x2^2, x1^2 + (x2 - 1)^2]``, shape (n, 2).
 
-    Parameters
-    ----------
-    points : FloatArray
-        Finite design matrix of shape (n_samples, 2).
-
-    Returns
-    -------
-    FloatArray
-        Columns ``[(x1 - 1)^2 + x2^2, x1^2 + (x2 - 1)^2]``, shape (n_samples, 2). Their sum is
-        minimal at ``[0.5, 0.5]``.
+    Their sum is minimal at ``[0.5, 0.5]``.
     """
     x1, x2 = points[:, 0], points[:, 1]
     return np.column_stack(((x1 - 1.0) ** 2 + x2**2, x1**2 + (x2 - 1.0) ** 2))
@@ -162,22 +128,7 @@ class PointProgressViews(ImmutableArrayRecord):
 
 
 def _print_search(name: str, result: OptimizationResult, reference: str) -> None:
-    """Print the status, iteration count, and final design of one search.
-
-    Parameters
-    ----------
-    name : str
-        Display name of the search.
-    result : OptimizationResult
-        Search result.
-    reference : str
-        Known minimum, as text.
-
-    Returns
-    -------
-    None
-        The function prints one line with ``flush=True``.
-    """
+    """Print the status, iteration count, and final design of one search beside its reference."""
     design = "[" + ", ".join(f"{value:.6g}" for value in result.point) + "]"
     print(
         f"{name}: status {result.status.value}; iterations {result.n_iterations}; final design "
@@ -202,9 +153,8 @@ def run(
         Positive iteration limit of every search; each retained iteration is one slider
         position.
     animate : bool, default=True
-        Give the first three views a slider when they are shown or kept. Saved files show the
-        displayed frame, the last. Without ``show_figures`` and ``keep_figures``, the views
-        are static.
+        Give the first three views a slider when they are shown or kept. A slider needs a
+        window, so without ``show_figures`` and ``keep_figures`` the views are static.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/point_progress_views/<timestamp>`` run folder. A
         relative path starts at the current folder. The run folder receives

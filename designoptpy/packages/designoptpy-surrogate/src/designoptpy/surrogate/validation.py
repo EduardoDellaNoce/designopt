@@ -1,16 +1,38 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Validate surrogate predictions with held-out folds or evaluated classification errors.
+"""Validation of surrogate predictions: cross-validation and classification error envelopes.
 
-Cross-validation predicts each observation from a model fitted without its validation fold.
-Uncertainty checks retain the largest absolute predicted score among observed classification errors.
-This observed error envelope does not establish reliability for unsampled designs.
+Cross-validation. A fold is a group of observations that one fit does not use. The
+function fits one model per fold on the other observations and predicts the withheld
+fold. Each observation thus gets an out-of-fold prediction from a model that did not see
+it, so the error metrics estimate the prediction error on new designs.
 
-A fold is a validation group withheld from the corresponding fit. Out-of-fold
-predictions therefore exclude their own group.
-An error envelope bounds the absolute predicted scores of observed classification
-errors.
+Classification error envelope. A surrogate often serves a classification: a design is
+inside when its measures satisfy the requirement limits. The measures convert to
+deficits (normalized violations of the limits), and a scoring policy reduces the deficits
+of a design to one signed score and an inside-or-outside label. A misclassification is a
+design whose predicted label differs from its evaluated label. Misclassifications are
+expected near the predicted boundary, where the absolute score is small. The threshold is the
+largest absolute predicted score among the observed misclassifications. It suggests an
+uncertainty band: treat a prediction with ``abs(score) <= threshold`` as uncertain and
+evaluate it.
+
+The observed and the predicted measures use one fixed normalization, inferred once from a
+reference, so that both scores are in the same units. An evaluated measure of ``+inf`` is
+the rejection signal of a bottom-up mapping, so the conversion always rejects it.
+
+Score stratification. :func:`find_uncertainty_score` sorts a large candidate pool by
+absolute predicted score and evaluates evenly spaced ranks. The checks then cover small
+and large scores, without an assumption that the error changes in only one direction
+with the score. A score stratum is the range of ranks that one check represents.
+
+Limits. The envelope is an empirical, finite-sample bound on the checked designs only. It
+is not a calibrated probability, and it does not certify unchecked designs. No observed
+misclassification does not mean that the predictions can be trusted: use physical
+evaluation unless you choose an explicit trust band. A sampling box around the training
+designs measures interpolation risk; a box beyond them probes extrapolation risk, where
+the surrogate has no nearby observations.
 """
 
 from __future__ import annotations
@@ -62,25 +84,23 @@ FitAdapter = Callable[
 ]
 
 CROSS_VALIDATION_PARTITION_SEED = 0
-"""Seed of the fallback generator that shuffles balanced cross-validation folds.
+"""Seed of the generator that shuffles the folds of :func:`cross_validate` without ``rng``.
 
-:func:`cross_validate` is the one documented exception to the library's
-unseeded-fallback convention: omitting ``rng`` produces the same partition on
-every call so reported fold metrics are reproducible without threading a
-generator through calling code.
+Other functions of the library use an unseeded generator when ``rng`` is None. Cross-validation
+uses this fixed seed instead, so its fold metrics are reproducible without a generator argument.
 """
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CrossValidationFold(ImmutableArrayRecord):
-    """Training, validation, model, prediction, and metrics for one fold.
+    """Training rows, withheld rows, model, predictions, and metrics of one fold.
 
     Parameters
     ----------
     fold : int
         Zero-based fold index.
     design_training, measure_training : ndarray
-        Rows used to fit this fold's model.
+        Rows used to fit the model of this fold.
     design_validation, measure_validation : ndarray
         Withheld rows of this fold.
     model : TrainableModel
@@ -88,12 +108,7 @@ class CrossValidationFold(ImmutableArrayRecord):
     predicted_measure_validation : ndarray of shape (n_validation, n_outputs)
         Predicted means of the withheld rows.
     metrics : RegressionMetrics
-        Metrics of the withheld rows, with the diagnostic weights when supplied.
-
-    Notes
-    -----
-    A fold is a group withheld from this training fit and then used to assess its
-    predictions.
+        Metrics of the withheld rows, weighted with the diagnostic weights when given.
     """
 
     fold: int
@@ -108,35 +123,26 @@ class CrossValidationFold(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CrossValidationResult(ImmutableArrayRecord):
-    """Out-of-fold predictions, fold details, and the fitted all-data model.
+    """Out-of-fold predictions, fold details, and the model fitted to all rows.
 
     Parameters
     ----------
     predictions : ndarray of shape (n_samples, n_outputs)
-        Out-of-fold predicted means in the original row order.
+        Out-of-fold predicted means, in the original row order.
     true_measures : ndarray of shape (n_samples, n_outputs)
-        Supplied measures.
+        The given measures.
     fold_index : ndarray of int64, shape (n_samples,)
         Zero-based fold of each row.
     metrics : RegressionMetrics
         Metrics of all out-of-fold predictions.
     model : TrainableModel or None
-        Model refitted to all rows after validation. None when the call skipped this
-        fit (``refit_all_rows=False``).
-    fold_metrics : tuple of RegressionMetrics
-        Metrics of each fold, in fold order.
-    folds : tuple of CrossValidationFold
-        Fold records. Empty when ``save_only_performance_metrics`` is true.
-    save_only_performance_metrics : bool
+        Model fitted to all rows after the folds. None with ``refit_all_rows=False``.
+    fold_metrics : tuple of RegressionMetrics, default=()
+        Metrics of each fold, in fold order, in both record modes.
+    folds : tuple of CrossValidationFold, default=()
+        Fold records. Empty when ``save_only_performance_metrics`` is True.
+    save_only_performance_metrics : bool, default=False
         The requested record mode.
-
-    Notes
-    -----
-    Fold metrics remain available through ``fold_metrics`` in either mode, so the result
-    type does not change.
-
-    An out-of-fold prediction comes from a model trained without that observation's
-    validation group.
     """
 
     predictions: FloatArray
@@ -151,38 +157,36 @@ class CrossValidationResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class UncertaintyThresholdResult(ImmutableArrayRecord):
-    """Observed classification errors and their finite-sample score envelope.
+    """Observed misclassifications of a validation sample and their score envelope.
 
-    ``threshold`` is the largest absolute predicted score among observed errors.
-    It remains None with ``status='NoErrorsObserved'`` when all checked labels agree.
-    ``tested_rows``, ``error_count``, and ``tested_absolute_score_range`` describe
-    the checked sample. This evidence does not certify unchecked designs.
-    A None threshold therefore does not mean that the predicted labels can be trusted.
-    Evaluate designs physically unless you choose an explicit trust band.
+    The counts and the score range describe the checked sample only (see the module
+    docstring for the limits).
 
     Parameters
     ----------
     threshold : float or None
-        Largest absolute predicted score among misclassified rows, or None.
+        Largest absolute predicted score among misclassified rows. None when no row is
+        misclassified; this does not mean that the predictions can be trusted.
     validation_designs : ndarray of shape (n_rows, n_dimensions)
         Checked designs.
     evaluated_measures, predicted_measures : ndarray of shape (n_rows, n_outputs)
         Observed measures and predicted means.
     evaluated_score, predicted_score : ndarray of shape (n_rows,)
-        Ranking scores from the observed and predicted deficits. An observed rejection
-        (``+inf`` measure) gives a positive-infinity score.
+        Scores of the observed and predicted deficits. An observed rejection (``+inf``
+        measure) gives a score of ``+inf``.
     evaluated_label, predicted_label : ndarray of bool, shape (n_rows,)
         True when the row satisfies the requirements.
     is_misclassified : ndarray of bool, shape (n_rows,)
         True where the two labels differ.
     status : {"ObservedErrors", "NoErrorsObserved"}
-        Whether any row was misclassified.
+        ``"ObservedErrors"`` when at least one row is misclassified; then ``threshold`` is
+        a float. ``"NoErrorsObserved"`` otherwise; then ``threshold`` is None.
     tested_rows, error_count : int
-        Checked rows and misclassified rows.
+        Numbers of checked rows and misclassified rows.
     tested_absolute_score_range : tuple of float
-        Smallest and largest absolute predicted score among checked rows.
-    conversion_policy, scoring_policy : policy or None
-        The policies used, with the frozen normalization.
+        Smallest and largest absolute predicted score of the checked rows.
+    conversion_policy, scoring_policy : policy or None, default=None
+        The policies used, with the fixed normalization.
     """
 
     threshold: float | None
@@ -204,7 +208,7 @@ class UncertaintyThresholdResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class UncertaintyValidationIteration(ImmutableArrayRecord):
-    """New bottom-up evaluations made during one score-stratified batch.
+    """Bottom-up evaluations of one batch of a score-stratified search.
 
     Parameters
     ----------
@@ -213,23 +217,18 @@ class UncertaintyValidationIteration(ImmutableArrayRecord):
     evaluated_samples : ndarray of shape (n_batch, n_dimensions)
         Candidates evaluated in this batch.
     performance, physical_feasibility : ndarray or None
-        Bottom-up performance and physical feasibility measures of the batch. None when
-        the mapping did not return the group.
+        Performance and physical feasibility measures of the batch. None when the mapping
+        did not return the group.
     response_metadata : object or None
         Response metadata of the batch.
     predicted_deficit : ndarray of shape (n_batch, n_outputs)
         Predicted deficits of the batch.
     predicted_score, evaluated_score : ndarray of shape (n_batch,)
-        Predicted and observed ranking scores.
+        Predicted and observed scores.
     predicted_label, evaluated_label : ndarray of bool, shape (n_batch,)
-        Predicted and observed satisfaction labels.
+        Predicted and observed labels.
     checked_indices : ndarray of int64, shape (n_batch,)
-        Positions of the batch in the score-sorted candidate pool.
-
-    Notes
-    -----
-    Score stratification selects candidates across ordered score ranks rather than
-    assuming error changes monotonically.
+        Ranks of the batch in the sorted candidate pool.
     """
 
     iteration: int
@@ -247,29 +246,17 @@ class UncertaintyValidationIteration(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class UncertaintyScoreSearchResult(ImmutableArrayRecord):
-    """Bounded score-stratified evidence with an optional observed-error threshold.
+    """Score-stratified evidence of a search, with the observed error envelope.
 
-    ``threshold`` remains None with ``status='NoErrorsObserved'`` when no error was
-    observed. The search checks at least one row, because the evaluation budget and the
-    candidate count are positive.
-    ``tested_rows`` and ``error_count`` count completed observations. The absolute
-    predicted-score range describes checked rows, not a certified interval.
-
-    ``evaluation_budget`` records the caller's physical-row budget; None means that the
-    caller set no budget, so the search checked every candidate.
-    ``evaluation_batch_size`` bounds physical rows per mapping call. Candidate
-    prediction remains separate from expensive physical evaluation.
-
-    The checked designs are ``candidate_designs[checked_indices]``. ``score_strata``
-    divides the sorted pool into one rank range per checked candidate. Each range holds
-    the candidates whose rank is nearer to its checked rank than to a neighboring checked
-    rank. The strata show which band of absolute predicted scores each check represents.
-    They are not certified regions.
+    The search checks at least one candidate. The checked designs are
+    ``candidate_designs[checked_indices]``. The counts and score ranges describe the checked
+    candidates only (see the module docstring for the limits).
 
     Parameters
     ----------
     threshold : float or None
-        Largest absolute predicted score among observed errors, or None.
+        Largest absolute predicted score among observed misclassifications. None when none
+        is observed; this does not mean that the predictions can be trusted.
     sampling_box : Box
         Box from which the candidates were drawn.
     candidate_designs : ndarray of shape (candidate_count, n_dimensions)
@@ -277,41 +264,43 @@ class UncertaintyScoreSearchResult(ImmutableArrayRecord):
     predicted_deficit : ndarray of shape (candidate_count, n_outputs)
         Predicted deficits, in sorted order.
     predicted_score : ndarray of shape (candidate_count,)
-        Predicted ranking scores, in sorted order.
+        Predicted scores, in sorted order.
     predicted_label : ndarray of bool, shape (candidate_count,)
-        Predicted satisfaction labels, in sorted order.
+        Predicted labels, in sorted order.
     evaluated_score : ndarray of shape (candidate_count,)
-        Observed scores of checked candidates. NaN marks an unchecked candidate.
+        Observed scores. NaN marks an unchecked candidate.
     evaluated_label : ndarray of float, shape (candidate_count,)
-        Observed labels of checked candidates as 1.0 (satisfied) or 0.0. NaN marks an
-        unchecked candidate, so the array uses float storage.
+        Observed labels as 1.0 (satisfied) or 0.0. NaN marks an unchecked candidate, so the
+        array uses float storage.
     iterations : tuple of UncertaintyValidationIteration
         One record per evaluation batch.
     status : {"ObservedErrors", "NoErrorsObserved"}
-        Whether any checked candidate was misclassified.
+        ``"ObservedErrors"`` when at least one checked candidate is misclassified; then
+        ``threshold`` is a float. ``"NoErrorsObserved"`` otherwise; then ``threshold`` is
+        None.
     tested_rows, error_count : int
-        Checked candidates and misclassified candidates.
+        Numbers of checked and misclassified candidates.
     tested_absolute_score_range : tuple of float
-        Smallest and largest absolute predicted score among checked candidates.
+        Smallest and largest absolute predicted score of the checked candidates.
     candidate_count, evaluation_batch_size : int
         The requested pool size and batch size.
     evaluation_budget : int or None
-        The requested physical-row budget. None when the caller set no budget.
+        The requested budget of evaluated rows. None means no budget, so the search checked
+        every candidate.
     checked_indices : ndarray of int64, shape (tested_rows,)
         Ascending zero-based ranks of the checked candidates in the sorted pool.
     nearest_error_score : float or None
-        Smallest absolute predicted score among observed errors, so the observed errors
-        lie in ``[nearest_error_score, threshold]``. None without an observed error.
+        Smallest absolute predicted score among observed misclassifications, so these lie
+        in ``[nearest_error_score, threshold]``. None without a misclassification.
     score_strata : ndarray of shape (tested_rows, 2)
-        Smallest and largest absolute predicted score of the rank range that each checked
-        candidate represents, in the order of ``checked_indices``. See
-        :func:`find_uncertainty_score`, Notes.
+        Smallest and largest absolute predicted score of the stratum of each check, in the
+        order of ``checked_indices`` (rule in :func:`find_uncertainty_score`). A stratum is
+        not a certified region: its unchecked candidates stay unverified.
     initial_rng_state : mapping
-        State of the bit generator of the run before the first candidate draw, a deep
-        copy of ``generator.bit_generator.state``. Assign ``dict(initial_rng_state)`` to
-        the ``state`` of a new bit generator of the same type to replay the draws.
-    conversion_policy, scoring_policy : policy or None
-        The policies used, with the frozen normalization.
+        Deep copy of ``generator.bit_generator.state`` before the first candidate draw (see
+        :func:`find_uncertainty_score` for replay).
+    conversion_policy, scoring_policy : policy or None, default=None
+        The policies used, with the fixed normalization.
     """
 
     threshold: float | None
@@ -346,36 +335,30 @@ def _fit_rows(
     metadata: FitMetadataPolicy,
     fit_adapter: FitAdapter | None,
 ) -> TrainableModel:
-    """Fit a fresh model to selected training rows.
+    """Fit a new model from ``model_factory`` to the selected rows.
+
+    Without ``fit_adapter``, the model ``fit`` gets ``sample_weight`` and ``fit_metadata``
+    only when they exist. The function is at module level and depends only on its
+    arguments, so a process pool can pickle it.
 
     Parameters
     ----------
     model_factory : callable
-        Zero-argument factory of a fresh unfitted model.
+        Zero-argument factory of an unfitted model.
     designs, measures : ndarray
-        Selected sample-major (one row per sample) training designs and measures.
+        Selected training rows.
     weights : ndarray or None
-        Selected training weights: a vector, or a covariance matrix subset on both row
-        axes. None fits without weights.
+        Selected weights: a vector, or a covariance matrix selected on both row axes. None
+        fits without weights.
     metadata : FitMetadataPolicy
-        Fit metadata selected for the same rows.
+        Fit metadata of the same rows.
     fit_adapter : callable or None
-        Caller fit function. None calls the model's ``fit``.
+        Caller fit function. None calls the model ``fit``.
 
     Returns
     -------
     TrainableModel
-        A new model from ``model_factory``, fitted to the rows.
-
-    Notes
-    -----
-    An adapter is a function supplied by the caller to fit the model with its selected
-    data. Without one, the model's ``fit`` receives the weights as ``sample_weight`` and
-    the metadata as ``fit_metadata``, and only when they exist.
-
-    The function is defined at module level and depends only on its arguments. A process
-    pool can therefore send it with its arguments to a worker process by pickling
-    (serializing) them; a local function cannot be pickled.
+        The fitted model.
     """
     model = model_factory()
     if fit_adapter is not None:
@@ -405,137 +388,96 @@ def cross_validate(
     refit_all_rows: bool = True,
     executor: Executor | None = None,
 ) -> CrossValidationResult:
-    """Estimate out-of-fold prediction error with reproducible folds.
+    """Estimate the out-of-fold prediction error of a model.
 
-    Without ``rng``, the folds are deterministic (reproducible for the same inputs). An
-    integer ``rng`` seed is also reproducible. The function does not depend on
-    scikit-learn.
+    The function fits one model per fold, then, by default, a final model on all rows. The
+    out-of-fold predictions and all metrics come from the fold models; the final model is
+    only returned. The fits are independent and the partition is fixed before the first
+    fit, so the results do not depend on ``executor`` for a deterministic model.
 
     Parameters
     ----------
     model_factory : callable
-        Zero-argument factory creating a fresh unfitted surrogate for each fold
-        and for the final all-data fit.
-    design_samples : array_like
-        Sample-major (one row per sample) design matrix.
-    measures : array_like
-        Measure matrix with one row per design. A vector is promoted to one
-        output column.
+        Zero-argument factory of a new unfitted model, called for each fit.
+    design_samples : array_like of shape (n_samples, n_dimensions)
+        Finite designs.
+    measures : array_like of shape (n_samples, n_outputs) or (n_samples,)
+        Finite measures. A vector becomes one output column.
     data_validation_partition : int or array_like of int, default=5
-        Balanced fold count or one positive fold label per sample. Arbitrary
-        labels are normalized in first-appearance order.
+        An integer is the count of balanced folds, from 2 to ``n_samples``. A vector gives
+        one positive integer fold label per sample, with at least two distinct labels; the
+        labels are renumbered from 0 in order of first appearance.
     save_only_performance_metrics : bool, default=False
-        True omits the data-heavy :class:`CrossValidationFold` records; aggregate and
-        per-fold metrics are still retained. Each fold record copies the training and
-        validation data and keeps its fitted model. The records therefore store about
-        ``8 * number_of_folds * n_samples * (n_dimensions + n_outputs)`` bytes of arrays
-        plus the fold models.
+        True omits the :class:`CrossValidationFold` records but keeps all metrics. The
+        records copy the data of each fold, about
+        ``8 * n_folds * n_samples * (n_dimensions + n_outputs)`` bytes, and keep the fold
+        models.
     shuffle : bool, default=True
-        Randomize sample order before assigning balanced scalar-count folds.
-        Explicit assignment vectors are never shuffled.
-    rng : numpy.random.Generator | int | None
-        Generator used only for shuffled scalar-count folds. Omission uses a new
-        generator seeded with :data:`CROSS_VALIDATION_PARTITION_SEED`, so the
-        partition is reproducible across calls. An integer seed creates a new
-        generator through ``numpy.random.default_rng``.
-    training_weights : ndarray, optional
-        Observation vector or covariance matrix passed to each fit as the keyword
-        ``sample_weight``. Covariance matrices are subset on both training-row axes;
-        final fitting uses all rows. The model's ``fit`` must accept ``sample_weight``,
-        as every built-in weighted model does; otherwise supply ``fit_adapter``.
-    diagnostic_weights : ndarray of shape (n_samples,), optional
-        Independent nonnegative reporting weights, subset for fold metrics.
-        Every held-out fold must contain positive diagnostic weight mass.
-        This requirement is checked before creating or fitting any fold model.
-    fit_metadata : FitMetadataPolicy, optional
-        Row-associated fitting data selected with each training fold.
-    fit_adapter : callable, optional
-        Receives (model, designs, measures, training_weights, fit_metadata) and
-        returns the fitted model. Use it for metadata beyond built-in adapters.
-    n_predictors : int, optional
-        Predictor count excluding the intercept. Omission uses the fitted
-        model's ``n_predictors`` when available; otherwise adjusted R-squared
-        remains unavailable while ordinary R-squared is still reported. Without the
-        all-rows fit, the aggregate metrics use the count that every fold model
-        reports; adjusted R-squared is unavailable when the fold counts differ or one
-        is missing.
+        True shuffles the rows before it assigns balanced folds. A label vector is never
+        shuffled.
+    rng : numpy.random.Generator, int, or None, default=None
+        Random source of the shuffle. An integer seeds a new generator. None uses a new
+        generator seeded with :data:`CROSS_VALIDATION_PARTITION_SEED`, so the folds are the
+        same on every call.
+    n_predictors : int or None, default=None
+        Predictor count without the intercept, for adjusted R-squared. None uses the
+        ``n_predictors`` attribute of the final model, or, without the final fit, the count
+        that all fold models report. Adjusted R-squared is unavailable when no count exists
+        or the fold counts differ (a model that selects its terms from the data).
+    training_weights : ndarray or None, default=None
+        Weight vector of shape ``(n_samples,)`` or covariance matrix of shape
+        ``(n_samples, n_samples)``, passed to each fit as ``sample_weight``. A matrix is
+        selected on both row axes. The model ``fit`` must accept ``sample_weight``, as the
+        built-in weighted models do; otherwise give ``fit_adapter``.
+    diagnostic_weights : ndarray of shape (n_samples,) or None, default=None
+        Nonnegative weights of the metrics only. Each fold must have a positive weight;
+        this is checked before the first fit.
+    fit_metadata : FitMetadataPolicy or None, default=None
+        Fit metadata, selected with the rows of each fit.
+    fit_adapter : callable or None, default=None
+        ``fit_adapter(model, designs, measures, weights, fit_metadata)`` fits and returns
+        the model. Use it when the model ``fit`` needs other arguments.
     refit_all_rows : bool, default=True
-        True fits a final model to all rows after the folds and returns it as
-        ``model``. False skips this fit, the largest of the ``number_folds + 1`` fits,
-        for a caller that needs only the metrics; ``model`` is then None.
-    executor : concurrent.futures.Executor, optional
-        Executor that runs the fold fits and the all-rows fit concurrently. None (the
-        default) fits them one after another on the calling thread. The caller creates
-        and shuts down the executor. For a process pool, ``model_factory`` and
-        ``fit_adapter`` must be picklable, for example a model class or a module-level
-        function, not a lambda. See Notes.
+        True fits a final model to all rows and returns it as ``model``. False skips this
+        fit, the largest of the ``n_folds + 1`` fits; ``model`` is then None.
+    executor : concurrent.futures.Executor or None, default=None
+        Executor that runs all fits concurrently. None fits them one after another on the
+        calling thread. The caller creates and shuts down the executor. See Notes.
 
     Returns
     -------
     CrossValidationResult
-        Out-of-fold predictions in original sample order, normalized zero-based
-        (first index is 0) fold indices, aggregate and fold metrics, optional fold
-        records, and a model refitted to all supplied data (None without the refit).
+        Out-of-fold predictions, fold indices, metrics, optional fold records, and the
+        final model.
 
     Raises
     ------
     ValueError
-        If the data are not finite paired matrices. If the partition is invalid. If the
-        weights are misaligned or invalid. If a fold has no positive diagnostic weight.
-        If a fold prediction is malformed.
+        If the data are not finite paired matrices, the partition is invalid, the weights
+        are misaligned or invalid, a fold has no positive diagnostic weight, or a fold
+        prediction is malformed.
     TypeError
-        If ``save_only_performance_metrics`` or ``refit_all_rows`` is not Boolean.
+        If ``save_only_performance_metrics`` or ``refit_all_rows`` is not bool.
 
     Notes
     -----
-    The function assigns or validates folds, fits each training subset, and writes
-    held-out predictions back to their original rows. It subsets training weights and
-    diagnostic weights independently. After validation, it fits a final model to all
-    observations, unless ``refit_all_rows`` is False.
+    Concurrency. With ``executor``, the function submits every fit, then collects the
+    models in fold order, so the order of the results does not change. A failed fit raises
+    at collection, after the function cancels the fits that have not started. A model
+    factory that draws from a shared random generator gives order-dependent models under
+    concurrency. A process pool (``concurrent.futures.ProcessPoolExecutor``) runs
+    Python-heavy fits in parallel; ``model_factory`` and ``fit_adapter`` must then be
+    picklable (a class or a module-level function, not a lambda). A thread pool helps only
+    when the fit releases the interpreter lock. In one measurement, five Gaussian-process
+    fold fits (48 rows, 3 variables, 2 outputs) took 18 s with five processes, 66 s
+    serially, and 83 s with five threads.
 
-    The out-of-fold predictions and all metrics come from the fold models. The final
-    model serves only as the returned model, and its predictor count sets the adjusted
-    R-squared of the aggregate metrics when ``n_predictors`` is omitted. Without the
-    final fit, the fold models give that count instead. They agree for a model whose
-    predictor count does not depend on the training rows, such as a fixed polynomial
-    basis. A model that selects its terms from the data can report different counts;
-    then no single count describes the aggregate, so adjusted R-squared is unavailable.
-
-    The fits are independent: each one uses a fresh model and its own rows, and the
-    partition is fixed before the first fit. With ``executor``, the function submits
-    every fit first and then collects the models in fold order. The predictions,
-    metrics, and records therefore keep their order and their values for a
-    deterministic model. A model factory that draws from a shared random generator
-    gives order-dependent models under concurrency. A progress record then marks the
-    collection of its model, not the start of its fit. A failed fit raises its error at
-    collection, and the function first cancels the fits that have not started.
-    A process pool (``concurrent.futures.ProcessPoolExecutor``) runs Python-heavy fits
-    in parallel. A thread pool helps only when the fit releases the interpreter lock for
-    most of its work. In a measurement with five Gaussian-process fold fits (48 rows,
-    3 design variables, 2 outputs), five processes took 18 s instead of 66 s, while five
-    threads took 83 s.
-
-    Progress records. The function writes INFO records to the logger
-    ``designoptpy.surrogate.validation`` on every call: ``Training cross-validation fold
-    K/F`` before fold ``K`` of ``F`` (one-based), and ``Training the final model on all N
-    rows`` before the all-rows fit, only when ``refit_all_rows`` is True. The library adds
-    no log handler. ``logging.basicConfig(level=logging.INFO)`` displays the records, and
+    Progress. The function writes INFO records to the logger
+    ``designoptpy.surrogate.validation``: ``Training cross-validation fold K/F`` before each
+    fold, and ``Training the final model on all N rows`` before the final fit. With an
+    executor, a record marks the collection of a model, not the start of its fit. The library
+    adds no log handler: ``logging.basicConfig(level=logging.INFO)`` shows the records, and
     ``logging.getLogger("designoptpy.surrogate").setLevel(logging.WARNING)`` hides them.
-    The records change no result.
-
-    A scalar partition specification creates that many balanced folds. A
-    one-dimensional integer specification assigns each sample to a fold;
-    arbitrary positive labels are normalized in first-appearance order.
-
-    A fold is a group withheld from fitting and then used to assess predictions.
-    Repeating the fit across withheld folds is cross-validation. Predictions for a fold
-    come from its other training folds; these are out-of-fold predictions.
-    A model factory creates a fresh unfitted model. A fit adapter is a caller-supplied
-    function that forwards fitting data and controls.
-    Metadata is additional fitting data or controls. Zero-based fold indices start at
-    zero.
-    The intercept is the constant response term; adjusted R-squared also accounts for
-    the number of remaining predictors.
     """
     x = _real_numeric_array(design_samples, "design_samples")
     y = _real_numeric_array(measures, "measures")
@@ -613,20 +555,7 @@ def cross_validate(
         FitMetadataPolicy,
         FitAdapter | None,
     ]:
-        """Select the arguments of ``_fit_rows`` for one set of training rows.
-
-        Parameters
-        ----------
-        indices : ndarray of int
-            Rows of the training data to fit.
-
-        Returns
-        -------
-        tuple
-            The factory, the selected designs, measures, weights, and metadata, and the
-            fit adapter. Matrix weights are selected on both row axes to preserve the
-            observation pairing.
-        """
+        """Return the arguments of :func:`_fit_rows` for the training rows ``indices``."""
         weights = (
             None
             if training is None
@@ -729,35 +658,28 @@ def _frozen_conversion(
     upper_limits: ArrayLike,
     reference: FloatArray,
 ) -> DeficitConversionPolicy:
-    """Infer a common normalization once from the declared observed reference.
+    """Return a conversion policy with a fixed normalization and ``+inf`` rejection.
 
     Parameters
     ----------
     policy : DeficitConversionPolicy or None
-        Requested conversion, or ``None`` to construct one from the supplied limits.
+        Requested conversion. None builds one from the limits.
     lower_limits, upper_limits : array_like
-        Limits used when no conversion policy is supplied.
+        Limits used when ``policy`` is None.
     reference : ndarray of shape (n_reference, n_outputs)
-        Observed responses used when normalization depends on measured values.
+        Responses that set a measure-dependent normalization.
 
     Returns
     -------
     DeficitConversionPolicy
         Policy with one fixed normalization factor per output and
-        ``reject_positive_infinity=True``. A policy that already has both settings is
-        returned unchanged.
+        ``reject_positive_infinity=True``. A policy that has both is returned unchanged.
 
     Notes
     -----
-    A deficit measures response violation relative to its requirement limits.
-    Inferring separate divisors for observations and predictions would change their scale.
-    The function resolves the divisor from the observed reference once, then reuses it
-    for both scores. This keeps classification comparisons and error thresholds in
-    common normalized units.
-    An evaluated measure of ``+inf`` is the bottom-up model's rejection signal, so the policy
-    rejects it in every column, whatever the limits. Predictions and retained training
-    measures are finite, so this rule changes only evaluated deficits. The returned policy
-    therefore reproduces every deficit that the caller computes with it.
+    Separate divisors for the observations and the predictions would put their scores on
+    different scales. Predictions and training measures are finite, so the ``+inf`` rule
+    changes only evaluated deficits.
     """
     conversion = policy or DeficitConversionPolicy(
         lower_limit=lower_limits, upper_limit=upper_limits
@@ -781,63 +703,41 @@ def validate_uncertainty_threshold(
     scoring_policy: DeficitScoringPolicy | None = None,
     normalization_reference: FloatArray | None = None,
 ) -> UncertaintyThresholdResult:
-    """Find the maximum absolute predicted score with observed misclassification.
+    """Return the largest absolute predicted score among observed misclassifications.
+
+    The module docstring explains the envelope and its limits.
 
     Parameters
     ----------
     model : PredictionModel
-        Fitted model used to predict the validation designs.
-    validation_designs : array_like
-        Nonempty finite sample-major (one row per sample) design matrix.
-    evaluated_measures : array_like
-        Real bottom-up measures without NaN, aligned with the validation rows.
-        Negative infinity satisfies upper-only requirements. Positive infinity
-        rejects the design even when its limits are disabled. A vector becomes
-        one output column and must match prediction shape. Predictions stay finite.
-    lower_limits, upper_limits : array_like, optional
-        Inclusive measure limits accepted by :func:`measure_to_deficit`; NaN
-        retains its unavailable-limit marker semantics.
-    conversion_policy : DeficitConversionPolicy, optional
-        Normalization and directional limit weights. If supplied, it overrides the limit
-        arguments. The function freezes normalization to the observed reference. The
-        policy used and returned sets ``reject_positive_infinity=True``.
-    scoring_policy : DeficitScoringPolicy, optional
-        Requirement weights and aggregation applied to every data source.
-    normalization_reference : ndarray, optional
-        Reference measures used once to infer normalization. Defaults to evaluated
-        validation measures here and retained training measures in score search.
+        Fitted model that predicts the validation designs.
+    validation_designs : array_like of shape (n_rows, n_dimensions)
+        Nonempty finite designs.
+    evaluated_measures : array_like of shape (n_rows, n_outputs) or (n_rows,)
+        Evaluated measures without NaN, with the prediction shape. ``-inf`` satisfies an
+        upper limit. ``+inf`` rejects the design, also when its limits are disabled.
+    lower_limits, upper_limits : array_like, default=-inf, inf
+        Inclusive limits accepted by :func:`measure_to_deficit`; NaN marks an unavailable
+        limit.
+    conversion_policy : DeficitConversionPolicy or None, default=None
+        Normalization and limit weights. A policy overrides the limit arguments. The
+        function fixes its normalization from the reference and sets
+        ``reject_positive_infinity=True``.
+    scoring_policy : DeficitScoringPolicy or None, default=None
+        Requirement weights and aggregation. None uses ``DeficitScoringPolicy()``.
+    normalization_reference : ndarray or None, default=None
+        Measures that set the normalization once. None uses ``evaluated_measures``.
 
     Returns
     -------
     UncertaintyThresholdResult
-        Copied validation data, predictions, evaluated/predicted labels and
-        scores, the misclassification mask, and the maximum absolute predicted
-        score among errors. ``threshold`` is None with ``status='NoErrorsObserved'``
-        when no error is observed. Counts and the checked absolute-score range
-        describe the supplied validation sample.
+        Copied data, predictions, scores, labels, misclassification mask, and threshold.
 
     Raises
     ------
     ValueError
-        If the designs are not finite. If the measures contain NaN or are misaligned. If
-        the prediction is malformed or has another shape. If a policy rejects the data.
-
-    Notes
-    -----
-    The function converts observed and predicted measures using one fixed normalization
-    reference, then compares inclusive classifications. It takes the largest absolute
-    predicted score among errors. No observed error leaves the threshold unavailable.
-
-    A missing threshold means no error boundary was observed. It does not imply
-    that unchecked predictions are reliable. Use physical evaluation by default
-    when a caller requires a fidelity decision. For an observed threshold, treat
-    abs(score) <= threshold as uncertain. This envelope does not certify
-    unsampled designs.
-
-    Misclassification means observed and predicted responses produce different
-    inside-or-outside labels.
-    A fixed normalization reference supplies one common divisor for both sources. The
-    error envelope bounds observed error scores only.
+        If the designs are not finite, the measures contain NaN or are misaligned, the
+        prediction is malformed or has another shape, or a policy rejects the data.
     """
 
     designs = _real_numeric_array(validation_designs, "validation_designs")
@@ -912,133 +812,88 @@ def find_uncertainty_score(
     normalization_reference: FloatArray | None = None,
     validation_region: Box | None = None,
 ) -> UncertaintyScoreSearchResult:
-    """Estimate the maximum observed error score over score-stratified candidates.
+    """Find the observed error envelope over score-stratified candidates.
+
+    The function draws a candidate pool, sorts it by absolute predicted score, and evaluates
+    the bottom-up mapping at evenly spaced ranks. The module docstring explains the method
+    and its limits.
 
     Parameters
     ----------
     bottom_up_mapping : BottomUpMapping or callable
-        Evaluator used for a bounded score-stratified candidate subset. Available
-        performance and physical feasibility measures must be real and contain no NaN.
-        Signed infinities retain their physical-response meaning; predictions and
-        training data stay finite.
+        Expensive evaluator of the checked candidates. Its returned measures are real
+        without NaN; signed infinities keep their physical meaning.
     model : RetainedPredictionModel
-        Fitted model retaining aligned training designs and measures.
+        Fitted model that keeps its training designs and measures.
     lower_limits, upper_limits : array_like
-        Inclusive limits used consistently for training, predicted, and
-        evaluated deficits.
+        Inclusive limits of the training, predicted, and evaluated deficits.
     measure_choice : str or int, default="solution"
-        ``1`` selects performance/solution measures and ``2`` selects physical
-        feasibility measures from bottom-up evaluations.
-    sampling_function : BoxSamplingFunction, optional
-        Candidate generator receiving the sampling box (the relaxed training-data box,
-        or ``validation_region``), requested count, generator, and sampling options.
-    sampling_options : mapping, optional
-        Keyword arguments forwarded to ``sampling_function``.
+        Measure selector (see :mod:`designoptpy.surrogate.learning_boundaries`): ``"solution"``,
+        ``"performance"``, or ``1`` selects the performance measures;
+        ``"physical-feasibility"`` or ``2`` selects the physical feasibility measures.
+    sampling_function : BoxSamplingFunction, default=uniform_design_box_sampler
+        Candidate generator. It receives the sampling box, the count, the generator, and
+        ``sampling_options``.
+    sampling_options : mapping or None, default=None
+        Keyword arguments of ``sampling_function``.
     number_candidate_samples : int, default=100000
-        Positive candidate-pool size. The result keeps the sorted pool and five
-        aligned score arrays, about
+        Positive pool size. The result keeps the sorted pool and five score arrays, about
         ``8 * number_candidate_samples * (n_dimensions + n_outputs + 5)`` bytes.
     evaluation_batch_size : int, default=64
-        Maximum physical rows per bottom-up mapping call. This controls batch
-        storage independently of the total physical-evaluation budget.
-    rng : numpy.random.Generator | int | None
-        Random source for candidate sampling; a new default generator is created
-        when omitted.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-        The result records the state before the first draw in ``initial_rng_state``.
+        Positive maximum of rows per mapping call.
+    rng : numpy.random.Generator, int, or None, default=None
+        Random source of the candidates. An integer seeds a new generator; None uses a new
+        unseeded generator.
     maximum_evaluations : int or None, default=500
-        Hard expensive-row budget over the candidate pool, a positive integer;
-        unchecked results are NaN. None sets no budget, so every candidate is checked.
-        No observed misclassification returns threshold None and an explicit status.
-        The default limits cost; it is not a statistical guarantee.
-    conversion_policy : DeficitConversionPolicy, optional
-        Normalization and directional limit weights. If supplied, it overrides the limit
-        arguments. The function freezes normalization to the observed reference. The
-        policy used and returned sets ``reject_positive_infinity=True``.
-    scoring_policy : DeficitScoringPolicy, optional
-        Requirement weights and aggregation applied to every data source.
-    normalization_reference : ndarray, optional
-        Reference measures used once to infer normalization. Defaults to evaluated
-        validation measures here and retained training measures in score search.
-    validation_region : Box, optional
-        Finite ordered box that replaces the training-derived sampling box. Its
-        dimension must equal the training-design dimension. None (default) samples the
-        training-derived box.
+        Positive budget of evaluated rows. None sets no budget, so every candidate is
+        checked. The default limits cost; it is not a statistical guarantee.
+    conversion_policy : DeficitConversionPolicy or None, default=None
+        As in :func:`validate_uncertainty_threshold`.
+    scoring_policy : DeficitScoringPolicy or None, default=None
+        As in :func:`validate_uncertainty_threshold`.
+    normalization_reference : ndarray or None, default=None
+        Measures that set the normalization once. None uses the training measures of
+        ``model``.
+    validation_region : Box or None, default=None
+        Sampling box with the training-design dimension. None uses the relaxed bounding box
+        (:func:`designoptpy.core.geometry.bounding_boxes`) of the training designs that
+        satisfy the limits, or of all training designs when none does.
 
     Returns
     -------
     UncertaintyScoreSearchResult
-        Sampling box, candidates sorted by absolute predicted score, predicted
-        deficits/scores/labels, sparse evaluated scores and labels, search
-        threshold, and complete iteration trace. Counts, checked absolute-score
-        range, and the evaluation budget describe completed coverage. Unchecked
-        entries in both evaluated arrays remain NaN. Checked rows without errors
-        report ``NoErrorsObserved`` and leave the threshold unavailable. The search
-        evidence also holds the checked ranks (``checked_indices``), the smallest
-        absolute predicted score of an observed error (``nearest_error_score``), the
-        score range that each check represents (``score_strata``), and the random state
-        before the first draw (``initial_rng_state``).
+        Sorted pool, predictions, sparse evaluated results, batch trace, and envelope.
 
     Raises
     ------
     ValueError
         If a count is not a positive integer, or ``maximum_evaluations`` is neither a
-        positive integer nor None. If ``measure_choice`` names no response
-        group. If the model data, sampler output, predictions, or mapping outputs are
-        invalid. If the evaluated and predicted widths differ. If ``validation_region``
-        has another dimension than the training designs.
+        positive integer nor None. If ``measure_choice`` names no response group. If the
+        model data, sampler output, predictions, or mapping outputs are invalid. If the
+        evaluated and predicted widths differ. If ``validation_region`` has another
+        dimension than the training designs.
     TypeError
         If the mapping result has an unsupported form.
 
     Notes
     -----
-    The function sorts candidates by absolute predicted score and evaluates bounded,
-    evenly spaced ranks. It compares observed and predicted labels on the shared score
-    scale without assuming errors vary monotonically.
+    Checked ranks. For ``n`` candidates and ``m = min(maximum_evaluations, n)`` checks (``m =
+    n`` without a budget), the checked one-based ranks are ``round(linspace(1, n, m))``,
+    rounded half away from zero. Rounding takes the rank nearest each evenly spaced
+    position, so the checks cover small and large scores symmetrically; truncation would
+    shift every check toward smaller scores. Equal rounded ranks are checked once.
 
-    Up to ``maximum_evaluations`` (default 500) evenly spaced ranks are evaluated.
-    For ``n`` candidates and ``m = min(maximum_evaluations, n)`` checks, the checked
-    one-based ranks are ``round(linspace(1, n, m))``, rounded half away from zero.
-    With ``maximum_evaluations=None``, ``m = n``. Rounding selects the rank nearest each
-    evenly spaced position, so the checks cover small and large absolute scores
-    symmetrically. Truncation would shift every check toward smaller absolute scores.
-    Equal rounded ranks are checked once. Every candidate is checked when the pool fits
-    that budget. ``checked_indices`` holds the zero-based checked ranks.
+    Score strata. Let ``c_0 < ... < c_(m-1)`` be the checked zero-based ranks. The
+    boundaries are ``b_0 = 0``, ``b_k = floor((c_(k-1) + c_k) / 2) + 1`` for ``k = 1 ..
+    m-1``, and ``b_m = n``. Stratum ``k`` holds the ranks ``b_k .. b_(k+1) - 1``: the ranks
+    nearer to ``c_k`` than to its neighbors, with a tie assigned to the lower check. Its row
+    of ``score_strata`` is ``[a[b_k], a[b_(k+1) - 1]]`` of the sorted absolute predicted
+    scores ``a``. The strata partition the pool, and each holds one check.
 
-    The threshold is the maximum observed error score, or None if none is observed,
-    consistent with the standalone validator. ``nearest_error_score`` is the minimum
-    observed error score, so the observed errors lie in the band of absolute scores
-    ``[nearest_error_score, threshold]``. Both are empirical score bounds, not
-    calibrated probabilities. An unavailable threshold must not imply
-    trust: use physical evaluation by default. Any empirical trust policy requires an
-    explicit caller decision. Unchecked NaN rows report coverage explicitly. This
-    finite-sample diagnostic does not certify unsampled designs.
-
-    Score strata: let ``c_0 < ... < c_(m-1)`` be the checked zero-based ranks. The
-    stratum boundaries are ``b_0 = 0``, ``b_k = floor((c_(k-1) + c_k) / 2) + 1`` for
-    ``k = 1 .. m-1``, and ``b_m = n``. Stratum ``k`` is the rank range
-    ``b_k .. b_(k+1) - 1``: the ranks nearer to ``c_k`` than to its neighbors, with a
-    tie assigned to the lower check. Its row of ``score_strata`` is
-    ``[a[b_k], a[b_(k+1) - 1]]`` of the sorted absolute predicted scores ``a``. The
-    strata partition the pool, and each holds exactly one checked candidate. A stratum
-    says which scores a check stands for; its unchecked candidates stay unverified.
-
-    Replay: create a bit generator of the same type, assign
+    Replay. Create a bit generator of the same type, assign
     ``dict(result.initial_rng_state)`` to its ``state``, and pass
-    ``numpy.random.Generator(bit_generator)`` as ``rng`` with the same inputs. A
-    sampler that draws only from the generator then returns the same candidates.
-
-    Score stratification selects evenly spaced positions across ordered absolute
-    predicted scores.
-    The default sampling box covers the training designs, so the result describes
-    interpolation risk inside that box. A ``validation_region`` beyond the training box
-    probes extrapolation risk, where the surrogate has no nearby observations.
-    A fixed normalization reference supplies a common divisor for observed and predicted
-    responses.
-    Monotone errors would change in only one direction with score rank; this search
-    makes no such assumption.
-    The search stores evaluated candidate scores and labels for later reuse. This is
-    caching: already evaluated rows avoid another expensive evaluator call.
+    ``numpy.random.Generator(bit_generator)`` as ``rng`` with the same inputs. A sampler
+    that draws only from the generator then returns the same candidates.
     """
 
     if maximum_evaluations is not None and (

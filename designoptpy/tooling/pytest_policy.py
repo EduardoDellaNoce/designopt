@@ -1,16 +1,17 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Reject incomplete test execution during strict qualification.
+"""Fail a strict test run that skipped a test or did not run every selected test.
 
-The plugin records skips during collection and execution, and retains call-phase test
-outcomes. It converts an otherwise successful incomplete run into a failure.
-Collection can discover a test without executing its body. Call-phase outcomes establish execution.
+A pytest plugin adds behavior to pytest through hook functions, which pytest calls at each
+test event. This plugin records each skip, both in collection, when pytest finds the test
+modules and functions, and in execution. It also records each test that reached the call
+phase, in which the test body runs. Collection alone runs no test body, so only a
+call-phase report shows that a test ran.
 
-Collection discovers test modules and test functions before execution. A pytest plugin
-adds behavior through named functions called by pytest.
-These hook functions are callbacks: supplied functions invoked when the matching test event occurs.
-Selecting registered hooks for each event is dispatch.
+The strict policy is on with ``--fail-on-skips``, or when the environment variable
+``DESIGNOPTPY_QUALIFICATION`` is ``1``. One plugin serves both, so a direct strict run and a
+qualification run apply the same rule.
 """
 
 from __future__ import annotations
@@ -21,36 +22,30 @@ import pytest
 
 
 class QualificationSkips:
-    """Record skipped tests and reject qualification runs with incomplete test execution."""
+    """Record skips and call-phase reports, and fail an incomplete run at session end.
+
+    Attributes
+    ----------
+    skipped : list of str
+        Node identifiers of skipped tests and collectors, in report order.
+    executed : set of str
+        Node identifiers of the tests with a call-phase report.
+    """
 
     def __init__(self) -> None:
-        """Initialize empty records for skipped tests and executed test identifiers.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Start with no skip and no executed test."""
         self.skipped: list[str] = []
         self.executed: set[str] = set()
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        """Record skips and the identifiers of tests with call-phase outcomes.
+        """Record a skip in any phase, and the test of each call-phase report.
 
-        A setup prerequisite can skip a test before its body runs.
-        A call-phase report shows body execution; a skip still prevents strict success.
+        A setup step, such as a missing prerequisite, can skip a test before its body runs.
 
         Parameters
         ----------
         report : pytest.TestReport
-            Pytest setup, call, or teardown outcome for one test.
-
-        Returns
-        -------
-        None
-            No return value.
+            Setup, call, or teardown report of one test.
         """
         if report.skipped:
             self.skipped.append(report.nodeid)
@@ -58,39 +53,29 @@ class QualificationSkips:
             self.executed.add(report.nodeid)
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
-        """Record modules skipped during test collection, before their tests can run.
-
-        Collection discovers test modules and test functions before executing them.
+        """Record a module or other collector that collection skipped.
 
         Parameters
         ----------
         report : pytest.CollectReport
-            Pytest module or collector outcome. A skip records its node identifier.
-
-        Returns
-        -------
-        None
-            No return value.
+            Collection report of one collector.
         """
         if report.skipped:
             self.skipped.append(report.nodeid)
 
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
-        """Reject success when selected tests were skipped or never executed.
+        """Change a successful exit status to ``TESTS_FAILED`` for an incomplete run.
 
-        The method preserves an existing execution error, so the original failure remains
-        visible. Collection-only runs discover tests without producing call-phase outcomes.
-        A strict behavior run requires those outcomes for each selected test.
+        A skip changes the status ``OK`` or ``NO_TESTS_COLLECTED``. A selected test without a
+        call-phase report, or a run without any call-phase report, such as ``--collect-only``,
+        changes the status ``OK``. Another status, such as a test failure, is kept, so that the
+        original failure stays visible. The method prints the skipped and the missing node
+        identifiers.
 
         Parameters
         ----------
         session : pytest.Session
-            Finished pytest session. Its exitstatus can change to TESTS_FAILED.
-
-        Returns
-        -------
-        None
-            No return value.
+            Finished session. Its ``exitstatus`` can change.
         """
         if self.skipped:
             if session.exitstatus in {pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED}:
@@ -106,17 +91,12 @@ class QualificationSkips:
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Register the command-line option that requires complete selected-test execution.
+    """Register the ``--fail-on-skips`` option.
 
     Parameters
     ----------
     parser : pytest.Parser
-        Pytest command-line parser receiving the --fail-on-skips option.
-
-    Returns
-    -------
-    None
-        No return value.
+        Parser of the pytest command line.
     """
     parser.addoption(
         "--fail-on-skips",
@@ -126,23 +106,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Enable the skip policy for explicit strict runs or qualification environments.
-
-    One plugin lets both entry paths apply the same completeness rule.
-
-    A pytest plugin adds test-run behavior through functions called by pytest. This
-    plugin enforces complete test execution.
+    """Register :class:`QualificationSkips` when the strict policy is on (see the module docstring).
 
     Parameters
     ----------
     config : pytest.Config
-        Active pytest configuration containing the --fail-on-skips setting and plugin
-        manager.
-
-    Returns
-    -------
-    None
-        No return value.
+        Active pytest configuration.
     """
     if config.getoption("--fail-on-skips") or os.environ.get("DESIGNOPTPY_QUALIFICATION") == "1":
         config.pluginmanager.register(QualificationSkips())

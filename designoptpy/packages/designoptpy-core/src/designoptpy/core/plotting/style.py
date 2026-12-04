@@ -26,24 +26,32 @@ Text that lies on data stays readable with one of two treatments: a thin white o
 halo, :func:`matplotlib.patheffects.withStroke`) for a label on thin lines, and a white box
 for a label on thick bars or fills.
 
-A figure has one of two print widths (:data:`COLUMN_LAYOUTS`). The full width (6.4 inches,
-12-point text) suits a screen, a report page, or a figure that a paper scales down. The
-single-column width (3.4 inches, 9-point text) is drawn at the size of one column of a
-two-column paper, so its text keeps its size in print. Functions that create figures take a
-``column`` option with these two values and read the sizes from :func:`column_layout`.
+A figure has one of two print widths (:data:`COLUMN_LAYOUTS`). The full width suits a
+screen, a report page, or a figure that a paper scales down. The single-column width is drawn
+at the size of one column of a two-column paper, so its text keeps its size in print.
+Functions that create figures take a ``column`` option with these two values and read the
+sizes from :func:`column_layout`.
 
-A figure also has one of three shapes (:func:`figure_size`). A landscape figure is the golden
-ratio (:data:`GOLDEN_RATIO`, about 1.618) times wider than high; it suits a history over the
-iterations, a bar chart, or a fit. A portrait figure is the golden ratio times higher than
-wide; it suits tall content in one column. A square figure suits a three-dimensional (3-D)
-view and a two-dimensional view whose two axes have the same scale. Figures whose size follows
-their panel count or a physical aspect, such as a projection matrix or a truss drawing to
-scale, keep their own sizes.
+A figure also has one of three shapes (:func:`figure_size`). The landscape and portrait shapes
+use the golden ratio (:data:`GOLDEN_RATIO`): the side ratio whose rectangle, less a square,
+leaves a rectangle of the same shape. Many readers find it a balanced frame.
 
-The save functions of :mod:`designoptpy.core.plotting.figures` write raster images (PNG,
-JPEG, or TIFF) with :data:`RASTER_DPI` pixels per inch of figure size, so a full-width figure
-is 1280 pixels wide. Vector files (PDF, SVG, and EPS) have no resolution. Animation frames and
-GIF rotations keep their own resolution settings.
+- A landscape figure suits a history over the iterations, a bar chart, or a fit. Its long
+  horizontal coordinate shows a trend best.
+- A portrait figure suits tall content in one column.
+- A square figure suits a three-dimensional (3-D) view and a two-dimensional view whose two
+  axes have the same scale. A 3-D axes keeps a fixed box aspect, and an axes with equal scales
+  keeps the aspect of its data ranges. In a wide frame, both leave empty space at the sides.
+  A square frame avoids that loss and keeps the drawn size of a rotating 3-D view constant.
+
+Size limits keep a figure and its caption on one page and on one screen. Figures whose size
+follows their panel count or a physical aspect, such as a projection matrix or a truss drawn
+to scale, keep their own sizes.
+
+The save functions of :mod:`designoptpy.core.plotting.figures` save the whole canvas by
+default, so the saved image has the figure shape too. They write raster images (PNG, JPEG, or
+TIFF) at :data:`RASTER_DPI`. Vector files (PDF, SVG, and EPS) have no resolution. Animation
+frames and GIF rotations keep their own resolution settings.
 """
 
 from __future__ import annotations
@@ -142,8 +150,7 @@ One column of a two-column paper is about 3.4 inches wide. A 6.4-inch figure sca
 width shrinks 12-point text to about 6.4 points, below the size of the paper text. The
 single-column layout is drawn at 3.4 inches instead: its text is 9 points (0.75 of the full
 size), so it prints at 9 points without scaling. Lines keep 0.85 of their width and markers
-0.7 of their size, so markers along a line do not touch on the narrower axes. The default
-heights (6.4 by 3.955 inches and 3.4 by 2.101 inches) make golden landscapes.
+0.7 of their size, so markers along a line do not touch on the narrower axes.
 """
 
 
@@ -153,8 +160,7 @@ def column_layout(column: str) -> ColumnLayout:
     Parameters
     ----------
     column : {"full", "single"}
-        Print width: ``"full"`` (6.4 inches, 12-point text) or ``"single"`` (one column of a
-        two-column paper, 3.4 inches, 9-point text). The name follows the choice-name rule of
+        Print width (see :data:`COLUMN_LAYOUTS`). The name follows the choice-name rule of
         :mod:`designoptpy.core.choices`.
 
     Returns
@@ -174,6 +180,8 @@ def column_layout(column: str) -> ColumnLayout:
 
 def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
     """Return the width and height in inches of a figure shape at a print width.
+
+    The module docstring explains which shape suits which content.
 
     Parameters
     ----------
@@ -200,19 +208,6 @@ def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
         If ``shape`` or ``column`` is not a string.
     ValueError
         If ``shape`` or ``column`` is not one of the listed values. The message lists them.
-
-    Notes
-    -----
-    The golden ratio is the side ratio whose rectangle, less a square, leaves a rectangle of
-    the same shape; many readers find it a balanced frame. A history over the iterations has
-    a long horizontal coordinate, so the wide landscape frame shows its trend best. A
-    three-dimensional axes keeps a fixed box aspect, and an axes with equal scales keeps the
-    aspect of its data ranges; in a wide frame both leave empty space at the sides. A square
-    frame avoids that loss and keeps the drawn size of a rotating 3-D view constant. The size
-    limits keep a figure and its caption on one page and on one screen. The save functions
-    of :mod:`designoptpy.core.plotting.figures` save the whole canvas by default, so the
-    saved image has the shape too: at :data:`RASTER_DPI`, a full-width landscape is 1280 by
-    791 pixels and a square 960 by 960 pixels.
     """
     layout = column_layout(column)
     canonical = parse_choice(shape, ("landscape", "square", "portrait"), name="shape")
@@ -389,19 +384,26 @@ def figure_style(
     Parameters
     ----------
     font_size : float, default=12.0
-        Base text size of the full-width figure in points. Axis labels are 1.125 times larger
-        and legends 0.92 times as large. The single-column layout scales all three by 0.75.
+        Base text size of the full-width figure in points, positive. Axis labels and titles
+        are 1.125 times larger and legends 0.92 times as large. The single-column layout
+        scales all of them by its ``text_scale``.
     column : {"full", "single"}, default="full"
-        Print width (see :data:`COLUMN_LAYOUTS`): ``"full"`` gives a 6.4 by 3.955 inch figure
-        (a golden landscape); ``"single"`` a 3.4 by 2.101 inch figure for one column of a
-        two-column paper, with 9-point text, lines at 0.85 of their width, and markers at 0.7
-        of their size. Pass ``figsize`` with :func:`figure_size` for another shape.
+        Print width (see :data:`COLUMN_LAYOUTS`). It sets the default figure size, a golden
+        landscape, and the text, line, and marker scales. For another shape, pass
+        ``figsize=figure_size(...)`` when you create the figure.
 
     Returns
     -------
     dict[RcKeyType, object]
         Matplotlib settings (rcParams) for :func:`matplotlib.pyplot.rc_context`, which
         accepts them directly: ``with plt.rc_context(figure_style()): ...``.
+
+    Raises
+    ------
+    TypeError
+        If ``column`` is not a string.
+    ValueError
+        If ``column`` is neither ``"full"`` nor ``"single"``.
 
     Notes
     -----
@@ -415,15 +417,7 @@ def figure_style(
     each time it draws, also outside this context.
 
     The line colors cycle through :data:`ITEM_COLORS`, so a series without an explicit color
-    is never green or red. The full-width text sizes keep labels readable when a 6.4-inch
-    wide figure is scaled down to a report page; for one column of a paper, the
-    single-column layout draws the figure at its print size instead. The constrained layout
-    reserves room for legends and colorbars.
-
-    Raises
-    ------
-    ValueError
-        If ``column`` is neither ``"full"`` nor ``"single"``.
+    is never green or red. The constrained layout reserves room for legends and colorbars.
     """
     layout = column_layout(column)
     text_size = font_size * layout.text_scale

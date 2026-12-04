@@ -6,8 +6,26 @@
 The two movable-node examples, ``truss_movable_node_optimization.py`` and
 ``truss_movable_node_solution_spaces.py``, use one truss model, one rule for the requirement
 limits, and one truss figure. This module holds these shared parts, so the two scripts never
-import each other. A movable node is a truss node whose coordinates a design chooses; the
-movable coordinates are the design variables of both examples.
+import each other.
+
+Terms. A movable node is a truss node whose coordinates a design chooses; the movable
+coordinates are the design variables of both examples. A component is a group of design
+variables; here, the coordinates of one movable node form one component. A component
+solution space is a Cartesian product of one region per movable node: each node may take any
+position in its own region, whatever the other nodes take. Each region therefore lies in the
+coordinates of the node that it moves, so the figures draw it at that node.
+
+Requirement limits. The limits of every study are the responses of the initial truss, so the
+initial truss lies on the boundary of every study: a good design is never more flexible or
+heavier than the initial truss. The lower limits 0 are physical, because displacement and mass
+are nonnegative. They also set the normalization of the relative deficits: with the limits
+``[0, y0]``, the relative deficit of a response ``y`` is ``max(-y / y0, y / y0 - 1)``, which is
+``y / y0 - 1`` while ``y >= y0 / 2``. The stress columns have no limits, so they are
+diagnostics.
+
+Limits of the figures. The drawn deformation comes from a linear solve and is magnified, so a
+large drawn deformation does not mean a large physical one. The region drawings classify a
+grid, so they are sampled displays and certify nothing.
 
 - :func:`movable_node_mapping` returns the truss model of a catalogue entry of
   :func:`designoptpy.truss.movable_node_truss_study` as a bottom-up mapping: displacement (mm),
@@ -115,10 +133,9 @@ _FIGURE_HEIGHT_CM: Final[float] = 8.5
 class MovableNodeLayers(TypedDict, total=False):
     """Name the optional layers of one truss figure: the keywords of the truss plot function.
 
-    The keys are the layer keywords of :func:`plot_movable_node_truss`.
-
-    Each key has the meaning and the domain of the keyword of the same name. A typed dictionary
-    declares the value type of each key, so ``**layers`` passes type-checked keywords.
+    The keys are the layer keywords of :func:`plot_movable_node_truss`, with the same meaning
+    and domain. A typed dictionary declares the value type of each key, so ``**layers`` passes
+    type-checked keywords.
     """
 
     initial_design: ArrayLike | None
@@ -186,10 +203,9 @@ def movable_node_mapping(study: MovableNodeTrussStudy) -> CallableMapping:
     -----
     The mapping calls :func:`designoptpy.truss.evaluate_movable_node_truss` with the bar area,
     the Young's modulus, and the density of the entry. No second moment of area is given, so the
-    model has no buckling column. The wrapper is required: the point workflows call
-    ``mapping.response(designs)``, and a bare ``functools.partial`` has no ``response``
-    method. A partial of a module-level function keeps a record that holds the mapping
-    picklable.
+    model has no buckling column. The :class:`~designoptpy.core.CallableMapping` wrapper is
+    required, because the point workflows call ``mapping.response(designs)``. A partial of a
+    module-level function keeps a record that holds the mapping picklable.
     """
     return CallableMapping(
         functools.partial(
@@ -224,9 +240,8 @@ def movable_node_layout(study: MovableNodeTrussStudy) -> ComponentLayout:
 
     Notes
     -----
-    A component is a group of design variables. Every movable node of the seven catalogue
-    entries has a complete row of NaN coordinates, so the design columns of one node are
-    contiguous.
+    Every movable node of the seven catalogue entries has a complete row of NaN coordinates,
+    so the design columns of one node are contiguous.
     """
     positions = study.definition.node_positions
     movable = np.isnan(positions)
@@ -244,6 +259,8 @@ def movable_node_requirement_limits(
     initial_performance: ArrayLike, kind: MovableNodeStudyKind
 ) -> tuple[FloatArray, FloatArray]:
     """Return the performance limits of one requirement study of a movable-node truss.
+
+    The module docstring explains the rule ("Requirement limits").
 
     Parameters
     ----------
@@ -267,15 +284,6 @@ def movable_node_requirement_limits(
     ValueError
         If the row is not one-dimensional with at least two entries, if ``d0`` or ``m0`` is not
         finite and positive, or if ``kind`` is unknown.
-
-    Notes
-    -----
-    The limits are the responses of the initial truss, so the initial truss lies on the
-    boundary of every study: a good design is never more flexible or heavier than the initial
-    truss. The lower limits 0 are physical, because displacement and mass are nonnegative. They
-    also set the normalization of the relative deficits: with the limits ``[0, y0]``, the
-    relative deficit of a response ``y`` is ``max(-y / y0, y / y0 - 1)``. The stress columns
-    have no limits, so they are diagnostics.
     """
     row = np.asarray(initial_performance, dtype=np.float64)
     if row.ndim != 1 or row.size < 2:
@@ -314,9 +322,7 @@ def movable_node_view_angles(study: MovableNodeTrussStudy) -> tuple[float, float
     is ``degrees(atan2(v_y, v_x))`` and the elevation is
     ``degrees(atan2(v_z, hypot(v_x, v_y)))``. The angles give the viewpoint exactly only with
     equal axis scaling, which the truss figure sets. Matplotlib 3-D views are orthographic, so
-    only the direction from the target to the camera matters, not its distance. For
-    ``9-coordinate-spatial``, the view is about (-72.5, 30.0) degrees; for
-    ``36-coordinate-spatial``, about (-65.4, 30.5) degrees.
+    only the direction from the target to the camera matters, not its distance.
     """
     if study.camera_position is None:
         return None
@@ -410,8 +416,9 @@ def plot_movable_node_truss(
        neutral grey outlines of 2 points.
     3. The planar-trimming component regions (purple) and the corner-removal component regions
        (cyan), one region per movable node in that node's coordinates. In two dimensions they
-       are filled with opacity 0.25; in three dimensions they are surfaces with opacity 0.2 and
-       no edge lines. A region surface is a mesh of many small triangles (a marching-tetrahedra
+       are filled with opacity 0.25 on a grid of step 0.01 of each interval. In three
+       dimensions they are surfaces with opacity 0.2 on a grid of step 0.05, without edge
+       lines: a region surface is a mesh of many small triangles (a marching-tetrahedra
        surface), and an edge on each triangle would make it look opaque and hide the truss.
     4. The legend (``show_legend``): the truss entries, then one entry per drawn region layer,
        ``"box solution space"``, ``"planar-trimming component solution spaces"``, and
@@ -460,15 +467,8 @@ def plot_movable_node_truss(
 
     Notes
     -----
-    A component solution space is a Cartesian product of one region per movable node: each
-    node may take any position in its own region, whatever the other nodes take. Each region
-    therefore lies in the coordinates of the node that it moves, so it is drawn at that node.
-    The deformation is magnified 25 times; it comes from a linear solve, so a large drawn
-    deformation does not mean a large physical one. The support wall is an illustration at
-    ``x = 0``. The region drawings classify a grid (step 0.01 of each interval in two
-    dimensions, 0.05 in three), so they are sampled displays and certify nothing. The legend
-    reuses the truss entries of the structure figure, because their texts hold the deformation
-    scale of that figure.
+    The support wall is an illustration at ``x = 0``. The legend reuses the truss entries of
+    the structure figure, because their texts hold the deformation scale of that figure.
     """
     # Step 1: check every layer before anything is drawn.
     positions = study.definition.node_positions
@@ -751,18 +751,11 @@ def save_movable_node_figure(
 
 
 def _has_geometry(artists: object) -> bool:
-    """Return whether a region drawing holds any drawn geometry.
+    """Return whether one region drawing holds any drawn geometry.
 
-    Parameters
-    ----------
-    artists : object
-        Return value of :func:`designoptpy.sso.plotting.plot_region` for one region.
-
-    Returns
-    -------
-    bool
-        False for an empty tuple (no grid node inside a two-dimensional slice) or a
-        three-dimensional triangle collection without triangles; True otherwise.
+    ``artists`` is the return value of :func:`designoptpy.sso.plotting.plot_region`. An empty
+    tuple (no grid node inside a two-dimensional region) and a three-dimensional triangle
+    collection without triangles hold none.
     """
     if isinstance(artists, tuple):
         return len(artists) > 0

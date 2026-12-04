@@ -9,16 +9,8 @@ build the plain JSON-shaped values that ``designoptpy.core.io.write_run_results`
 ``Results.json``.
 
 A reference comparison sets a computed region beside the largest good region of the same
-shape, when the problem has such an analytic reference. Without physical feasibility
-requirements, the acceptable designs are the good designs. Then a ratio above one of an exact
-volume, such as a box volume, proves that the region holds bad designs. A larger region is
-therefore not a better region. A Monte Carlo volume estimate, such as the measure of a planar
-component region, has sampling error. Its ratio can exceed one although the region holds
-only good designs, so such a ratio alone proves nothing.
-Sampled purity is the fraction of acceptable designs among new uniform validation designs in
-the region. It is a Monte Carlo estimate with the standard error ``sqrt(p * (1 - p) / n)``,
-at most 0.005 for 10000 designs. A purity of one does not prove that every design in the
-region is acceptable.
+shape, when the problem has such an analytic reference. Tutorial 02 explains what the volume
+ratio and the sampled purity prove, and what they do not prove.
 
 The record builders return only Booleans, integers, floats, text, ``None``, lists, and
 dictionaries. Unavailable values stay ``None`` and never become zero; the writer turns them
@@ -96,6 +88,8 @@ def reference_comparison(
 ) -> ReferenceComparison:
     """Return one comparison row from a region measure, a reference, and validation labels.
 
+    A missing input gives a ``None`` field: the row never invents a ratio or a purity.
+
     Parameters
     ----------
     name : str
@@ -126,11 +120,6 @@ def reference_comparison(
         If ``volume`` is negative or not finite, ``reference_volume`` is not positive and
         finite, ``labels`` is not one-dimensional or holds more labels than
         ``validation_sample_count``, or ``useful`` differs from ``labels`` in size.
-
-    Notes
-    -----
-    A missing value stays ``None``. A ratio or a purity is never invented for missing
-    evidence, and zero never stands for unavailable.
     """
     count = validate_integer(validation_sample_count, "validation_sample_count", minimum=0)
     if volume is not None and (not math.isfinite(volume) or volume < 0.0):
@@ -172,25 +161,15 @@ def reference_comparison(
 
 
 def print_reference_comparisons(rows: Sequence[ReferenceComparison]) -> None:
-    """Print the reference comparison table of the rows.
+    """Print the reference comparison table of the rows, between two blank lines.
 
-    The table has the columns Region, Volume, Reference, Ratio, and Purity. Volume and
-    reference use four significant digits (``%.4g``), the ratio three decimals, and the purity
-    four decimals. A row without a reference prints ``none`` for the reference and ``-`` for
-    the ratio; an unavailable volume or purity prints ``-``. Two lines that explain the ratio
-    follow only when at least one row has a reference. They state that a ratio above 1 proves
-    bad designs only for an exact volume, because a Monte Carlo volume estimate can exceed the
-    reference by sampling error alone. A blank line comes before and after the table.
+    An unavailable value prints ``-``, and a missing reference prints ``none``. When at least
+    one row has a reference, two lines after the table explain the ratio.
 
     Parameters
     ----------
     rows : Sequence[ReferenceComparison]
         Nonempty rows that share one ``validation_sample_count``.
-
-    Returns
-    -------
-    None
-        The function prints the table with ``print(..., flush=True)``.
 
     Raises
     ------
@@ -258,34 +237,12 @@ def seed_record(rng: np.random.Generator | int | None) -> int | None:
 
 
 def _optional_measure(value: float | None) -> float | None:
-    """Return a finite measure as a float, and ``None`` for a missing or nonfinite measure.
-
-    Parameters
-    ----------
-    value : float or None
-        Measure of a region or an iteration, possibly NaN.
-
-    Returns
-    -------
-    float or None
-        ``float(value)`` when it is finite, otherwise ``None`` (unavailable).
-    """
+    """Return a finite measure as a float, and ``None`` for a missing or nonfinite measure."""
     return None if value is None or not math.isfinite(value) else float(value)
 
 
 def bounds_record(box: Box) -> dict[str, RunResultsValue]:
-    """Return the bounds of a box as a results-file record.
-
-    Parameters
-    ----------
-    box : Box
-        Box with finite or infinite bounds.
-
-    Returns
-    -------
-    dict[str, RunResultsValue]
-        ``{"lower": [...], "upper": [...]}`` with one float per variable.
-    """
+    """Return the bounds of a box as ``{"lower": [...], "upper": [...]}``, one float each."""
     return {
         "lower": [float(value) for value in box.lower],
         "upper": [float(value) for value in box.upper],
@@ -293,7 +250,7 @@ def bounds_record(box: Box) -> dict[str, RunResultsValue]:
 
 
 def _history_record(metrics: BoxRunMetrics) -> dict[str, RunResultsValue]:
-    """Return the per-iteration history of a search as a results-file record.
+    """Return the per-iteration history of a box or component search as a results-file record.
 
     Parameters
     ----------
@@ -322,18 +279,7 @@ def _history_record(metrics: BoxRunMetrics) -> dict[str, RunResultsValue]:
 
 
 def _evaluated_rows(metrics: BoxRunMetrics) -> int:
-    """Return the evaluated rows of a whole search.
-
-    Parameters
-    ----------
-    metrics : BoxRunMetrics
-        Metrics of a box or component search.
-
-    Returns
-    -------
-    int
-        Last entry of ``cumulative_evaluations``, or 0 without iterations.
-    """
+    """Return the evaluated rows of a whole search, or 0 without iterations."""
     cumulative = metrics.cumulative_evaluations
     return int(cumulative[-1]) if cumulative.size else 0
 
@@ -351,9 +297,8 @@ def box_search_record(result: BoxOptimizationResult) -> dict[str, RunResultsValu
     dict[str, RunResultsValue]
         ``termination_reason`` and ``termination_reasons`` (text values), ``iterations``
         (count), ``evaluated_rows`` (count), ``final_measure`` (``None`` when unavailable),
-        ``box`` (:func:`bounds_record` of the returned box), and ``history`` (per-iteration
-        lists: ``phase``, ``evaluations``, ``purity``, ``measure_before_trim``,
-        ``measure_after_trim``).
+        ``box`` (:func:`bounds_record` of the returned box), and ``history`` (the
+        per-iteration lists of :func:`_history_record`).
     """
     metrics = postprocess_box(result)
     return {
@@ -385,10 +330,10 @@ def component_measures(result: ComponentOptimizationResult) -> tuple[float | Non
     Notes
     -----
     The run estimates the Monte Carlo measure of component ``i`` with the seed
-    ``measure_options.seed + i``, so the estimates of different components are independent,
-    and their product is ``result.final_measure``. The ``measure`` property of a region always
-    uses one fixed seed, so for a component after the first it can differ from the run's value
-    within the sampling error. The run's values are therefore used whenever they exist.
+    ``measure_options.seed + i``, and the product of the estimates is
+    ``result.final_measure``. The ``measure`` property of a region uses one fixed seed, so for
+    a component after the first it can differ from the run's value within the sampling error.
+    The function therefore prefers the run's values.
     """
     if result.final_component_measure is not None:
         return tuple(_optional_measure(float(value)) for value in result.final_component_measure)
@@ -445,9 +390,8 @@ def comparison_record(row: ReferenceComparison) -> dict[str, RunResultsValue]:
     Returns
     -------
     dict[str, RunResultsValue]
-        The fields ``name``, ``volume``, ``reference_volume``, ``volume_ratio``, ``purity``,
-        and ``validation_sample_count`` as keys, and ``useful_fraction`` only when it is not
-        ``None``. Unavailable values stay ``None``.
+        The fields of ``row`` as keys. ``useful_fraction`` is present only when it is not
+        ``None``; the other unavailable values stay ``None``.
     """
     record: dict[str, RunResultsValue] = {
         "name": row.name,

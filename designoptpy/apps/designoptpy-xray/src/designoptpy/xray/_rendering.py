@@ -1,12 +1,10 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Set the X-Ray canvas sizes and resolutions, and validate them before drawing or export.
+"""Canvas sizes and resolutions of the X-Ray window and its exports.
 
-A raster buffer stores image pixels in memory before display or file export. The render plan
-records the size of one buffer, computed exactly from the physical dimensions and the
-resolution of a canvas. No panel, raster, or memory limit rejects a canvas: Matplotlib errors
-and ``MemoryError`` remain.
+The :mod:`designoptpy.xray` package docstring defines the raster buffer and explains why no
+limit rejects a canvas.
 """
 
 from __future__ import annotations
@@ -17,34 +15,27 @@ from math import ceil, isfinite
 
 @dataclass(frozen=True, slots=True)
 class XRayRenderPolicy:
-    """Set the canvas sizes and resolutions of the application window and exports.
+    """Canvas sizes and resolutions of the application window and its exports.
 
-    The policy validates the panel count, the physical canvas size, and the resolution before
-    drawing or exporting. Resolution is measured in dots per inch (DPI).
+    A canvas that does not fit in memory raises the Matplotlib error or ``MemoryError``; no option
+    limits the canvas size.
 
     Parameters
     ----------
     render_dpi : float, default=100.0
-        Positive finite resolution of new canvases, in pixels per inch.
+        Resolution of new canvases, in dots per inch (DPI). Positive and finite.
     export_dpi : float, default=300.0
-        Positive finite resolution of exported Portable Network Graphics (PNG) images, in
-        pixels per inch.
+        Resolution of exported Portable Network Graphics (PNG) images, in DPI. Positive and
+        finite.
     panel_inches : float, default=3.6
-        Positive finite width and height of one square projection tile on the canvas of a hidden
-        window. A shown window sets its canvas size from the available space, and its tiles stay
-        square.
+        Width and height of one square projection tile on the canvas of a hidden window, in
+        inches. Positive and finite. A shown window sizes its canvas from the available space,
+        and its tiles stay square.
 
     Raises
     ------
     ValueError
-        If a resolution or dimension is not a positive finite number.
-
-    Notes
-    -----
-    The policy has no panel, raster, or memory limit, because a pixel estimate is not a
-    measured diagnostic. The projection request already applies the
-    one admission rule of X-Ray work, at most 2,000,000 total samples. A canvas that does not
-    fit in memory raises the Matplotlib error or ``MemoryError``.
+        If a resolution or a size is not a positive finite number.
     """
 
     render_dpi: float = 100.0
@@ -52,18 +43,7 @@ class XRayRenderPolicy:
     panel_inches: float = 3.6
 
     def __post_init__(self) -> None:
-        """Reject a resolution or physical size that is not a positive finite number.
-
-        No explicit inputs.
-
-        The method reads render_dpi, export_dpi, and panel_inches from the new record. All must
-        be positive finite scalars.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         for name in ("render_dpi", "export_dpi", "panel_inches"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isfinite(value) or value <= 0:
@@ -77,40 +57,29 @@ class XRayRenderPolicy:
         *,
         dpi: float,
     ) -> XRayRenderPlan:
-        """Validate canvas dimensions and resolution, and record the raster size of one buffer.
-
-        A raster buffer stores the image pixels before display or export.
+        """Validate a canvas size and a resolution, and record the size of its raster buffer.
 
         Parameters
         ----------
         panels : int
-            Nonnegative count of projection panels, or one for an editor window.
+            Number of projection panels, at least 0, or 1 for an editor window.
         width, height : float
-            Positive finite physical dimensions in inches.
+            Physical canvas size in inches. Positive and finite.
         dpi : float
-            Positive finite current or export resolution, in dots per inch (DPI).
+            Display or export resolution in DPI. Positive and finite.
 
         Returns
         -------
         XRayRenderPlan
-            Panel count, size, resolution, and the bytes of one red, green, blue, and alpha
-            (RGBA) buffer. Alpha is each pixel's opacity, from transparent to opaque.
+            Validated size, resolution, and raster bytes.
 
         Raises
         ------
         ValueError
-            If ``panels`` is not a nonnegative integer, or a dimension or ``dpi`` is not a
-            positive finite number.
+            If ``panels`` is not a nonnegative integer, or a size or ``dpi`` is not a positive
+            finite number.
         OverflowError
-            If ``width * dpi`` or ``height * dpi`` exceeds the floating-point range, so the
-            pixel count has no integer value.
-
-        Notes
-        -----
-        The method rounds each pixel dimension upward and uses four bytes per RGBA pixel, so one
-        buffer holds ``ceil(width * dpi) * ceil(height * dpi) * 4`` bytes. This count is exact for
-        the image buffer of the canvas. Matplotlib can allocate temporary copies beyond it; no limit
-        reads the count.
+            If ``width * dpi`` or ``height * dpi`` exceeds the floating-point range.
         """
         if isinstance(panels, bool) or not isinstance(panels, int) or panels < 0:
             raise ValueError("panels must be a nonnegative integer")
@@ -122,26 +91,26 @@ class XRayRenderPolicy:
 
 @dataclass(frozen=True, slots=True)
 class XRayRenderPlan:
-    """Record a validated canvas size and the raster size of one pixel buffer.
-
-    The record stores panel count, dimensions in inches, and resolution in dots per inch
-    (DPI). The raster size uses four bytes per red, green, blue, and alpha (RGBA) pixel.
+    """Validated canvas size and the size of its raster buffer.
 
     Attributes
     ----------
     panels : int
-        Number of projection panels or editor panels of this canvas.
+        Number of projection panels or editor panels of the canvas, at least 0.
     width_inches, height_inches : float
-        Positive physical canvas dimensions.
+        Physical canvas size in inches. Positive and finite.
     dpi : float
-        Positive resolution in pixels per inch.
+        Resolution in DPI. Positive and finite.
     raster_bytes : int
-        Bytes of one RGBA pixel buffer with rounded-up pixel dimensions.
+        Bytes of one red, green, blue, and alpha (RGBA) buffer, four bytes per pixel:
+        ``ceil(width_inches * dpi) * ceil(height_inches * dpi) * 4``. This is the buffer of the
+        canvas only, not the further copies of Matplotlib or the window system.
 
-    Notes
-    -----
-    The plan is a diagnostic record of the canvas. It counts one controlled pixel buffer, not
-    Matplotlib internals, window-system allocations, or model-function storage.
+    Raises
+    ------
+    ValueError
+        If ``panels`` is not a nonnegative integer, a size or ``dpi`` is not a positive finite
+        number, or ``raster_bytes`` is not a positive integer.
     """
 
     panels: int
@@ -151,17 +120,7 @@ class XRayRenderPlan:
     raster_bytes: int
 
     def __post_init__(self) -> None:
-        """Require a nonnegative panel count, a positive finite size, and positive bytes.
-
-        The inputs are the record fields, and the method returns None. It raises ValueError
-        if ``panels`` is not a nonnegative integer, a dimension or ``dpi`` is not positive and
-        finite, or ``raster_bytes`` is not a positive integer.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         if isinstance(self.panels, bool) or not isinstance(self.panels, int) or self.panels < 0:
             raise ValueError("panels must be a nonnegative integer")
         for value in (self.width_inches, self.height_inches, self.dpi):

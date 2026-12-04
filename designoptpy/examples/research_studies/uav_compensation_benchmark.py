@@ -35,10 +35,8 @@ By default, a call records the study in a new ``RESULTS/uav_compensation_benchma
 folder below the current folder: ``Console Output.txt``, a copy of the console output; the
 figure ``Cinematic-ModelEvaluations.png`` and ``.pdf``; and ``Results.json`` with the settings,
 the problem record (with the catalogue facets), the solver budgets, the shared work, and every
-run. The file is replaced after each finished run (a checkpoint with ``complete`` false) and
-written a last time with ``complete`` true. After the run folder closes, the call shows the
-figure. ``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
-``keep_figures=True`` keeps the figure open after the call.
+run. After the run folder closes, the call shows the figure. :func:`run` lists the options that
+write no file, open no window, or keep the figure.
 
 Theory.
 
@@ -58,10 +56,10 @@ Theory.
    Neither the optimized design nor its projection is valid; a policy refines an invalid start.
 3. Policies and stopping rules. Old reuses no earlier result: its starts are the B-space values
    of the prepared designs and the B-space center. Its solves use the default score of
-   :class:`~designoptpy.sso.CompensationScoring` (the negative weighted geometric mean of the
-   margins for a good design, the weighted norm of the violations for a bad design) with the
-   objective limit 0: a physically feasible design with a negative score is good, so each Old
-   solve stops at the first valid iterate. The formula study ranks Old with the worst-case score
+   :class:`~designoptpy.sso.CompensationScoring` (:mod:`designoptpy.core.evaluation` defines
+   its scoring rules) with the objective limit 0. The default score is negative only for a good
+   design, so a physically feasible design below the limit is valid, and each Old solve stops at
+   the first valid iterate. The formula study ranks Old with the worst-case score
    instead; here every policy uses the default score. ModeA stores the prepared designs and the
    valid results of earlier A-space designs, and reuses the one stored design nearest in the
    A-space. ModeB reuses every stored design, also the results of failed searches, and refines at
@@ -269,10 +267,9 @@ type Caps = tuple[int | None, int | None, int | None]
 class UavCompensationSettings(TypedDict, total=False):
     """Name the study keywords of :func:`run`.
 
-    Each key is a keyword of :func:`run` with the same meaning and type. A typed dictionary
-    declares the value type of each key, so ``run(**settings)`` passes type-checked keywords.
-    :class:`UavCompensationStudy` stores every key after the defaults. The output keywords
-    ``results_folder``, ``show_figures``, and ``keep_figures`` are not keys.
+    Each key is a keyword of :func:`run` with the same meaning and type, so ``run(**settings)``
+    passes type-checked keywords. The output keywords ``results_folder``, ``show_figures``, and
+    ``keep_figures`` are not keys.
     """
 
     n_runs: int
@@ -447,15 +444,7 @@ class UavSharedWork(ImmutableArrayRecord):
 
     @property
     def number_of_evaluations(self) -> int:
-        """Return the model rows of the shared stages.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        int
-            Sum of the initialization, center-check, and preparation rows.
-        """
+        """Return the model rows of initialization, center check, and preparation."""
         return (
             self.initialization_evaluations
             + self.center_check_evaluations
@@ -534,16 +523,8 @@ def _checked_caps(caps: object) -> Caps:
 def _is_valid(evaluation: DesignEvaluation) -> bool:
     """Return whether a one-row evaluation is a valid design.
 
-    Parameters
-    ----------
-    evaluation : DesignEvaluation
-        Evaluation of one design.
-
-    Returns
-    -------
-    bool
-        True when every performance and physical feasibility deficit is at or below zero. A
-        ``+inf`` deficit (a model rejection) fails; ``DesignEvaluation`` admits no NaN.
+    Every performance and physical feasibility deficit must be at or below zero, so a ``+inf``
+    deficit (a model rejection) fails; ``DesignEvaluation`` admits no NaN.
     """
     return bool(
         np.all(evaluation.performance_deficit <= 0)
@@ -567,14 +548,9 @@ def uav_policy_evaluators(
     sampling box as its bounds, the given start ``initial_design``, and the default score
     :class:`~designoptpy.sso.CompensationScoring`. Every other evaluator field keeps its default:
     no stored design passes from one call to the next, a valid start skips the refinement, and
-    the B-space center is the last start. The policies differ as follows:
-
-    - ``"Old"``: no reuse of evaluated designs; the B-space columns of the prepared designs are
-      additional starts; the solves stop at the objective limit
-      ``OLD_OBJECTIVE_LIMIT`` (0) with the tolerance ``DEFAULT_TOLERANCE`` (1e-6).
-    - ``"ModeA"``: stores the prepared designs and reuses the one nearest stored valid design;
-      tolerance ``REUSE_TOLERANCE`` (1e-3).
-    - ``"ModeB"``: reuses every stored design, also invalid ones; tolerance ``REUSE_TOLERANCE``.
+    the B-space center is the last start. The module docstring (Theory, item 3) describes the
+    policies. Old solves with ``DEFAULT_TOLERANCE`` (1e-6) and the objective limit
+    ``OLD_OBJECTIVE_LIMIT`` (0); ModeA and ModeB solve with ``REUSE_TOLERANCE`` (1e-3).
 
     Parameters
     ----------
@@ -635,17 +611,7 @@ def uav_policy_evaluators(
     def limited(tolerance: float, objective_limit: float = -math.inf) -> LimitedSolve:
         """Return the limited solver of one policy.
 
-        Parameters
-        ----------
-        tolerance : float
-            Solver tolerance of the policy.
-        objective_limit : float, default=-inf
-            Score below which a physically feasible design ends a solve.
-
-        Returns
-        -------
-        LimitedSolve
-            The solver with the policy limits.
+        A physically feasible design with a score below ``objective_limit`` ends a solve.
         """
         return LimitedSolve(
             solver=solver,
@@ -702,66 +668,22 @@ def uav_policy_evaluators(
 
 
 def _vector(values: FloatArray) -> list[RunResultsValue]:
-    """Return a vector as a list of floats.
-
-    Parameters
-    ----------
-    values : FloatArray, shape (n,)
-        Vector to convert.
-
-    Returns
-    -------
-    list of float
-        The values; NaN and infinities stay floats, and the results writer tags them.
-    """
+    """Return a vector as a list of floats; the results writer tags NaN and infinities."""
     return [float(value) for value in values]
 
 
 def _matrix(values: FloatArray) -> list[RunResultsValue]:
-    """Return a matrix as a list of float rows.
-
-    Parameters
-    ----------
-    values : FloatArray, shape (n, m)
-        Matrix to convert.
-
-    Returns
-    -------
-    list of list of float
-        One list per row.
-    """
+    """Return a matrix as a list of float rows."""
     return [_vector(row) for row in values]
 
 
 def _caps_record(caps: Caps) -> list[RunResultsValue]:
-    """Return the refinement caps with ``+inf`` for an unlimited cap.
-
-    Parameters
-    ----------
-    caps : tuple of (int or None)
-        Caps of Old, ModeA, and ModeB.
-
-    Returns
-    -------
-    list
-        Integers, and ``math.inf`` for ``None`` (every start is refined).
-    """
+    """Return the refinement caps with ``math.inf`` for ``None`` (every start is refined)."""
     return [math.inf if cap is None else cap for cap in caps]
 
 
 def _stream_record(stream: RngStreamIdentity) -> dict[str, RunResultsValue]:
-    """Return the plain record of one stream identity.
-
-    Parameters
-    ----------
-    stream : RngStreamIdentity
-        Stream identity.
-
-    Returns
-    -------
-    dict
-        ``benchmark_key``, ``run``, ``purpose``, and ``seed``.
-    """
+    """Return ``benchmark_key``, ``run``, ``purpose``, and ``seed`` of one stream identity."""
     return {
         "benchmark_key": stream.benchmark_key,
         "run": stream.run,
@@ -921,18 +843,10 @@ def _benchmark_record(
 
 
 def _problem_record(problem: UavCompensationProblem) -> dict[str, RunResultsValue]:
-    """Return the plain record of the problem, with the catalogue facets.
+    """Return the plain record of every problem field.
 
-    Parameters
-    ----------
-    problem : UavCompensationProblem
-        Problem record.
-
-    Returns
-    -------
-    dict
-        Every field; ``catalogue_facets`` maps each component to its property names, facet
-        points, and inward normals.
+    ``catalogue_facets`` maps each component to its property names, facet points, and inward
+    normals.
     """
     facets: dict[str, RunResultsValue] = {}
     for component, (points, normals) in problem.catalogue_facets.items():
@@ -960,18 +874,7 @@ def _problem_record(problem: UavCompensationProblem) -> dict[str, RunResultsValu
 
 
 def _limits_record(limits: StageSolverLimits) -> dict[str, RunResultsValue]:
-    """Return the plain record of the solver limits of one stage.
-
-    Parameters
-    ----------
-    limits : StageSolverLimits
-        Limits of one stage.
-
-    Returns
-    -------
-    dict
-        ``max_iterations``, ``max_evaluations``, and ``number_of_variables``.
-    """
+    """Return ``max_iterations``, ``max_evaluations``, and ``number_of_variables`` of one stage."""
     return {
         "max_iterations": limits.max_iterations,
         "max_evaluations": limits.max_evaluations,
@@ -1056,6 +959,10 @@ def _prepare_sampling_box(
 ) -> PreparationResult:
     """Solve from Latin hypercube starts in the sampling box and keep the valid results.
 
+    The rules of the formula study apply: the stream ``(seed, "Cinematic", 1, "preparation")``
+    draws the starts; the loop stops before the next start once 13 designs (one per variable)
+    are prepared; each result is evaluated again (one row) and kept only when it is valid.
+
     Parameters
     ----------
     evaluate_full : callable
@@ -1079,12 +986,6 @@ def _prepare_sampling_box(
     ------
     ValueError
         If the solver returns a nonfinite design or one outside the sampling box.
-
-    Notes
-    -----
-    The rules of the formula study apply: the stream ``(seed, "Cinematic", 1, "preparation")``
-    draws the starts; the loop stops before the next start once 13 designs (one per variable)
-    are prepared; each result is evaluated again (one row) and kept only when it is valid.
     """
     started = time.perf_counter()
     lower = np.array(SAMPLING_BOX_LOWER)
@@ -1221,7 +1122,8 @@ def run(
         Positive number of Latin hypercube A-space designs per run.
     n_witness_samples : int, default=1000
         Nonnegative witness-search budget of B-space rows per A-space design. Zero turns the
-        independent check off, so no witnessed false negative can appear.
+        independent check off, so no witnessed false negative can appear. A smaller budget
+        reduces the work but can hide witnessed false negatives.
     seed : int, default=13
         Base of every stream identity, an integer in ``[0, 2**32)``.
     initialization_max_iterations, initialization_max_evaluations : int, default=1000, 3000
@@ -1244,8 +1146,9 @@ def run(
         Parent of a new run folder ``<results_folder>/uav_compensation_benchmark/<timestamp>``.
         A relative path starts at the current folder. The run folder receives
         ``Console Output.txt``, ``Cinematic-ModelEvaluations.png`` and ``.pdf``, and
-        ``Results.json`` (settings, problem with the catalogue facets, solver budgets, shared
-        work, and every run; replaced after each finished run). None writes no file.
+        ``Results.json``. ``Results.json`` is replaced after each finished run (a checkpoint
+        with ``complete`` false) and written a last time with ``complete`` true. None writes no
+        file.
     show_figures : bool, default=True
         Show the figure after the run folder closes and wait until the user closes its window
         (without ``keep_figures``).
@@ -1273,12 +1176,10 @@ def run(
 
     Notes
     -----
-    The defaults are the solver defaults of the formula study (1000 iterations, 3000
-    evaluations per solve). Tradeoff: smaller limits, fewer starts, smaller caps, and a smaller
-    witness budget reduce the work. They can also change the counts and costs, and a smaller
-    witness budget can hide witnessed false negatives. Each checkpoint rewrites the whole
-    results file, so its write work grows with the number of finished runs; it buys a file that
-    always holds every finished run.
+    The default limits are those of the formula study. Smaller limits, fewer starts, and smaller
+    caps reduce the work, but they can also change the counts and costs. Each checkpoint
+    rewrites the whole results file, so its write work grows with the number of finished runs;
+    it buys a file that always holds every finished run.
     """
     started = time.perf_counter()
     n_runs = validate_integer(n_runs, "n_runs", minimum=1)
@@ -1395,18 +1296,7 @@ def run(
     assert np.all(problem.design_lower <= box_lower) and np.all(box_upper <= problem.design_upper)
 
     def evaluate_full(design: FloatArray) -> DesignEvaluation:
-        """Evaluate one whole design with the model: one row per call.
-
-        Parameters
-        ----------
-        design : FloatArray, shape (13,)
-            Design inside the design bounds.
-
-        Returns
-        -------
-        DesignEvaluation
-            One-row evaluation.
-        """
+        """Evaluate one whole design of shape ``(13,)`` with the model: one row per call."""
         return coerce_evaluation(base.evaluate(design[None, :]), 1)
 
     figure: Figure | None = None

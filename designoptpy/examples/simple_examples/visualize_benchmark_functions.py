@@ -23,21 +23,31 @@ Sampling plan. A budget ``B`` sets the evaluated rows of a benchmark with ``d`` 
 A grid axis with two or more levels spans both bounds evenly. An axis with one level uses the
 midpoint of its bounds, so a one-row grid is the midpoint of the domain.
 
-Bounded memory. The function evaluates the rows in batches of at most ``batch_size`` rows,
-so a million rows never sit in memory together. Every evaluated row enters the extrema, the
-good and bad counts, and the mean and standard deviation of each output. The record keeps at
-most ``max_retained_points`` rows, the retained rows, at evenly spaced positions of the whole
-sample. They serve the figures, so a projection still covers the whole domain. The mean and the
-standard deviation merge exactly from the batches. The median needs every value at once, so it
-is reported only when every evaluated row is retained; otherwise it is unavailable (``None``,
-``n/a`` in the table). The record never estimates it from the retained rows, because the
-retained rows are a subset of the evaluation order, not of the sorted values.
+Bounded memory. The rows are evaluated in batches of at most ``batch_size`` rows, so a million
+rows never sit in memory together. Every evaluated row enters the extrema, the good and bad
+counts, and the mean and standard deviation of each output. The record keeps at most
+``max_retained_points`` rows, the retained rows, at evenly spaced positions of the whole sample.
+They serve the figures, so a projection still covers the whole domain.
+
+The mean and the population standard deviation merge exactly from the batches with the parallel
+update of Chan, Golub, and LeVeque. For the running count, mean, and sum of squared deviations
+``(n_a, mean_a, M2_a)`` and a batch ``(n_b, mean_b, M2_b)``: ``delta = mean_b - mean_a``,
+``n = n_a + n_b``, ``mean = mean_a + delta * n_b / n``, and
+``M2 = M2_a + M2_b + delta**2 * n_a * n_b / n``; then ``std = sqrt(M2 / n)``. The merge is exact
+in real arithmetic; in float64 it can differ from a one-batch result in the last digits. The
+median needs every value at once, so it is reported only when every evaluated row is retained;
+otherwise it is unavailable (``None``, ``n/a`` in the table). The record never estimates it from
+the retained rows, because the retained rows are a subset of the evaluation order, not of the
+sorted values.
+
+A reported minimum or maximum is a sampled extremum, not a certificate of the continuous
+extremum. The good share describes the samples only.
 
 A run of :func:`run` does the following:
 
 1. It prints ``Run folder: <path>`` and then the statistics table. The header comes first, and
    the rows of each benchmark appear as soon as that benchmark is evaluated.
-2. It draws one view per benchmark output kind: a curve for one variable, a surface (when the
+2. It draws the views of each benchmark: a curve for one variable, a surface (when the
    retained rows form a complete grid with two levels per axis) and a good and bad projection
    for two variables, and a three-panel 3-D view of the first three coordinates for three or
    more variables. ``output_index`` selects the displayed output. The good and bad labels
@@ -51,24 +61,24 @@ A run of :func:`run` does the following:
 or ``--no-show``, shows no window. ``keep_figures=True`` keeps the figures open after the call for
 interactive inspection.
 
-The default run samples the 28 benchmarks of :data:`DEFAULT_BENCHMARK_KEYS`, the established
-study list, with 1,000,000 rows for each benchmark with three or more variables. This is the full
-study configuration. :data:`FAST_FIRST_RUN` holds a reduced configuration: four benchmarks that
-cover one, two (with one and with two outputs), and three variables, and 20,000 rows for three
-variables. Run it with ``run(**FAST_FIRST_RUN)`` or ``python visualize_benchmark_functions.py
---fast-first-run``::
+The default run is the full study configuration: every benchmark of
+:data:`DEFAULT_BENCHMARK_KEYS`, with :data:`DEFAULT_N_SAMPLES_HIGH_D` rows for each benchmark
+with three or more variables. :data:`FAST_FIRST_RUN` holds a reduced configuration that still
+covers one, two, and three variables. Run it with ``run(**FAST_FIRST_RUN)`` or
+``python visualize_benchmark_functions.py --fast-first-run``::
 
     from examples.simple_examples.visualize_benchmark_functions import FAST_FIRST_RUN, run
 
     results = run(**FAST_FIRST_RUN, results_folder=None, show_figures=False)
     results[0].per_output[0].minimum
 
-A reported minimum is the smallest sampled value, not a certificate of the continuous minimum.
-The good share describes the samples only.
-
-The plot helpers return unmanaged figures, which open no window. :func:`run` adds each figure to
-the pyplot figure list, so that ``pyplot.show()`` can display it. Importing this module does not
-import Matplotlib: :func:`run` and each plot helper import it when they start.
+Figures. The plot helpers return unmanaged figures, which open no window. The caller owns each
+returned figure; each call adds new axes and keeps existing content. Call ``figure.clear()``
+after use to release the rendering data of an unmanaged figure, or ``pyplot.close(figure)`` for
+a pyplot figure, which also releases its window. Pass ``figure=pyplot.figure()`` to a plot
+helper for an interactive window. :func:`run` adds each figure to the pyplot figure list, so
+that ``pyplot.show()`` can display it. Importing this module does not import Matplotlib:
+:func:`run` and each plot helper import it when they start.
 """
 
 from __future__ import annotations
@@ -196,14 +206,11 @@ class OutputStatistics(ImmutableArrayRecord):
         Mean of the evaluated values.
     median : float or None
         Exact median of the evaluated values when every evaluated row is retained. None
-        (unavailable) otherwise: an exact median needs every value at once, which the
-        retained-row bound forbids, and the median of the retained rows is not the median of
-        all evaluated values.
+        (unavailable) otherwise; the module docstring explains why.
     std : float
         Population standard deviation (divisor ``n``) of the evaluated values.
     minimum, maximum : float
-        Smallest and largest evaluated value. These are sampled extrema, not certificates of
-        the continuous extrema.
+        Smallest and largest evaluated value: sampled extrema, not certificates.
     """
 
     mean: float
@@ -280,11 +287,6 @@ class BenchmarkStatistics(ImmutableArrayRecord):
         Zero-based positions of the retained rows in the evaluation order, strictly increasing.
     projection : OutputProjection
         The displayed output and coordinates of the views.
-
-    Notes
-    -----
-    The properties :attr:`number_bad`, :attr:`percentage_good`, and :attr:`selected_values`
-    derive from these fields.
     """
 
     benchmark_key: str
@@ -302,16 +304,9 @@ class BenchmarkStatistics(ImmutableArrayRecord):
     projection: OutputProjection
 
     def __post_init__(self) -> None:
-        """Check the retained arrays against the benchmark and store read-only copies.
+        """Check the retained arrays against the registered benchmark and store read-only copies.
 
-        No explicit inputs. The method reads the benchmark from the registry, which sets the
-        design width and the output count. Independent read-only arrays keep later edits of
-        the source arrays from changing the summary.
-
-        Returns
-        -------
-        None
-            No return value.
+        The copies keep later edits of the source arrays from changing the summary.
 
         Raises
         ------
@@ -360,59 +355,25 @@ class BenchmarkStatistics(ImmutableArrayRecord):
 
     @property
     def number_bad(self) -> int:
-        """Return the evaluated rows with at least one output outside its limits.
-
-        Returns
-        -------
-        int
-            ``number_evaluations - number_good``.
-        """
+        """Evaluated rows with at least one output outside its limits."""
         return self.number_evaluations - self.number_good
 
     @property
     def percentage_good(self) -> float:
-        """Return the percentage of evaluated rows whose every output lies within its limits.
-
-        Returns
-        -------
-        float
-            ``100 * number_good / number_evaluations``, in ``[0, 100]``. It describes the
-            samples only.
-        """
+        """Percentage of evaluated rows whose every output lies within its limits, in [0, 100]."""
         return 100.0 * self.number_good / self.number_evaluations
 
     @property
     def selected_values(self) -> FloatArray:
-        """Return the retained values of the displayed output.
-
-        Returns
-        -------
-        ndarray of shape (r,)
-            ``retained_measures[:, projection.output_index]`` (a read-only view).
-        """
+        """Retained values of the displayed output: a read-only view of shape (r,)."""
         return self.retained_measures[:, self.projection.output_index]
 
 
 def _grid_levels(lower: float, upper: float, count: int) -> FloatArray:
-    """Return ``count`` evenly spaced levels on the closed interval ``[lower, upper]``.
+    """Return ``count >= 1`` increasing, evenly spaced levels on ``[lower, upper]``.
 
-    Parameters
-    ----------
-    lower, upper : float
-        Finite interval bounds with ``lower <= upper``.
-    count : int
-        Number of levels. Two or more levels include both bounds. One level is the
-        interval midpoint ``(lower + upper) / 2``.
-
-    Returns
-    -------
-    ndarray of shape (count,)
-        The levels in increasing order.
-
-    Notes
-    -----
-    ``numpy.linspace`` with one level returns only the lower bound. The midpoint does not
-    favor either bound.
+    Two or more levels include both bounds. One level is the midpoint, because
+    ``numpy.linspace`` would return the lower bound and so favor it.
     """
     if count == 1:
         return np.array([0.5 * (lower + upper)])
@@ -422,29 +383,11 @@ def _grid_levels(lower: float, upper: float, count: int) -> FloatArray:
 def _sampling_plan(
     n_samples: int, dimension: int
 ) -> tuple[int, tuple[int, ...] | None, SamplingPolicy]:
-    """Return the evaluated rows, the grid shape, and the policy of a row budget.
+    """Return ``(n_rows, grid_shape, policy)`` of the sampling plan (see the module docstring).
 
-    Parameters
-    ----------
-    n_samples : int
-        Positive row budget of the benchmark.
-    dimension : int
-        Positive number of design variables.
-
-    Returns
-    -------
-    n_rows : int
-        Evaluated rows, at most ``n_samples``.
-    grid_shape : tuple of int or None
-        ``(n_samples,)`` for one variable; ``(n1, n2)`` with ``n1 = floor(sqrt(n_samples))`` and
-        ``n2 = floor(n_samples / n1)`` for two variables; None otherwise.
-    policy : SamplingPolicy
-        ``complete-grid``, ``complete-cartesian-grid``, or ``independent-uniform``.
-
-    Notes
-    -----
-    ``n1 * n2`` never exceeds the budget, and the unused rows stay unused: a partial grid edge
-    would make the grid incomplete. ``math.isqrt`` gives the exact integer square root.
+    ``n_rows`` is at most the positive budget ``n_samples``. ``grid_shape`` is None for
+    uniform rows. A two-variable budget leaves rows unused instead of adding a partial grid
+    edge, which would make the grid incomplete.
     """
     if dimension == 1:
         return n_samples, (n_samples,), "complete-grid"
@@ -456,28 +399,12 @@ def _sampling_plan(
 
 
 def _retained_positions(count: int, max_retained_points: int) -> IntArray:
-    """Return the zero-based positions of the retained rows of an evaluation sequence.
+    """Return the zero-based positions of the retained rows among ``count`` evaluated rows.
 
-    Parameters
-    ----------
-    count : int
-        Positive number of evaluated rows.
-    max_retained_points : int
-        Positive bound of the retained rows.
-
-    Returns
-    -------
-    ndarray of int64, shape (r,)
-        ``r = min(count, max_retained_points)`` strictly increasing positions in
-        ``[0, count)``. One position is the middle row ``count // 2``. Two or more positions
-        are ``linspace(0, count - 1, r)`` rounded half up, so the first and the last row are
-        retained.
-
-    Notes
-    -----
-    Rounding half up, ``floor(x + 0.5)``, is used instead of NumPy's rounding half to even, so
-    each position is the nearest row with ties to the later row. The step of the positions is
-    at least one, so no position repeats.
+    The result holds ``r = min(count, max_retained_points)`` strictly increasing int64
+    positions in ``[0, count)``. One position is the middle row ``count // 2``. Two or more
+    positions include the first and the last row. Rounding half up, instead of NumPy's half to
+    even, sends each tie to the later row. The step is at least one, so no position repeats.
     """
     retained = min(count, max_retained_points)
     if retained == 1:
@@ -494,22 +421,9 @@ def _check_counts(
     max_retained_points: int,
     output_index: int,
 ) -> tuple[int, int, int, int, int, int]:
-    """Check the five positive counts and the nonnegative output index of a request.
+    """Check the five positive counts and the nonnegative output index, in argument order.
 
-    Parameters
-    ----------
-    n_samples_1d, n_samples_2d, n_samples_high_d, batch_size, max_retained_points : int
-        Positive integers: Python or NumPy integers.
-    output_index : int
-        Nonnegative integer: a Python or NumPy integer.
-
-    Returns
-    -------
-    tuple of int
-        ``(n_samples_1d, n_samples_2d, n_samples_high_d, batch_size, max_retained_points,
-        output_index)`` as built-in integers. A NumPy integer becomes an ``int``, so the
-        summary records and ``benchmark_summaries.json`` hold plain integers, which the
-        ``json`` module can write.
+    The values return as built-in integers, so that the ``json`` module can write them.
 
     Raises
     ------
@@ -529,27 +443,7 @@ def _check_counts(
 
 
 def _check_output_index(entry: BenchmarkDefinition, key: str, output_index: int) -> None:
-    """Check that an output index names an output of one benchmark.
-
-    Parameters
-    ----------
-    entry : BenchmarkDefinition
-        Registry entry of the benchmark.
-    key : str
-        Its key, named in the error message.
-    output_index : int
-        Nonnegative zero-based output index.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Raises
-    ------
-    ValueError
-        If ``output_index`` is at least the output count of the benchmark.
-    """
+    """Raise ValueError if ``output_index`` is not an output of the benchmark ``key``."""
     if output_index >= len(entry.output_names):
         raise ValueError(
             f"output_index {output_index} exceeds the outputs of benchmark {key!r} "
@@ -570,10 +464,8 @@ def compute_benchmark_statistics(
 ) -> BenchmarkStatistics:
     """Sample one benchmark in batches and return its bounded summary.
 
-    The function builds the rows of the sampling plan (module docstring), evaluates them in
-    batches of at most ``batch_size`` rows, and updates the extrema, the moments, and the good
-    count of each batch. It copies the rows at the retained positions into the record. A row is
-    good when every output lies within its inclusive limits (``lower <= y <= upper``).
+    The rows follow the sampling plan of the module docstring. A row is good when every output
+    lies within its inclusive limits (``lower <= y <= upper``).
 
     Parameters
     ----------
@@ -582,10 +474,9 @@ def compute_benchmark_statistics(
     n_samples_1d : int, default=DEFAULT_N_SAMPLES_1D
         Positive grid size of a one-variable benchmark. One sample is the domain midpoint.
     n_samples_2d : int, default=DEFAULT_N_SAMPLES_2D
-        Positive row budget of a two-variable benchmark. The grid has ``floor(sqrt(B))``
-        levels of coordinate 1 and ``floor(B / floor(sqrt(B)))`` levels of coordinate 2, so it
-        can evaluate fewer rows than the budget (7 gives 2 by 3). A budget ``k * k`` gives the
-        square grid of ``k`` levels per axis. Surface views need two levels per axis.
+        Positive row budget of a two-variable benchmark. The grid can evaluate fewer rows than
+        the budget. A budget ``k * k`` gives the square grid of ``k`` levels per axis. Surface
+        views need two levels per axis.
     n_samples_high_d : int, default=DEFAULT_N_SAMPLES_HIGH_D
         Positive number of uniform random rows of a benchmark with three or more variables.
     batch_size : int, default=DEFAULT_BATCH_SIZE
@@ -596,16 +487,14 @@ def compute_benchmark_statistics(
         Positive bound of the retained rows.
     output_index : int, default=0
         Zero-based index of the displayed output, recorded in ``projection``.
-    rng : numpy.random.Generator | int | None
+    rng : numpy.random.Generator | int | None, default=None
         Generator of the uniform rows: a Generator, an integer seed, or None for a fresh
-        generator. ``numpy.random.default_rng`` converts it once. Only three or more variables
-        draw from it.
+        generator. Only three or more variables draw from it.
 
     Returns
     -------
     BenchmarkStatistics
-        The counts, the per-output statistics over every evaluated row, the retained rows, and
-        the projection of the displayed output.
+        The bounded summary of the benchmark.
 
     Raises
     ------
@@ -620,23 +509,13 @@ def compute_benchmark_statistics(
 
     Notes
     -----
-    Numerical domain: finite design bounds; outputs must be finite float64 values. Memory holds
-    one batch of ``batch_size * d`` designs plus ``r * (d + m)`` retained values for ``m``
-    outputs.
-
-    The mean and the population standard deviation (divisor ``n``) merge per-batch moments
-    exactly with the parallel update of Chan, Golub, and LeVeque. For the running count, mean,
-    and sum of squared deviations ``(n_a, mean_a, M2_a)`` and a batch ``(n_b, mean_b, M2_b)``:
-    ``delta = mean_b - mean_a``, ``n = n_a + n_b``, ``mean = mean_a + delta * n_b / n``, and
-    ``M2 = M2_a + M2_b + delta**2 * n_a * n_b / n``; then ``std = sqrt(M2 / n)``. The merge is
-    exact in real arithmetic; in float64 it can differ from a one-batch result in the last
-    digits.
+    Numerical domain: finite design bounds and finite float64 outputs. Memory holds one batch
+    of ``batch_size * d`` designs plus ``r * (d + m)`` retained values for ``m`` outputs.
 
     The grid rows of two variables are in NumPy C order: coordinate 1 changes slowest, so
     ``retained_designs[:, 0].reshape(n1, n2)`` is constant along each row when every row is
     retained. Uniform rows draw all coordinates of a row together, in batch order, so the batch
-    boundaries do not change the sequence. The reported minimum is a sampled minimum, not a
-    certificate of the continuous minimum; the good share describes the samples only.
+    boundaries do not change the sequence.
     """
     entry = BENCHMARK_REGISTRY[key]
     # Built-in integers from here on, so the record holds no NumPy integer.
@@ -764,19 +643,7 @@ def compute_benchmark_statistics(
 
 
 def _table_labels(entry: BenchmarkDefinition) -> tuple[str, ...]:
-    """Return the table row labels of one benchmark, one per output.
-
-    Parameters
-    ----------
-    entry : BenchmarkDefinition
-        Registry entry of the benchmark.
-
-    Returns
-    -------
-    tuple of str
-        ``(display_name,)`` for one output; ``f"{display_name} [{output_name}]"`` for each
-        output otherwise.
-    """
+    """Return the table row labels of one benchmark, one per output."""
     if len(entry.output_names) == 1:
         return (entry.display_name,)
     return tuple(f"{entry.display_name} [{name}]" for name in entry.output_names)
@@ -809,8 +676,7 @@ def print_benchmark_statistics_table(
         Zero-based displayed output; it must be an output of every selected benchmark.
     rng : numpy.random.Generator | int | None, default=13
         Generator of the uniform rows: a Generator, an integer seed, or None for a fresh
-        generator. ``numpy.random.default_rng`` converts it once, and every benchmark draws
-        from that one generator in selection order.
+        generator. Every benchmark draws from one generator, in selection order.
 
     Returns
     -------
@@ -823,15 +689,14 @@ def print_benchmark_statistics_table(
         If a key is not a registered benchmark.
     TypeError, ValueError
         As in :func:`compute_benchmark_statistics`. Every input check runs before the header
-        is printed and before the first evaluation.
+        is printed.
 
     Notes
     -----
     The columns are the variable count ``d``, the evaluated rows, the mean, the median
     (``n/a`` when unavailable), the population standard deviation, the sampled minimum and
-    maximum, and ``Good(%)``, the percentage of evaluated rows whose every output lies within
-    its limits. ``Good(%)`` is the same on every row of a benchmark, because it uses every
-    output. The label width comes from the registry, so it is known before the first evaluation.
+    maximum, and ``Good(%)``, the :attr:`BenchmarkStatistics.percentage_good`. ``Good(%)`` is
+    the same on every row of a benchmark, because it uses every output.
     """
     entries = tuple(BENCHMARK_REGISTRY[key] for key in keys)
     _check_counts(
@@ -882,32 +747,17 @@ def print_benchmark_statistics_table(
 
 
 def _plot_entry(statistics: BenchmarkStatistics, dimensions: int) -> BenchmarkDefinition:
-    """Resolve the benchmark record and check the coordinate count that a view shows.
+    """Return the registry entry of a summary and check the coordinate count of a view.
 
-    Parameters
-    ----------
-    statistics : BenchmarkStatistics
-        Summary of one benchmark.
-    dimensions : int
-        Coordinates of the view: 1 (curve), 2 (surface and projection), or 3 (3-D view, which
-        shows the first three coordinates of three or more variables).
-
-    Returns
-    -------
-    BenchmarkDefinition
-        Matching benchmark bounds, response limits, and display name.
+    ``dimensions`` is 1 (curve), 2 (surface and projection), or 3 (3-D view of three or more
+    variables). The check keeps a view from reading another design width as its geometry.
 
     Raises
     ------
     ValueError
         If ``min(d, 3)`` of the retained designs differs from ``dimensions``.
     KeyError
-        If the benchmark key is unavailable.
-
-    Notes
-    -----
-    A curve or a surface associates design coordinates with one response. The check keeps a
-    view from interpreting another design width as its geometry.
+        If the benchmark key is not registered.
     """
     entry = BENCHMARK_REGISTRY[statistics.benchmark_key]
     if min(statistics.retained_designs.shape[1], 3) != dimensions:
@@ -916,55 +766,21 @@ def _plot_entry(statistics: BenchmarkStatistics, dimensions: int) -> BenchmarkDe
 
 
 def _response_label(projection: OutputProjection) -> str:
-    """Return the axis label of the displayed output.
-
-    Parameters
-    ----------
-    projection : OutputProjection
-        The displayed output.
-
-    Returns
-    -------
-    str
-        The output name for the unit ``dimensionless``, else ``f"{name} [{unit}]"``.
-    """
+    """Return the axis label of the displayed output, with its unit unless dimensionless."""
     if projection.unit == "dimensionless":
         return projection.name
     return f"{projection.name} [{projection.unit}]"
 
 
 def _view_title(statistics: BenchmarkStatistics) -> str:
-    """Return the title of a curve or a surface view.
-
-    Parameters
-    ----------
-    statistics : BenchmarkStatistics
-        Summary of one benchmark.
-
-    Returns
-    -------
-    str
-        The display name for one output; ``f"{display_name}: {output name}"`` for more outputs.
-    """
+    """Return the title of a curve or surface view; it names the output if there are several."""
     if len(statistics.per_output) == 1:
         return statistics.display_name
     return f"{statistics.display_name}: {statistics.projection.name}"
 
 
 def _has_complete_grid(statistics: BenchmarkStatistics) -> bool:
-    """Return whether the retained rows form a complete grid with two levels per axis.
-
-    Parameters
-    ----------
-    statistics : BenchmarkStatistics
-        Summary of a two-variable benchmark.
-
-    Returns
-    -------
-    bool
-        True when every evaluated row is retained and ``grid_shape == (n1, n2)`` with
-        ``n1 >= 2`` and ``n2 >= 2``.
-    """
+    """Return whether the retained rows form a complete grid with two levels per axis."""
     shape = statistics.grid_shape
     return (
         statistics.retained_designs.shape[0] == statistics.number_evaluations
@@ -982,16 +798,15 @@ def plot_benchmark_1d(statistics: BenchmarkStatistics, *, figure: Figure | None 
     statistics : BenchmarkStatistics
         Result of :func:`compute_benchmark_statistics` for a benchmark with one design
         variable. ``statistics.projection`` selects the output.
-    figure : matplotlib.figure.Figure, optional
-        Add the plot to this caller-owned figure without clearing existing content.
-        Omitted creates an unmanaged figure without opening a window.
-        Supply ``pyplot.figure()`` to use an interactive Matplotlib window.
+    figure : matplotlib.figure.Figure or None, default=None
+        Figure that receives the new axes. None creates an unmanaged figure (see "Figures" in
+        the module docstring).
 
     Returns
     -------
     matplotlib.figure.Figure
-        The supplied or newly created figure with the curve and the finite limits of the
-        displayed output drawn as horizontal reference lines.
+        The figure with the curve and the finite limits of the displayed output drawn as
+        horizontal reference lines.
 
     Raises
     ------
@@ -1000,12 +815,8 @@ def plot_benchmark_1d(statistics: BenchmarkStatistics, *, figure: Figure | None 
 
     Notes
     -----
-    The caller owns the returned figure. Each call adds a new axes and retains existing content.
-    With an unmanaged figure, call ``figure.clear()`` after use to release rendering data.
-    With a pyplot figure, call ``pyplot.close(figure)`` after use to release its window too.
-
     The curve joins the retained responses. It adds no evaluation between them. With the
-    default bounds every grid point is retained, so the curve joins every evaluated point.
+    default settings every grid point is retained, so the curve joins every evaluated point.
     """
     entry = _plot_entry(statistics, 1)
     # Matplotlib loads only when a figure is drawn, so the statistics functions and the
@@ -1056,30 +867,24 @@ def plot_benchmark_2d_surface(
         variables. Every evaluated row must be retained, and ``grid_shape`` must be
         ``(n1, n2)`` with two or more levels per axis. ``statistics.projection`` selects the
         output.
-    figure : matplotlib.figure.Figure, optional
-        Add the plot to this caller-owned figure without clearing existing content.
-        Omitted creates an unmanaged figure without opening a window.
-        Supply ``pyplot.figure()`` to use an interactive Matplotlib window.
+    figure : matplotlib.figure.Figure or None, default=None
+        Figure that receives the new axes. None creates an unmanaged figure (see "Figures" in
+        the module docstring).
 
     Returns
     -------
     matplotlib.figure.Figure
-        The supplied or newly created figure with a new three-dimensional surface axes.
-        Translucent planes show the finite limits of the displayed output.
+        The figure with a new three-dimensional surface axes. Translucent planes show the
+        finite limits of the displayed output.
 
     Raises
     ------
     ValueError
         If the statistics do not have two design variables, or if the retained rows do not
-        form a complete structured grid with two or more distinct levels per axis. The message
-        names the surface.
+        form a complete structured grid with two or more distinct levels per axis.
 
     Notes
     -----
-    The caller owns the returned figure. Each call adds a new axes and retains existing content.
-    With an unmanaged figure, call ``figure.clear()`` after use to release rendering data.
-    With a pyplot figure, call ``pyplot.close(figure)`` after use to release its window too.
-
     The rows are in NumPy C order (coordinate 1 changes slowest), so a ``(n1, n2)`` reshape
     gives the grid. The surface connects the sampled heights over the grid cells. The planes
     show the response levels that separate accepted and rejected values of this output only;
@@ -1143,22 +948,20 @@ def plot_benchmark_2d_projection(
     statistics : BenchmarkStatistics
         Result of :func:`compute_benchmark_statistics` for a benchmark with two design
         variables and any number of outputs.
-    figure : matplotlib.figure.Figure, optional
-        Add the plot to this caller-owned figure without clearing existing content.
-        Omitted creates an unmanaged figure without opening a window.
-        Supply ``pyplot.figure()`` to use an interactive Matplotlib window.
+    figure : matplotlib.figure.Figure or None, default=None
+        Figure that receives the new axes. None creates an unmanaged figure (see "Figures" in
+        the module docstring).
     max_points : int, default=2000
         Maximum number of points shown; a random subset of the retained rows is drawn when
         there are more.
-    rng : numpy.random.Generator | int | None
+    rng : numpy.random.Generator | int | None, default=None
         Generator of the point subset: a Generator, an integer seed, or None for a fresh
-        generator. ``numpy.random.default_rng`` converts it.
+        generator.
 
     Returns
     -------
     matplotlib.figure.Figure
-        The supplied or newly created figure with a new scatter axes of the good and the bad
-        retained designs.
+        The figure with a new scatter axes of the good and the bad retained designs.
 
     Raises
     ------
@@ -1167,10 +970,6 @@ def plot_benchmark_2d_projection(
 
     Notes
     -----
-    The caller owns the returned figure. Each call adds a new axes and retains existing content.
-    With an unmanaged figure, call ``figure.clear()`` after use to release rendering data.
-    With a pyplot figure, call ``pyplot.close(figure)`` after use to release its window too.
-
     Each displayed design keeps its evaluated label, which uses every output requirement. The
     random subset bounds the displayed data without changing the statistics. A scatter plot
     shows sampled evidence and cannot certify unsampled parts of the domain.
@@ -1227,17 +1026,17 @@ def plot_benchmark_3d_projection(
     statistics : BenchmarkStatistics
         Result of :func:`compute_benchmark_statistics` for a benchmark with three or more
         design variables. ``statistics.projection`` selects the output.
-    figure : matplotlib.figure.Figure, optional
-        Add the three panels to this caller-owned figure without clearing existing content.
-        Omitted creates an unmanaged 15 by 5 inch figure without opening a window.
+    figure : matplotlib.figure.Figure or None, default=None
+        Figure that receives the three panels. None creates an unmanaged 15 by 5 inch figure
+        (see "Figures" in the module docstring).
 
     Returns
     -------
     matplotlib.figure.Figure
-        The supplied or newly created figure with three new 3-D axes in one row and a figure
-        title ``"<display name>: <response label>, requirement [<lower>, <upper>]"``. The
-        scatter collections carry the ``gid`` values ``"selected-response"``,
-        ``"good-designs"``, and ``"bad-designs"``.
+        The figure with three new 3-D axes in one row and a figure title
+        ``"<display name>: <response label>, requirement [<lower>, <upper>]"``. The scatter
+        collections carry the ``gid`` values ``"selected-response"``, ``"good-designs"``, and
+        ``"bad-designs"``.
 
     Raises
     ------
@@ -1246,9 +1045,6 @@ def plot_benchmark_3d_projection(
 
     Notes
     -----
-    The caller owns the returned figure. With an unmanaged figure, call ``figure.clear()``
-    after use to release rendering data.
-
     The good and bad classes use every output requirement, so in a multi-output benchmark a
     design can be bad although the displayed output meets its limits. Good designs are green
     circles and bad designs red crosses: the marker shape is a second cue besides the color.
@@ -1334,13 +1130,13 @@ def plot_benchmark(
     ----------
     key : str
         Key in the stored benchmark list to plot.
-    statistics : BenchmarkStatistics, optional
-        Precomputed statistics with the same benchmark key; computed with default settings
-        when omitted. A mismatch fails before figure creation.
-    rng : numpy.random.Generator | int | None
+    statistics : BenchmarkStatistics or None, default=None
+        Precomputed statistics with the same benchmark key. None computes them with the
+        default settings of :func:`compute_benchmark_statistics`.
+    rng : numpy.random.Generator | int | None, default=None
         Generator of the statistics computation and of the projection subset: a Generator, an
-        integer seed, or None for a fresh generator. ``numpy.random.default_rng`` converts it
-        once, so the two steps draw from one generator in sequence.
+        integer seed, or None for a fresh generator. The two steps draw from one generator in
+        sequence.
 
     Returns
     -------
@@ -1353,13 +1149,13 @@ def plot_benchmark(
     KeyError
         If ``key`` is not a registered benchmark.
     ValueError
-        If ``statistics`` belongs to another benchmark.
+        If ``statistics`` belongs to another benchmark. This check runs before any figure is
+        created.
 
     Notes
     -----
-    Returned figures are unmanaged and open no windows. Clear them after saving or embedding
-    them in a graphical application. For an interactive window, pass ``pyplot.figure()`` to
-    a concrete plot helper such as :func:`plot_benchmark_1d`.
+    The figures are unmanaged (see "Figures" in the module docstring). For an interactive
+    window, pass ``pyplot.figure()`` to a plot helper such as :func:`plot_benchmark_1d`.
     """
     entry = BENCHMARK_REGISTRY[key]
     dimensions = entry.design_space_lower_bound.shape[0]
@@ -1383,21 +1179,7 @@ def plot_benchmark(
 def _json_number(value: float) -> float | str:
     """Return a float as a strict JSON value: the number, or ``"inf"`` or ``"-inf"``.
 
-    Parameters
-    ----------
-    value : float
-        A finite or infinite float.
-
-    Returns
-    -------
-    float or str
-        ``value`` when finite; ``"inf"`` or ``"-inf"`` for an infinite value. ``float()``
-        reads both strings back.
-
-    Raises
-    ------
-    ValueError
-        If ``value`` is NaN, which a summary never holds.
+    ``float()`` reads both strings back. A NaN raises ValueError; a summary never holds one.
     """
     if math.isnan(value):
         raise ValueError("a benchmark summary value is NaN")
@@ -1407,20 +1189,7 @@ def _json_number(value: float) -> float | str:
 
 
 def _summary_document(statistics: BenchmarkStatistics) -> dict[str, object]:
-    """Return the JSON object of one benchmark summary.
-
-    Parameters
-    ----------
-    statistics : BenchmarkStatistics
-        Summary of one benchmark.
-
-    Returns
-    -------
-    dict
-        The counts, the policy, one object per output with its limits and statistics (median
-        ``None`` when unavailable), the projection, the retained row count, and the name of the
-        retained-row file ``<key>_retained.npz``.
-    """
+    """Return the JSON object of one benchmark summary, without the retained rows."""
     entry = BENCHMARK_REGISTRY[statistics.benchmark_key]
     output_count = len(entry.output_names)
     lower = np.broadcast_to(entry.desired_output_lower_limit, (output_count,))
@@ -1466,20 +1235,9 @@ def _save_summaries(
 ) -> None:
     """Write ``benchmark_summaries.json`` and one ``<key>_retained.npz`` file per benchmark.
 
-    Parameters
-    ----------
-    folder : pathlib.Path
-        Existing run folder.
-    results : sequence of BenchmarkStatistics
-        Summaries in table order.
-    options : mapping
-        The sampling and figure options of the run, as JSON values.
-
-    Returns
-    -------
-    None
-        No return value. The JSON file is strict JSON (no NaN); an infinite limit is the
-        string ``"inf"`` or ``"-inf"``, and an unavailable median is ``null``.
+    ``options`` holds the run options as JSON values. The JSON file is strict JSON (no NaN):
+    an infinite limit is the string ``"inf"`` or ``"-inf"``, and an unavailable median is
+    ``null``.
     """
     for statistics in results:
         np.savez_compressed(
@@ -1516,11 +1274,9 @@ def run(
 ) -> tuple[BenchmarkStatistics, ...]:
     """Print the statistics table, then draw, save, and show the views of each benchmark.
 
-    The function checks every input, opens the run folder, prints the table of
-    :func:`print_benchmark_statistics_table` (each row appears when its benchmark is
-    evaluated), draws the views of :func:`plot_benchmark`, saves the figures and the summaries,
-    closes the run folder, and then shows the figures. The defaults are the full study
-    configuration; :data:`FAST_FIRST_RUN` holds a reduced one.
+    The steps are listed in the module docstring. The table comes from
+    :func:`print_benchmark_statistics_table` and the views from :func:`plot_benchmark`. The
+    defaults are the full study configuration; :data:`FAST_FIRST_RUN` holds a reduced one.
 
     Parameters
     ----------
@@ -1533,9 +1289,8 @@ def run(
         good and bad labels use every output.
     rng : numpy.random.Generator | int | None, default=13
         Generator of the uniform rows and of the subset of points in each projection: a
-        Generator, an integer seed, or None for a fresh generator. ``numpy.random.default_rng``
-        converts it once. The table draws from it first, so the figures do not change the table
-        values.
+        Generator, an integer seed, or None for a fresh generator. The table draws from it
+        first, so the figures do not change the table values.
     create_figures : bool, default=True
         Draw the views. False draws no figure; the table and the summaries stay.
     figure_formats : sequence of str, default=("png",)
@@ -1580,12 +1335,9 @@ def run(
     Notes
     -----
     A two-variable benchmark without a complete retained grid gets no surface; the run prints
-    ``"<key>: no surface view; ..."``. The plot helpers return unmanaged figures.
-    ``pyplot.figure(figure)`` adds each one to the pyplot figure list, so that ``pyplot.show()``
-    can display it. The figures are shown only after the run folder closes: while it is open,
-    it copies the console output of the whole process, so a waiting window must not hold it
-    open. An error while the figures are drawn or saved closes them. Each saved image shows the
-    whole figure.
+    ``"<key>: no surface view; ..."``. The figures are shown only after the run folder closes:
+    while it is open, it copies the console output of the whole process, so a waiting window
+    must not hold it open. An error while the figures are drawn or saved closes them.
     """
     # Matplotlib loads only when run() is called, so the statistics functions and the plot
     # helpers can be imported without its import time.

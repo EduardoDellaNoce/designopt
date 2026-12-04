@@ -9,20 +9,66 @@ batch with the seeds ``seed, seed + 1, ...``: independent replicates. For each c
 it summarizes the outcomes with their mean, sample standard deviation, and standard error, and
 it summarizes the paired differences of the two configurations.
 
-The problem is the sphere of Tutorial 02: a design ``[x1, x2, x3]`` is good when its distance
-from the origin is at most 5. The configuration ``larger`` samples 200 designs per iteration;
-``smaller`` samples 100 and names ``larger`` as its reference. The outcome of a run is its last
-sampled volume before trimming.
+The problem is the sphere of tutorial 02: a design ``[x1, x2, x3]`` is good when its distance
+from the origin is at most 5. Each replicate runs one box Solution Space Optimization (SSO)
+batch from ``[0, 0, 0]`` in ``[-6, 6] ** 3`` with two configurations. ``larger`` samples
+more designs per iteration; ``smaller`` samples half as many and names ``larger`` as its
+reference. Only the sample count differs. The outcome of a run is its last sampled volume
+before trimming.
 
-The default call runs 10 replicates. :data:`FAST_FIRST_RUN` holds 3 replicates for a first
-run::
+Paired configurations. Within one replicate, the batch runner starts both configurations
+from the same generator state. Giving compared configurations the same random stream is
+called common random numbers. One seed shows one difference; the replicates show whether
+that difference exceeds the variation between seeds. NumPy hashes each integer seed through
+``SeedSequence``, so consecutive seeds give statistically independent streams.
+
+Statistics. ``descriptive_statistics`` gives the mean and the unbiased sample variance
+(divisor ``n - 1``) of the available outcomes. The sample standard deviation is the square
+root of the variance, and the standard error divides it by the square root of the available
+count. It estimates the uncertainty of the mean. Fewer than two available outcomes give
+unavailable values (``-``), not zero. An unavailable outcome counts as missing, never as
+zero.
+
+Paired difference. Within a replicate both configurations share the start state, so the
+variance of their difference is ``var(a) + var(b) - 2 cov(a, b)``. It is smaller than the
+sum of the two variances only when common random numbers correlate the outcomes positively;
+a shared start state does not guarantee a positive covariance. Compare the mean difference
+with its standard error: a mean difference within about two standard errors is consistent
+with seed variation. This rule uses the normal approximation, which is valid for many
+replicates.
+
+Stopping reasons. The ``larger`` runs evaluate exactly the scheduled number of rows, which
+equals the evaluation cap. Reaching the cap is therefore expected, and ``evaluation-limit``
+appears among the reasons of the ``larger`` runs. When the last consolidation batch does not
+meet the consolidation purity 1, it is the only and primary reason. The cap refuses no batch,
+so it does not change the outcome. The ``smaller`` runs use half of the cap.
+
+Relation to tutorial 07: with the default arguments, replicate 1 (seed 4) repeats the
+comparison of the cases S001 and S002 of tutorial 07. Both lessons run these cases from the
+seed 4 with the same sample counts, iteration limits, growth rate, consolidation purity, and
+leanness rule, so replicate 1 gives the same outcomes. Only the evaluation cap of this lesson
+differs, so the reasons of ``larger`` can add ``evaluation-limit``.
+
+Limits: a completed run does not certify convergence. A supplied function with its own
+random numbers, such as an evaluator factory or a closure, needs separate control of its
+randomness. Very small budgets can give identical outcomes for both configurations.
+
+The output. The run prints one timed line per replicate with both outcomes, then a summary
+table with the mean, the sample standard deviation, the standard error, and the available
+count of each configuration, and one line with the paired difference ``smaller - larger``.
+Each run keeps the warning threshold (``logging_level="warning"``), so the replicates print
+no per-iteration records. The lesson draws no figure.
+
+Run ``uv run python examples/tutorials/tutorial_10_independent_replicates.py`` from
+``designoptpy``. The script records the run in a new
+``RESULTS/tutorial_10_independent_replicates/<timestamp>`` folder below the current folder
+and writes ``Results.json`` (the settings and the numbers of the run). ``--no-save`` writes
+no file. :data:`FAST_FIRST_RUN` holds fewer replicates for a first run; the script option
+``--fast-first-run`` runs them::
 
     from examples.tutorials.tutorial_10_independent_replicates import FAST_FIRST_RUN, run
 
     run(**FAST_FIRST_RUN)
-
-``python tutorial_10_independent_replicates.py --fast-first-run`` runs them from the command
-line. The lesson draws no figure.
 """
 
 from __future__ import annotations
@@ -60,34 +106,12 @@ SPHERE_RADIUS: Final = 5.0
 
 
 def distance_from_origin(designs: FloatArray) -> FloatArray:
-    """Return the Euclidean distance of each design from the origin.
-
-    Parameters
-    ----------
-    designs : FloatArray
-        Finite real design matrix of shape (n_samples, 3), one design per row.
-
-    Returns
-    -------
-    FloatArray
-        Distances as an (n_samples, 1) raw-performance matrix.
-
-    Notes
-    -----
-    With the upper limit 5, ``MappingEvaluator`` divides by the limit magnitude, so the
-    deficit is ``(distance - 5) / 5``.
-    """
+    """Return the Euclidean distance of each design row from the origin, shape (n_samples, 1)."""
     return np.linalg.norm(designs, axis=1, keepdims=True)
 
 
 class _FastFirstRun(TypedDict, total=False):
-    """Keywords of :func:`run` for a fast first run.
-
-    Attributes
-    ----------
-    replicate_count : int
-        Number of independent replicates.
-    """
+    """Keywords of :func:`run` for a fast first run: ``replicate_count``."""
 
     replicate_count: int
 
@@ -137,21 +161,18 @@ def run(
 ) -> ReplicateLesson:
     """Repeat the paired ``larger``/``smaller`` batch over independent seeds and summarize it.
 
-    Each replicate runs one box SSO batch with the two configurations from ``[0, 0, 0]`` in
-    ``[-6, 6] ** 3``. Both use the growth rate 0.2 without adaptive growth, the consolidation
-    purity 1, no leanness, ``maximum_iterations`` iterations in each phase, and the evaluation
-    cap ``2 * maximum_iterations * number_samples``. ``larger`` samples ``number_samples``
-    designs per iteration, and ``smaller`` samples ``max(1, number_samples // 2)``.
-    Replicate ``i`` (zero-based) uses the seed ``seed + i``. The function prints one timed
-    line per replicate with both outcomes, then a summary table with the mean, the sample
-    standard deviation, the standard error, and the available count of each configuration,
-    and one line with the paired difference ``smaller - larger``. Last, it prints the elapsed
-    time and, with a run folder, writes ``Results.json``.
+    Both configurations use the growth rate 0.2 without adaptive growth, the consolidation purity
+    1, no leanness, ``maximum_iterations`` iterations in each phase, and the evaluation cap
+    ``2 * maximum_iterations * number_samples``. ``larger`` samples ``number_samples`` designs per
+    iteration, and ``smaller`` samples ``max(1, number_samples // 2)``. Replicate ``i``
+    (zero-based) uses the seed ``seed + i``. The module docstring explains the statistics and the
+    output.
 
     Parameters
     ----------
     replicate_count : int, default=10
-        Positive number of independent replicates.
+        Positive number of independent replicates. Fewer replicates give a less precise
+        estimate of the variation between seeds.
     maximum_iterations : int, default=20
         Positive iteration limit of each phase, exploration and consolidation.
     number_samples : int, default=200
@@ -160,11 +181,10 @@ def run(
         Nonnegative seed of the first replicate. It is an integer, not a generator, because
         each replicate records its own integer seed and can be repeated by that seed alone.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped run folder,
-        ``<results_folder>/tutorial_10_independent_replicates/<timestamp>``. A relative path
-        starts at the current folder. The run folder holds ``Console Output.txt``, a copy of
-        the console output, and ``Results.json``, the settings and numbers of the run. None
-        writes no file. Source files are never copied.
+        Parent of a new run folder
+        ``<results_folder>/tutorial_10_independent_replicates/<timestamp>``, which holds
+        ``Console Output.txt`` and ``Results.json``. A relative path starts at the current
+        folder. None writes no file.
 
     Returns
     -------
@@ -178,49 +198,7 @@ def run(
         If a count or ``seed`` is not an integer; a Boolean is not an integer.
     ValueError
         If ``replicate_count``, ``maximum_iterations``, or ``number_samples`` is below one,
-        or ``seed`` is negative. These checks run before the run folder is created.
-
-    Notes
-    -----
-    Paired configurations: within one replicate, the batch runner starts both configurations
-    from the same generator state. Giving compared configurations the same random stream is
-    called common random numbers. One seed shows one difference; the replicates show whether
-    that difference exceeds the variation between seeds. NumPy hashes each integer seed
-    through ``SeedSequence``, so consecutive seeds give statistically independent streams.
-
-    Statistics: ``descriptive_statistics`` gives the mean and the unbiased sample variance
-    (divisor ``n - 1``) of the available outcomes. The sample standard deviation is the square
-    root of the variance, and the standard error divides it by the square root of the
-    available count. It estimates the uncertainty of the mean. Fewer than two available
-    outcomes give unavailable values (``-``), not zero. An unavailable outcome counts as
-    missing, never as zero.
-
-    Paired difference: within a replicate both configurations share the start state, so the
-    variance of their difference is ``var(a) + var(b) - 2 cov(a, b)``. It is smaller than the
-    sum of the two variances only when common random numbers correlate the outcomes
-    positively; a shared start state does not guarantee a positive covariance. Compare the
-    mean difference with its standard error: a mean difference within about two standard
-    errors is consistent with seed variation. This rule uses the normal approximation, which
-    is valid for many replicates.
-
-    Stopping reasons: the ``larger`` runs evaluate exactly the scheduled
-    ``2 * maximum_iterations * number_samples`` rows, which equals the evaluation cap. Reaching
-    the cap is therefore expected, and ``evaluation-limit`` appears among the reasons of the
-    ``larger`` runs. When the last consolidation batch does not meet the consolidation purity
-    1, it is the only and primary reason. The cap refuses no batch, so it does not change the
-    outcome. The ``smaller`` runs use half of the cap.
-
-    Relation to tutorial 07: with the default arguments, replicate 1 (seed 4) repeats the
-    comparison of the cases S001 and S002 of tutorial 07. Both lessons run these cases from
-    the seed 4 with the same sample counts, iteration limits, growth rate, consolidation
-    purity, and leanness rule, so replicate 1 gives the same outcomes. Only the evaluation cap
-    of this lesson differs, so the reasons of ``larger`` can add ``evaluation-limit``.
-
-    Limits: a completed run does not certify convergence. A supplied function with its own
-    random numbers, such as an evaluator factory or a closure, needs separate control of its
-    randomness. Very small budgets can give identical outcomes for both configurations. Each
-    run keeps the warning threshold (``logging_level="warning"``), so the replicates print no
-    per-iteration records.
+        or ``seed`` is negative.
     """
     started = time.perf_counter()
     replicate_count = validate_integer(replicate_count, "replicate_count", minimum=1)
@@ -357,36 +335,12 @@ def run(
 
 
 def _outcome(measure_before_trim: FloatArray) -> float | None:
-    """Return the last sampled volume before trimming, or ``None`` without iterations.
-
-    Parameters
-    ----------
-    measure_before_trim : FloatArray
-        Measure before trimming of each iteration of one run.
-
-    Returns
-    -------
-    float or None
-        The last entry, or ``None`` (unavailable) for an empty series.
-    """
+    """Return the last entry of a measure series as a float, or ``None`` for an empty series."""
     return float(measure_before_trim[-1]) if measure_before_trim.size else None
 
 
 def _general(value: float | None, unavailable: str = "unavailable") -> str:
-    """Return a number with four significant digits (``%.4g``), or a placeholder.
-
-    Parameters
-    ----------
-    value : float or None
-        Number to format.
-    unavailable : str, default="unavailable"
-        Text for ``None``.
-
-    Returns
-    -------
-    str
-        The formatted number, or ``unavailable`` for ``None``.
-    """
+    """Return a number with four significant digits (``%.4g``), or ``unavailable`` for None."""
     return unavailable if value is None else f"{value:.4g}"
 
 

@@ -1,21 +1,54 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Expose solution space optimization, evaluation adapters, regions, and batch studies.
+"""Solution space optimization: box and component searches, regions, and batch studies.
 
-The package provides box and component searches, evaluation adapters, candidate regions, and batch
-runs.
-Solution space searches use sampled requirement deficits to grow and trim acceptable design regions.
-Solution Space Optimization (SSO) searches for sets of acceptable designs, rather than one optimum.
-A deficit at or below zero satisfies a requirement; a positive deficit violates it.
+Solution space optimization (SSO) searches for a set of acceptable designs, rather than one
+optimum. It grows and trims a candidate region from sampled requirement deficits: a deficit at
+or below zero satisfies a requirement, and a positive deficit violates it.
+:mod:`designoptpy.sso.box` explains box SSO, the section below explains component SSO, and
+:mod:`designoptpy.sso.models` defines the shared terms. The package also holds the evaluation
+adapters, the candidate regions of component SSO, purity validation, and batch runs.
 
-Importing this package imports every listed name directly. This is an eager import.
-It does not import Matplotlib, and it loads no SciPy module: a function that needs SciPy, such
-as a linear program, a hull, or a local solve, imports it on its first call. Import plots from
-``designoptpy.sso.plotting`` and ``designoptpy.sso.batch_plotting``, and the Box X-Ray engine
-from ``designoptpy.sso.xray``.
-Import shared core objects, such as ``Box``, ``RequirementSpace``, ``DesignEvaluation``, and
-``DesignEvaluator``, from ``designoptpy.core`` and its submodules.
+Importing this package imports every listed name. It does not import Matplotlib, and it loads no
+SciPy module: a function that needs SciPy, such as a linear program, a hull, or a local solve,
+imports it on its first call. Import plots from ``designoptpy.sso.plotting``,
+``designoptpy.sso.box_plotting``, and ``designoptpy.sso.batch_plotting``, and the Box X-Ray
+engine from ``designoptpy.sso.xray``. Import shared core objects, such as ``Box``,
+``RequirementSpace``, ``DesignEvaluation``, and ``DesignEvaluator``, from ``designoptpy.core``
+and its submodules.
+
+Component SSO
+-------------
+A component is a group of design variables, such as the thickness and the modulus of one truss
+element, or the coordinates of one movable node (:class:`~designoptpy.sso.regions.ComponentLayout`
+assigns them). Component SSO
+(:func:`optimize_components`) represents the solution space as the Cartesian product of one
+candidate region per component: each component can take any value in its own region, whatever
+values the other components take. The product combines one local design from every component
+region into a full design. Its total measure is the product of the component measures. One
+iteration does these steps:
+
+1. In the exploration phase, grow every region and measure the grown regions.
+2. Draw full designs inside the product and evaluate them.
+3. Label each row. An exploration batch without a viable row (acceptable and useful) rolls back
+   to the previous regions, as does a batch with purity below ``minimum_purity_reset`` under
+   adaptive growth. A consolidation batch without a viable row stops the run.
+4. Assemble the trimming rows: the batch, the reused earlier rows in consolidation, shape rows,
+   and padding rows (:class:`ComponentSsoOptions` defines the last two). Shape and padding rows
+   need no model evaluation, so they get fixed labels.
+5. Trim the regions so that the rejected rows leave the product (:func:`trim_components`), then
+   apply iteration leanness.
+6. In exploration, adapt the growth rate from the purity and the products of the component
+   measures of the grown and the accepted regions. Compare the accepted regions with the previous
+   ones for convergence.
+
+Leanness removes region geometry that no kept evaluated row supports. It uses evaluated rows
+only, so padding and shape rows cannot change a leanness cut.
+
+The search uses finite samples only, so it cannot prove that every design in the product is
+acceptable. After final leanness, the run checks that every returned region still contains an
+acceptable and useful evaluated row of the latest accepted evidence: a witness.
 """
 
 from designoptpy.sso._component_orchestration import optimize_components, postprocess_components

@@ -1,12 +1,34 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Fit and query linear least-squares response models.
+"""Linear least-squares surrogate with one coefficient column per output.
 
-The module fits one coefficient matrix to paired design and response rows, with optional
-weights.
-Prediction multiplies the design basis by the fitted coefficients.
-This module depends on core arrays and shared prediction and training interfaces.
+The model predicts each output as an affine function of the design coordinates: a constant
+intercept plus one coefficient per coordinate. Without the intercept, the map is linear and
+sends a zero design to a zero response. Least squares minimizes the sum of squared residuals
+``r = y - X @ b``, where the design matrix ``X`` holds one row per training design. When ``X``
+is rank deficient, the fit returns the minimum-norm solution of :func:`numpy.linalg.lstsq`.
+
+Weights. A weighted fit minimizes ``r.T @ W @ r`` for each output. Vector weights form a
+diagonal ``W``. A weight matrix must be positive semidefinite: ``r.T @ W @ r >= 0`` for every
+residual ``r``, so no residual direction lowers the error. The fit multiplies ``X`` and ``y``
+by a factor ``R = sqrt(diag(eigenvalues)) @ eigenvectors.T`` with ``R.T @ R = W``, and then
+solves ordinary least squares. A common positive factor of the weights does not change the
+solution, so the fit rescales them first: vector weights to a mean positive weight of 1, and
+a matrix to a largest magnitude of 1.
+
+A weight matrix passes two tolerance checks after this rescaling:
+
+- Symmetry: ``||W - W.T||_F <= 1e-12 * max(1, ||W||_F)`` (Frobenius norms). The fit then
+  uses the symmetric part ``(W + W.T) / 2``. Nothing is lost, because ``r.T @ W @ r``
+  depends only on the symmetric part.
+- Definiteness: no eigenvalue is below ``-n * eps * max|lambda|``, with ``n`` retained rows
+  and the float64 machine epsilon ``eps``. This is the rank tolerance of
+  :func:`numpy.linalg.matrix_rank`, of the order of the eigensolver rounding error. A more
+  negative eigenvalue is a genuine negative weight direction. Eigenvalues inside the
+  tolerance are set to zero.
+
+The vector path rejects every negative weight, so both paths reject genuine negative weights.
 """
 
 from __future__ import annotations
@@ -28,12 +50,15 @@ from designoptpy.surrogate.model_protocols import (
 
 @dataclass(slots=True)
 class LinearSurrogate:
-    """Fit ordinary or weighted linear least-squares models to multiple outputs.
+    """Ordinary or weighted linear least-squares model of several outputs.
+
+    The module docstring gives the fit and the weight rules.
 
     Parameters
     ----------
     include_intercept : bool, default=True
-        True adds a constant column to the design matrix.
+        True adds a constant column to the design matrix. A change takes effect at the next
+        fit.
 
     Attributes
     ----------
@@ -55,13 +80,6 @@ class LinearSurrogate:
         Fitted coefficient matrix of shape ``(n_terms, n_measures)``. With an
         intercept, row 0 holds the constant terms and ``n_terms = n_dimensions + 1``.
         None before fitting.
-
-    Notes
-    -----
-    Least squares minimizes squared differences between predicted and observed
-    responses. An intercept adds a constant term; each other coefficient multiplies one
-    design coordinate. A weighted sum plus a constant is an affine map. Without the
-    intercept, the map is linear and sends a zero input to a zero response.
     """
 
     include_intercept: bool = True
@@ -79,61 +97,35 @@ class LinearSurrogate:
         *,
         sample_weight: FloatArray | None = None,
     ) -> Self:
-        """Fit an ordinary or weighted multi-output linear model.
+        """Fit the coefficients of every output to the finite training rows.
+
+        Rows with a NaN or infinite design or measure value are removed. A failed fit
+        leaves the model unchanged.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major (one row per sample) training designs. Rows with NaN or
-            infinite data are removed.
+            Training designs, one row per sample.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
-            Responses paired with the training designs.
-        sample_weight : ndarray, optional
-            Nonnegative row weights of shape ``(n_samples,)`` or a symmetric
-            positive-semidefinite matrix of shape ``(n_samples, n_samples)``.
-            Every supplied weight must be finite, including discarded rows.
+            Responses paired with the training designs. A vector is one output.
+        sample_weight : ndarray or None, default=None
+            Nonnegative row weights of shape ``(n_samples,)``, with a positive weight on a
+            retained row, or a symmetric positive-semidefinite matrix of shape
+            ``(n_samples, n_samples)``. Every supplied weight must be finite, also on removed
+            rows. None gives an ordinary fit.
 
         Returns
         -------
         Self
-            This instance with fitted coefficients and filtered training data.
+            This model.
 
         Raises
         ------
         ValueError
-            If shapes disagree or the supplied weights are invalid.
-
-        Notes
-        -----
-        The method builds the linear design matrix with the configured intercept. It
-        applies observation or matrix weights, then solves least squares for all output
-        coefficients. Vector weights are rescaled so the mean positive weight is 1, and
-        matrix weights are divided by their largest magnitude. A common positive factor
-        does not change the weighted least-squares solution.
-
-        A weight matrix ``W`` enters through a factor
-        ``R = sqrt(diag(eigenvalues)) @ eigenvectors.T`` with ``R^T R = W``. The fit
-        therefore minimizes ``r^T W r`` for each output residual ``r``. When the weighted
-        design matrix is rank deficient, :func:`numpy.linalg.lstsq` returns the
-        minimum-norm solution.
-
-        Matrix weights pass two tolerance checks after the division by the largest
-        magnitude. The symmetry check accepts ``||W - W^T||_F <= 1e-12 * max(1, ||W||_F)``
-        (Frobenius norms). The fit then uses the symmetric part ``(W + W^T) / 2``. This
-        loses nothing, because ``r^T W r`` equals ``r^T ((W + W^T) / 2) r`` for every
-        residual ``r``. The definiteness check rejects an eigenvalue below
-        ``-n * eps * max|lambda|``, where ``n`` is the retained row count and ``eps`` is
-        the float64 machine epsilon. This tolerance is the standard rank tolerance of
-        :func:`numpy.linalg.matrix_rank`. It is of the order of the eigensolver
-        roundoff, so a larger negative eigenvalue is a genuine negative weight direction.
-        Eigenvalues inside the tolerance are set to zero. The vector path rejects every
-        negative weight, so both paths reject genuine negative weights.
-
-        The intercept is the constant response term. Least squares minimizes squared
-        differences between predictions and observations.
-        A residual is a prediction minus its observed response in this fit. A
-        positive-semidefinite weight matrix gives nonnegative weighted squared error for
-        every residual vector. This property is positive semidefiniteness.
+            If the inputs are not real, the shapes disagree, or no row is finite. If the
+            weights are not finite, have the wrong shape or rank, are negative or zero on
+            every retained row, or form a matrix that is asymmetric, not positive
+            semidefinite, or zero after the tolerance checks.
         """
         raw_x = _real_numeric_array(design_samples, "design_samples")
         raw_y = _real_numeric_array(measures, "measures")
@@ -212,32 +204,32 @@ class LinearSurrogate:
         *,
         sample_weight: FloatArray | None = None,
     ) -> Self:
-        """Append observations and refit the weighted linear model.
+        """Append rows to the accepted training data and refit.
+
+        The combined data are the accepted training rows followed by the new rows as passed.
+        :meth:`fit` then removes the new rows with NaN or infinite values. On an unfitted
+        model, the call equals :meth:`fit` on the new rows.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_new_samples, n_dimensions)
-            New sample-major (one row per sample) training designs.
+            New training designs, one row per sample.
         measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
-            New output observations.
-        sample_weight : ndarray, optional
-            Weights passed to :meth:`fit` for the combined data set.
+            New responses.
+        sample_weight : ndarray or None, default=None
+            Weights of the combined rows, in their order, passed to :meth:`fit`.
 
         Returns
         -------
         Self
-            This refitted model.
+            This model.
 
         Raises
         ------
         ValueError
-            If shapes disagree, no new row is finite in every column, or the weights
-            are invalid.
-
-        Notes
-        -----
-        The combined data keep the new rows as supplied, so the weights stay aligned
-        with them. :meth:`fit` then removes rows with NaN or infinite values.
+            If the new arrays are not real or not paired sample-major matrices. If no new
+            row is finite in every column, the widths differ from the fitted data, or
+            :meth:`fit` rejects the combined data.
         """
         x = _real_numeric_array(design_samples, "design_samples")
         y = _real_numeric_array(measures, "measures")
@@ -254,50 +246,38 @@ class LinearSurrogate:
 
     @property
     def n_predictors(self) -> int | None:
-        """Return the fitted linear predictor count, excluding the intercept.
-
-        No call-time inputs.
+        """Number of design columns used as predictors, without the intercept.
 
         Returns
         -------
         int or None
-            Number of design columns used as predictors, a nonnegative integer equal to
-            ``n_dimensions``. None before fitting.
-
-        Notes
-        -----
-        The intercept is the constant response term; it does not count as an input
-        predictor.
+            ``n_dimensions`` of the fitted data. None before fitting.
         """
         return None if self.design_samples is None else self.design_samples.shape[1]
 
     def predict(self, design_samples: FloatArray) -> Prediction:
-        """Predict outputs from the fitted linear coefficients.
+        """Predict the outputs at query designs.
+
+        The query matrix gets the intercept column of the last fit.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Finite query designs matching the fitted design width.
+            Finite query designs with the fitted width.
 
         Returns
         -------
         Prediction
-            Mean array of shape ``(n_samples, n_measures)`` without uncertainty.
+            Mean of shape ``(n_samples, n_measures)``, without uncertainty.
 
         Raises
         ------
         RuntimeError
             If the model has not been fitted.
         ValueError
-            If the queries are not finite. If their width differs from the fitted width.
-            If the product overflows float64 (``"prediction mean is not finite: ..."``).
-
-        Notes
-        -----
-        The method multiplies the query design matrix, including any fitted intercept
-        column, by the fitted coefficient matrix. Linear predictions do not supply
-        uncertainty. The NumPy overflow warning of the product is suppressed, so the owned
-        error of :class:`Prediction` is the only overflow signal.
+            If the queries are not finite or their width differs from the fitted width. If
+            the product overflows float64 (``"prediction mean is not finite: ..."``). This
+            error is the only overflow signal: NumPy does not warn.
         """
         if self.coefficients is None or self.design_samples is None:
             raise RuntimeError("the surrogate has not been fitted")

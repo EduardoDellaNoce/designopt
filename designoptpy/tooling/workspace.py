@@ -1,10 +1,23 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Discover workspace projects and validate their declared metadata.
+"""Discover the workspace projects and validate their declared metadata.
 
-The module uses project metadata and source layout to select release, development, and
-qualification inputs.
+The workspace is the ``designoptpy`` folder. Discovery finds each project from its
+``pyproject.toml`` file, not from a fixed inventory, so a new project needs no list update.
+
+The tooling modules use these terms:
+
+- A distribution is an installable project with its own metadata and version. Its import
+  packages can have names that differ from the distribution name.
+- A buildable project declares a ``build-system`` table, so it can be built and published. A
+  project without one is a development member, such as the examples project.
+- The umbrella is the buildable project at the workspace root. It holds only metadata that
+  selects the other distributions, the components; it has no implementation packages.
+- An import root is a top-level name used to import a package, such as ``designoptpy.core``.
+  A namespace package (Python Enhancement Proposal (PEP) 420) combines portions from several
+  folders without a common ``__init__.py`` file. For a namespace package, each immediate
+  subpackage is one import root.
 """
 
 from __future__ import annotations
@@ -21,35 +34,33 @@ from packaging.version import Version
 
 @dataclass(frozen=True, slots=True)
 class WorkspaceProject:
-    """Store project metadata, release eligibility, import roots, and behavioral test roots.
+    """Store the metadata, role, import roots, and test roots of one workspace project.
+
+    The module docstring defines the terms. The record is frozen. Discovery stores the
+    sequences as tuples and ``extras`` as a read-only mapping, so a record cannot change.
 
     Parameters
     ----------
-    name, version : str
-        Canonical distribution name and declared version.
+    name : str
+        Canonical (normalized) distribution name.
+    version : str
+        Declared version, as written. It is a valid PEP 440 version.
     root : pathlib.Path
-        Existing owning directory.
+        Absolute project folder.
     buildable : bool
-        Whether build-system metadata declares a publishable distribution.
+        Whether the metadata declares a build system.
     role : str
-        Umbrella, library, application, or development member.
-    import_roots, test_roots : tuple of str
-        Public import roots derived from source layout and existing test roots.
+        ``"umbrella"`` (the workspace root), ``"library"`` (under ``packages``),
+        ``"application"`` (under ``apps``), or ``"development"`` (not buildable).
+    import_roots : tuple of str
+        Import roots of the project source.
+    test_roots : tuple of str
+        The ``tests`` folder of the project, relative to the workspace root with forward
+        slashes, or an empty tuple when the project has no ``tests`` folder.
     extras : mapping of str to tuple of str
-        Declared optional dependency requirements.
+        Optional-dependency requirements per canonical extra name.
     dependencies : tuple of str
         Declared ordinary requirements.
-
-    Notes
-    -----
-    A dataclass generates initialization for the declared fields.
-    Its frozen setting prevents field reassignment; slots reserve declared attribute storage.
-    Freezing fields alone does not make referenced containers immutable.
-    Discovery also stores dependency sequences as tuples and extras in a read-only mapping.
-    A distribution is an installable project with its own metadata and version. Import
-    roots are its top-level Python import names.
-    An umbrella project selects component dependencies without providing its own
-    implementation packages.
     """
 
     name: str
@@ -64,29 +75,24 @@ class WorkspaceProject:
 
 
 def _import_roots(project: Path, *, development: bool) -> tuple[str, ...]:
-    """Return public import roots from the project source layout.
+    """Return the import roots in the source folder of a project, in folder-name order.
 
-    Include ordinary packages and immediate namespace components defined by Python
-    Enhancement
-    Proposal (PEP) 420. Development projects use their own directory. Buildable projects
-    use
-    their src directory.
-
-    A namespace package can combine package portions from separate directories without a
-    common __init__.py file.
-    Import roots are the top-level names used to import those packages.
+    A module file, or a folder that holds Python files, is one import root. A folder without
+    Python files is a namespace package: each of its subfolders whose name does not start with
+    ``_`` is one import root. Names that start with ``_`` or ``.``, and ``tests``, are skipped.
 
     Parameters
     ----------
-    project : Path
-        Workspace project directory containing source packages or development modules.
+    project : pathlib.Path
+        Project folder.
     development : bool
-        True scans the project directory. False scans its src directory.
+        True scans ``project`` itself (a development member). False scans ``project / "src"``.
 
     Returns
     -------
-    tuple[str, ...]
-        Sorted import-root names. Missing source directories produce an empty tuple.
+    tuple of str
+        Import roots, such as ``"designoptpy.core"``. Empty when the source folder does not
+        exist.
     """
     source = project if development else project / "src"
     if not source.is_dir():
@@ -111,32 +117,25 @@ def _import_roots(project: Path, *, development: bool) -> tuple[str, ...]:
 
 
 def discover_workspace(workspace: Path) -> tuple[WorkspaceProject, ...]:
-    """Discover buildable projects and development members without a fixed inventory.
+    """Return the workspace projects found from their metadata files.
 
     Parameters
     ----------
     workspace : pathlib.Path
-        Root containing umbrella (the metadata-only project that selects component
-        dependencies) metadata and the packages, apps, and examples directories.
+        Workspace root. The function reads ``pyproject.toml`` in the root, in each folder of
+        ``packages`` and ``apps``, and in ``examples``, where the file exists.
 
     Returns
     -------
     tuple of WorkspaceProject
-        Projects in stable path order. Release tools select buildable members.
-        Development and
-        security checks can include development members.
+        Projects in that path order, development members included.
 
     Raises
     ------
     ValueError
-        If project metadata is invalid or canonical distribution (an installable Python
-        project with its own metadata and version) names collide.
-
-    Notes
-    -----
-    The function reads each existing project metadata file and derives its role, imports,
-    tests, and dependencies. It rejects duplicate normalized distribution names, which keeps
-    project selection unambiguous.
+        If a metadata file cannot be read, lacks a string name or version, has an invalid
+        name or PEP 440 version, or repeats the canonical name of another project. Unique
+        names keep project selection unambiguous.
     """
     root = workspace.resolve()
     locations = [

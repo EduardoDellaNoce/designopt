@@ -1,10 +1,25 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Store limits for reading untrusted files, archives, workbooks, and spreadsheet literals.
+"""Limits for reading untrusted files, archives, workbooks, and spreadsheet literals.
 
-Readers use one immutable limit object. They reject input that exceeds a limit before they
-create the related data.
+Readers share one immutable :class:`InputLimits` object. They reject input that exceeds a limit
+before they create the related data. File and archive limits apply before parsing. Row, column,
+cell, and text limits apply while a reader reads rows. Literal limits apply while the literal
+parser parses one value.
+
+A small compressed archive can declare a very large expanded size. Such an archive is a
+decompression bomb. The member, expanded-byte, and ratio limits reject it from its declared
+metadata, before decompression. Row, column, cell, and text limits bound the data that a reader
+keeps. Literal limits bound the recursion and the values that one parsed cell makes.
+
+Limits:
+
+- They do not bound the memory that a third-party parser uses inside one admitted value.
+- They validate untrusted input. They do not cap the work of a method, and they do not sandbox
+  code.
+- Environment variables cannot disable them. Raising a limit is a decision to trust that
+  workload.
 """
 
 from __future__ import annotations
@@ -17,12 +32,9 @@ from types import MappingProxyType
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class InputLimits:
-    """Store limits for reading untrusted files, archives, workbooks, and spreadsheet literals.
+    """Immutable limits for reading untrusted input.
 
-    File and archive limits apply before parsing. Row, column, cell, and text limits apply
-    while a reader reads rows. Literal limits apply while the literal parser parses one value.
-    Each field is a strictly positive, finite limit. Callers cannot reassign a field after
-    construction, and environment variables cannot disable the limits.
+    The module docstring states when each group of limits applies and what it does not bound.
 
     Parameters
     ----------
@@ -51,19 +63,14 @@ class InputLimits:
     Raises
     ------
     TypeError
-        If a limit is Boolean, or if it is not an integer or a real compression ratio.
+        A limit is a bool, a count limit is not an int, or the compression ratio is not real.
     ValueError
-        If a limit is not positive and finite.
+        A limit is not positive and finite.
 
     Notes
     -----
-    A small compressed archive can declare a very large expanded size. Such an archive is a
-    decompression bomb. The member, expanded-byte, and ratio limits reject it from its declared
-    metadata, before decompression. Row, column, cell, and text limits bound the data that a
-    reader keeps. Literal limits bound the recursion and the values that one parsed cell makes.
-    These limits do not bound memory that a third-party parser uses inside one admitted value.
-    They are input validation of untrusted files, not caps on the work of a method, and they do
-    not sandbox code. Raising a limit is a decision to trust that workload.
+    Count limits bound discrete resources, so they must be integers. The compression ratio is
+    real, so it can set a fractional bound.
     """
 
     maximum_file_bytes: int = 50 * 1024 * 1024
@@ -78,23 +85,7 @@ class InputLimits:
     maximum_literal_elements: int = 100_000
 
     def __post_init__(self) -> None:
-        """Require positive integer limits and a positive, finite compression ratio.
-
-        No input arguments. The method reads the limit fields supplied to
-        :class:`InputLimits`.
-
-        Returns
-        -------
-        None
-            The method keeps validated scalar fields unchanged. Boolean limits and
-            non-integer count limits raise ``TypeError``. Nonpositive or nonfinite limits
-            raise ``ValueError``.
-
-        Notes
-        -----
-        Count limits bound discrete resources, so fractional counts are not meaningful.
-        A real compression ratio permits a fractional bound on expanded archive size.
-        """
+        """Validate the fields; the class docstring states their domains."""
 
         for item in fields(self):
             value = getattr(self, item.name)
@@ -109,14 +100,6 @@ class InputLimits:
                 raise ValueError(f"{item.name} must be a positive integer")
 
     def as_mapping(self) -> Mapping[str, int | float]:
-        """Return the limits as a read-only mapping of field names to values.
-
-        No input arguments. Run records and logs use this mapping.
-
-        Returns
-        -------
-        collections.abc.Mapping
-            Field names and their scalar limits.
-        """
+        """Return the limits as a read-only mapping of field names to values, for run records."""
 
         return MappingProxyType(asdict(self))

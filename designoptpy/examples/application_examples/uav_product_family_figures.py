@@ -3,39 +3,50 @@
 
 """Draw the figures of a quadrotor product-family study.
 
-:func:`draw_family_figures` draws the summary figures of a result of
-:func:`uav_product_family.run`, or of its figure data (:class:`UavFigureData`, also read back from
-``Results.json``): for each component, the solution spaces of all products and of
-each product, and the family cost against the number of component designs; with the
-metaheuristic study, a run-distribution figure. It also draws two groups of case figures:
-with ``assignment_figures``, one figure per searched assignment of each family search; with
-``search_metric_figures``, the convergence figures of every SSO search (with the compensation
-study also of its A-space searches) and the evaluation count of each product of the
-compensation study.
+:func:`draw_family_figures` draws the figures of a result of :func:`uav_product_family.run`,
+or of its figure data (:class:`UavFigureData`, also read back from ``Results.json``). Every
+drawing function reads only the figure data, so a redraw from a results file draws the
+figures of the run. Importing this module imports Matplotlib.
 
-With a save folder, every figure is saved once per format of ``UavFigureOptions.formats``,
-with the same name: by default as a Portable Network Graphics (PNG) file at 200 dots per inch
-and a Portable Document Format (PDF) file; Scalable Vector Graphics (SVG) is the third choice.
-Each saved figure also gets the editable figure file ``<name>.pickle.gz``, unless
-``UavFigureOptions.pickle_file`` is false.
-The SSO convergence views use the same formats. The summary figures can also stay open
-(``keep_figures``). They are then pyplot figures, so ``plt.show()`` displays them. The case
-figures number in the hundreds, so each one is saved and closed at once: they need a save
-folder and never stay open. This module never calls ``plt.show()``;
-:func:`uav_product_family.run` decides when to show. The drawing runs with pyplot interactive
-mode off, so no figure displays before that step, also after ``plt.ion()``. Importing this
-module imports Matplotlib.
+Summary figures, for each component:
 
-The display record :class:`~uav_product_family.UavFigureOptions` sets the sizes and the
-display toggles. Its ``figure_size`` is the size of the cost figure; every other figure keeps
-its proportion to it, and the text size scales with it. The figures use the shared figure style
+- Solution spaces: one tile with all products, then one tile per product. A dashed outline
+  is the box solution space, a filled region with a solid outline the component solution
+  space, and a darker filled region with a dotted outline the compensation space. The black
+  line is the catalogue hull, the physical feasibility region.
+- Cost against the number of component designs: each marker is one assignment with a finite
+  cost, and each line joins the cheapest assignment of each number of designs. The families
+  keep the line styles of their kinds of space. A dark grey cross marks the cost of the
+  independent designs, one per product, when that cost is finite.
+- With the metaheuristic study, the run distributions: histograms of the finite final costs,
+  of the finite-cost assignment counts, and of the run times, in run counts. The title reports
+  the failed runs, because the cost panel omits them.
+
+Case figures, which number in the hundreds:
+
+- With ``assignment_figures``, one figure per searched assignment of each family search. Each
+  group of the assignment has one color, and the solution space of each product takes the
+  color of its group. Each group shows its bounds (dashed), its start (cross), and its
+  optimized design (circle). The optimized design appears only when the cost is finite and
+  the design is finite and complete, so the figure states only verified facts. A group whose
+  members match no pattern row of the commonality check has no bounds and no start.
+- With ``search_metric_figures``, the convergence figures of every SSO search (with the
+  compensation study also of its A-space searches) and the B-space model evaluations of each
+  A-space iteration. A missing count is a gap, never zero. When consolidation iterations
+  follow the exploration phase, a dashed vertical line marks the boundary.
+
+Colors. The figures use the shared figure style
 (:func:`designoptpy.core.plotting.style.figure_style`) and its color roles: green marks only
-good and red only bad designs, so no figure of this module uses them. Products, and the
-groups of an assignment figure, take :data:`PRODUCT_COLORS` (the four item colors, then dark
-grey). The kinds of solution space differ by line style: dashed for the box solution space,
-solid for the component solution space, and dotted for the compensation space. Reference
-lines, neutral legend keys, and the independent designs are dark grey; the catalogue hull is
-black.
+good and red only bad designs, so no figure of this module uses them. Products, and the groups
+of an assignment figure, take :data:`PRODUCT_COLORS`. Reference lines, neutral legend keys,
+and the independent designs are dark grey; the catalogue hull is black.
+
+Showing and saving. :class:`~uav_product_family.UavFigureOptions` sets the sizes, the file
+formats, and the display toggles. With a save folder, every figure is saved once per format.
+The summary figures can also stay open (``keep_figures``) as pyplot figures, so
+``plt.show()`` displays them. The case figures are saved and closed at once: they need a save
+folder and never stay open. This module never calls ``plt.show()``;
+:func:`uav_product_family.run` decides when to show.
 """
 
 from __future__ import annotations
@@ -102,9 +113,8 @@ AXIS_LABELS: Final[dict[ComponentName, tuple[str, ...]]] = {
     "propeller": ("Diameter [inch]", "Pitch [inch]", "Mass of four [g]"),
 }
 #: Color of each product (zero-based) and of each group (zero-based) of an assignment figure:
-#: the four item colors (blue, cyan, yellow, purple), then dark grey. None is green or red,
-#: which mark only good and bad designs. The figure-data decoder of the results module admits
-#: at most ``MAXIMUM_PRODUCTS`` (five) products, one per color.
+#: the four item colors (blue, cyan, yellow, purple), then dark grey. The figure data admits
+#: at most ``MAXIMUM_PRODUCTS`` products, one per color.
 PRODUCT_COLORS: Final[tuple[str, ...]] = (*ITEM_COLORS, NEUTRAL_COLOR)
 #: Display name, marker, color, and line style of each family search in the cost figure. The
 #: line styles are those of the kinds of space in the solution-space figures.
@@ -119,22 +129,7 @@ _COST_FIGURE_SIZE: Final[tuple[float, float]] = figure_size("landscape")
 
 
 def _size(width: float, height: float, options: UavFigureOptions) -> tuple[float, float]:
-    """Return the size of a figure under the base size of the display settings.
-
-    Parameters
-    ----------
-    width, height : float
-        Default size of the figure in inches, positive.
-    options : UavFigureOptions
-        Display settings; ``figure_size`` is the size of the cost figure or ``None``.
-
-    Returns
-    -------
-    tuple of (float, float)
-        ``(width, height)`` for ``figure_size=None``; else ``width * W / 6.4`` and
-        ``height * H / 3.955`` for ``figure_size=(W, H)``, so the cost figure gets ``(W, H)``
-        and every other figure keeps its proportion to it.
-    """
+    """Scale a default figure size in inches by ``UavFigureOptions.figure_size``."""
     if options.figure_size is None:
         return width, height
     base_width, base_height = options.figure_size
@@ -145,25 +140,10 @@ def _size(width: float, height: float, options: UavFigureOptions) -> tuple[float
 
 
 def _text_scale(options: UavFigureOptions) -> float:
-    """Return the factor of the text size under the base size of the display settings.
+    """Return the text-size factor: the smaller of the two scale factors of :func:`_size`.
 
-    Parameters
-    ----------
-    options : UavFigureOptions
-        Display settings; ``figure_size`` is the size of the cost figure or ``None``.
-
-    Returns
-    -------
-    float
-        Positive factor: 1 for ``figure_size=None``; else ``min(W / 6.4, H / 3.955)`` for
-        ``figure_size=(W, H)``, the smaller of the two scale factors of :func:`_size`. For
-        example, 0.5 for ``(3.2, 2.2)`` and 2 for ``(12.8, 7.91)``.
-
-    Notes
-    -----
-    The text of every figure is 12 points times this factor (see
-    :func:`draw_family_figures`). The smaller factor keeps text that fits the default figure
-    inside the scaled figure in both directions.
+    The smaller factor keeps text that fits the default figure inside the scaled figure in
+    both directions. ``UavFigureOptions.figure_size`` states the rule.
     """
     if options.figure_size is None:
         return 1.0
@@ -178,8 +158,7 @@ class _FigureSink:
     The sink collects it in ``kept`` when it creates it, so a failed drawing call can close it
     also before :meth:`finish`. Every other figure is a plain :class:`~matplotlib.figure.Figure`
     without a window. Pyplot does not register such a figure, so it needs no close and does
-    not count toward the open pyplot figures. With a save folder, each figure is saved in every
-    requested format before it is kept or released.
+    not count toward the open pyplot figures.
     """
 
     def __init__(
@@ -189,25 +168,7 @@ class _FigureSink:
         formats: tuple[FigureFormat, ...],
         pickle_file: bool,
     ) -> None:
-        """Store the save folder, the keep rule, and the file formats.
-
-        Parameters
-        ----------
-        save_folder : pathlib.Path or None
-            Folder of the saved files; ``None`` saves nothing.
-        keep : bool
-            Keep the figures open as pyplot figures and collect them in ``kept`` when they are
-            created, also after saving. ``False`` releases each figure after it is saved.
-        formats : tuple of {"png", "pdf", "svg"}
-            File formats of each saved figure, nonempty.
-        pickle_file : bool
-            Also write the editable figure file ``<name>.pickle.gz`` of each saved figure.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Store the save folder (None saves nothing), the keep rule, and the file formats."""
         self.save_folder = save_folder
         self.keep = keep
         self.formats = formats
@@ -216,19 +177,7 @@ class _FigureSink:
         self.saved = 0
 
     def new(self, width: float, height: float) -> Figure:
-        """Return a new figure of the given size in inches.
-
-        Parameters
-        ----------
-        width, height : float
-            Positive figure size in inches.
-
-        Returns
-        -------
-        Figure
-            Pyplot figure, also added to ``kept``, when the sink keeps its figures, else a
-            figure without a window.
-        """
+        """Return a new figure of the given size in inches; a kept figure joins ``kept``."""
         if self.keep:
             figure = plt.figure(figsize=(width, height), layout="constrained")
             self.kept.append(figure)
@@ -238,26 +187,8 @@ class _FigureSink:
     def finish(self, figure: Figure, folder: str, name: str) -> None:
         """Save the figure as ``folder/name.<format>`` when saving, then keep or release it.
 
-        Parameters
-        ----------
-        figure : Figure
-            Finished figure.
-        folder : str
-            Relative subfolder of the save folder.
-        name : str
-            File name without suffix.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        :func:`~designoptpy.core.plotting.save_figure` writes one file per format at 200 dots
-        per inch, each showing the whole figure, and with ``pickle_file`` the editable figure
-        file ``<name>.pickle.gz``. It renders every format before it replaces a file, so a
-        failed export leaves no partial set. ``saved`` counts figures, not files.
+        ``folder`` is relative to the save folder, and ``name`` has no suffix. ``saved``
+        counts figures, not files.
         """
         if self.save_folder is not None:
             save_figure(
@@ -289,11 +220,10 @@ def draw_family_figures(
     ----------
     source : UavFamilyResult or UavFigureData
         Complete result of :func:`uav_product_family.run`, or its figure data. A result is
-        converted once with :func:`~uav_product_family_results.uav_figure_data`; every
-        drawing function reads only the figure data.
+        converted once with :func:`~uav_product_family_results.uav_figure_data`.
     save_folder : pathlib.Path or None, default=None
-        Folder of the figure files, one file per format of ``options.formats`` (PNG and PDF by
-        default); ``None`` saves nothing.
+        Folder of the figure files, one file per format of ``options.formats``; None saves
+        nothing.
     assignment_figures : bool, default=False
         Also draw one case figure per assignment of each family search that had a cost search,
         saved as ``component-<k>-<name>/<kind>/assignment-<n>``.
@@ -306,8 +236,7 @@ def draw_family_figures(
         Keep the summary figures open as pyplot figures and return them, also after they are
         saved. ``False`` releases each summary figure after it is saved.
     options : UavFigureOptions or None, default=None
-        Display settings: the base size, the file formats, and the median, runtime, and
-        cost-title toggles. ``None`` uses ``source.options.figures`` for a result and
+        Display settings. None uses ``source.options.figures`` for a result and
         ``UavFigureOptions()`` for figure data.
 
     Returns
@@ -325,44 +254,23 @@ def draw_family_figures(
 
     Notes
     -----
-    The function never calls ``plt.show()``; the caller shows the returned figures. Pyplot
-    interactive mode (``plt.ion()``) displays a figure when it is created, so the function
-    draws with interactive mode off and restores the previous mode before it returns. No
-    figure therefore displays during the call. A call that fails closes the summary figures
-    that it created before the error propagates. Every figure is drawn inside
-    ``plt.rc_context(figure_style(font_size=...))``, with the text size of the next paragraph.
+    Pyplot interactive mode (``plt.ion()``) displays a figure when it is created, so the
+    function draws with interactive mode off and restores the previous mode before it returns.
+    No figure therefore displays during the call. A call that fails closes the summary figures
+    that it created before the error propagates. The text size scales with
+    ``options.figure_size`` (see :class:`~uav_product_family.UavFigureOptions`).
 
     The drawing order and the progress lines are fixed. With ``search_metric_figures``, the
     convergence figures are drawn first. Then, for each component in design-column order,
     the solution-space figure, the cost figure, with ``assignment_figures`` the assignment
     figures of each family (box, component, then compensation), and with the metaheuristic
     study the run-distribution figure. Each SSO search opens all its convergence views
-    before it saves and closes them. When this happens before the kept summary figures exist,
-    the number of open pyplot figures stays below 20, the limit above which Matplotlib warns
-    (``figure.max_open_warning``).
+    before it saves and closes them. Because this happens before the kept summary figures
+    exist, the number of open pyplot figures stays below 20, the limit above which Matplotlib
+    warns (``figure.max_open_warning``).
 
-    Sizes: ``options.figure_size = (W, H)`` scales every figure width by ``W / 6.4`` and every
-    height by ``H / 3.955``, so the cost figure has the size ``(W, H)`` and every other figure
-    keeps its proportion to it. The text scales with the figure: the base text size is
-    ``12 * min(W / 6.4, H / 3.955)`` points (:func:`_text_scale`), so the default size keeps
-    12 points and ``(3.2, 2.2)`` gives 6 points. A figure at another base size is then close to
-    the default figure drawn larger or smaller, and the text keeps its share of the figure.
-    This rule is needed for the 3-D figures: Matplotlib leaves the labels of 3-D axes out of
-    the constrained layout (``mpl_toolkits/mplot3d/axis3d.py``, ``Axis.get_tightbbox`` with
-    ``for_layout_only``), so the layout reserves no room for them. At a fixed text size, the
-    labels of a small figure reach the legend below the axes or the title of the next tile.
-    Tradeoff: markers, line widths, tick lengths, and layout pads keep their point sizes, so
-    they are relatively larger in a smaller figure. For the same reason, a reduced 3-D
-    solution-space figure gets a small right margin (:func:`_draw_solution_spaces`). The SSO
-    convergence views keep their own sizes and their own style.
-
-    Every drawing function reads only the figure data, so a redraw from a results file draws
-    the figures of the run. The figure data holds each region as a polytope: a planar region
-    enumerates the intersections of its planes
-    (:meth:`~designoptpy.sso.PlanarRegion.convex_hull`), and a convex hull of these vertices
-    gives the drawn faces. The catalogue hull (black) comes from its facets by half-space
-    intersection. The drawing computes no hull: it rebuilds the closed outline or the facet
-    polygons from the faces.
+    The figure data holds each region as a polytope with precomputed faces, so the drawing
+    computes no hull: it rebuilds the closed outline or the facet polygons from the faces.
     """
     if isinstance(source, UavFigureData):
         data = source
@@ -424,28 +332,9 @@ def draw_family_figures(
 def _draw_hull(
     axes: Axes, hull: Hull, color: Color, *, fill: float, line_style: str, line_width: float
 ) -> None:
-    """Draw a reconstructed hull into 2-D or 3-D axes.
+    """Draw a polytope into 2-D or 3-D axes; ``None`` draws nothing.
 
-    Parameters
-    ----------
-    axes : Axes
-        Target axes; 3-D axes for three coordinates.
-    hull : Polytope or None
-        Drawn convex polytope; ``None`` draws nothing. Its faces give the closed 2-D outline or
-        the 3-D facet polygons (:meth:`~uav_product_family_results.Polytope.outlines`).
-    color : str
-        Edge and face color.
-    fill : float
-        Face opacity in ``[0, 1]``.
-    line_style : str
-        Matplotlib line style of the edges.
-    line_width : float
-        Edge width in points.
-
-    Returns
-    -------
-    None
-        No return value.
+    ``fill`` is the face opacity in ``[0, 1]``; zero draws the edges only.
     """
     if hull is None:
         return
@@ -475,18 +364,7 @@ def _draw_hull(
 
 
 def _rgb(color: Color) -> tuple[float, float, float]:
-    """Return the red, green, and blue fractions of a Matplotlib color.
-
-    Parameters
-    ----------
-    color : str
-        Matplotlib color.
-
-    Returns
-    -------
-    tuple of float
-        Fractions in ``[0, 1]``.
-    """
+    """Return the red, green, and blue fractions in ``[0, 1]`` of a Matplotlib color."""
     from matplotlib.colors import to_rgb
 
     return to_rgb(color)
@@ -501,27 +379,7 @@ def _draw_box(
     *,
     line_width: float,
 ) -> None:
-    """Draw the edges of an axis-aligned box into 2-D or 3-D axes as one line artist.
-
-    Parameters
-    ----------
-    axes : Axes
-        Target axes.
-    lower, upper : ndarray of shape (2,) or (3,)
-        Box bounds.
-    color : str
-        Edge color.
-    style : str
-        Matplotlib line style.
-    line_width : float
-        Edge width in points, positive: 1.8 for a box solution space and for group bounds,
-        1.0 for a product box of an assignment figure.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Draw the edges of an axis-aligned box into 2-D or 3-D axes as one line artist."""
     width = lower.size
     corners, edges = _box_edges(width)
     points = np.where(corners == 1, upper, lower)
@@ -540,20 +398,14 @@ def _draw_box(
 
 @functools.cache
 def _box_edges(width: int) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
-    """Return the corners and the edges of a box with ``width`` coordinates.
-
-    Parameters
-    ----------
-    width : int
-        Number of box coordinates, 2 or 3 in the figures.
+    """Return the corners and the edges of a box with ``width`` coordinates, read-only.
 
     Returns
     -------
     corners : ndarray of shape (2**width, width)
         One row per corner: 0 selects the lower bound of a coordinate, 1 the upper bound.
     edges : ndarray of shape (width * 2**(width - 1), 2)
-        Corner index pairs that differ in exactly one coordinate: 4 edges in two dimensions,
-        12 in three. The function computes them once per width (read-only arrays).
+        Corner index pairs that differ in exactly one coordinate.
     """
     corners = np.array(np.meshgrid(*[(0, 1)] * width, indexing="ij")).reshape(width, -1).T
     edges = [
@@ -570,22 +422,7 @@ def _box_edges(width: int) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
 
 
 def _new_axes(figure: Figure, rows: int, columns: int, index: int, width: int) -> Axes:
-    """Add 2-D or 3-D axes to a figure grid.
-
-    Parameters
-    ----------
-    figure : Figure
-        Target figure.
-    rows, columns, index : int
-        Grid shape and one-based tile index.
-    width : int
-        Number of component coordinates (2 or 3).
-
-    Returns
-    -------
-    Axes
-        New axes; 3-D for three coordinates.
-    """
+    """Add axes at the one-based tile ``index`` of a figure grid; 3-D for three coordinates."""
     axes: Axes = figure.add_subplot(rows, columns, index, projection="3d" if width == 3 else None)
     if isinstance(axes, Axes3D):
         # A smaller 3-D box leaves room for the axis labels inside the tile.
@@ -594,20 +431,7 @@ def _new_axes(figure: Figure, rows: int, columns: int, index: int, width: int) -
 
 
 def _label_axes(axes: Axes, name: ComponentName) -> None:
-    """Label the axes of one component and turn on the grid.
-
-    Parameters
-    ----------
-    axes : Axes
-        Target axes.
-    name : ComponentName
-        Component type.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Label the axes of one component and turn on the grid."""
     labels = AXIS_LABELS[name]
     axes.set_xlabel(labels[0])
     axes.set_ylabel(labels[1])
@@ -625,32 +449,11 @@ def _draw_solution_spaces(
 ) -> None:
     """Draw the solution spaces of one component: all products, then each product.
 
-    Parameters
-    ----------
-    sink : _FigureSink
-        Figure handling of the call.
-    data : UavFigureData
-        Figure data of the study.
-    index : int
-        Zero-based component index.
-    folder : str
-        Relative output folder of the component.
-    options : UavFigureOptions
-        Display settings; ``figure_size`` scales the figure (:func:`_size`).
-
-    Returns
-    -------
-    None
-        No return value.
+    ``index`` is the zero-based component index, and ``folder`` the relative output folder
+    of the component. The module docstring describes the encoding.
 
     Notes
     -----
-    The color names the product (:data:`PRODUCT_COLORS`). A dashed outline is the box solution
-    space, a filled region with a solid outline the component solution space, and a darker
-    filled region with a dotted outline the compensation space. The black solid line is the
-    catalogue hull. One legend below the tiles explains the encoding of all tiles; its keys
-    for the kinds of space are dark grey.
-
     Matplotlib places a 3-D axis label about 25 points beyond its axis line (the label pad of
     4 points plus a fixed offset of 21 points in ``mpl_toolkits/mplot3d/axis3d.py``) and
     leaves the label out of the constrained layout. The tiles and the text scale with the base
@@ -742,34 +545,8 @@ def _draw_cost_comparison(
 ) -> None:
     """Draw the family cost of each assignment against its number of component designs.
 
-    Parameters
-    ----------
-    sink : _FigureSink
-        Figure handling of the call.
-    data : UavFigureData
-        Figure data of the study.
-    index : int
-        Zero-based component index.
-    folder : str
-        Relative output folder of the component.
-    options : UavFigureOptions
-        Display settings: the figure size (default ``(6.4, 3.955)`` inches) and
-        ``cost_parameters_in_title``.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each marker is one assignment with a finite cost; each line joins the cheapest assignment
-    of each number of designs. The families keep the order box, component, compensation, and
-    the line styles of their kinds of space (dashed, solid, dotted). The dark grey cross marks
-    the cost of the independent designs, one per product, when that cost is finite. The
-    title states the economies-of-scale exponent ``e`` and the complexity cost with four
-    significant digits (``cost_parameters_in_title``), or ``cost against the number of
-    designs``.
+    The module docstring describes the figure; ``UavFigureOptions.cost_parameters_in_title``
+    selects the title.
     """
     component = data.components[index]
     name = component.name
@@ -821,44 +598,11 @@ def _draw_assignments(
     folder: str,
     options: UavFigureOptions,
 ) -> None:
-    """Draw one figure per solved assignment of one component of one family search.
+    """Draw one figure per searched assignment of one component of one family search.
 
-    Parameters
-    ----------
-    sink : _FigureSink
-        Figure handling of the call.
-    data : UavFigureData
-        Figure data of the study.
-    family : FamilyGeometry
-        Assignments of the component in one family search.
-    index : int
-        Zero-based component index.
-    folder : str
-        Relative output folder of the component.
-    options : UavFigureOptions
-        Display settings; ``figure_size`` scales the figure (default ``(4.8, 4.8)`` inches, a
-        square, for three coordinates and ``(6.4, 5.0)`` inches for two).
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each group ``g`` (zero-based) of the assignment has one color, ``PRODUCT_COLORS[g]``. The
-    figure draws the solution space of each product in the color of its group: the product
-    box (box family, outline only) or the planar region (fill 0.1). So the members of one
-    group share one color, and the legend names them. For each group, it draws the group
-    bounds (dashed), the start (cross), and the optimized design (circle). A group whose
-    members match no pattern row of the commonality check has no bounds and no start, and
-    draws neither. The optimized design is drawn only when the candidate cost is finite and
-    the design is finite and complete, so the figure states only verified facts. The title
-    gives the one-based group label of each product and the cost with four significant
-    digits, or ``unavailable``. A 2-D figure places the legend at the best free spot inside
-    the axes; a 3-D figure puts it in two columns below the axes, because a 3-D view leaves
-    no free corner. Assignments without a cost search (an empty group intersection or a
-    failed pattern) are not drawn.
+    The module docstring describes the figure. Assignments without a cost search (an empty
+    group intersection or a failed pattern) are not drawn. The title gives the one-based group
+    label of each product and the cost, or ``unavailable``.
     """
     component = data.components[index]
     name = component.name
@@ -983,38 +727,18 @@ def _draw_run_distributions(
 ) -> None:
     """Draw the cost, assignment-count, and runtime distributions of the metaheuristic runs.
 
-    Parameters
-    ----------
-    sink : _FigureSink
-        Figure handling of the call.
-    study : MetaheuristicSummary
-        Runs of one component.
-    folder : str
-        Relative output folder of the component.
-    options : UavFigureOptions
-        Display settings: ``metaheuristic_runtime`` adds the runtime panel,
-        ``metaheuristic_median`` the median lines, and ``figure_size`` scales the figure
-        (default ``(4.0 * panels, 4.0 / GOLDEN_RATIO)`` inches: golden landscape panels,
-        4.0 by 2.472 inches each).
-
-    Returns
-    -------
-    None
-        No return value.
+    The cost panel has a solid ``Best`` line, and the cost and runtime panels have a dashed
+    ``Median`` line (``UavFigureOptions.metaheuristic_median``). A panel without values shows
+    ``No finite results``.
 
     Notes
     -----
-    One row of panels: the histogram of the finite final costs with a solid ``Best`` line at
-    the best cost and a dashed ``Median`` line at their median; the histogram of the
-    finite-cost assignment counts of the runs; and the histogram of the run times with a
-    dashed ``Median`` line. Bar heights are run counts. The cost and runtime panels use
-    ``min(10, max(1, ceil(sqrt(n))))`` equal bins for ``n`` values. The counts are integers,
-    so their panel uses unit bins centered on the integers from the smallest to the largest
-    count; the square-root rule would merge neighboring counts into one fractional bin. The
-    title reports the failed runs, because the cost panel omits them. A panel without values
-    shows ``No finite results`` and no axes. Nearly equal large values, such as converged
-    final costs, get a tick offset under the right end of their axis; the axis labels of all
-    panels then move below it, so the offset and the labels do not overlap.
+    The cost and runtime panels use the square-root rule for the number of bins, at most 10.
+    The assignment counts are integers, so their panel uses unit bins centered on the
+    integers; the square-root rule would merge neighboring counts into one fractional bin.
+    Nearly equal large values, such as converged final costs, get a tick offset under the
+    right end of their axis; the axis labels of all panels then move below it, so the offset
+    and the labels do not overlap.
     """
     costs = study.costs
     finite = costs[np.isfinite(costs)]
@@ -1097,37 +821,10 @@ def _draw_run_distributions(
 def _draw_search_metrics(sink: _FigureSink, data: UavFigureData, options: UavFigureOptions) -> None:
     """Draw the convergence figures of every SSO search and the compensation counts.
 
-    Parameters
-    ----------
-    sink : _FigureSink
-        Figure handling of the case figures. It has a save folder and keeps no figure.
-    data : UavFigureData
-        Figure data of the study with its run histories (``search_metrics``).
-    options : UavFigureOptions
-        Display settings; ``figure_size`` scales the work-count figure (default
-        ``(6.4, 3.955)`` inches), and ``formats`` sets the file formats of every figure. The
-        convergence views keep their own sizes.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    For each product, the function draws the convergence views of the box search
-    (``product-<p>/box``) and of the component search (``product-<p>/component``). With the
-    compensation study, it also draws the views of the A-space component search of that
-    product (``product-<p>/compensation``) and its work counts: the B-space model evaluations
-    of each A-space iteration as a dashed line with dot markers. A missing count is a gap
-    (NaN), never zero. When consolidation iterations follow the exploration phase, a dashed
-    vertical line at ``exploration_end + 1.5`` marks the boundary between the last
-    exploration and the first consolidation iteration on the one-based iteration axis.
-
-    The views draw the plain run histories with the target purity of each search, the views of
-    the live result: the study keeps no per-iteration box, so neither path draws
-    ``IntervalBounds``. The SSO plotting functions return pyplot figures. Each one is saved and
-    then closed, so no convergence figure stays open.
+    ``sink`` has a save folder and keeps no figure. The views draw the plain run histories
+    with the target purity of each search; the study keeps no per-iteration box, so the views
+    draw no ``IntervalBounds``. The SSO plotting functions return pyplot figures, and each one
+    is saved and closed at once.
     """
     assert data.search_metrics is not None and sink.save_folder is not None
     for product, runs in enumerate(data.search_metrics, start=1):
@@ -1186,22 +883,7 @@ def _draw_search_metrics(sink: _FigureSink, data: UavFigureData, options: UavFig
 
 
 def _metric_folder(save_folder: Path, product: int, kind: str) -> Path:
-    """Create and return the save folder of the convergence figures of one search.
-
-    Parameters
-    ----------
-    save_folder : pathlib.Path
-        Folder of the saved files of the call.
-    product : int
-        One-based product number.
-    kind : str
-        ``"box"``, ``"component"``, or ``"compensation"``.
-
-    Returns
-    -------
-    pathlib.Path
-        Created folder ``save_folder/product-<product>/<kind>``.
-    """
+    """Create and return ``save_folder/product-<product>/<kind>`` (one-based ``product``)."""
     folder = save_folder / f"product-{product}" / kind
     folder.mkdir(parents=True, exist_ok=True)
     return folder

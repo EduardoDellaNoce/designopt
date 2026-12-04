@@ -1,20 +1,93 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Plot surrogate training data, validation predictions, sections, and learning progress.
+"""Figures of surrogate training data, validation, sections, and top-down learning progress.
 
-The functions use observed coordinates and public model predictions to construct each
-figure.
-Requirement contours or surfaces locate predicted response levels on a bounded grid.
-
-A section varies one design coordinate while fixing the others. A contour joins points
-with the same response level.
-In three dimensions, points with the same response level form an isosurface.
-
-Every function of this module creates its own figures in the shared DesignOptPy style
+Every function creates new figures in the shared DesignOptPy style
 (:func:`designoptpy.core.plotting.style.figure_style`): Computer Modern text, a legend
 above the axes, and colors with fixed meanings. Red marks only designs that violate a
-requirement (bad designs); data series and predictions take the neutral item colors.
+requirement (bad designs); data series and predictions take the neutral item colors. The
+caller owns the returned figures and closes them. A function that fails closes the figures
+that it created.
+
+Training data. A scatter matrix shows pairs of data columns as point plots. The panels of a
+measure against a design variable have a light tint, because they show the responses that a
+surrogate learns.
+
+Cross-validation. A held-out prediction comes from a model fitted without the validation
+fold of its observation. The identity line ``predicted = observed`` marks exact prediction.
+Both axes of a panel have the same range and scale, so the distance of a point from the line
+is its prediction error. A residual is the held-out prediction minus the observation. A
+residual panel enlarges the errors, so it shows patterns that the identity line hides: a
+bias at high or low responses, or a spread that grows with the response. A pooled metric
+averages over all folds. Per-fold panels show how much the error varies between folds: a
+fold whose rows lie in a region that the other folds do not cover can have a much larger
+error.
+
+Sections. A section varies one design coordinate across its training range and holds the
+other coordinates at the training centroid (the mean training design). The training points
+are projected onto the section coordinate. Their other coordinates differ from the
+centroid, so their distance from the section line is not a prediction error; the legend
+labels them "other variables vary". With one design variable, they are the training data
+themselves. For a Gaussian marginal prediction, the band of two standard deviations around
+the mean holds the response with a probability of about 95 %. Response uncertainty includes
+the observation noise; latent uncertainty excludes it.
+
+Progress of top-down learning. A model snapshot is the saved model state before the update
+of one learning round (see :mod:`designoptpy.surrogate.learning_snapshots`). The snapshot of
+a record is its ``model_before_update``. When that is None and ``result.final_checkpoint``
+has the same iteration number, the snapshot of the checkpoint is used: a sparse retention
+policy with ``retain_final=True`` can keep the state before the final update only there,
+because rounds without a novel design can follow that update. A snapshot without training
+designs counts as missing.
+
+A contour joins the points with the same predicted response. In three dimensions these
+points form an isosurface. Marching tetrahedra extracts it: the method splits each grid cell
+into tetrahedra (four-corner solids) and finds the level set in each of them. A slice is a
+two-dimensional section of a three-dimensional prediction at one value of the third design
+variable. The slices lie at the centers of equal slabs of its range. Each slice shows the
+designs of its slab projected onto it, so their distance from a boundary is approximate.
+
+A progress map shows one measure:
+
+- The predicted lower-limit boundary is blue and dashed; the predicted upper-limit boundary
+  is purple and solid. The limits are inclusive.
+- Red hatching marks where the snapshot predicts a violation of either limit: a design there
+  is predicted to be bad. The unhatched region meets the limits of this measure only; other
+  measures can still make a design there bad.
+- Grey marks where nothing is predicted. The grey is darker than the hatched region on
+  average, so the two regions differ also in grayscale.
+- Training designs are grey open circles. A red cross with a white halo inside a circle marks
+  an observed violation of this measure (a bad design). Yellow diamonds mark the designs
+  selected in the round, for any measure.
+
+In the three-dimensional view, the lower-limit surface is a filled, shaded surface. The
+upper-limit surface is a faint flat fill with contour rings on horizontal planes, so the two
+differ also without color and the lower surface stays visible. A thin grey line marks where
+a surface leaves the prediction range. The axes draw in a fixed order, not by depth, so the
+markers lie over the surfaces. A mark behind the shaded surface, as seen from the initial
+camera, is redrawn in tones of the surface, as if seen through it. Crosses and diamonds keep
+their hue, so their meaning does not change with depth. Interactive rotation does not update
+this depth cue.
+
+A record without a model snapshot gives an observation-only figure: a fitted boundary needs
+the model state before the update, so the figure cannot show one. Its observed designs are
+the rows of ``result.initial_designs`` followed by the selected designs of every earlier
+record. This reconstruction includes rejected designs (a signed infinite response), which
+the training designs of a model leave out. After
+:func:`~designoptpy.surrogate.train_top_down_mapping` resumes a fitted model,
+``initial_designs`` is an empty matrix, so only the designs of earlier rounds appear. The
+reconstructed designs have no aligned measures, so the figure marks no observed violation.
+
+Learning history. The changed-status share tells whether the learned boundary has stopped
+moving. Each snapshot and the final model classify the same random comparison designs: a
+design meets the limits of a measure or violates them. The share is the percentage of
+designs whose class differs from the class of the final model. A curve that falls to zero
+and stays there means that later updates no longer change the predicted region; a late rise
+means that an update moved the boundary. The comparison designs are uniform in the
+design-space box, so the share estimates a fraction of the design-space volume. The final
+model is the reference, not the truth: zero disagreement means that the model stopped
+changing, not that it is correct. Cross-validation judges the accuracy.
 """
 
 from __future__ import annotations
@@ -135,30 +208,15 @@ type CrossValidationPanels = Literal["pooled", "per-fold"]
 
 
 def _matrix(value: ArrayLike, name: str) -> np.ndarray:
-    """Normalize real numeric plotting values to a sample-major matrix.
+    """Return real numeric plotting values as a sample-major float64 matrix.
 
-    Parameters
-    ----------
-    value : array_like
-        Real numeric vector or matrix. Nonfinite entries remain available for plotting.
-    name : str
-        Input name included in validation errors.
-
-    Returns
-    -------
-    ndarray
-        Two-dimensional float64 array. A vector becomes one output column.
+    A vector becomes one column. NaN and infinity stay, so the plot can show unavailable
+    values; regression training checks finiteness separately.
 
     Raises
     ------
     ValueError
-        If values are not real numeric data or are neither a vector nor a matrix.
-
-    Notes
-    -----
-    Sample-major arrays store one observation per row and one quantity per column.
-    The function preserves NaN and infinity so plotting can handle unavailable
-    observations. Regression training uses a separate finite-data boundary.
+        If the values are not real numeric data or are neither a vector nor a matrix.
     """
     array = _real_numeric_array(value, name)
     if array.ndim == 1:
@@ -169,25 +227,23 @@ def _matrix(value: ArrayLike, name: str) -> np.ndarray:
 
 
 def _names(values: Sequence[str] | None, count: int, symbol: str, kind: str) -> tuple[str, ...]:
-    """Return validated display names or indexed default symbols.
+    """Return the display names, or the default symbols ``"$x_{1}$"`` to ``"$x_{count}$"``.
 
     Parameters
     ----------
     values : sequence of str or None
-        Display names, one per column. None selects the defaults.
+        Display names, one per column. None selects the default symbols.
     count : int
         Number of columns.
     symbol : str
-        Letter of the default names, such as ``"x"`` for design variables.
+        Letter of the default symbols, such as ``"x"``.
     kind : str
         Name of the quantity in the error message, such as ``"measure"``.
 
     Returns
     -------
     tuple of str
-        ``values`` as a tuple, or the mathematical-text symbols ``"$x_{1}$"`` through
-        ``"$x_{count}$"``. The defaults are deterministic (reproducible for the same
-        inputs).
+        One name per column.
 
     Raises
     ------
@@ -203,22 +259,21 @@ def _names(values: Sequence[str] | None, count: int, symbol: str, kind: str) -> 
 
 
 def _selection(indices: Sequence[int] | None, count: int, name: str) -> tuple[int, ...]:
-    """Return validated zero-based column indices in increasing order, without repeats.
+    """Return the distinct selected zero-based column indices in increasing order.
 
     Parameters
     ----------
     indices : sequence of int or None
-        Selected zero-based column indices. None selects every column.
+        Selected column indices. None selects every column.
     count : int
         Number of columns.
     name : str
-        Argument name used in the error messages, such as ``"measure_indices"``.
+        Argument name in the error messages, such as ``"measure_indices"``.
 
     Returns
     -------
     tuple of int
-        The distinct selected indices, sorted; ``0, ..., count - 1`` for None. The order
-        of the selection does not change the order of the panels.
+        Sorted distinct indices. The order of the selection does not change the panel order.
 
     Raises
     ------
@@ -238,20 +293,7 @@ def _selection(indices: Sequence[int] | None, count: int, name: str) -> tuple[in
 
 
 def _count(number: int, noun: str) -> str:
-    """Return a count with its noun in the singular or plural form.
-
-    Parameters
-    ----------
-    number : int
-        Nonnegative count.
-    noun : str
-        Singular noun that takes a plain ``s`` plural, such as ``"sample"``.
-
-    Returns
-    -------
-    str
-        Text such as ``"1 measure"`` or ``"400 samples"``.
-    """
+    """Return a count with its noun, such as ``"1 measure"`` or ``"400 samples"``."""
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
@@ -261,22 +303,17 @@ def _fit_text(r_squared: float, rmse: float) -> str:
     Parameters
     ----------
     r_squared : float
-        Coefficient of determination; any float. A nonfinite value, such as ``-inf``,
-        is unavailable.
+        Coefficient of determination. A nonfinite value is unavailable.
     rmse : float
-        Root mean squared error; any float. A nonfinite value is unavailable.
+        Root mean squared error. A nonfinite value is unavailable.
 
     Returns
     -------
     str
-        ``"$R^2$ = <value>, RMSE = <value>"`` with three significant digits, or
-        ``"$R^2 = 1 - <gap>$, RMSE = <value>"`` for ``0.995 <= r_squared < 1``. An
-        unavailable value reads ``"unavailable"``.
-
-    Notes
-    -----
-    Near a perfect fit, the coefficient rounds to 1.00; writing it as one minus the gap
-    keeps the digits of the gap.
+        ``"$R^2$ = <value>, RMSE = <value>"`` with three significant digits. For
+        ``0.995 <= r_squared < 1``, the coefficient reads ``"$R^2 = 1 - <gap>$"``, because it
+        would round to 1.00 and lose the digits of the gap. An unavailable value reads
+        ``"unavailable"``.
     """
     r_squared = r_squared if np.isfinite(r_squared) else float("nan")
     rmse = rmse if np.isfinite(rmse) else float("nan")
@@ -289,25 +326,10 @@ def _fit_text(r_squared: float, rmse: float) -> str:
 
 
 def _point_style(count: int) -> tuple[float, float]:
-    """Return the marker area and opacity of a scatter with ``count`` points.
+    """Return the marker area (square points) and opacity of a scatter with ``count`` points.
 
-    Parameters
-    ----------
-    count : int
-        Number of plotted points.
-
-    Returns
-    -------
-    area : float
-        Marker area in square points.
-    alpha : float
-        Marker opacity in ``[0, 1]``.
-
-    Notes
-    -----
-    Up to :data:`_DENSE_POINTS` points, each point is drawn opaque at a readable size.
-    Above it, smaller half-transparent markers keep dense regions readable: overlapping
-    markers add up to a darker color, so the density stays visible.
+    Above :data:`_DENSE_POINTS` points, the markers are smaller and partly transparent, so that
+    overlapping markers add up to a darker color and dense regions show their density.
     """
     if count <= _DENSE_POINTS:
         return 22.0, 0.9
@@ -319,67 +341,35 @@ def _point_style(count: int) -> tuple[float, float]:
 class _OverlayKey(tuple[Artist, ...]):
     """Legend key that draws several artists on top of each other, with one label.
 
+    The legend draws it with ``HandlerTuple(ndivide=1)``, so the markers overlap, for example a
+    ring with a cross inside.
+
     Parameters
     ----------
     artists : tuple of Artist
         Artists whose legend markers are drawn at the same place.
     label : str
-        Legend text of the combined key.
-
-    Notes
-    -----
-    A Matplotlib legend draws a tuple of artists with the tuple handler (``HandlerTuple``);
-    with one division, the markers overlap, for example a ring with a cross inside.
+        Legend text.
     """
 
     label: str
 
     def __new__(cls, artists: tuple[Artist, ...], label: str) -> _OverlayKey:
-        """Create the key.
-
-        Parameters
-        ----------
-        artists : tuple of Artist
-            Artists drawn on top of each other.
-        label : str
-            Legend text.
-
-        Returns
-        -------
-        _OverlayKey
-            The key.
-        """
+        """Create the key from its artists and label."""
         key = super().__new__(cls, artists)
         key.label = label
         return key
 
     def get_label(self) -> str:
-        """Return the legend text.
-
-        No inputs.
-
-        Returns
-        -------
-        str
-            The label given at creation.
-        """
+        """Return the legend text."""
         return self.label
 
 
 class _PairKey(_OverlayKey):
     """Legend key that draws several artists side by side, with one label.
 
-    Parameters
-    ----------
-    artists : tuple of Artist
-        Artists whose legend markers are drawn next to each other.
-    label : str
-        Legend text of the combined key.
-
-    Notes
-    -----
-    The legend of :func:`_figure_legend` draws this key with the tuple handler without a
-    fixed division count, so each artist gets its own part of the key width.
+    The legend draws it with ``HandlerTuple(ndivide=None)``, so each artist gets its own part of
+    the key width.
     """
 
 
@@ -390,28 +380,10 @@ _LEGEND_RESERVE: WeakKeyDictionary[Figure, float] = WeakKeyDictionary()
 def _slice_figure_height(
     rows: int, panel: float, legend_rows: int, title_lines: int, footer_lines: int
 ) -> float:
-    """Return the height of a slice figure from its parts, in inches.
+    """Return the height in inches of a slice figure from its legend, title, panels, and footer.
 
-    Parameters
-    ----------
-    rows : int
-        Rows of slice panels.
-    panel : float
-        Side length of one square panel, in inches.
-    legend_rows : int
-        Rows of the legend above the panels.
-    title_lines : int
-        Lines of the figure title (zero for none).
-    footer_lines : int
-        Lines of the note under the panels.
-
-    Returns
-    -------
-    float
-        The legend band (0.24 inch per row plus 0.08), 0.2 inch per title line, each
-        panel row with 0.5 inch for its title and tick labels, 0.45 inch for the axis
-        label, and 0.2 inch per footer line. Sizing the figure from its content keeps
-        the panels square at the full column width, whatever the legend and title need.
+    The figure is sized from its content, so the panels stay square at the full column width
+    whatever the legend and the title need.
     """
     return (
         0.24 * legend_rows
@@ -431,13 +403,13 @@ def _tick_label(value: float, _: object) -> str:
     value : float
         Tick value.
     _ : object
-        Tick position (unused; the signature of a Matplotlib tick formatter).
+        Tick position; not used. The Matplotlib tick formatter signature requires it.
 
     Returns
     -------
     str
-        ``"$0$"``, ``"$0.5$"``, ``"$-1$"``, ``"$1000.001$"``; a value that would need
-        ``e`` notation uses a power of ten, as :func:`_number` writes it.
+        For example ``"$0$"``, ``"$0.5$"``, or ``"$1000.001$"``. A value that would need ``e``
+        notation uses a power of ten, as :func:`_number` writes it.
     """
     if value == 0.0:
         return "$0$"
@@ -446,22 +418,8 @@ def _tick_label(value: float, _: object) -> str:
 
 
 def _general_math_tick(value: float, _position: int | None) -> str:
-    """Return a tick label in the shortest general format, as mathematical text.
+    """Return the tick label ``f"${value:g}$"``, such as ``"$0.1$"``; ``_position`` is not used.
 
-    Parameters
-    ----------
-    value : float
-        Tick value.
-    _position : int or None
-        Tick index from Matplotlib; not needed.
-
-    Returns
-    -------
-    str
-        ``f"${value:g}$"``, for example ``"$0.1$"`` or ``"$100$"``.
-
-    Notes
-    -----
     A module-level function, unlike a ``lambda``, can be pickled with the figure into an
     editable figure file.
     """
@@ -471,25 +429,17 @@ def _general_math_tick(value: float, _position: int | None) -> str:
 def _keep_off_edges(figure: Figure) -> None:
     """Keep a small empty margin between the drawn content and the figure edges.
 
+    The constrained layout measures text by its glyph boxes. A mathematical subscript, such as
+    ``$f_{1}$`` in an axis label, can reach slightly below that box and touch the edge of a
+    saved figure. The function therefore shrinks the layout rectangle by 1.5 % at each edge,
+    and below the band that :func:`_figure_legend` reserves for a legend with a fixed row
+    count. It also gives every default (scalar) tick formatter of the figure the format of
+    :func:`_tick_label`.
+
     Parameters
     ----------
     figure : Figure
         Figure with the constrained layout of :func:`figure_style`.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The constrained layout measures text by its glyph boxes. The subscripts of
-    mathematical text, such as ``$f_{1}$`` in an axis label, can reach slightly below
-    that box, so a label could touch the bottom edge of a saved figure. The layout
-    rectangle leaves 1.5 % of the figure free at each edge, and below the band that
-    :func:`_figure_legend` reserves for a legend with a fixed row count. The function
-    also gives every default (scalar) tick formatter of the figure the format of
-    :func:`_tick_label`, without trailing zeros.
     """
     # One tick format in every figure: no trailing zeros ("0", "0.5", "1"), so figures
     # with steps of one and of one half look alike.
@@ -507,40 +457,26 @@ def _keep_off_edges(figure: Figure) -> None:
 
 
 def _figure_legend(figure: Figure, *groups: Sequence[Artist | _OverlayKey], rows: int = 0) -> None:
-    """Add the legend above the axes, in the most compact layout that fits the figure.
+    """Add the legend above the axes, in the most compact layout that fits the figure width.
+
+    With several groups, the legend first tries one column per group, padded to equal length,
+    so an entry keeps its column from one figure to the next. Otherwise, or when that legend is
+    too wide, it tries all entries in one row and then one column fewer each time. The renderer
+    measures the drawn text, so the layout fits also with mathematical text. Scatter keys are
+    drawn opaque and at a readable size, also for dense data.
 
     Parameters
     ----------
     figure : Figure
         Figure that receives the legend.
     *groups : sequence of Artist or _OverlayKey
-        Labeled artists, proxy artists, or overlay keys, in display order. With more than
-        one group, each group first gets its own legend column.
+        Labeled artists or keys, in display order.
     rows : int, default=0
-        Smallest row count of the grouped layout. A positive count also reserves a fixed
-        height for the legend above the layout, so the axes size is equal across figures
-        whose legends differ in length or in text height.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    With several groups, the legend first tries one column per group, padded to equal
-    length, so an entry keeps its column from one figure to the next (for example, regions
-    and limits on the left, designs on the right). Otherwise, or when that legend is wider
-    than the figure, the legend tries all entries in one row and then one column fewer,
-    down to one column. The canvas renderer measures the drawn text, so the layout fits
-    also with mathematical text. The legend shows scatter markers opaque and at a
-    readable size, also when dense data draws them small and transparent.
-
-    With a positive ``rows``, the legend lies outside the constrained layout, at the top
-    of the figure, and the layout keeps a band of fixed height free for it: ``rows``
-    times 0.24 inches plus 0.12 inches, or the drawn legend height when that is larger.
-    Rows with mathematical subscripts or parentheses are slightly taller than plain rows,
-    so a legend sized by its content would move the axes by a few pixels between figures.
+        Smallest row count of the grouped layout. A positive count places the legend outside
+        the constrained layout and reserves a band of fixed height for it: ``rows`` times 0.24
+        inch plus 0.12 inch, or the drawn legend height when that is larger. Rows with
+        subscripts are slightly taller than plain rows, so a legend sized by its content would
+        move the axes by a few pixels between figures.
     """
     used = [list(group) for group in groups if group]
     flat = [handle for group in used for handle in group]
@@ -620,74 +556,45 @@ def plot_data_scatter_full(
     measure_names: Sequence[str] | None = None,
     scatter_options: dict[str, object] | None = None,
 ) -> Figure:
-    """Plot every design-variable/measure pair in a compact scatter matrix.
+    """Plot every design-variable and measure pair of a data set in a compact scatter matrix.
 
     Parameters
     ----------
     design_samples, measures : array_like
-        Real numeric vectors or sample-major (one row per sample) matrices with equal
-        row counts. Vectors are promoted to one-column matrices. NaN and infinite
-        values pass validation and reach Matplotlib unchanged.
+        Real numeric vectors or sample-major (one row per sample) matrices with equal row
+        counts. A vector is one column. NaN and infinite values reach Matplotlib unchanged.
     skip_lower_triangle : bool, default=True
-        Leave out self-comparisons and the redundant lower half when true; when
-        false, leave out only self-comparisons. Used only with ``pairs="all"``.
+        True leaves out the self-comparisons and the redundant lower half; False leaves out
+        only the self-comparisons. Used only with ``pairs="all"``.
     pairs : {"all", "measure_variable"}, default="all"
-        ``"all"`` plots every pair of data columns. ``"measure_variable"`` plots only
-        each measure against each design variable, in a grid with one row per measure
-        and one column per design variable: the pairs that a surrogate learns, in a
-        smaller figure, for example for one column of a paper.
-    design_variable_names, measure_names : sequence of str, optional
-        Display labels with one entry per corresponding data column. The defaults are
-        the symbols ``$x_{1}$``, ``$x_{2}$``, ... for design variables and ``$f_{1}$``,
-        ``$f_{2}$``, ... for measures.
-    scatter_options : dict, optional
-        Keyword properties overriding the default marker size, color, and opacity for
-        every :meth:`Axes.scatter` call.
+        ``"all"`` plots every pair of data columns. ``"measure_variable"`` plots only each
+        measure against each design variable, one row per measure and one column per design
+        variable: the pairs that a surrogate learns, in a smaller figure, for example for one
+        column of a paper.
+    design_variable_names, measure_names : sequence of str or None, default=None
+        Display names, one per column. None selects ``$x_{1}$``, ``$x_{2}$``, ... and
+        ``$f_{1}$``, ``$f_{2}$``, ...
+    scatter_options : dict or None, default=None
+        Properties that override the default marker size, color, and opacity of every
+        :meth:`Axes.scatter` call.
 
     Returns
     -------
     matplotlib.figure.Figure
-        Newly created figure with a square grid layout. ``figure.axes`` holds one axes
-        per plotted pair, in row-major grid order. The unused grid cells hold no axes.
+        New figure. ``figure.axes`` holds one axes per plotted pair, in row-major grid order;
+        unused grid cells hold no axes. The panels of one grid column share the horizontal
+        axis, and the panels of one grid row the vertical axis. Only the outer panels carry
+        labels: with the upper triangle, the top panel of each column and the rightmost panel
+        of each row, and the lowest panel of each column repeats the tick labels; with the
+        full grid, the bottom row and the left column, and each empty diagonal cell names its
+        data column. The figure states the sample, design-variable, and measure counts. It
+        grows with the grid, so many columns stay readable.
 
     Raises
     ------
     ValueError
-        If the data are not real numeric vectors or matrices, the row counts differ,
-        a name sequence has the wrong length, or ``pairs`` is not a listed value.
-
-    Notes
-    -----
-    Combine design and measure columns in one scatter grid. Leave out self-comparisons
-    and the configured redundant triangle to reduce repeated views.
-
-    A scatter matrix shows pairs of data columns as point plots. Opacity controls how
-    transparent the markers appear.
-    The caller receives the new figure and is responsible for closing it.
-
-    The panels of one grid column show the same horizontal quantity, and the panels of
-    one grid row the same vertical quantity, so each column shares its horizontal axis and
-    each row its vertical axis. Only the outer panels carry axis labels and tick labels:
-    in the default upper triangle, the top panel of each column and the rightmost panel
-    of each row, so that no label takes room between the panels (the lowest panel of each
-    column repeats the tick labels below it); in the full grid, the
-    lowest panel of each column and the leftmost panel of each row carry the tick
-    labels, and each empty diagonal cell names its data column (as in a pairs plot); the
-    name is figure text, not an axes. The empty lower
-    triangle states the sample, design-variable, and measure counts. A narrow empty track
-    separates the design-variable block from the measure block, and the panels of a measure
-    against a design variable have a light blue-grey background, because they show the
-    response that a surrogate learns. The figure grows
-    with the grid, about 1.3 inches per panel, so that many columns stay readable. Above
-    40 samples, the markers become smaller and half transparent, so that dense regions
-    show their density.
-
-    A grid specification (GridSpec) defines the cells, and the function adds an axes only
-    to a used cell. With ``k`` data columns and the default upper triangle, the grid has
-    ``(k - 1)**2`` cells and ``k * (k - 1) / 2`` used cells. An empty cell draws nothing,
-    so the picture is the same as with hidden axes in every cell, while the figure
-    creates and lays out fewer axes. With 9 columns, the default grid creates 36 axes
-    instead of 64.
+        If the data are not real numeric vectors or matrices, the row counts differ, a name
+        sequence has the wrong length, or ``pairs`` is not a listed value.
     """
 
     designs = _matrix(design_samples, "design_samples")
@@ -858,10 +765,10 @@ def _measure_variable_matrix(
     Returns
     -------
     matplotlib.figure.Figure
-        Figure with one axes per measure and design variable, in row-major order. The
-        panels of a row share the vertical axis and those of a column the horizontal
-        axis; only the left column and the bottom row carry labels. A line under the
-        panels states the sample, design-variable, and measure counts.
+        Figure with one axes per measure and design variable, in row-major order. The panels
+        of a row share the vertical axis and those of a column the horizontal axis; only the
+        left column and the bottom row carry labels. A line under the panels states the
+        sample, design-variable, and measure counts.
     """
     rows, columns = outputs.shape[1], designs.shape[1]
     area, alpha = _point_style(designs.shape[0])
@@ -914,93 +821,65 @@ def plot_cross_validation_predictions(
     scatter_options: dict[str, object] | None = None,
     reference_line_options: dict[str, object] | None = None,
 ) -> Figure:
-    """Compare observed and held-out predictions for every output measure.
+    """Plot held-out predictions against observations for every measure.
+
+    The module docstring explains how to read the panels.
 
     Parameters
     ----------
     result : CrossValidationResult
-        Validation record containing aligned true measures and held-out
-        predictions.
-    measure_names : sequence of str, optional
-        One display label per output column. The defaults are the symbols ``$f_{1}$``,
-        ``$f_{2}$``, ...
+        Validation record with aligned observations and held-out predictions.
+    measure_names : sequence of str or None, default=None
+        Display names, one per measure. None selects ``$f_{1}$``, ``$f_{2}$``, ...
     show_reference_line : bool, default=True
-        True draws a dotted identity line (exact prediction) spanning the finite observed
-        and predicted values for each output, and the zero line of the residual panels.
+        True draws the dotted identity line over the finite observed and predicted values of
+        each measure, and the zero line of the residual panels.
     show_metrics : bool, default=True
-        True writes the out-of-fold coefficient of determination (:math:`R^2`) and root
-        mean squared error (RMSE) above each panel, so the text never covers a point:
-        the pooled metrics of ``result.metrics``, or, with ``panels="per-fold"``, the
-        metrics of the panel's fold from ``result.fold_metrics``. The legend label states
-        the sample and fold counts.
+        True writes the out-of-fold coefficient of determination (:math:`R^2`) and the root
+        mean squared error (RMSE) above each panel, so the text covers no point. These are the
+        values that :func:`~designoptpy.surrogate.validation.cross_validate` computed, with
+        any diagnostic weights of that call: ``result.metrics``, or with
+        ``panels="per-fold"`` the record of the panel's fold in ``result.fold_metrics``. A
+        metric that is not finite reads "unavailable".
     show_residuals : bool, default=False
-        True adds a residual panel below each observed-versus-predicted panel. It plots
-        the held-out error, predicted minus observed, against the observed value, on the
-        same horizontal axis.
+        True adds a residual panel below each panel: predicted minus observed, against the
+        observed value, on the same horizontal axis. Its vertical range is symmetric about
+        zero.
     panels : {"pooled", "per-fold"}, default="pooled"
-        Panel layout. ``"pooled"`` draws one panel per measure with the held-out rows of
-        all folds. ``"per-fold"`` draws one panel per measure and fold, with the rows
-        whose ``result.fold_index`` equals that fold; the folds are the sorted distinct
-        values of ``result.fold_index``, and a panel title starts with ``"fold <k + 1>"``
-        for the zero-based fold ``k``. All panels of one measure share one range, so the
-        folds compare directly. Cost: the figure holds the measure count times the fold
-        count of panels, and twice that with ``show_residuals``.
+        ``"pooled"`` draws one panel per measure with the held-out rows of all folds.
+        ``"per-fold"`` draws one panel per measure and fold, with the rows whose
+        ``result.fold_index`` equals that fold. The folds are the sorted distinct values of
+        ``result.fold_index``, and a panel title starts with ``"fold <k + 1>"`` for the
+        zero-based fold ``k``. All panels of one measure share one range, so the folds compare
+        directly. Cost: the figure holds the measure count times the fold count of panels,
+        and twice that with ``show_residuals``.
     max_columns : int, default=3
-        Largest number of measures per figure row, at least one. One gives a single
-        column of panels, for example for one column of a paper. With
-        ``panels="per-fold"``, it is the largest number of fold panels per row, and each
-        measure starts a new row.
-    scatter_options : dict, optional
-        Keyword properties overriding the default prediction-point style, in every panel.
-    reference_line_options : dict, optional
-        Keyword properties overriding the default identity-line style.
+        Largest number of panels per figure row, at least one. One gives a single column, for
+        example for one column of a paper. With ``panels="per-fold"``, each measure starts a
+        new row.
+    scatter_options : dict or None, default=None
+        Properties that override the default style of the prediction points in every panel.
+    reference_line_options : dict or None, default=None
+        Properties that override the default style of the identity line.
 
     Returns
     -------
     matplotlib.figure.Figure
-        Newly created figure containing one observed-versus-predicted axes per output
-        measure (``"pooled"``) or per measure and fold (``"per-fold"``, ordered by
-        measure, then by fold), at most ``max_columns`` per row, and a legend above the
-        axes. With ``show_residuals``, each of these axes is followed in ``figure.axes``
-        by its residual axes.
+        New figure with one panel per measure (``"pooled"``) or per measure and fold
+        (``"per-fold"``, ordered by measure, then by fold), and a legend above them that
+        states the sample and fold counts. With ``show_residuals``, each panel is followed in
+        ``figure.axes`` by its residual axes.
 
     Raises
     ------
     ValueError
-        If the result arrays are not real numeric data, ``measure_names`` has the
-        wrong length, or ``max_columns`` is below one. If ``panels`` is not ``"pooled"``
-        or ``"per-fold"``. With ``panels="per-fold"``: if the result has no held-out
-        row, or, with ``show_metrics``, if ``result.fold_metrics`` does not hold one
-        record per fold (its length must be the largest fold index plus one).
+        If the result arrays are not real numeric data, ``measure_names`` has the wrong
+        length, ``max_columns`` is below one, or ``panels`` is not a listed value. With
+        ``panels="per-fold"``: if the result has no held-out row, or, with ``show_metrics``,
+        if ``result.fold_metrics`` does not hold one record per fold (its length must be the
+        largest fold index plus one).
     TypeError
         If ``max_columns`` is not an integer.
-
-    Notes
-    -----
-    Pair each observation with its held-out prediction for the same output. The identity
-    line marks exact prediction and makes residual deviations visible.
-
-    A held-out prediction uses a model fitted without that observation's validation
-    group.
-    The identity line marks equal observed and predicted responses. Both axes of a panel
-    have the same range and the same scale, so the distance of a point from the line is
-    its prediction error in the same units on both axes. The metrics are the
-    out-of-fold values that :func:`~designoptpy.surrogate.validation.cross_validate`
-    computed, including any diagnostic weights of that call; the plot does not compute
-    them again. A metric that is not finite shows as "unavailable".
-
-    The per-fold layout shows each fold's own held-out rows and metrics. Fold metrics
-    show how much the out-of-fold error varies from one fold to another: a fold whose
-    validation rows lie in a region that the other folds do not cover can have a much
-    larger error. A pooled metric averages over all folds and hides that spread. The
-    folds of one measure share one range, so a fold with larger errors looks wider
-    around the identity line.
-
-    A residual is the held-out prediction minus the observation. The residual panel
-    enlarges the vertical scale of the errors, so it shows patterns that the identity
-    line hides: a trend with the observed value (a bias at high or low responses) or a
-    spread that grows with the response. Its vertical range is symmetric about zero. The
-    caller is responsible for closing the returned figure.
     """
 
     truth = _matrix(result.true_measures, "true_measures")
@@ -1206,77 +1085,51 @@ def plot_surrogate_sections(
     variable_indices: Sequence[int] | None = None,
     measure_indices: Sequence[int] | None = None,
 ) -> Figure:
-    """Plot one-variable sections through the training-data centroid.
+    """Plot one-variable sections of a fitted model through the training centroid.
+
+    Each panel shows the predicted section of one measure along one design variable, the
+    optional uncertainty band, and the training data projected onto that variable. The module
+    docstring explains how to read sections and their bands.
 
     Parameters
     ----------
     model : SurrogateModel
-        Fitted model retaining sample-major (one row per sample) design and measure arrays.
+        Fitted model that retains its sample-major training designs and measures.
     interpolation_points : int, default=100
-        Number of coordinates in each one-variable section; must be at least two.
-    design_variable_names, measure_names : sequence of str, optional
-        Display labels with one entry per design or measure column (all columns, also
-        the unselected ones). The defaults are the symbols ``$x_{1}$``, ... and
-        ``$f_{1}$``, ...
-    line_options : dict, optional
-        Keyword properties overriding the default style of the prediction lines.
+        Number of points of each section, at least two.
+    design_variable_names, measure_names : sequence of str or None, default=None
+        Display names, one per design or measure column, also for unselected columns. None
+        selects ``$x_{1}$``, ... and ``$f_{1}$``, ...
+    line_options : dict or None, default=None
+        Properties that override the default style of the prediction lines.
     show_uncertainty : bool, default=True
-        True shades the band of two predicted standard deviations around each section
-        when the model's ``predict`` returns standard deviations. False, or a model
-        without them, draws the mean only.
-    variable_indices, measure_indices : sequence of int, optional
-        Zero-based design-variable and measure columns to plot, for example a few
-        columns for a figure of one paper column. None (the default) plots every column.
-        The panels follow the column order; the order of a selection does not change
-        it. The unselected design variables stay at the training centroid.
+        True shades the band of two predicted standard deviations around each section when
+        the model's ``predict`` returns standard deviations. False draws the mean only, with
+        the cheaper mean-only prediction where the model provides one.
+    variable_indices, measure_indices : sequence of int or None, default=None
+        Zero-based design-variable and measure columns to plot. None plots every column. The
+        panels follow the column order, whatever the order of the selection. Unselected
+        design variables stay at the training centroid.
 
     Returns
     -------
     matplotlib.figure.Figure
-        Figure with one axes for each selected measure/design-variable pair, one row per
-        measure and one column per design variable, and a legend above the axes. Each
-        axes contains the predicted centroid section, the optional uncertainty band, and
-        the projected training data.
+        New figure with one axes per selected measure and design variable (one row per
+        measure, one column per design variable) and a legend above them. Panels of one row
+        share the vertical axis and panels of one column the horizontal axis. With a band,
+        the figure states the largest band half-width per measure and the uncertainty kind,
+        so a band too narrow to see is not mistaken for a missing one. It also names each
+        measure whose band is narrower than 2 % of the axis range.
 
     Raises
     ------
     RuntimeError
         If the model has not retained fitted design and measure data.
     ValueError
-        If ``interpolation_points`` is below two, a name sequence has the wrong
+        If ``interpolation_points`` is below two or Boolean, a name sequence has the wrong
         length, or a selection is empty or holds an index outside the columns.
     TypeError
         If a selected index is not an integer.
-
-    Notes
-    -----
-    Hold all other design coordinates at the training centroid while varying one
-    coordinate across its observed range. Overlay training points projected onto that
-    coordinate and output.
-
-    The centroid is the mean training coordinate in each dimension. A section varies one
-    coordinate while fixing all others.
-    Projected training points show that coordinate and response while omitting the
-    remaining coordinates. A projected point can therefore lie far from a correct section:
-    its other coordinates differ from the centroid. With one design variable, the points
-    are the training data themselves.
-
-    The band spans the predicted mean plus and minus two standard deviations. For a
-    Gaussian marginal prediction, it holds the response with a probability of about 95 %.
-    The figure names the kind of uncertainty that the model reports: response
-    uncertainty includes observation noise, and latent uncertainty excludes it. With
-    one panel, the axes title states this kind and the largest band
-    half-width, so that a band too narrow to see is not mistaken for a missing one; with
-    several panels, a line under the panels states the largest half-width per measure
-    and the kind. The
-    band needs the full ``predict`` call; without it, the function uses the cheaper
-    mean-only prediction where the model provides one. The legend names the projected
-    training data "other variables vary": their distance from a section is not a
-    prediction error.
-
-    Panels of one row share their vertical axis and panels of one column their horizontal
-    axis, so the sections of one measure are directly comparable. The figure grows with
-    the panel count. The caller is responsible for closing the returned figure.
     """
 
     if isinstance(interpolation_points, bool) or interpolation_points < 2:
@@ -1466,22 +1319,21 @@ def plot_surrogate_sections(
 def _first_color(
     style: dict[str, object], keys: tuple[str, ...]
 ) -> tuple[float, float, float, float] | None:
-    """Return the first color of a surface style, for its rings and legend key.
+    """Return the first face color of a surface style as RGBA, or None for no visible face.
 
     Parameters
     ----------
     style : dict
         Matplotlib properties of a surface collection.
     keys : tuple of str
-        Property names that can hold the face color, in order of precedence, aliases
-        included.
+        Property names that can hold the face color, aliases included, in order of precedence.
 
     Returns
     -------
     tuple of float or None
-        Red, green, blue, and opacity of the first color. A sequence of colors gives its
-        first entry. None when the style has no face color, when it is ``None``, or when
-        it is ``"none"`` or an empty sequence (no visible face).
+        Red, green, blue, and opacity of the first color; a sequence of colors gives its first
+        entry. None when the style has no face color, or it is None, ``"none"``, or an empty
+        sequence.
     """
     value = next((style[key] for key in keys if key in style), None)
     if value is None:
@@ -1505,10 +1357,9 @@ def _contour_key(style: dict[str, object], label: str) -> LineCollection:
     Returns
     -------
     matplotlib.collections.LineCollection
-        An empty line collection with the color, line style, and line width of the
-        style. The collection parses these properties as a contour set does, including
-        sequences, arrays, ``"none"``, and the aliases ``color``, ``linestyle``, ``ls``,
-        and ``linewidth``. A missing color gives the neutral dark grey.
+        Empty line collection with the color, line style, and line width of the style, parsed
+        as a contour set parses them: sequences, arrays, ``"none"``, and the aliases ``color``,
+        ``linestyle``, ``ls``, and ``linewidth``. A missing color gives the neutral dark grey.
     """
     colors = next((style[key] for key in ("colors", "color") if key in style), None)
     if colors is None:
@@ -1533,24 +1384,21 @@ def _contour_key(style: dict[str, object], label: str) -> LineCollection:
 
 
 def _relation(name: str, operator: str, value: float) -> str:
-    """Return a comparison such as ``"$f_{1} < 0.300$"`` as one piece of mathematical text.
+    """Return a comparison such as ``"$f_{1} < 0.300$"`` as mathematical text.
+
+    A name in ``$...$`` joins one formula, so the spacing around the operator is that of a
+    formula. A plain name is followed by the operator and the value as mathematical text. The
+    operator is always mathematical text, because the Computer Modern text font has no ``<``
+    sign.
 
     Parameters
     ----------
     name : str
-        Display name of the measure; a name in ``$...$`` joins the formula.
+        Display name of the measure.
     operator : str
         ``"<"`` or ``">"``.
     value : float
         Right-hand side.
-
-    Returns
-    -------
-    str
-        One formula when the name is mathematical text, so the spacing around the
-        operator is that of a formula. Otherwise the plain name followed by the operator
-        and the value as mathematical text. The operator is always mathematical text,
-        because the Computer Modern text font has no ``<`` sign.
     """
     number = _number(value).strip("$")
     if name.startswith("$") and name.endswith("$") and name.count("$") == 2:
@@ -1568,6 +1416,14 @@ def _draw_rings(
 ) -> None:
     """Draw contour rings of an isosurface on up to five horizontal planes.
 
+    Each ring is the contour of ``volume`` at ``level`` on one plane of constant third
+    coordinate, from the contour generator of contourpy. The planes are the interior points of
+    seven evenly spaced levels. The axes draw in the stated order, not by depth, so the part of
+    a ring on the camera side of its center is drawn above the surfaces and the far part faint
+    and below them. This gives the correct depth cue for rings around a convex inner surface.
+    The near side is found in box units (each coordinate divided by its box side), as drawn, so
+    it does not depend on the units of the design variables.
+
     Parameters
     ----------
     axis : mpl_toolkits.mplot3d.axes3d.Axes3D
@@ -1579,26 +1435,9 @@ def _draw_rings(
     level : float
         Finite level of the isosurface.
     color : tuple of float
-        Red, green, and blue channels of the rings.
+        Red, green, and blue of the rings.
     spans : ndarray of shape (2,)
-        Side lengths of the design-space box in the first two coordinates. The view
-        draws the box as a cube, so a side length maps to the same drawn length.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each ring is the contour of ``volume`` at ``level`` on one plane of constant third
-    coordinate, found with the contour generator of Matplotlib (contourpy). The part of a
-    ring on the camera side of its center is drawn above the surfaces; the far part is
-    drawn faint and below them. The axes draw in the stated order, not by depth, so this
-    split gives the correct depth cue for rings around a convex inner surface. The near
-    side is found in box units (each coordinate divided by its box side), as drawn, so
-    the split does not depend on the units of the design variables. The planes are the
-    interior points of seven evenly spaced levels, so rings lie on up to five planes.
+        Side lengths of the design-space box in the first two coordinates.
     """
     from contourpy import contour_generator
 
@@ -1639,6 +1478,16 @@ def _draw_box_cuts(
 ) -> None:
     """Draw where an isosurface meets the six faces of the grid box.
 
+    A surface that leaves the box ends at a box face, and its open edge would look like a hole.
+    On each face, the cut is the contour of the face values at ``level``, from contourpy. The
+    cuts are thin grey lines below the markers, fainter on the three faces turned away from the
+    camera, because the surfaces lie in front of them.
+
+    A cap fills the part of a face where the values lie below ``level``, holes included; a face
+    wholly below ``level`` is filled completely. For the lower-limit surface, this part is the
+    cut face of the region predicted to violate the limit, so the region reads as a closed
+    solid instead of an open shell.
+
     Parameters
     ----------
     axis : mpl_toolkits.mplot3d.axes3d.Axes3D
@@ -1650,28 +1499,7 @@ def _draw_box_cuts(
     level : float
         Finite level of the isosurface.
     cap : tuple of float or None, default=None
-        Color of a cap that closes the region below ``level`` on each face. None draws
-        no cap.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A surface that leaves the box ends at the box faces; its open edge would otherwise
-    look like a hole in the surface. On each face, the cut is the contour of the face
-    values at ``level``, found with the contour generator of Matplotlib (contourpy).
-    The cuts are grey, so they differ from the colored contour rings of the surface.
-    The lines are thin and drawn below the markers; on the three faces turned away from
-    the camera they are fainter, because the surfaces lie in front of them.
-
-    A cap fills the part of a face where the values lie below ``level``, with the filled
-    contours of contourpy, holes included; a face that lies wholly below ``level`` is
-    filled completely. For the lower-limit surface, this part is the cut face of the
-    region predicted to violate the limit, so the region reads as a closed solid instead
-    of an open shell with a hole.
+        RGBA color of the caps. None draws no cap.
     """
     from contourpy import contour_generator
 
@@ -1743,20 +1571,7 @@ def _draw_box_cuts(
 
 
 def _draw_cuboid(axis: Axes3D, lower: np.ndarray, upper: np.ndarray) -> None:
-    """Draw the twelve edges of a box as thin dotted grey lines.
-
-    Parameters
-    ----------
-    axis : mpl_toolkits.mplot3d.axes3d.Axes3D
-        Three-dimensional axes with explicit drawing order.
-    lower, upper : ndarray of shape (3,)
-        Opposite corners of the box.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Draw the twelve edges of the box from ``lower`` to ``upper`` as dotted grey lines."""
     corners = np.array(
         [[upper[i] if (k >> i) & 1 else lower[i] for i in range(3)] for k in range(8)], dtype=float
     )
@@ -1771,21 +1586,10 @@ def _draw_cuboid(axis: Axes3D, lower: np.ndarray, upper: np.ndarray) -> None:
 def _limit_violation(
     values: np.ndarray, lower: float | np.ndarray, upper: float | np.ndarray
 ) -> np.ndarray:
-    """Return which response values violate inclusive lower and upper limits.
+    """Return where response values lie below ``lower`` or above ``upper``.
 
-    Parameters
-    ----------
-    values : ndarray
-        Response values of one measure.
-    lower, upper : float or ndarray
-        Inclusive limits, one value or one per column of ``values``; an infinite limit
-        never binds.
-
-    Returns
-    -------
-    ndarray of bool
-        True where a value lies below ``lower`` or above ``upper``. NaN is never a
-        violation.
+    The limits are inclusive, scalar or one per column; an infinite limit never binds. NaN is
+    never a violation.
     """
     with np.errstate(invalid="ignore"):
         return (values < lower) | (values > upper)
@@ -1806,13 +1610,8 @@ def _shade_unpredicted(
     view_lower, view_upper : ndarray of shape (2,)
         Corners of the drawn design-space box.
     query : tuple of two ndarray of shape (2,), or None
-        Lower and upper corners of the queried box, which stays white. None greys the
-        whole box (nothing is predicted there).
-
-    Returns
-    -------
-    None
-        No return value.
+        Lower and upper corners of the queried box, which stays white. None greys the whole
+        box.
     """
     axis.add_patch(
         Rectangle(
@@ -1839,7 +1638,7 @@ def _shade_unpredicted(
 
 
 def _training_range_outline(axis: Axes, lower: np.ndarray, upper: np.ndarray) -> Patch:
-    """Draw the training range of a two-dimensional map as a dotted outline.
+    """Draw the training range of a map as a dotted outline and return its legend key.
 
     Parameters
     ----------
@@ -1851,7 +1650,7 @@ def _training_range_outline(axis: Axes, lower: np.ndarray, upper: np.ndarray) ->
     Returns
     -------
     matplotlib.patches.Patch
-        The legend key of the outline, ``"training range"``.
+        Legend key ``"training range"``.
     """
     style: dict[str, Any] = {
         "facecolor": "none",
@@ -1880,10 +1679,13 @@ def _draw_limit_map(
 ) -> dict[str, Any]:
     """Draw the predicted violation region and the limit contours of one measure.
 
+    The violation region gets a light red fill and a separate, stronger red hatch. The hatch,
+    not the fill, separates it from the grey "not predicted" region also in grayscale.
+
     Parameters
     ----------
     axis : matplotlib.axes.Axes
-        Two-dimensional axes of the map.
+        Axes of the map.
     mesh : tuple of two ndarray
         Grid coordinates in ``"xy"`` indexing.
     surface : ndarray
@@ -1896,14 +1698,8 @@ def _draw_limit_map(
     Returns
     -------
     dict
-        Edge colors of the drawn contours, under ``"lower"`` and ``"upper"``. A limit
-        that the prediction does not reach has no entry.
-
-    Notes
-    -----
-    The region below the lower or above the upper limit gets a light red fill and a
-    separate, stronger red hatch. The hatch, not the fill, separates this region from
-    the grey "not predicted" region also in grayscale.
+        Edge colors of the drawn contours under ``"lower"`` and ``"upper"``. A limit that the
+        prediction does not reach has no entry.
     """
     plot_axis = cast(Any, axis)
     low, high = float(np.min(surface)), float(np.max(surface))
@@ -1957,8 +1753,8 @@ def _limit_map_keys(
     styles : tuple of dict
         Contour properties of the lower and the upper limit.
     drawn : dict
-        Edge colors of drawn contours by side, from :func:`_draw_limit_map`. A color left
-        to Matplotlib (``colors=None`` picks a colormap color) is read back from them.
+        Edge colors of the drawn contours, from :func:`_draw_limit_map`. A key reads its color
+        from there when Matplotlib chose it (``colors=None`` picks a colormap color).
     unpredicted : bool
         True adds the key of the grey "not predicted" region.
 
@@ -1966,8 +1762,8 @@ def _limit_map_keys(
     -------
     list of Artist
         The violation hatch (when a limit is finite), one key per finite limit, and the
-        optional grey key. Every finite limit has a key, also when no contour is drawn,
-        so the legend keeps its size from one iteration to the next.
+        optional grey key. Every finite limit has a key, also without a drawn contour, so the
+        legend keeps its size from one iteration to the next.
     """
     keys: list[Artist] = []
     if np.isfinite(limits[0]) or np.isfinite(limits[1]):
@@ -2014,14 +1810,13 @@ def _draw_designs(
     Parameters
     ----------
     axis : matplotlib.axes.Axes
-        Two- or three-dimensional axes; the columns of the design arrays are its
-        coordinates.
+        Two- or three-dimensional axes; the design columns are its coordinates.
     training : ndarray of shape (n_training, n_coordinates)
         Training designs of the model.
     violates : ndarray of bool, shape (n_training,)
-        True for a training design whose observed value violates a limit of the measure.
+        True where the observed value violates a limit of the measure.
     selected : ndarray of shape (n_selected, n_coordinates)
-        Designs selected in the iteration.
+        Designs selected in the round.
     training_style, evaluated_style : dict
         Scatter properties of the training and the selected designs.
 
@@ -2033,29 +1828,14 @@ def _draw_designs(
 
     Notes
     -----
-    A red cross inside the training circle marks an observed violation of this
-    measure's limits: such a design is bad. A white halo keeps the cross visible on the
-    red hatch.
-
-    An empty scatter keeps the default clipping: Matplotlib draws one marker at the
+    An empty scatter keeps the default clipping, because Matplotlib draws one marker at the
     figure corner for an unclipped scatter without points.
     """
     plot_axis = cast(Any, axis)
     depth = {"depthshade": False} if training.shape[1] == 3 else {}
 
     def unclipped(designs: np.ndarray) -> dict[str, bool]:
-        """Return ``clip_on=False`` for designs to draw, and nothing for no designs.
-
-        Parameters
-        ----------
-        designs : ndarray
-            Designs of one scatter, one row per design.
-
-        Returns
-        -------
-        dict
-            ``{"clip_on": False}`` when there is at least one design, else empty.
-        """
+        """Return ``{"clip_on": False}`` when ``designs`` has rows, else an empty dict."""
         return {"clip_on": False} if designs.shape[0] else {}
 
     points = plot_axis.scatter(*training.T, **{**unclipped(training), **depth, **training_style})
@@ -2075,6 +1855,11 @@ def _tint_hidden(
 ) -> None:
     """Blend the colors of hidden markers with a translucent surface in front of them.
 
+    A surface of opacity ``alpha`` in front of a marker shows
+    ``alpha * surface + (1 - alpha) * marker``. The markers are drawn over the surfaces, so the
+    function applies this blend to their face and edge colors. Invisible colors (opacity zero,
+    such as an open face) stay.
+
     Parameters
     ----------
     collection : PathCollection
@@ -2084,25 +1869,15 @@ def _tint_hidden(
     color : ndarray of shape (3,)
         Red, green, and blue of the surface.
     alpha : float
-        Strength of the color blend, in ``[0, 1]``.
+        Strength of the blend, in ``[0, 1]``.
     opacity : float, default=1.0
         Factor of the opacity of a hidden marker; zero hides it.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Notes
     -----
-    A surface of opacity ``alpha`` in front of a marker shows ``alpha * surface +
-    (1 - alpha) * marker``. The markers are drawn over the surfaces, so the function
-    applies this blend to their face and edge colors: a hidden marker looks as if seen
-    through the surface. Invisible colors (opacity zero, such as an open face) stay.
-
-    The colors are read with the two-dimensional :class:`PathCollection` methods, in
-    marker order. A three-dimensional scatter returns its colors in drawing (depth) order,
-    which is not defined before the first draw.
+    The colors are read with the two-dimensional :class:`PathCollection` methods, in marker
+    order. A three-dimensional scatter returns its colors in drawing (depth) order, which is
+    not defined before the first draw.
     """
     if not np.any(hidden):
         return
@@ -2124,29 +1899,23 @@ def _tint_hidden(
 def _record_snapshot(
     result: TopDownActiveLearningResult, record: TopDownIteration
 ) -> tuple[SurrogateModel, np.ndarray] | None:
-    """Return the pre-update model of a learning record and its training designs.
+    """Return the model snapshot of a learning record and its training designs, or None.
+
+    The module docstring gives the snapshot rule, including the use of
+    ``result.final_checkpoint``.
 
     Parameters
     ----------
     result : TopDownActiveLearningResult
         Result that holds ``record`` and the optional ``final_checkpoint``.
     record : TopDownIteration
-        One round record of ``result.iterations``.
+        One record of ``result.iterations``.
 
     Returns
     -------
     tuple of (SurrogateModel, ndarray) or None
-        The snapshot model and its training designs, shape ``(n_training, n_dimensions)``.
+        The snapshot model and its training designs of shape ``(n_training, n_dimensions)``.
         None when no snapshot is available.
-
-    Notes
-    -----
-    The snapshot is ``record.model_before_update``. When the record keeps none, and
-    ``result.final_checkpoint`` belongs to the same iteration number, the snapshot of the
-    checkpoint is used: a sparse policy with ``retain_final=True`` can keep the state
-    before the final update only there, because rounds without a novel design can follow
-    that update. A snapshot model without training designs counts as missing, because
-    the plotted query box and the training markers need them.
     """
     model = record.model_before_update
     checkpoint = result.final_checkpoint
@@ -2162,6 +1931,9 @@ def _batched_means(
 ) -> np.ndarray:
     """Predict the means of every output for grid rows, in checked row batches.
 
+    Each batch is checked before the next one is predicted, because a wrong row count would
+    otherwise shift the rows of later batches without an error.
+
     Parameters
     ----------
     model : SurrogateModel
@@ -2169,9 +1941,9 @@ def _batched_means(
     rows : ndarray of shape (n_rows, n_dimensions)
         Grid designs, at least one row.
     batch_size : int or None
-        Largest number of rows per model call; None predicts all rows in one call.
+        Largest number of rows per model call. None predicts all rows in one call.
     measure_count : int
-        Number of outputs that the result records; every batch must have this width.
+        Number of outputs in the result; every batch must have this width.
 
     Returns
     -------
@@ -2181,15 +1953,9 @@ def _batched_means(
     Raises
     ------
     ValueError
-        If a batch is not a :class:`~designoptpy.surrogate.Prediction`, has another row
-        count than its query, or another column count than ``measure_count``. A
-        nonfinite mean already raises when the model builds its ``Prediction``.
-
-    Notes
-    -----
-    With batches, a model that returned a wrong row count could shift the rows of the
-    later batches without an error. Each batch is therefore checked before the next one
-    is predicted.
+        If a batch is not a :class:`~designoptpy.surrogate.Prediction`, or its row or column
+        count does not match. A nonfinite mean already raises when the model builds its
+        ``Prediction``.
     """
     return _in_row_batches(
         lambda batch: (
@@ -2215,18 +1981,10 @@ def _observed_designs(result: TopDownActiveLearningResult, dimension: int) -> li
     Returns
     -------
     list of ndarray
-        Entry ``p`` belongs to ``result.iterations[p]``: the rows of
-        ``result.initial_designs`` (none when it is None), followed by the
-        ``selected_designs`` of every earlier record, in record order. Shape
-        ``(n_observed, dimension)``.
-
-    Notes
-    -----
-    This reconstruction uses measured coordinates only. It includes rejected designs (a
-    signed infinite response), which the training designs of a model leave out. After
-    :func:`~designoptpy.surrogate.train_top_down_mapping` resumes a fitted model,
-    ``initial_designs`` is an empty matrix, so the rows then hold only the designs of
-    earlier rounds.
+        Entry ``p`` belongs to ``result.iterations[p]``: the rows of ``initial_designs`` (none
+        when it is None), then the ``selected_designs`` of every earlier record, in record
+        order. Shape ``(n_observed, dimension)``. The module docstring states the limits of
+        this reconstruction.
     """
     initial = (
         np.empty((0, dimension))
@@ -2256,10 +2014,10 @@ def _new_figure(
     size : tuple of float
         Width and height in inches.
     figure_options : mapping or None
-        Matplotlib figure properties, applied with :meth:`Figure.set`; None applies none.
+        Matplotlib figure properties for :meth:`Figure.set`. None applies none.
     figures : list of Figure
-        Figures of the call. The new figure is appended before the properties are
-        applied, so a bad property closes it with the other figures of the call.
+        Figures of the call. The new figure is appended before the properties are applied, so
+        a bad property closes it with the other figures of the call.
 
     Returns
     -------
@@ -2274,16 +2032,7 @@ def _new_figure(
 
 
 def _no_snapshot_key() -> Patch:
-    """Return the legend key of a map region that is grey because no snapshot exists.
-
-    No inputs.
-
-    Returns
-    -------
-    matplotlib.patches.Patch
-        The grey key of :func:`_shade_unpredicted`, labeled
-        ``"not predicted (no model snapshot)"``.
-    """
+    """Return the grey legend key ``"not predicted (no model snapshot)"``."""
     return Patch(
         facecolor=_UNPREDICTED_COLOR,
         edgecolor=_UNPREDICTED_EDGE,
@@ -2313,219 +2062,124 @@ def plot_top_down_iteration_progress(
     figure_options: Mapping[str, object] | None = None,
     prediction_batch_size: int | None = 10_000,
 ) -> tuple[Figure, ...]:
-    """Plot every selected measure/iteration boundary from top-down active learning.
+    """Plot the predicted limit boundaries of each top-down learning round.
+
+    The function draws one figure per selected measure and learning record. A figure shows the
+    predicted boundaries of the model snapshot of the record, its training designs, and the
+    designs selected in the round. Two design variables give a map. Three give an isosurface
+    view or, with ``slices``, a figure of slice maps. A record without a snapshot gives an
+    observation-only figure. The module docstring defines these terms and explains how to read
+    the figures.
 
     Parameters
     ----------
     result : TopDownActiveLearningResult
-        Completed result retaining a two- or three-dimensional design space,
-        measures, limits, and iteration records.
+        Completed result with a two- or three-dimensional design space, measures, limits, and
+        round records.
     interpolation_points : int, default=80
-        Number of query coordinates per design dimension used for the
-        two-dimensional limit contours, also in each slice; must be at least two. The
-        model predicts ``interpolation_points**2`` designs per snapshot (and per slice).
-        Tradeoff: a smaller value costs less and draws the contours with visible straight
-        segments near sharp bends.
+        Grid points per design variable of a map and of each slice, at least two. The model
+        predicts ``interpolation_points**2`` designs per map. Tradeoff: a smaller value costs
+        less, but the contours show straight segments near sharp bends.
     isosurface_points : int, default=21
-        Number of query coordinates per design dimension used for the
-        three-dimensional limit isosurfaces; must be at least two. The default
-        is smaller than ``interpolation_points`` because the level set is
-        extracted cell by cell with marching tetrahedra.
-    training_options, evaluated_options : dict, optional
-        Scatter properties for model training designs and newly evaluated
-        designs, respectively. They replace the defaults: grey open circles for the
-        training designs and yellow diamonds for the new designs.
-    lower_boundary_options, upper_boundary_options : dict, optional
-        Artist properties used for finite lower and upper limits: contour
-        properties in two dimensions and in slices, and surface-collection properties
-        in the three-dimensional view. They replace the defaults described in the
-        notes; a caller face color for the upper limit fills the surface with that color
-        and draws its rings in it.
+        Grid points per design variable of the three-dimensional view, at least two. The model
+        predicts ``isosurface_points**3`` designs, and marching tetrahedra processes every
+        grid cell, so the default is smaller than ``interpolation_points``.
+    training_options, evaluated_options : dict or None, default=None
+        Scatter properties of the training designs and of the selected designs. They replace
+        the defaults: grey open circles and yellow diamonds.
+    lower_boundary_options, upper_boundary_options : dict or None, default=None
+        Properties of the finite lower and upper limits: contour properties in maps and
+        slices, surface-collection properties in the three-dimensional view. They replace the
+        defaults; a caller face color of the upper limit fills its surface and draws its rings.
     plot_domain : {"training", "design_space"}, default="training"
-        Region where the model is queried: the training extrema of each snapshot or the
-        full design-space box, consistently in 2-D/3-D. The view always shows the full
-        design-space box; with ``"training"``, the two-dimensional view and the slices
-        grey the part outside the training extrema, where nothing is predicted. With
-        ``"design_space"``, the two-dimensional view draws the training extrema as a
-        dotted outline ("training range"), so extrapolation beyond them stays visible.
-    measure_indices : sequence of int, optional
-        Zero-based output columns to plot. None (the default) plots every output.
-    iterations : sequence of int, optional
-        Iteration numbers, as stored in ``TopDownIteration.iteration``, to plot. None
-        (the default) plots the records whose round evaluated at least one design, and
-        every record that keeps a model snapshot. A round without a novel design has no
-        update and no new state, so the default leaves it out. An explicitly selected
-        record is always drawn, also without designs or snapshot.
-    design_variable_names : sequence of str, optional
-        Axis labels, one per design variable. The defaults are ``$x_{1}$``, ...
-    measure_names : sequence of str, optional
-        Display names, one per output column, used in titles and legends. The defaults
-        are ``$f_{1}$``, ...
+        Where the model is queried: ``"training"`` within the training extrema of each
+        snapshot, ``"design_space"`` in the whole design-space box. The view always shows the
+        whole box. With ``"training"``, maps and slices grey the part outside the training
+        extrema. With ``"design_space"``, a map draws the training extrema as a dotted
+        outline, so extrapolation stays visible.
+    measure_indices : sequence of int or None, default=None
+        Zero-based output columns to plot. None plots every output.
+    iterations : sequence of int or None, default=None
+        Iteration numbers (``TopDownIteration.iteration``) to plot. None plots each record
+        whose round evaluated at least one design or that keeps a snapshot; a round without a
+        novel design made no update and holds no new state. An explicitly selected record is
+        always drawn.
+    design_variable_names : sequence of str or None, default=None
+        Axis labels, one per design variable. None selects ``$x_{1}$``, ...
+    measure_names : sequence of str or None, default=None
+        Display names, one per output, for titles and legends. None selects ``$f_{1}$``, ...
     equal_aspect : bool or None, default=None
-        True draws one unit of the two plotted design variables with the same length, so
-        that a circle stays a circle; False fills the axes. None (the default) selects
-        True when the longer side of the plotted box is at most three times the shorter
-        side. Two-dimensional maps and slices only.
+        Maps and slices only. True draws one unit of both plotted design variables with the
+        same length; False fills the axes. None selects True when the longer side of the box
+        is at most three times the shorter side.
     slices : int or None, default=None
-        Three dimensions only. None (the default) draws the three-dimensional view with
-        limit isosurfaces. A positive integer ``k`` draws ``k`` two-dimensional maps
-        instead: sections at fixed values of the third design variable, at the centers
-        of ``k`` equal slabs of its range. Each map shows the training and selected
-        designs of its slab.
+        Three dimensions only. None draws the three-dimensional view. A positive integer ``k``
+        draws ``k`` slice maps instead. Slices show where the boundaries lie inside the box,
+        which the three-dimensional view shows only in projection. ``k`` slices cost ``k``
+        times the predictions of one map. With ``plot_domain="training"``, a slice outside
+        the training range of the third variable is grey.
     max_columns : int, default=3
-        Slice figures only: the largest number of slice panels per row, at least one.
-        The figure keeps its 6.4-inch width, so fewer columns give larger panels in a
-        taller figure, for example 2 to inspect individual designs.
+        Slice figures only: largest number of slice panels per row, at least one. The figure
+        keeps its 6.4-inch width, so fewer columns give larger panels in a taller figure.
     maximum_figures : int, default=512
-        Largest number of figures that one call may create, a positive integer. The
-        call raises before any figure, prediction, or warning when the selected
-        measures times the selected records exceed it. Each open figure keeps its
-        artists in memory until the caller closes it, and a long run keeps one record
-        per round, so the default selection asks for one figure per round and measure.
-        Select fewer records or measures, or raise the limit.
+        Largest number of figures of one call, at least one. Each open figure keeps its
+        artists in memory until the caller closes it, and the default selection asks for one
+        figure per round and measure. Select fewer records or measures, or raise the limit.
     figure_options : mapping or None, default=None
-        Matplotlib figure properties applied with :meth:`Figure.set` to every figure
-        that the call creates, immediately after its creation, for example
-        ``{"dpi": 72}``. None applies none.
+        Matplotlib figure properties applied with :meth:`Figure.set` to every new figure right
+        after its creation, for example ``{"dpi": 72}``. None applies none.
     prediction_batch_size : int or None, default=10000
-        Largest number of grid designs per model call, a positive integer. None predicts
-        the grid of one map, slice, or volume in one call. The option bounds the working
-        memory of each call, not the cached grid predictions. The results agree with one
-        call up to floating-point rounding, because a model can group the arithmetic of
-        different row counts differently.
+        Largest number of grid designs per model call, at least one. None predicts the grid of
+        one map, slice, or volume in one call. The option bounds the working memory of each
+        call, not the cached predictions. The results agree with one call up to rounding,
+        because a model can group its arithmetic differently for other row counts.
 
     Returns
     -------
     tuple of matplotlib.figure.Figure
-        One newly created figure per selected measure and selected record. A record
-        with a model snapshot shows the predicted boundaries; a record without one gives
-        an observation-only figure (see the notes). The figures are ordered by measure,
-        then by iteration in the order of ``result.iterations``; the order of a selection
-        does not change this order, and a repeated entry adds no figure. Zero selected
-        figures give an empty tuple without a warning. The title starts with
-        ``"Iteration <number>: <measure name>"``, followed by ``", model before the
-        update"`` or ``", model snapshot unavailable"``, and states the design count; it
-        is the title of ``figure.axes[0]``: the axes of a single map or view, or the
-        empty header axes above the panels of a slice figure.
+        One new figure per selected measure and record, ordered by measure and then by the
+        order of ``result.iterations``. The order of a selection does not change this order,
+        and a repeated entry adds no figure. Zero selected figures give an empty tuple
+        without a warning. The title of ``figure.axes[0]`` (a map, a view, or the empty header
+        axes of a slice figure) starts with ``"Iteration <number>: <measure name>"``, followed
+        by ``", model before the update"`` or ``", model snapshot unavailable"``, and states the
+        design count.
 
     Raises
     ------
     ValueError
-        If resolutions, plot_domain, or the design dimension are invalid, or if
-        ``result.iterations`` is empty (a run with ``retain_trace=False`` or zero
-        rounds), or if a model snapshot holds zero training designs ("progress snapshots
-        must hold at least one training design"). If a measure index lies outside the
-        output columns, if an iteration number matches no record, if a name sequence has
-        the wrong length, if ``slices``, ``max_columns``, ``maximum_figures``, or
-        ``prediction_batch_size`` is below one, or if the selection requests more than
-        ``maximum_figures`` figures.
-        Also if a prediction batch is not a ``Prediction``, has another row count than
-        its query, or another column count than ``result.measures``.
+        If the result has no design space, or a resolution, ``plot_domain``, or the design
+        dimension is invalid. If
+        ``result.iterations`` is empty (a run with ``retain_trace=False`` or zero rounds), or
+        a snapshot holds zero training designs. If a measure index lies outside the outputs,
+        an iteration number matches no record, or a name sequence has the wrong length. If
+        ``slices``, ``max_columns``, ``maximum_figures``, or ``prediction_batch_size`` is below
+        one, or the selection asks for more than ``maximum_figures`` figures. If a prediction
+        batch is not a ``Prediction``, or its row or column count does not match.
     TypeError
         If a measure index, an iteration number, ``slices``, ``max_columns``,
-        ``maximum_figures``, or ``prediction_batch_size`` is not an integer, or if
+        ``maximum_figures``, or ``prediction_batch_size`` is not an integer, or
         ``figure_options`` is not a mapping or None.
 
     Warns
     -----
     MissingModelSnapshotWarning
-        Once per call, when at least one selected record has no model snapshot. The
-        message names the sorted iteration numbers of these records.
+        Once per call, when at least one selected record has no snapshot. The message names
+        the sorted iteration numbers of these records.
 
     Notes
     -----
-    Both dimensional routes use the same selected plot domain. Retain full
-    models or model checkpoints during training to draw progress boundaries.
-    If rendering fails, close figures created here. The caller owns returned figures.
-    All checks, the selection, and the figure budget come before the first figure,
-    the first prediction, and the warning.
-    The call creates one figure for each selected output and each selected record.
-    Each snapshot predicts ``interpolation_points**2`` (two dimensions),
-    ``slices * interpolation_points**2`` (slices), or ``isosurface_points**3`` grid
-    designs once, in consecutive batches of at most ``prediction_batch_size`` rows,
-    and the cache keeps these predictions until the call returns. Each batch must hold
-    one finite row per query design and one column per output of ``result.measures``;
-    it is checked before the next batch is predicted, because a wrong row count would
-    otherwise shift the rows of later batches without an error.
-    Unselected snapshots are not predicted, and unselected outputs get no isosurface
-    extraction. A selection therefore reduces the figure count, the open-figure memory,
-    and the plotting work in proportion.
+    All checks, the selection, and the figure limit come before the first figure, prediction,
+    and warning. Each selected snapshot predicts its grid once, in batches of at most
+    ``prediction_batch_size`` rows, and the predictions of all outputs are cached until the
+    call returns. Unselected snapshots are not predicted, and unselected outputs get no
+    isosurface extraction, so a selection reduces the work in proportion.
 
-    The function uses each retained pre-update model to predict finite response limits
-    over the selected plotting domain. It shows the training designs of the model and the
-    new evaluations of that iteration. The snapshot of a record is its
-    ``model_before_update``. When that is None and ``result.final_checkpoint`` has the
-    same iteration number, the snapshot of the checkpoint is used: a sparse policy with
-    ``retain_final=True`` can keep the state before the final update only there. A
-    snapshot without training designs counts as missing. The function reuses each
-    record's grid and complete prediction across output plots. Storing these
-    intermediate results for reuse is caching; it avoids repeated predictions within
-    this plotting call.
-
-    A record without a model snapshot (sparse retention, ``METRICS_ONLY``, or a round
-    without an update) gives an observation-only figure, which calls no model. Its
-    observed designs are the rows of ``result.initial_designs`` followed by the
-    selected designs of every earlier record of ``result.iterations``; they take the
-    training style with the legend label ``"observed design"`` (a ``label`` in
-    ``training_options`` still wins), and the selected designs keep their diamonds. The
-    two-dimensional map and every slice are grey over the whole design-space box
-    (``"not predicted (no model snapshot)"``); the three-dimensional view shows the
-    empty design-space cube and the note ``"no model snapshot: no predicted boundary"``.
-    ``plot_domain`` has no effect there, and no observed-violation cross is drawn,
-    because the reconstructed designs carry no aligned measures. The reconstruction has
-    two limits: it includes rejected designs (a signed infinite response), which the
-    training designs of a model leave out, and after
-    :func:`~designoptpy.surrogate.train_top_down_mapping` resumes a fitted model,
-    ``initial_designs`` is an empty matrix, so only the designs of earlier rounds
-    appear. Observations locate the measured designs, but a fitted boundary needs the
-    model state before the update, so the figure cannot reconstruct it.
-
-    Each figure shows one measure and the model before the update of that iteration.
-    The predicted lower-limit boundary is blue and dashed, and the predicted
-    upper-limit boundary is purple and solid. In a two-dimensional map, the region where
-    the model predicts a violation of either limit of this measure is hatched in red: a
-    design there is predicted to be bad, because a bad design violates at least one
-    requirement. The unhatched region meets the limits of this measure only; other
-    measures can still make a design there bad. Training designs are grey open
-    circles; a red cross with a white halo inside a circle marks an observed value that
-    violates a limit of this measure (a bad design). The designs that the model
-    selected in this iteration, for any measure, are yellow diamonds. The limits are
-    inclusive. The view is the design-space box; markers on its faces are drawn whole.
-    The legend lists every finite limit in every iteration, so the axes keep their
-    place from one iteration to the next; regions and limits fill its left column and
-    designs its right column. The "not predicted" grey is darker than the hatched
-    region on average, so the two regions differ also in grayscale.
-
-    In the three-dimensional view, the lower-limit surface is a filled, shaded blue
-    surface. The upper-limit surface is a faint flat fill with contour rings on up to
-    five horizontal planes, so the two differ also without color and the lower surface
-    stays visible. Where a surface leaves the design box, a thin line marks its cut on
-    the box faces. The legend states the violated side as an inequality, such as
-    "violated where f < 0.300". The markers are drawn over the surfaces. A training
-    ring that lies behind the shaded surface, as seen from the initial camera, is tinted
-    toward the surface tone, as if seen through it, and a legend key shows a dimmed ring
-    with a dimmed cross ("behind the solid surface"); a mark in front keeps
-    its legend look. Hidden crosses and diamonds lose
-    their white halo and recede toward the surface tone but keep their hue, so their
-    meaning does not change with depth. The tint is at least
-    60 % strong, more than the surface opacity, so that it stays visible at print size.
-    The faint upper-limit fill hides no marker. Rotating the figure interactively does
-    not update the tint. The box is drawn as a cube.
-
-    A slice is a section of the three-dimensional prediction at one value of the third
-    design variable, drawn like a two-dimensional map. A slice figure shows where the
-    boundaries lie inside the box, which the isosurface view shows only in projection.
-    The designs of a slab are projected onto its slice, so their distance from a
-    boundary in the map is approximate. Each slice predicts its own grid, so ``k``
-    slices cost ``k`` times the predictions of one two-dimensional map. With
-    ``plot_domain="training"``, a slice outside the training range of the third
-    variable is grey: nothing is predicted there.
-
-    An isosurface contains points with the same response value. Marching tetrahedra
-    splits grid cells into four-corner solids.
-    A snapshot is an independent saved model copy; checkpoints retain such copies at
-    selected rounds.
-    Artists are Matplotlib plot objects whose properties control appearance.
+    A record has no snapshot under a sparse retention policy, under ``METRICS_ONLY``, or after
+    a round without an update. Retain snapshots during training to draw boundaries. An
+    observation-only figure calls no model, and ``plot_domain`` has no effect there. Its
+    observed designs take the training style with the label ``"observed design"``, unless
+    ``training_options`` sets a label.
     """
 
     for name, value in (
@@ -2882,7 +2536,7 @@ def plot_top_down_iteration_progress(
 
 
 def _frame_map(axis: Axes, box_lower: np.ndarray, box_upper: np.ndarray, square: bool) -> None:
-    """Set the view of a two-dimensional map to the design-space box, with a closed frame.
+    """Set the view of a map to the design-space box, with a closed frame.
 
     Parameters
     ----------
@@ -2892,11 +2546,6 @@ def _frame_map(axis: Axes, box_lower: np.ndarray, box_upper: np.ndarray, square:
         Corners of the design-space box; the first two coordinates are drawn.
     square : bool
         True draws one unit of both coordinates with the same length.
-
-    Returns
-    -------
-    None
-        No return value.
     """
     axis.set_xlim(float(box_lower[0]), float(box_upper[0]))
     axis.set_ylim(float(box_lower[1]), float(box_upper[1]))
@@ -2914,7 +2563,10 @@ def _frame_map(axis: Axes, box_lower: np.ndarray, box_upper: np.ndarray, square:
 def _volume_axes(
     figure: Figure, box_lower: np.ndarray, box_upper: np.ndarray, x_names: tuple[str, ...]
 ) -> Axes3D:
-    """Add the three-dimensional axes of a progress view: the design-space cube and camera.
+    """Add the three-dimensional axes of a progress view: the design-space cube and its camera.
+
+    The limits, the cube, and the camera fix the projection that the depth test of
+    :func:`_hidden_behind` reads, so they are set before any marker is drawn.
 
     Parameters
     ----------
@@ -2928,15 +2580,9 @@ def _volume_axes(
     Returns
     -------
     mpl_toolkits.mplot3d.axes3d.Axes3D
-        Axes with an explicit drawing order (``computed_zorder=False``), the box as
-        limits, the camera of the progress views (elevation 24 degrees, azimuth -55
-        degrees), the box drawn as a cube, at most four round ticks per axis, and light
-        pane grids.
-
-    Notes
-    -----
-    The limits, the cube, and the camera fix the projection, which the depth test of
-    :func:`_hidden_behind` reads, so they are set before any marker is drawn.
+        Axes with explicit drawing order (``computed_zorder=False``), the box as limits, the
+        camera of :data:`_VIEW_ELEVATION` and :data:`_VIEW_AZIMUTH`, the box drawn as a cube,
+        and at most four round ticks per axis.
     """
     # Light pane grids stay behind the surfaces and markers.
     with plt.rc_context({"grid.color": "#e3e3e3", "grid.linewidth": 0.6}):
@@ -2969,15 +2615,15 @@ def _observation_figure(
     figure_options: Mapping[str, object] | None,
     figures: list[Figure],
 ) -> Figure:
-    """Draw the observation-only progress figure of a record without a model snapshot.
+    """Draw the observation-only figure of a two- or three-dimensional record without a snapshot.
 
     Parameters
     ----------
     box : tuple of two ndarray
-        Lower and upper corners of the design-space box, with two or three coordinates.
+        Lower and upper corners of the design-space box.
     designs : tuple of two ndarray
-        Observed designs (the initial designs and the selected designs of earlier
-        records) and the selected designs of the record, one row per design.
+        Observed designs (from :func:`_observed_designs`) and the selected designs of the
+        record, one row per design.
     design_styles : tuple of dict
         Scatter properties of the observed and of the selected designs.
     x_names : tuple of str
@@ -2985,28 +2631,19 @@ def _observation_figure(
     square : bool
         Two dimensions: True draws one unit of both coordinates with the same length.
     title : str
-        Axes title, two lines.
+        Axes title.
     figure_options : mapping or None
         Caller figure properties, applied right after the figure is created.
     figures : list of Figure
-        Figures of the call; the new figure is appended at once, so a later error closes
-        it.
+        Figures of the call; the new figure is appended at once, so a later error closes it.
 
     Returns
     -------
     matplotlib.figure.Figure
-        Figure with one axes. Two dimensions: the design-space box, grey everywhere,
-        with the legend key ``"not predicted (no model snapshot)"``. Three dimensions:
-        the design-space cube without surfaces and the note
-        ``"no model snapshot: no predicted boundary"`` under the axes. Both show the
-        observed designs and the selected designs, and the legend keeps the row
-        reservation of the predicted figures, so the axes keep their size.
-
-    Notes
-    -----
-    The figure calls no model. The observed designs carry no aligned measures, so no
-    observed-violation cross is drawn, and nothing is predicted, so ``plot_domain`` has
-    no effect.
+        Figure with one axes. Two dimensions: the box, grey everywhere, with the key
+        ``"not predicted (no model snapshot)"``. Three dimensions: the empty cube and the note
+        ``"no model snapshot: no predicted boundary"``. The legend keeps the row reservation
+        of the predicted figures, so the axes keep their size.
     """
     box_lower, box_upper = box
     observed, selected = designs
@@ -3061,19 +2698,20 @@ def _slice_figure(
 ) -> Figure:
     """Draw one slice figure of a three-dimensional record, predicted or observation-only.
 
+    The slab edges divide the box range of the third design variable into ``count`` equal
+    parts. A design belongs to the slab that contains its third coordinate; the upper box face
+    belongs to the last slab.
+
     Parameters
     ----------
     predict : callable or None
-        Predicted means of every output for a matrix of grid designs, from the
-        pre-update model of the iteration (in checked row batches). None draws the
-        observation-only figure of a record without a model snapshot: no prediction,
-        every slice grey.
+        Predicted means of every output for a matrix of grid designs, from the snapshot. None
+        draws the observation-only figure: no prediction, every slice grey.
     record_index : int
         Key of the record in ``cache``.
     cache : dict
-        Slice predictions per record: the grid and, per slice, the predicted outputs
-        (None for a slice outside the queried range). Filled on first use; not used
-        without ``predict``.
+        Per record: the grid and, per slice, the predicted outputs (None outside the queried
+        range). Filled on first use; not used without ``predict``.
     measure_index : int
         Zero-based output column of the figure.
     count : int
@@ -3089,8 +2727,8 @@ def _slice_figure(
     styles : tuple of dict
         Contour properties of the lower and the upper limit.
     designs : tuple of ndarray
-        Training designs (observed designs without ``predict``), their observed-violation
-        flags, and the selected designs.
+        Training (or observed) designs, their observed-violation flags, and the selected
+        designs.
     design_styles : tuple of dict
         Scatter properties of the training (or observed) and the selected designs.
     x_names : tuple of str
@@ -3098,8 +2736,8 @@ def _slice_figure(
     measure_name : str
         Display name of the measure.
     unpredicted : bool
-        True greys the part of each slice outside the queried box and reserves the
-        fourth legend row of the grey key.
+        True greys the part of each slice outside the queried box and reserves the legend row
+        of the grey key.
     square : bool
         True draws one unit of both map coordinates with the same length.
     title : str
@@ -3107,23 +2745,13 @@ def _slice_figure(
     figure_options : mapping or None
         Caller figure properties, applied right after the figure is created.
     figures : list of Figure
-        Figures of the call; the new figure is appended at once, so a later error
-        closes it.
+        Figures of the call; the new figure is appended at once, so a later error closes it.
 
     Returns
     -------
     matplotlib.figure.Figure
-        Figure with one map axes per slice, at most ``max_columns`` per row, in
-        increasing order of the third design variable, and a legend above them.
-
-    Notes
-    -----
-    The slab edges divide the box range of the third design variable into ``count``
-    equal parts, and each slice lies at the center of its slab. A design belongs to the
-    slab that contains its third coordinate; the upper box face belongs to the last slab.
-    Without ``predict``, the legend holds the grey key
-    ``"not predicted (no model snapshot)"`` and the two design keys, and the footer keeps
-    only its first clause, because no region is predicted.
+        Figure with one map per slice, at most ``max_columns`` per row, in increasing order of
+        the third design variable, and a legend above them.
     """
     observation_only = predict is None
     box_lower, box_upper = box
@@ -3281,7 +2909,11 @@ def _draw_volume_view(
     x_names: tuple[str, ...],
     measure_name: str,
 ) -> tuple[tuple[PathCollection, PathCollection, PathCollection], list[str]]:
-    """Draw the three-dimensional view: limit isosurfaces, rings, and tinted designs.
+    """Draw the three-dimensional view: limit isosurfaces, rings, box cuts, and depth-cued designs.
+
+    Only a surface of at least :data:`_OCCLUDING_OPACITY` opacity (by default the shaded
+    lower-limit surface) hides markers. Every hidden mark follows :func:`_recede`. The caller
+    adds the legend key of :func:`_depth_key`.
 
     Parameters
     ----------
@@ -3290,8 +2922,7 @@ def _draw_volume_view(
     handles : list
         Legend keys; the function appends one key per finite limit.
     predict : callable
-        Predicted means of every output for a matrix of grid designs, from the
-        pre-update model of the iteration (in checked row batches).
+        Predicted means of every output for a matrix of grid designs, from the snapshot.
     record_index : int
         Key of the record in ``cache``.
     cache : dict
@@ -3318,23 +2949,11 @@ def _draw_volume_view(
     Returns
     -------
     legend_artists : tuple of PathCollection
-        Legend handles of the training points, crosses, and selected points of
-        :func:`_draw_designs`: copies made before the depth cue, so the keys show the
-        plain marks; the axes hold the faded originals.
+        Copies of the training, cross, and selected scatters of :func:`_draw_designs`, made
+        before the depth cue, so the legend keys show the plain marks.
     unreached : list of str
-        ``"lower limit"`` and ``"upper limit"`` for each finite limit whose surface the
+        ``"lower limit"`` or ``"upper limit"`` for each finite limit whose surface the
         prediction does not reach in the prediction range.
-
-    Notes
-    -----
-    Only a surface of at least 20 % opacity (the shaded lower-limit surface by default)
-    hides markers; the faint upper-limit fill does not. Every hidden mark (ring, cross,
-    diamond) follows one rule, see :func:`_recede`: a dimmed core and a thin light halo,
-    both in tones of the surface. The caller adds the legend key of :func:`_depth_key`.
-    The axes use an explicit drawing order (``computed_zorder=False``), so the markers
-    lie on top of the surfaces. The limits, the cube box, and the camera are set before
-    the markers, because the depth test of :func:`_hidden_behind` uses the final
-    projection.
     """
     box_lower, box_upper = box
     unreached: list[str] = []
@@ -3459,20 +3078,11 @@ def _draw_volume_view(
 
 
 def _depth_key(lower_style: dict[str, object]) -> _PairKey:
-    """Return the legend key of the depth cue: a dimmed ring and a dimmed cross.
+    """Return the legend key of the depth cue: a dimmed ring and a dimmed cross side by side.
 
-    Parameters
-    ----------
-    lower_style : dict
-        Surface properties of the lower-limit surface; its face color sets the tones.
-
-    Returns
-    -------
-    _PairKey
-        A ring and a cross side by side, in the colors that a hidden training design and
-        a hidden observed violation take, labeled
-        ``"behind the solid surface"`` (the shaded lower-limit surface; the short label
-        keeps the legend in two columns).
+    The colors are those that a hidden training design and a hidden observed violation take
+    behind the lower-limit surface of ``lower_style``. The short label
+    ``"behind the solid surface"`` keeps the legend in two columns.
     """
     surface = np.asarray(
         (
@@ -3517,6 +3127,13 @@ def _recede(
 ) -> None:
     """Redraw the hidden marks of a scatter as receding marks behind a surface.
 
+    A hidden mark is blended 50 % toward a dark tone of the surface (40 % of its color), and a
+    thin halo in a light tone of the surface (30 % of its color, 70 % white) replaces any white
+    halo. The dark core contrasts with the lit part of the surface and the light halo with its
+    shaded part, so the mark stays visible everywhere. Both tones belong to the surface, so the
+    mark reads as seen through it, and the hue stays. A ring takes a thinner halo than a cross
+    or a diamond, so it does not read as a bullseye.
+
     Parameters
     ----------
     axis : mpl_toolkits.mplot3d.axes3d.Axes3D
@@ -3532,43 +3149,16 @@ def _recede(
     surface : ndarray of shape (3,)
         Flat color of the surface.
     covered : ndarray of bool or None
-        None replaces ``collection`` with a scatter of the marks in front. An array keeps
-        ``collection`` with its hidden marks made transparent, so it still holds every
-        position; True marks a design that another mark covers (a cross over a ring), so
-        its hidden mark is not drawn again.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    A hidden mark is a two-tone mark: its colors are blended 50 % toward a dark tone of
-    the surface (40 % of its color), and a thin halo in a light tone of the surface (30 %
-    of its color, 70 % white) replaces any white halo: 1.6 points around a ring, 2.2
-    points around a cross or a diamond. The dark core contrasts with the
-    lit part of the surface and the light halo with its shaded part, so the mark stays
-    visible everywhere; both tones belong to the surface, so the mark reads as seen
-    through it. The hue stays (red reddish, yellow yellowish, grey grey).
+        None replaces ``collection`` with a scatter of the marks in front, because a path
+        effect draws also for a transparent mark. An array keeps ``collection`` with its
+        hidden marks made transparent, so it still holds every position; True marks a design
+        that another mark covers (a cross over a ring), whose hidden mark is not drawn again.
     """
     if not np.any(hidden):
         return
 
     def rows(mask: np.ndarray) -> dict[str, object]:
-        """Return the style with per-mark values limited to the rows of a mask.
-
-        Parameters
-        ----------
-        mask : ndarray of bool
-            One entry per row of ``positions``.
-
-        Returns
-        -------
-        dict
-            ``style`` with each per-mark array (sizes, line widths, or one color per mark)
-            replaced by its rows in ``mask``; a single value stays.
-        """
+        """Return ``style`` with each per-mark size, line width, or color limited to ``mask``."""
         count = positions.shape[0]
         limited: dict[str, object] = dict(style)
         if count < 2:
@@ -3635,78 +3225,55 @@ def plot_top_down_learning_history(
 ) -> Figure:
     """Plot how the predicted limit status settles and how many designs each round evaluated.
 
+    The module docstring explains the changed-status share and its limits.
+
     Parameters
     ----------
     result : TopDownActiveLearningResult
-        Completed result with a design space and a final model. Any design dimension.
+        Completed result with a design space and a final model, of any design dimension.
     evaluation_points : int, default=4000
-        Number of uniformly random designs in the design-space box at which every model
-        snapshot and the final model are compared; at least one. Tradeoff: the share is
-        a Monte Carlo estimate with a standard error of at most ``50 / sqrt(n)``
-        percentage points (0.8 for the default); a larger value is more accurate and
-        costs proportionally more predictions per snapshot.
-    measure_indices : sequence of int, optional
-        Zero-based output columns to compare. None (the default) takes every output
-        with at least one finite limit.
-    measure_names : sequence of str, optional
-        Display names, one per output column. The defaults are ``$f_{1}$``, ...
+        Number of uniform random comparison designs in the design-space box, at least one.
+        Tradeoff: the share is a Monte Carlo estimate with a standard error of at most
+        ``50 / sqrt(n)`` percentage points (0.8 for the default). A larger value is more
+        accurate and costs proportionally more predictions per snapshot.
+    measure_indices : sequence of int or None, default=None
+        Zero-based output columns to compare. None takes every output with at least one
+        finite limit.
+    measure_names : sequence of str or None, default=None
+        Display names, one per output. None selects ``$f_{1}$``, ...
     seed : int, default=0
-        Seed of the random comparison designs; the same seed gives the same figure.
+        Seed of the comparison designs; the same seed gives the same figure.
 
     Returns
     -------
     matplotlib.figure.Figure
-        Newly created figure with two axes that share the iteration axis, and a legend
-        above them. ``figure.axes[0]`` holds the changed-status share in percent, one line
-        per compared measure plus one for all of them together when several are compared.
-        ``figure.axes[1]`` holds the number of designs evaluated in each round, colored by
-        the round kind.
+        New figure with two axes that share the iteration axis, and a legend above them.
+
+        ``figure.axes[0]`` holds the changed-status share in percent: one line per compared
+        measure, and one "combined" line (meets all compared limits or not) when several are
+        compared. A round without a snapshot leaves a gap, and a comparison design with a
+        nonfinite prediction is left out of that round's share. The vertical axis is linear
+        from zero to the resolution (one comparison design, drawn dotted) and logarithmic
+        above it, so a change of a few designs stays visible next to a large early change.
+        The title calls the status of the last snapshot settled only when no comparison
+        design differs; otherwise it states the share that still differs. With several
+        measures, the status is the combined one, and the title names each measure whose own
+        last share is at or above the resolution.
+
+        ``figure.axes[1]`` holds the number of designs evaluated in each round: a filled
+        yellow bar for a limit round and an open bar with a purple outline and dot hatch for
+        an exploration round, so the kinds differ also without color. Above 40 rounds, steps
+        replace the bars. The title states the initial design count.
 
     Raises
     ------
     ValueError
-        If the result has no design space or no final model, if it completed rounds but
-        holds no round records (trained with ``retain_trace=False``), if
-        ``evaluation_points`` is below one, if a measure selection is empty or outside
-        the output columns, or if a name sequence has the wrong length.
+        If the result has no design space or no final model, or it completed rounds but holds
+        no round records (trained with ``retain_trace=False``). If ``evaluation_points`` is
+        below one, a measure selection is empty or outside the outputs, or a name sequence
+        has the wrong length.
     TypeError
         If ``evaluation_points``, ``seed``, or a measure index is not an integer.
-
-    Notes
-    -----
-    The upper panel answers whether the learned boundary has stopped moving. For each
-    model snapshot (the model before the update of a round), the function predicts the
-    measures at the comparison designs and classifies each design: it meets the limits
-    of a measure, or it violates them. The panel plots the percentage of comparison
-    designs whose class differs from the class that the final model predicts. A curve
-    that falls to zero and stays there means that later updates no longer change the
-    predicted region; a late rise means that an update moved the boundary. The line
-    "combined" uses the combined class, which meets all compared limits or not. The
-    vertical axis spans 0 to 100 % on a symmetric logarithmic scale: linear from zero
-    to the resolution (one comparison design, ``100 / evaluation_points`` percent,
-    drawn as a dotted line) and logarithmic above it, so a change of a few designs late
-    in the run stays visible next to a large early change. The title states the status
-    of the last snapshot: settled only when no comparison design differs (the share lies
-    below the resolution, which is one design), otherwise not settled with the share that
-    still differs. With several measures, the status is the combined status, and the
-    title names each measure whose own last share is at or above the resolution, with that
-    share, on further lines (three measures per line). The status uses the last snapshot
-    only, so an earlier swing of one design is visible in the curve, not in the title.
-    The comparison designs are uniform in the box, so the percentage estimates the share
-    of the design-space volume. A round without a snapshot leaves a gap. A comparison
-    design with a nonfinite prediction is left out of that round's share.
-
-    The lower panel shows how many designs each round evaluated: a filled yellow bar for a
-    limit round (designs near a predicted boundary) and an open bar with a purple outline
-    and dot hatch for an exploration round (designs in unexplored regions), so the kinds
-    differ by fill and texture, not only by color. These item colors come after the blue and cyan
-    of the first two measure lines above; grey stays for references. Above 40 rounds,
-    steps replace the bars. The panel title states the initial design count.
-
-    The final model is the reference, not the truth: zero disagreement means that the
-    model stopped changing, not that it is correct. Compare with held-out data, for
-    example with :func:`plot_cross_validation_predictions`, to judge the accuracy.
-    The caller is responsible for closing the returned figure.
     """
     if result.design_space is None:
         raise ValueError("result does not contain its design space")
@@ -3737,18 +3304,9 @@ def plot_top_down_learning_history(
     columns = list(compared)
 
     def status(model: SurrogateModel) -> tuple[np.ndarray, np.ndarray]:
-        """Return the violation class and its availability at the comparison designs.
+        """Return the predicted violation of each compared measure, and where it is finite.
 
-        Parameters
-        ----------
-        model : SurrogateModel
-            Fitted model to classify with.
-
-        Returns
-        -------
-        violates, available : ndarray of bool, shape (n_points, n_compared)
-            Predicted violation of each compared measure, and whether the prediction is
-            finite.
+        Both arrays have shape (n_points, n_compared).
         """
         values = np.asarray(_mean_prediction(model, designs).mean, dtype=float)[:, columns]
         return (
@@ -3865,19 +3423,10 @@ def plot_top_down_learning_history(
             subject = "combined status" if len(columns) > 1 else "status"
 
             def share_text(share: float) -> str:
-                """Return a share as a design count and a percentage when it is a count.
+                """Return a share as a count and a percentage, such as ``"1 of 4000 (0.025 %)"``.
 
-                Parameters
-                ----------
-                share : float
-                    Finite percentage of differing comparison designs.
-
-                Returns
-                -------
-                str
-                    ``"1 of 4000 (0.025 %)"`` when ``share`` is a whole number of the
-                    ``sample_count`` comparison designs (every prediction was finite);
-                    otherwise the percentage alone, because some designs were left out.
+                A share that is not a whole number of comparison designs gives the percentage alone,
+                because some designs were left out for a nonfinite prediction.
                 """
                 count = share * sample_count / 100.0
                 percent = f"${share:.3g}$ $\\%$"

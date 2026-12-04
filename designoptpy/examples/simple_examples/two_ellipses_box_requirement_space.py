@@ -159,8 +159,6 @@ def checked_two_ellipse_problem(
 ) -> tuple[FloatArray, Box, FloatArray]:
     """Check the ellipses, the design space, and the initial design of a two-ellipse lesson.
 
-    Both two-ellipse lessons call this function before their run folder opens.
-
     Parameters
     ----------
     performance_ellipse, physical_feasibility_ellipse : array_like of shape (5,)
@@ -209,7 +207,7 @@ def checked_two_ellipse_problem(
 
 
 def plot_two_ellipses(axes: Axes, ellipses: FloatArray) -> None:
-    """Draw the outlines of the performance and the physical feasibility ellipse.
+    """Add the outlines of the performance and the physical feasibility ellipse to ``axes``.
 
     Parameters
     ----------
@@ -218,11 +216,6 @@ def plot_two_ellipses(axes: Axes, ellipses: FloatArray) -> None:
     ellipses : ndarray of shape (2, 5)
         Performance row, then physical feasibility row (see
         :func:`checked_two_ellipse_problem`).
-
-    Returns
-    -------
-    None
-        No return value. The function adds two labelled outlines to ``axes``.
 
     Notes
     -----
@@ -269,9 +262,12 @@ def run(
 ) -> TwoEllipsesBoxRun:
     """Search a box requirement space between two ellipses and draw it.
 
-    The function builds the two-ellipse evaluator, searches a box from the initial design with
-    the selected requirement-space rule, prints the rule, the box, its area, and the
-    termination reason, and draws the ellipses with the box and the metric views of the search.
+    The function checks every input, including ``logging_level``, before the run folder opens, so
+    an invalid call writes no file. It then searches a box from the initial design with the
+    selected requirement-space rule, adaptive growth, leanness only at the end, and fixed
+    iteration counts. It keeps the box before and after each trim for the ``IntervalBounds``
+    metric view; every other option keeps the library default. The module docstring
+    explains the printed output and the figures.
 
     Parameters
     ----------
@@ -311,7 +307,9 @@ def run(
         until the user closes the windows and then closes the figures.
     keep_figures : bool, default=False
         Keep the figures open after the call and return them in
-        :attr:`TwoEllipsesBoxRun.figures`.
+        :attr:`TwoEllipsesBoxRun.figures`. With ``results_folder=None`` and both figure options
+        false, no figure is drawn. A figure that fails to draw or save is closed before the
+        error propagates.
 
     Returns
     -------
@@ -327,20 +325,7 @@ def run(
         Boolean.
     ValueError
         If a value is outside its domain, for example an unknown rule name, an ellipse with a
-        nonpositive semi-axis, or an initial design outside the bounds. Every check, including
-        the check of ``logging_level`` by the search options, runs before the run folder
-        opens, so an invalid call writes no file.
-
-    Notes
-    -----
-    Search settings: the selected rule; leanness only at the end; ``number_samples`` samples
-    per iteration; the initial growth rate ``growth_rate`` with adaptive growth; and fixed
-    iteration counts with ``iterations_per_phase`` iterations in each phase. Every other
-    option keeps the library default. The search keeps the box before and after each trim for
-    the ``IntervalBounds`` metric view.
-
-    With ``results_folder=None`` and both figure options false, no figure is drawn. A figure
-    that fails to draw or save is closed before the error propagates.
+        nonpositive semi-axis, or an initial design outside the bounds.
     """
     started = time.perf_counter()
     # Check every input before the run folder opens, so an invalid call writes no file.
@@ -529,11 +514,6 @@ def checked_growth_rate(growth_rate: float) -> float:
     growth_rate : float
         Candidate initial growth rate.
 
-    Returns
-    -------
-    float
-        The growth rate, finite and at least zero.
-
     Raises
     ------
     TypeError
@@ -552,23 +532,7 @@ def checked_growth_rate(growth_rate: float) -> float:
 
 
 def _real_vector(name: str, value: ArrayLike, size: int, requirement: str) -> FloatArray:
-    """Return a finite real vector of a fixed length.
-
-    Parameters
-    ----------
-    name : str
-        Keyword name for the error message.
-    value : array_like
-        Candidate vector.
-    size : int
-        Required number of entries.
-    requirement : str
-        Requirement text of the error message.
-
-    Returns
-    -------
-    ndarray of shape (size,)
-        Finite ``float64`` copy of the vector.
+    """Return a finite ``float64`` copy of a vector of length ``size``.
 
     Raises
     ------

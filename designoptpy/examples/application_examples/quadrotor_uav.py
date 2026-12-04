@@ -3,26 +3,58 @@
 
 """Evaluate quadrotor unmanned aerial vehicle (UAV) performance and component feasibility.
 
-The module evaluates every design row with a 13-variable model.
-Five catalogue convex hulls determine component feasibility scores.
-Each evaluation checks the catalogue files and reads a file only when it is new or changed.
-An alternate data folder can replace them. A caller that evaluates many small batches can load
-the facets once (:func:`component_hull_facets`) and pass them as ``hulls`` or ``hull``; such a
-caller does not detect a catalogue file that changes during its run. The file check is the
-larger part of the cost of a one-row evaluation: with preloaded facets, a one-row model
-evaluation took about 1.3 ms instead of 2.0 ms.
-Importing the module reads no catalogue files.
-The README in ``data/quadrotor_catalogues`` states the data source, the file format, and the
-data license.
+Problem. A quadrotor is built from five components: four motors, one frame, one electronic
+speed controller (ESC), one battery, and four propellers. One design row holds 13 component
+variables (see :func:`quadrotor_uav_model`). :func:`quadrotor_uav_model` returns five
+performance measures (:class:`QuadrotorResult`) and one physical feasibility score per
+component. :func:`drone_individual_design_model` adds the fleet cost of each component.
 
-A convex hull is the smallest convex region containing the catalogue points.
-Facet inequalities classify designs relative to its flat boundary faces.
+Performance model. The usable current is the smallest of the motor current, the ESC current,
+and one quarter of the battery discharge current. With the motor torque constant, it gives the
+largest motor torque. Two limits then bound the propeller speed:
 
-:func:`run` evaluates the reference design and prints its performance and physical
-feasibility. By default, it records its console output in a new
+- the torque limit ``sqrt(tau / (CQ * rho * D**5))``, where the propeller drag torque equals
+  the largest motor torque;
+- the no-load bound ``Kv * V / 60`` revolutions per second. At this speed the back
+  electromotive force (back-EMF), the voltage that a turning motor generates, equals the supply
+  voltage. No current and no torque remain.
+
+The accepted speed is the smaller limit, and the thrust ``CT * rho * n**2 * D**4`` uses it.
+Without the voltage bound, the model would overpredict thrust, maximum speed, and hover ability
+for designs with a low speed constant. Momentum theory gives the ideal hover power from the
+weight that the airflow through the four propeller discs supports. The battery energy divided
+by this power is the hover time. Maximum speed balances the horizontal thrust component
+against a quadratic frame drag.
+
+Assumptions and limits. Air density is fixed at sea level. The supply voltage is constant:
+the model has no battery discharge curve, winding resistance, or motor efficiency. The propeller
+coefficients ``CT`` and ``CQ`` are empirical fits of the pitch ratio. An empirical fit is a
+formula with coefficients fitted to measured catalogue data; the component cost functions are
+empirical fits too. The hover time assumes that the thrust supports the weight; it does not
+test whether the propulsion can supply that power.
+
+Physical feasibility. A convex hull is the smallest convex region that contains the catalogue
+points of one component. A facet is a flat boundary face of the hull, and its normal is a
+vector perpendicular to that face. Facet inequalities give a signed score: at or below zero,
+the component properties lie inside or on the hull. The hull also contains property
+combinations between catalogue points, so membership does not prove that such a component is
+sold.
+
+Catalogue files. Each evaluation asks the file system for the status of the five catalogue
+files and reads a file again only when its identity, size, or modification time changed. This
+mechanism is cache validation by file metadata. An edit that keeps all three is not detected;
+ordinary editors and copies change at least one. Importing the module reads no catalogue file.
+A caller that evaluates many small batches can load the facets once with
+:func:`component_hull_facets` and pass them as ``hulls`` or ``hull``. That caller then does not
+detect a catalogue file that changes during its run. The README in ``data/quadrotor_catalogues``
+states the data source, the file format, and the data license.
+
+Output. :func:`run` evaluates :func:`reference_design` with a 200 g payload and prints its
+performance and physical feasibility. By default, it records its console output in a new
 ``RESULTS/quadrotor_uav/<timestamp>`` folder below the current folder. Direct execution calls
 :func:`run` with this default. To write no file, call ``run(results_folder=None)`` or run the
-script with ``--no-save``. The example draws no figure.
+script with ``--no-save``. The example draws no figure. For experiments, call
+:func:`quadrotor_uav_model` with your own design rows.
 """
 
 from __future__ import annotations
@@ -58,11 +90,7 @@ _DEFAULT_DATA_FOLDER = Path(__file__).resolve().parent / "data" / "quadrotor_cat
 class QuadrotorSpeedDiagnostics(ImmutableArrayRecord):
     """Store the two rotational-speed limits and the accepted speed of each design.
 
-    Two limits bound the propeller speed. The torque limit is the speed at which the
-    propeller drag torque equals the largest motor torque. The no-load bound
-    ``Kv * battery_voltage / 60`` is the speed at which the motor back electromotive force
-    (back-EMF) equals the supply voltage. The back-EMF is the voltage that a turning motor
-    generates. The model uses the smaller speed.
+    The module docstring explains the two limits.
 
     Attributes
     ----------
@@ -88,10 +116,6 @@ class QuadrotorSpeedDiagnostics(ImmutableArrayRecord):
 class QuadrotorResult(ImmutableArrayRecord):
     """Store quadrotor performance measures and catalogue feasibility scores for each design.
 
-    Each row retains five performance measures and five
-    component scores in the documented column order.
-    Nonpositive signed hull scores indicate membership in the corresponding catalogue hull.
-
     Attributes
     ----------
     performance : ndarray of shape (n_samples, 5)
@@ -101,15 +125,10 @@ class QuadrotorResult(ImmutableArrayRecord):
         least one. Below that threshold, its positive value is an energy estimate
         under an unmet thrust assumption; maximum speed is zero.
     physical_feasibility : ndarray of shape (n_samples, 5)
-        Signed convex-hull feasibility scores for motor, frame, electronic
-        speed controller (ESC), battery, and propeller catalogues.
-        Nonpositive values are inside their hulls.
+        Signed convex-hull scores for the motor, frame, ESC, battery, and propeller
+        catalogues. A value at or below zero is inside or on its hull.
     speed_diagnostics : QuadrotorSpeedDiagnostics
-        Torque-limited speed, no-load speed bound, active-bound flags, and accepted
-        rotational speed of each design, for later inspection.
-
-    A convex hull is the smallest convex region containing the catalogue points. Its
-    signed score identifies the side of its boundary.
+        Speed limits and accepted rotational speed of each design, for later inspection.
     """
 
     performance: FloatArray
@@ -119,20 +138,15 @@ class QuadrotorResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class IndividualDesignResult(ImmutableArrayRecord):
-    """Store component costs and system responses for a fleet of aircraft.
-
-    Every aircraft of the fleet has its own design row.
-    The performance array prepends the five fleet cost columns to the quadrotor performance
-    measures. Component feasibility scores stay separate, so cost scaling does not change their
-    meaning.
+    """Store the fleet component costs and the system responses of each design row.
 
     Attributes
     ----------
     performance : ndarray of shape (n_samples, 10)
-        Fleet motor, frame, electronic speed controller (ESC), battery, and propeller
-        costs followed by the five columns of :class:`QuadrotorResult.performance`.
+        Fleet motor, frame, ESC, battery, and propeller costs, followed by the five columns of
+        :attr:`QuadrotorResult.performance`.
     physical_feasibility : ndarray of shape (n_samples, 5)
-        Component-catalogue scores inherited from the system model.
+        Component catalogue scores of :attr:`QuadrotorResult.physical_feasibility`.
     """
 
     performance: FloatArray
@@ -140,18 +154,14 @@ class IndividualDesignResult(ImmutableArrayRecord):
 
 
 def motor_cost(designs: ArrayLike) -> FloatArray:
-    """Estimate one motor's cost from its speed constant.
-
-    The estimate uses the empirical power-law fit.
-    The full three-column input remains required even though the fit uses only speed constant.
+    """Estimate the cost of one motor from its speed constant with an empirical power-law fit.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 3)
-        Motor speed constant in revolutions per minute per volt
-        ``[rpm/V]``, maximum current ``[A]``, and mass
-        ``[g]``. The empirical cost fit uses only speed constant, while the
-        complete shape maintains the component-model interface.
+        Motor speed constant in revolutions per minute per volt ``[rpm/V]``, maximum current
+        ``[A]``, and mass ``[g]``. Only the speed constant enters the fit; the other columns
+        keep the component column layout of :data:`QUADROTOR_COMPONENTS`.
 
     Returns
     -------
@@ -162,11 +172,6 @@ def motor_cost(designs: ArrayLike) -> FloatArray:
     ------
     ValueError
         If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
-
-    Notes
-    -----
-    An empirical fit approximates measured catalogue data. A power law raises the speed
-    constant to a fitted exponent.
     """
 
     speed_constant = _component_samples(designs, 3, "motor designs")[:, 0]
@@ -174,15 +179,14 @@ def motor_cost(designs: ArrayLike) -> FloatArray:
 
 
 def frame_cost(designs: ArrayLike) -> FloatArray:
-    """Estimate one frame's cost from its size.
+    """Estimate the cost of one frame from its size with an empirical quadratic fit.
 
-    The estimate uses the empirical quadratic fit.
-    Frame mass remains part of the component input but does not enter the cost formula.
+    The fit has a squared size term and a constant term, but no linear term.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 2)
-        Frame size ``[inch]`` and mass ``[g]``. Only size enters the empirical cost fit.
+        Frame size ``[inch]`` and mass ``[g]``. Only the size enters the fit.
 
     Returns
     -------
@@ -193,12 +197,6 @@ def frame_cost(designs: ArrayLike) -> FloatArray:
     ------
     ValueError
         If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
-
-    Notes
-    -----
-    An empirical fit approximates measured catalogue data. The fit has a squared size term and
-    a constant term, ``2.7722 * size**2 + 18.855``; it has no linear term. Least squares on the
-    frame price and size of the supplier rows gives these coefficients.
     """
 
     size = _component_samples(designs, 2, "frame designs")[:, 0]
@@ -206,32 +204,22 @@ def frame_cost(designs: ArrayLike) -> FloatArray:
 
 
 def esc_cost(designs: ArrayLike) -> FloatArray:
-    """Estimate one electronic speed controller (ESC) cost from its current rating.
-
-    The estimate uses the empirical exponential fit.
-    Controller mass remains part of the input but does not enter the formula.
+    """Estimate the cost of one ESC from its current rating with an empirical exponential fit.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 2)
-        Electronic speed controller (ESC) current rating ``[A]`` and mass ``[g]``.
-        Only current rating enters the empirical exponential fit.
+        ESC current rating ``[A]`` and mass ``[g]``. Only the current rating enters the fit.
 
     Returns
     -------
     ndarray of shape (n_samples,)
-        Fitted single electronic speed controller (ESC)
-        costs in the source catalogue's monetary units.
+        Fitted single-ESC costs in the source catalogue's monetary units.
 
     Raises
     ------
     ValueError
         If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
-
-    Notes
-    -----
-    An empirical fit approximates measured catalogue data. The exponential fit changes
-    cost exponentially with current rating.
     """
 
     current = _component_samples(designs, 2, "ESC designs")[:, 0]
@@ -239,17 +227,13 @@ def esc_cost(designs: ArrayLike) -> FloatArray:
 
 
 def battery_cost(designs: ArrayLike) -> FloatArray:
-    """Estimate one battery's cost from its capacity.
-
-    The estimate uses the empirical linear fit.
-    Discharge current and mass remain required input columns but do not enter the cost formula.
+    """Estimate the cost of one battery from its capacity with an empirical linear fit.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 3)
         Capacity in milliampere-hours ``[mAh]``, maximum discharge current ``[A]``, and mass
-        ``[g]``.
-        Only capacity enters the empirical linear fit.
+        ``[g]``. Only the capacity enters the fit.
 
     Returns
     -------
@@ -260,11 +244,6 @@ def battery_cost(designs: ArrayLike) -> FloatArray:
     ------
     ValueError
         If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
-
-    Notes
-    -----
-    An empirical fit approximates measured catalogue data. A linear fit combines a
-    constant and a capacity-dependent term.
     """
 
     capacity = _component_samples(designs, 3, "battery designs")[:, 0]
@@ -272,18 +251,15 @@ def battery_cost(designs: ArrayLike) -> FloatArray:
 
 
 def propeller_cost(designs: ArrayLike) -> FloatArray:
-    """Estimate one propeller's cost from its diameter.
+    """Estimate the cost of one propeller from its diameter with an empirical exponential fit.
 
-    The estimate uses the empirical exponential fit for a four-propeller set, then divides
-    by four.
-    Pitch and set mass remain required input columns but do not enter the cost formula.
+    The fit gives the cost of a four-propeller set; the function divides it by four.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 3)
-        Propeller diameter ``[inch]``, pitch ``[inch]``, and four-propeller
-        mass ``[g]``. Only diameter enters the empirical fit; division by four
-        converts the fitted set cost to a single-propeller cost.
+        Propeller diameter ``[inch]``, pitch ``[inch]``, and four-propeller mass ``[g]``.
+        Only the diameter enters the fit.
 
     Returns
     -------
@@ -294,11 +270,6 @@ def propeller_cost(designs: ArrayLike) -> FloatArray:
     ------
     ValueError
         If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
-
-    Notes
-    -----
-    An empirical fit approximates measured catalogue data. The exponential fit changes
-    set cost exponentially with diameter.
     """
 
     diameter = _component_samples(designs, 3, "propeller designs")[:, 0]
@@ -335,15 +306,7 @@ class QuadrotorComponent:
 
     @property
     def indices(self) -> tuple[int, ...]:
-        """Return the zero-based design columns of the component as a tuple.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        tuple of int
-            ``tuple(range(columns.start, columns.stop))``.
-        """
+        """Return the zero-based design columns of the component as a tuple of int."""
         return tuple(range(self.columns.start, self.columns.stop))
 
 
@@ -390,9 +353,9 @@ def component_hull_facets(
     ----------
     component : {"motor", "frame", "esc", "battery", "propeller"}
         Component catalogue to read.
-    data_folder : pathlib.Path, optional
-        Directory that contains compatible ``<component>_facets.csv`` files. By default the
-        adjacent catalogue snapshots are used.
+    data_folder : pathlib.Path or None, default=None
+        Directory that contains compatible ``<component>_facets.csv`` files. None uses the
+        catalogue snapshots in ``data/quadrotor_catalogues`` beside this module.
 
     Returns
     -------
@@ -423,54 +386,42 @@ def component_physical_feasibility(
     data_folder: Path | None = None,
     hull: tuple[FloatArray, FloatArray] | None = None,
 ) -> FloatArray:
-    """Return signed catalogue-hull scores for each component design.
+    """Return the signed catalogue hull score of each component design.
 
-    Load the selected catalogue's facet points and normals.
-    The facet inequalities identify designs inside or on its convex hull.
-    A hull interpolates the observed catalogue region; it does
-    not prove that every point represents a sold component.
-    Electronic speed controller (ESC) designs have two columns.
+    The module docstring defines the hull, the facets, and the score.
 
     Parameters
     ----------
     component : {"motor", "frame", "esc", "battery", "propeller"}
         Component catalogue and expected design column layout to use.
     designs : array_like of shape (n_samples, n_component_variables)
-        Positive component designs. Expected widths are three for motor,
-        battery, and propeller and two for frame and electronic speed controller (ESC).
-    data_folder : pathlib.Path, optional
-        Directory that contains compatible ``<component>_facets.csv`` files.
-        By default the adjacent catalogue snapshots are used.
-    hull : tuple of ndarray, optional
+        Positive component designs: three columns for the motor, battery, and propeller, and
+        two for the frame and ESC (see :data:`QUADROTOR_COMPONENTS`).
+    data_folder : pathlib.Path or None, default=None
+        Directory that contains compatible ``<component>_facets.csv`` files. None uses the
+        catalogue snapshots beside this module. Not read when ``hull`` is given.
+    hull : tuple of ndarray or None, default=None
         Preloaded facet points and normals of this component, from
-        :func:`component_hull_facets`. ``None`` (default) checks the catalogue file in every
-        call. Preloaded facets skip the file check, which is the larger part of the cost of a
-        one-row call, but a change of the catalogue file during the run is then not detected.
-        ``data_folder`` is not read when ``hull`` is given.
+        :func:`component_hull_facets`. None checks the catalogue file in every call. Preloaded
+        facets skip the file check, which is the larger part of the cost of a one-row call,
+        but then a change of the catalogue file during the run is not detected.
 
     Returns
     -------
     ndarray of shape (n_samples,)
-        Signed facet-normal score for each design. Scores no greater than zero
-        lie inside or on the catalogue convex hull.
+        Signed facet-normal score of each design. A score at or below zero lies inside or on
+        the catalogue hull.
 
     Raises
     ------
     KeyError
         If ``component`` is not one of the supported component names.
     ValueError
-        If designs have the wrong width or contain nonpositive values,
-        not-a-number (NaN) values, or infinity.
+        If designs have the wrong width or contain nonpositive, NaN, or infinite values, or if
+        the catalogue file has other headers, a row with another column count, a value that
+        is not a finite number, or no facet rows.
     FileNotFoundError
         If the selected component catalogue is absent from ``data_folder``.
-    ValueError
-        If the catalogue file has other headers, a row with another column count, a value
-        that is not a finite number, or no facet rows.
-
-    Notes
-    -----
-    A convex hull is the smallest convex region containing the catalogue points.
-    A facet is a flat boundary face, and its normal is a vector perpendicular to that face.
     """
 
     definition = QUADROTOR_COMPONENTS[component]
@@ -494,23 +445,8 @@ def quadrotor_uav_model(
 ) -> QuadrotorResult:
     """Return quadrotor performance measures and component catalogue feasibility scores.
 
-    Each row supplies 13 component variables. All designs share the payload mass: the
-    carried load mass in grams.
-    Motor, electronic speed controller (ESC), and battery
-    current limits bound available torque and thrust.
-    The battery voltage bounds the motor speed and sets the stored battery energy.
-    A design unable to hover receives zero horizontal force and maximum speed.
-    Catalogue hull scores measure component compatibility separately from system performance.
-
-    The model combines thrust, weight, ideal hover power, and simplified quadratic drag.
-    Momentum theory estimates hover power from the weight
-    supported by airflow through the four propeller discs.
-    Battery energy divided by this ideal power estimates hover time.
-    This duration assumes that available thrust supports the total weight. Hover time is
-    achievable only when thrust-to-weight is at least one.
-    Balancing horizontal thrust and quadratic drag estimates maximum speed.
-    Fixed air density, the constant supply voltage, and empirical propeller
-    coefficients limit the model's physical accuracy.
+    The module docstring describes the performance model, its assumptions, and the catalogue
+    scores. The design rows are evaluated together as one vectorized batch.
 
     Parameters
     ----------
@@ -536,63 +472,37 @@ def quadrotor_uav_model(
         12     Total mass of four propellers           g
         ====== ======================================= ========
     payload_mass : float
-        Real scalar payload mass in grams. It must be finite and nonnegative.
-    feasibility_data_folder : pathlib.Path, optional
-        Alternate folder that contains the five compatible ``<component>_facets.csv``
-        catalogue files. The default snapshots are owned by this Python example.
+        Finite nonnegative mass of the carried load in grams, shared by all rows. It excludes
+        the component masses.
+    feasibility_data_folder : pathlib.Path or None, default=None
+        Folder that contains the five compatible ``<component>_facets.csv`` catalogue files.
+        None uses the catalogue snapshots beside this module. Not read when ``hulls`` is
+        given.
     battery_voltage : float, default=24.0
-        Positive finite real scalar supply voltage in volts ``[V]``. It sets the no-load
-        speed bound ``Kv * battery_voltage / 60`` and the battery energy
-        ``capacity * battery_voltage``.
-    hulls : mapping, optional
+        Positive finite supply voltage in volts ``[V]``. It sets the no-load speed bound
+        ``Kv * battery_voltage / 60`` and the battery energy ``capacity * battery_voltage``.
+    hulls : mapping or None, default=None
         Preloaded facet points and normals of all five components, keyed by component name,
         for example ``{name: component_hull_facets(name) for name in QUADROTOR_COMPONENTS}``.
-        ``None`` (default) checks the five catalogue files in every call. Preloaded hulls skip
-        these file checks, which matters for callers with one row per call, but a change of a
-        catalogue file during the run is then not detected. ``feasibility_data_folder`` is not
-        read when ``hulls`` is given.
+        None checks the five catalogue files in every call. Preloaded hulls skip these file
+        checks, but then a change of a catalogue file during the run is not detected. The
+        file checks are the larger part of the cost of a one-row call: with preloaded hulls,
+        a one-row evaluation took about 1.3 ms instead of 2.0 ms.
 
     Returns
     -------
     QuadrotorResult
         Five performance measures, five component feasibility scores, and the rotational
-        speed diagnostics of every design row. See :class:`QuadrotorResult` for column
-        definitions.
+        speed diagnostics of every design row.
 
     Raises
     ------
     ValueError
-        If the design matrix contains nonpositive values, NaN (not a number), or infinity,
-        or has the wrong width. Also if payload mass is invalid or ``battery_voltage`` is not
-        a positive finite real scalar.
+        If the design matrix contains nonpositive, NaN, or infinite values, or has the wrong
+        width; if ``payload_mass`` or ``battery_voltage`` is outside its domain; or if a
+        catalogue file does not follow the catalogue format.
     FileNotFoundError
         If a required component catalogue file cannot be found.
-
-    Notes
-    -----
-    The model limits current by motor, ESC, and one quarter of battery discharge
-    current. Torque and propeller drag then give the torque-limited speed
-    ``sqrt(tau / (CQ * rho * D**5))``. A direct-current motor cannot turn faster than its
-    no-load speed ``Kv * V / 60`` revolutions per second. At that speed its back
-    electromotive force (back-EMF) equals the supply voltage, so no current and no torque
-    remain. The accepted speed is the smaller of the two limits, and thrust
-    ``CT * rho * n**2 * D**4`` uses it. Without this bound, the model would overpredict
-    thrust, maximum speed, and hover ability for designs with a low speed constant.
-
-    The model uses fixed sea-level air density, the supplied battery voltage (default
-    24 V), empirical propeller coefficient fits, momentum-theory hover power, and a
-    quadratic frame drag-area approximation. The voltage is constant: the model has no
-    battery discharge curve, winding resistance, or motor efficiency. A design unable to
-    hover receives zero horizontal force and maximum speed.
-    Its hover-time column still reports the conditional ideal-energy estimate.
-    The formula divides battery energy by the power required to support its weight;
-    it does not test whether the installed propulsion can supply that power and thrust.
-
-    Payload mass is the mass of the carried load, expressed in grams. It excludes the
-    listed aircraft component masses.
-    NumPy applies this shared scalar to every design row through broadcasting, which
-    expands compatible length-one or missing array axes during arithmetic.
-    Vectorization evaluates the complete design batch through array operations.
     """
 
     samples = _component_samples(designs, 13, "quadrotor designs")
@@ -689,51 +599,38 @@ def drone_individual_design_model(
 ) -> IndividualDesignResult:
     """Return fleet component costs, quadrotor performance, and catalogue feasibility.
 
-    The function scales each component cost by its fleet quantity and the economies-of-scale
-    exponent. Electronic speed controller (ESC), frame, and battery quantities equal the aircraft
-    count. Motor and propeller quantities are four times that count.
+    The fleet quantity of a component is ``q = demand * number_units``, with the ``demand``
+    of :data:`QUADROTOR_COMPONENTS`. Its fleet cost is ``q * unit_cost * q**exponent``.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 13)
         Quadrotor component variables described by :func:`quadrotor_uav_model`.
     payload_mass : float
-        Carried load mass per aircraft, expressed in grams.
+        Carried load mass per aircraft in grams.
     number_units : int
         Positive number of aircraft in the fleet.
     economies_of_scale_factor : float
-        Finite real scalar exponent applied to component quantity. Complex values
-        and nonscalar arrays are rejected. Negative values model
-        lower effective unit costs at larger quantities; zero removes the
-        economies-of-scale adjustment.
-    feasibility_data_folder : pathlib.Path, optional
-        Alternate component-catalogue directory. By default the adjacent catalogue
-        snapshots are used.
+        Finite real scalar exponent applied to the component quantity. A negative value
+        models lower effective unit costs at larger quantities; zero removes the adjustment.
+    feasibility_data_folder : pathlib.Path or None, default=None
+        Forwarded to :func:`quadrotor_uav_model`.
     battery_voltage : float, default=24.0
-        Positive finite real scalar supply voltage in volts, forwarded to
-        :func:`quadrotor_uav_model`. It bounds the motor speed and sets the battery energy.
-    hulls : mapping, optional
-        Preloaded catalogue facets, forwarded to :func:`quadrotor_uav_model`. ``None``
-        (default) checks the catalogue files in every call.
+        Forwarded to :func:`quadrotor_uav_model`.
+    hulls : mapping or None, default=None
+        Forwarded to :func:`quadrotor_uav_model`.
 
     Returns
     -------
     IndividualDesignResult
-        Five fleet component costs, five system performance measures, and the
-        corresponding component feasibility scores.
+        Five fleet component costs, five system performance measures, and the component
+        feasibility scores.
 
     Raises
     ------
     ValueError
-        If ``number_units`` is not positive, the scale exponent is not a finite real scalar,
-        or an input fails validation in :func:`quadrotor_uav_model`.
-
-    Notes
-    -----
-    Each aircraft uses four motors and four propellers but one frame, ESC, and
-    battery.
-
-    Payload mass is the carried load mass per aircraft, expressed in grams.
+        If ``number_units`` is not a positive integer, the exponent is not a finite real
+        scalar, or an input fails validation in :func:`quadrotor_uav_model`.
     """
 
     if (
@@ -771,19 +668,10 @@ def drone_individual_design_model(
 
 
 def reference_design() -> FloatArray:
-    """Return the reference design as one 13-column row.
+    """Return the reference design as one (1, 13) row in the units of :func:`quadrotor_uav_model`.
 
-    No inputs.
-
-    The row uses the units and component column order documented by quadrotor_uav_model.
-    Each component value lies inside its catalogue hull, so the row is a fixed, physically
-    feasible starting point for comparisons between model versions.
-
-    Returns
-    -------
-    ndarray of shape (1, 13)
-        One reference row in the exact unit and column convention accepted by
-        :func:`quadrotor_uav_model`.
+    Each component lies inside its catalogue hull, so the row is a fixed, physically feasible
+    starting point for comparisons.
     """
 
     return np.array(
@@ -793,10 +681,9 @@ def reference_design() -> FloatArray:
 
 
 def run(*, results_folder: str | Path | None = "RESULTS") -> QuadrotorResult:
-    """Evaluate the reference unmanned aerial vehicle (UAV) with a 200-gram payload.
+    """Evaluate the reference UAV with a 200 g payload and print its responses.
 
-    The function prints and returns its performance and catalogue-hull scores. It uses the
-    default catalogue files beside this module.
+    The function uses the default catalogue files beside this module.
 
     Parameters
     ----------
@@ -809,10 +696,6 @@ def run(*, results_folder: str | Path | None = "RESULTS") -> QuadrotorResult:
     -------
     QuadrotorResult
         Performance and catalogue feasibility for the single reference row.
-
-    Notes
-    -----
-    The payload is the carried load, separate from the aircraft component masses.
     """
 
     with (
@@ -829,23 +712,10 @@ def run(*, results_folder: str | Path | None = "RESULTS") -> QuadrotorResult:
 
 
 def _load_hull(component: ComponentName, folder: Path) -> tuple[FloatArray, FloatArray]:
-    """Return the facet points and normals of one component catalogue.
+    """Return the read-only facet points and normals of one component catalogue.
 
-    The function checks the catalogue file, then returns its facets from :func:`_read_hull`. That
-    function reads a file only when its identity, size, or modification time is new.
-
-    Parameters
-    ----------
-    component : ComponentName
-        Component catalogue to load.
-    folder : pathlib.Path
-        Directory that contains the component's ``<component>_facets.csv`` file.
-
-    Returns
-    -------
-    points, normals : tuple of ndarray
-        Read-only facet-point and inward-normal matrices, one facet per row and one
-        component property per column.
+    The function reads the file status and passes it to :func:`_read_hull` as part of the
+    cache key (see "Catalogue files" in the module docstring).
 
     Raises
     ------
@@ -859,14 +729,9 @@ def _load_hull(component: ComponentName, folder: Path) -> tuple[FloatArray, Floa
 
     Notes
     -----
-    A facet is a flat hull boundary face, and its normal is a perpendicular vector.
-    One model call needs five small files. Reading them for every call took most of the time
-    of long studies, for example of ``uav_seed_search``. Each call therefore asks the file
-    system for the file status only. The cache key holds the absolute path, the file
-    identity (device and file index), the size, and the modification time in nanoseconds. An
-    edited or replaced file changes that key, so the next call reads the new contents. This
-    rule is cache validation by file metadata. An edit that keeps the identity, the size, and
-    the modification time is not detected; ordinary editors and copies change at least one.
+    Reading five small files in every model call took most of the time of long studies, so
+    each call reads only the file status. The cache key holds the absolute path, the file
+    identity (device and file index), the size, and the modification time in nanoseconds.
     """
 
     definition = QUADROTOR_COMPONENTS[component]
@@ -894,20 +759,9 @@ def _read_hull(
 ) -> tuple[FloatArray, FloatArray]:
     """Read the facet points and normals of one catalogue file and keep them read-only.
 
-    The file is comma-separated text in UTF-8. The first row holds the headers
-    ``point_<property>`` for each property, then ``normal_<property>`` for each property,
-    in the order of ``properties``. Each later row holds one hull facet: a point on the
-    facet and the inward unit normal of the facet.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        Absolute path of a ``<component>_facets.csv`` file.
-    properties : tuple of str
-        Component property names in model column order.
-    file_key : tuple of int
-        Device, file index, size, and modification time of the file. The function does not
-        use these values; they are part of the cache key, so a changed file is read again.
+    The README in ``data/quadrotor_catalogues`` describes the file format. ``file_key``
+    (device, file index, size, and modification time) is not used in the body; it is part of
+    the cache key, so a changed file is read again.
 
     Returns
     -------
@@ -923,11 +777,10 @@ def _read_hull(
 
     Notes
     -----
-    The files store each value as the shortest decimal text that reads back to the same
-    double-precision number (the Python ``repr`` of a float). :class:`float` reads that text
-    back exactly, so the facets keep their stored values bit for bit. The least recently
-    used (LRU) cache keeps the 32 latest files, six folders of five catalogues. Read-only
-    arrays prevent a caller from changing the cached facets.
+    :class:`float` reads the stored ``repr`` text back exactly, so the facets keep their
+    values bit for bit. The least recently used (LRU) cache keeps the 32 latest files, which
+    covers six folders of five catalogues. Read-only arrays prevent a caller from changing the
+    cached facets.
     """
 
     del file_key
@@ -962,35 +815,14 @@ def _read_hull(
 
 
 def _component_samples(value: ArrayLike, width: int, name: str) -> FloatArray:
-    """Convert input to a finite, strictly positive component design matrix.
+    """Return ``value`` as a finite, strictly positive (n_samples, width) design matrix.
 
-    The function requires the specified number of columns.
-    Positivity is necessary for this model's cost and physical formulas.
-
-    Parameters
-    ----------
-    value : ArrayLike
-        Value coercible to a floating-point array.
-    width : int
-        Required number of component-variable columns.
-    name : str
-        Descriptive input name used in errors.
-
-    Returns
-    -------
-    ndarray of shape (n_samples, width)
-        Positive ``float64`` component samples.
+    The cost and physical formulas need positive values.
 
     Raises
     ------
     ValueError
-        If the value has the wrong shape or any entry is nonpositive,
-        not-a-number (NaN), or infinite.
-
-    Notes
-    -----
-    Coercible means NumPy can convert the input to an array. Float64 stores each
-    floating-point value in 64 bits.
+        If the value has the wrong shape or any entry is nonpositive, NaN, or infinite.
     """
 
     samples = as_samples(value, name=name)

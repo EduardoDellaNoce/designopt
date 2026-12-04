@@ -1,10 +1,20 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Keep named, immutable design rows and their direct X-Ray responses.
+"""Keep stored design rows and their measured responses for Box X-Ray.
 
-Stored responses replace sampling and model evaluation. Names bind each numeric column to
-its variable or quantity when configuration records are reordered.
+Stored observations replace sampling and model evaluation in a Box X-Ray session. Column names
+bind each numeric column to its design variable or quantity of interest, so the records of the
+domain can be reordered.
+
+Each stored array keeps its elements in an immutable Python ``bytes`` object. NumPy refuses to
+enable writes on such an array or on any view of it (``ValueError``). A read-only flag alone
+gives no such guarantee: the owner of ordinary array memory can enable writes, edit, and disable
+writes again. The immutable buffer lets the record compute one SHA-256 digest of its values at
+construction and declare it for freshness checks, so a check does not hash the stored rows
+again. A copy made by ``pickle`` or ``copy.deepcopy`` holds ordinary read-only arrays, so the
+record hashes the arrays of such a copy again at each check. Changes through Python internals,
+such as raw memory writes, are outside this contract.
 """
 
 from __future__ import annotations
@@ -20,32 +30,32 @@ from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_a
 
 @dataclass(frozen=True, slots=True, eq=False)
 class XRaySampleData(ImmutableArrayRecord):
-    """Store design coordinates and direct measures, with one design per row.
+    """Stored design coordinates and measured responses, with one design per row.
+
+    The record holds observations only: designs between the stored rows have no evaluated
+    response. Its arrays are independent copies in immutable ``bytes`` buffers, so NumPy
+    refuses to make them writable (``ValueError``).
 
     Parameters
     ----------
     design_samples : array-like, shape (n_rows, n_variables)
-        Finite design coordinates. At least one row and one variable are required.
+        Finite design coordinates, with at least one row and one variable.
     performance_measures : array-like, shape (n_rows, n_quantities)
-        Direct quantities of interest. At least one quantity is required.
-    physical_measures : array-like, shape (n_rows, n_physical), optional
-        Direct physical feasibility measures. ``None`` means no physical requirements.
-    variable_names, quantity_names : tuple[str, ...]
-        Unique column names. Empty names bind to domain records on first use.
+        Measured quantities of interest, with at least one quantity. No NaN. Positive infinity
+        marks a rejected response; negative infinity is an unbounded measure that satisfies
+        its limits where they allow it.
+    physical_measures : array-like, shape (n_rows, n_physical), optional, default=None
+        Measured physical feasibility quantities, with the infinity rules of
+        ``performance_measures``. ``None`` or zero columns mean no physical requirements.
+    variable_names, quantity_names : tuple[str, ...], default=()
+        Unique nonempty column names. Empty tuples bind the columns to the domain records in
+        their order on first use.
 
-    Notes
-    -----
-    All measures exclude NaN. Positive infinity explicitly marks a rejected response;
-    negative infinity remains an unbounded satisfying measure where its limits allow it.
-    Arrays are independent read-only copies. This record states observations only; rows
-    between stored designs have no evaluated response.
-
-    Each array keeps its elements in an immutable Python ``bytes`` object. NumPy then refuses
-    to enable writes on the array or on any view of it (``ValueError``), so ordinary code
-    cannot change a stored value in place. Construction also computes one SHA-256 digest of
-    the exact bits and shapes of the three matrices. :meth:`configuration_snapshot` declares
-    this digest, so a freshness check of a stored-data domain does not hash the stored rows
-    again. The immutable buffer is the contract that keeps this digest equal to the values.
+    Raises
+    ------
+    ValueError
+        If a matrix is empty or misaligned, a design coordinate is not finite, a measure is
+        NaN, or the names are not unique and nonempty, one per column.
     """
 
     design_samples: FloatArray
@@ -58,12 +68,10 @@ class XRaySampleData(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate aligned numeric matrices, copy their immutable values, and digest them.
+        """Validate the matrices, copy them into immutable buffers, and digest them.
 
-        No call-time inputs or return value. Invalid row counts, names, or NaN measures
-        raise ``ValueError`` before any configuration can retain these observations.
-        The arrays move into immutable byte buffers before the digest is computed, so the
-        digest describes the values that the record keeps for its lifetime.
+        The digest is computed after the copy, so it describes the values that the record
+        keeps for its lifetime.
         """
         designs = as_float_array(self.design_samples, name="design_samples")
         performance = as_float_array(self.performance_measures, name="performance_measures")
@@ -107,35 +115,23 @@ class XRaySampleData(ImmutableArrayRecord):
 
     @property
     def number_rows(self) -> int:
-        """Return the positive number of stored rows; no inputs are required."""
+        """Positive number of stored rows."""
         return len(self.design_samples)
 
     def configuration_snapshot(self) -> tuple[Mapping[str, object], bool]:
         """Declare the stored observations for result freshness checks.
 
-        No call-time inputs.
+        :func:`designoptpy.core.configuration.capture_configuration` reads this declaration
+        instead of the record fields, so a capture costs a few values, not a pass over every
+        stored row.
 
         Returns
         -------
         tuple[Mapping[str, object], bool]
             ``(inputs, complete)``. ``inputs`` holds the row count, the column count of each
-            matrix, the column names, and the SHA-256 digest of the stored arrays.
-            ``complete`` is True for this exact class; a subclass must declare its added
-            inputs to claim completeness.
-
-        Notes
-        -----
-        :func:`designoptpy.core.configuration.capture_configuration` reads this declaration
-        instead of the record fields. A capture therefore costs a few values, not a pass
-        over every stored row. The digest is computed once at construction. It stays equal
-        to the stored values because each array keeps its elements in an immutable ``bytes``
-        object, and NumPy refuses to enable writes on such an array. A read-only flag alone
-        is not enough: a caller could enable writes, edit, and disable writes again. A copy
-        made by ``pickle`` or ``copy.deepcopy`` holds ordinary read-only arrays, so this
-        method hashes the arrays of such a copy again at each call. Changes through Python
-        internals, such as raw memory writes, are outside this contract. Two different
-        arrays have an equal SHA-256 digest only by an accidental collision, whose
-        probability is negligible.
+            matrix, the column names, and the SHA-256 digest of the stored arrays (see the
+            module docstring). ``complete`` is True for this exact class; a subclass must
+            declare its added inputs to claim completeness.
         """
         arrays = (self.design_samples, self.performance_measures, self.physical_measures)
         immutable = all(array is None or _has_immutable_buffer(array) for array in arrays)
@@ -153,8 +149,6 @@ class XRaySampleData(ImmutableArrayRecord):
 
     def _array_digest(self) -> str:
         """Return the SHA-256 digest of the shapes and exact bits of the stored matrices.
-
-        No call-time inputs.
 
         Returns
         -------
@@ -186,20 +180,15 @@ class XRaySampleData(ImmutableArrayRecord):
         Returns
         -------
         XRaySampleData
-            This record itself when its names already have the requested order. Otherwise a
-            new record with the columns reordered. Numeric rows keep their order, and the
-            physical measures stay aligned.
+            This record itself when its names already have the requested order; the record
+            cannot change, so sharing it saves a copy and a validation scan. Otherwise a new
+            record with the columns reordered. The rows keep their order, and the physical
+            measures stay aligned.
 
         Raises
         ------
         ValueError
             If a name is unknown, missing, or repeated.
-
-        Notes
-        -----
-        The record is frozen and its arrays are independent read-only copies, so an aligned
-        caller can share this record. Sharing removes one copy and one validation scan of
-        every stored array for each domain snapshot and projection request.
         """
         variables = _column_names(variable_names, self.design_samples.shape[1], required=True)
         quantities = _column_names(
@@ -223,42 +212,19 @@ class XRaySampleData(ImmutableArrayRecord):
 
 
 def _bytes_backed_copy(array: FloatArray) -> FloatArray:
-    """Return a read-only copy of a float matrix whose elements live in a ``bytes`` object.
+    """Return a copy of ``array`` whose elements live in an immutable ``bytes`` object.
 
-    Parameters
-    ----------
-    array : FloatArray
-        Matrix of float64 values, of any shape and memory layout.
-
-    Returns
-    -------
-    FloatArray
-        Matrix with the same shape and the exact same bits, stored in row-major order.
-
-    Notes
-    -----
-    A Python ``bytes`` object is immutable, and its buffer is read-only. NumPy therefore
-    raises ``ValueError`` when code tries to enable writes on an array over this buffer, or
-    on any view of it. A plain read-only flag gives no such guarantee, because the owner of
-    ordinary array memory can enable writes again.
+    The copy has the same shape and the exact same bits, in row-major order. The module
+    docstring explains why.
     """
     return np.frombuffer(array.tobytes(order="C"), dtype=array.dtype).reshape(array.shape)
 
 
 def _has_immutable_buffer(array: FloatArray) -> bool:
-    """Return True when ``array`` keeps its elements in an immutable ``bytes`` object.
+    """Return True when the last owner in the base chain of ``array`` is a ``bytes`` object.
 
-    Parameters
-    ----------
-    array : FloatArray
-        Stored matrix to inspect.
-
-    Returns
-    -------
-    bool
-        True when the last owner in the chain of array bases is a ``bytes`` object, as for
-        the arrays that :func:`_bytes_backed_copy` returns. False for an array that owns its
-        memory, such as a copy restored by ``pickle``.
+    This holds for the arrays of :func:`_bytes_backed_copy`, and not for an array that owns its
+    memory, such as a copy restored by ``pickle``.
     """
     owner: object = array
     while isinstance(owner, np.ndarray):
@@ -267,10 +233,9 @@ def _has_immutable_buffer(array: FloatArray) -> bool:
 
 
 def _column_names(names: Sequence[str], width: int, *, required: bool = False) -> tuple[str, ...]:
-    """Validate unique nonempty names for ``width`` columns, or allow initial omission.
+    """Return ``width`` unique nonempty column names as a tuple, or ``()`` for omitted names.
 
-    The function returns an immutable tuple. ``required`` rejects omitted names during
-    alignment.
+    ``required`` rejects omitted names.
     """
     normalized = tuple(names)
     if not normalized and not required:

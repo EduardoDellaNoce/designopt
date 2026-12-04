@@ -3,12 +3,22 @@
 
 """Extract level-set triangles of a gridded score with marching tetrahedra.
 
-Subdivide each grid cube, interpolate crossed edges, and order the resulting planar polygons.
-The surrogate boundary plots and the solution space candidate-region plots share these steps.
+A level set contains the points where a score equals one value, the level. In three
+dimensions, this set is a surface, called an isosurface.
 
-A level set contains the points where a score equals one value. In three dimensions, this
-set is a surface, called an isosurface. Marching tetrahedra splits each grid cube into
-four-corner solids and interpolates the edges that cross the level.
+Marching tetrahedra splits each grid cube into six tetrahedra, solids with four corners, that
+share the cube diagonal from corner ``(0, 0, 0)`` to corner ``(1, 1, 1)``. An edge crosses the
+level when its two end scores lie on opposite sides of it. Linear interpolation of the two end
+scores locates the crossing. The crossings of one tetrahedron form a triangle or a planar
+quadrilateral. The quadrilateral is ordered around its centroid and split into two triangles.
+
+The result is exact for an affine score, a weighted sum of the coordinates plus a constant:
+the interpolated crossings then lie on the true plane. For other scores, the triangles
+approximate the surface, and the error falls with the grid spacing.
+
+A continuous score that interpolates the grid values takes every value between its minimum and
+maximum (intermediate value theorem). The level set is therefore nonempty exactly when the grid
+range reaches the level. :func:`crosses_level` applies this test.
 """
 
 from __future__ import annotations
@@ -40,12 +50,6 @@ def crosses_level(scores: FloatArray, level: float) -> bool:
     ------
     ValueError
         If ``level`` is not finite.
-
-    Notes
-    -----
-    A continuous score that interpolates the grid values takes every value between its
-    minimum and maximum (intermediate value theorem). The level set is therefore nonempty
-    exactly when the grid range reaches the level.
     """
     if not np.isfinite(level):
         raise ValueError("level must be finite")
@@ -102,14 +106,15 @@ def marching_tetrahedra(
 ) -> list[NDArray[np.float64]]:
     """Return the triangles of a level set of a three-dimensional grid score.
 
+    The theory and the accuracy are in the module docstring.
+
     Parameters
     ----------
     first, second, third : ndarray of shape (nx, ny, nz)
         Finite coordinate grids, as ``numpy.meshgrid(..., indexing="ij")`` returns them.
-        Each dimension has at least two nodes with distinct coordinates. A caller with a
-        zero-width axis extracts the surface on a unit fraction grid and then maps the
-        vertices to physical coordinates. A collapsed quadrilateral has no plane normal for
-        its vertex ordering.
+        Each dimension has at least two nodes with distinct coordinates, because a collapsed
+        quadrilateral has no plane normal for its vertex ordering. For a zero-width axis,
+        extract on a unit grid and map the vertices to physical coordinates afterwards.
     scores : ndarray of shape (nx, ny, nz)
         Finite score at each grid node.
     level : float
@@ -129,23 +134,10 @@ def marching_tetrahedra(
 
     Notes
     -----
-    Each grid cube splits into six tetrahedra, solids with four corners, that share the
-    cube diagonal from corner ``(0, 0, 0)`` to corner ``(1, 1, 1)``. On each tetrahedron
-    edge whose end scores lie on opposite sides of the level, linear interpolation of the
-    two end scores locates the crossing. The crossings of one tetrahedron form a triangle
-    or a planar quadrilateral, which is split into triangles.
-
-    The result is exact for an affine score, a weighted sum of the coordinates plus a
-    constant: the interpolated crossings then lie on the true plane. For other scores, the
-    triangles approximate the surface, and the error falls with the grid spacing.
-
-    Screening keeps a running minimum and maximum of the eight corner scores of every grid
-    cell, two arrays with one entry per cell (about ``16 * (nx - 1) * (ny - 1) * (nz - 1)``
-    bytes for float64 scores). Only the active cells, whose corner scores reach the level,
-    go to extraction. Extraction processes the active cells in blocks of 4096 cells, as
-    arrays. The batch steps are the steps of :func:`_tetrahedron_intersections` for all
-    tetrahedra of a block at once, and they give the same triangles. Each retained
-    triangle stores 72 bytes.
+    A screening pass keeps the minimum and maximum corner score of every cell, about
+    ``16 * (nx - 1) * (ny - 1) * (nz - 1)`` bytes for float64 scores. Only the active cells,
+    whose corner scores reach the level, go to extraction, in fixed-size blocks. Each
+    returned triangle holds 72 bytes.
     """
     if scores.ndim != 3 or any(size < 2 for size in scores.shape):
         raise ValueError("scores must be a three-dimensional grid with at least two nodes per axis")
@@ -209,20 +201,12 @@ def _tetrahedra_triangles(
 
     Notes
     -----
-    The function applies the steps of :func:`_tetrahedron_intersections` to all tetrahedra
-    at once. A tetrahedron is regular when its corner data are finite, no corner score
-    equals the level, and every two crossings lie farther apart than the duplicate
-    tolerance. Its crossings are then the crossed edges in edge order, and each crossing
-    is distinct, so the batch arithmetic needs no duplicate test. A regular tetrahedron
-    without a crossing adds nothing, and the batch steps skip it before any interpolation
-    or extent, as the reference does. Every other tetrahedron goes through
-    :func:`_tetrahedron_intersections`, the reference for one tetrahedron.
-    The batch path uses the same elementwise floating-point operations as the reference,
-    so both paths give the same crossing coordinates.
-
-    A tetrahedron with three crossings gives one triangle. A tetrahedron with four
-    crossings gives a quadrilateral, which :func:`_order_coplanar_polygons` orders before
-    the fan split into two triangles.
+    This is the array form of :func:`_tetrahedron_intersections`, which stays the reference.
+    A tetrahedron is regular when its corner data are finite, no corner score equals the
+    level, and every two crossings lie farther apart than the duplicate tolerance. Its
+    crossings are then the crossed edges in edge order, so the array path needs no duplicate
+    test. Every other tetrahedron goes through the reference. Both paths use the same
+    elementwise floating-point operations, so they give the same crossing coordinates.
     """
     n_tetrahedra = scores.shape[0]
     response_scale = np.maximum(np.max(np.abs(scores), axis=1), abs(level))
@@ -317,16 +301,10 @@ def _tetrahedron_intersections(
 
     Notes
     -----
-    Linear interpolation between the two end scores of an edge estimates its crossing.
-
-    Divide the scores and the level by their largest magnitude before subtracting. This
-    keeps very large or very small scores from overflowing or underflowing in the
-    difference. Two crossings closer than ``64 * eps`` times the tetrahedron extent
-    count as one point, where ``eps`` is the float64 machine epsilon.
-
-    This function is the reference for one tetrahedron. :func:`_tetrahedra_triangles`
-    applies the same steps to many tetrahedra at once and calls this function for the
-    tetrahedra with a corner on the level or with nearly coincident crossings.
+    The scores and the level are divided by their largest magnitude before the subtraction,
+    so that very large or very small scores do not overflow or underflow in the difference.
+    Two crossings closer than ``64 * eps`` times the tetrahedron extent count as one point,
+    where ``eps`` is the float64 machine epsilon.
     """
     intersections: list[FloatArray] = []
     response_scale = max(float(np.max(np.abs(scores))), abs(level)) or 1.0
@@ -373,18 +351,11 @@ def _order_coplanar_polygons(polygons: FloatArray) -> FloatArray:
 
     Notes
     -----
-    Coplanar means all vertices lie in one plane. Cyclic ordering places successive
-    vertices around the polygon boundary. For each polygon, the method takes the offset of
-    the vertex farthest from the centroid as the first in-plane axis. The cross product of
-    the first two vertex offsets gives the plane normal; the third offset replaces the
-    second when that product is zero. The cross product of the normal and the first axis
-    gives the second in-plane axis. The vertices are then sorted by ``arctan2`` angle.
-
     A vertex of a symmetric polygon, such as a parallelogram, lies near the angle ``pi``,
     so the last bit of its angle can decide the order. Each axis length and projection
-    therefore comes from a stacked matrix product, which evaluates every polygon with the
-    same dot-product routines as ``numpy.linalg.norm`` and ``@`` evaluate one vector.
-    ``numpy.linalg.norm(..., axis=1)`` sums the squares in another order instead.
+    therefore comes from a stacked matrix product, which gives the same bits as
+    ``numpy.linalg.norm`` and ``@`` on one vector. ``numpy.linalg.norm(..., axis=1)`` sums
+    the squares in another order.
     """
     rows = np.arange(polygons.shape[0])
     centroid = np.mean(polygons, axis=1, keepdims=True)

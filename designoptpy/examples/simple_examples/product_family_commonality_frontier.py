@@ -11,19 +11,37 @@ infeasible by one product per level. This lesson shows the growth step and its u
 Part 1, the expansion step. The cardinality of a mask is its number of selected products.
 :func:`~designoptpy.sso.family.increase_binary_cardinality` turns each zero of each row into a
 one and keeps every resulting mask once, in descending binary order. All input rows must have one
-cardinality. The lesson checks seven cases, including duplicates, full and empty inputs, and the
-error for mixed cardinalities.
+cardinality. The lesson checks seven cases (input rows, then output rows):
+
+- ``1001, 0011, 0101`` give ``1101, 1011, 0111``; both ``1001`` and ``0101`` produce ``1101``,
+  so the expansion removes duplicates;
+- ``1010`` gives ``1110, 1011``;
+- the ten rows of width 5 and cardinality 2 give the ten rows of cardinality 3;
+- ``1001, 1001, 0011`` give ``1101, 1011, 0111``;
+- ``1111`` gives no row, and no row gives no row;
+- ``100, 110`` raises an error, because the rows have different cardinalities.
 
 Part 2, the commonality frontier. Three products are closed intervals, and a design is inside a
 product exactly in its interval. The common-design search skips retained samples and replaces
 the numerical solver by a midpoint rule (:func:`midpoint_optimizer`): the proposal is the midpoint
-of the search bounds, the common bounds of the subset. The family workflow verifies the proposal
-as usual. A subset whose common bounds are empty is certified infeasible, and every superset of
-it is pruned without a search.
+of the search bounds, the common bounds of the subset. For intervals, the common bounds of a
+subset are exactly its intersection, so the midpoint of a nonempty intersection is inside every
+member interval, and the rule finds a witness whenever one exists. A numerical solver would need
+iterations and tolerances to reach the same point. The family workflow verifies the proposal as
+usual. A subset whose common bounds are empty is certified infeasible, and every superset of it
+is pruned without a search: adding a product can only shrink an intersection.
+
+- Mixed family ``[0, 4]``, ``[1, 3]``, ``[3.5, 5]``: the pair of products 2 and 3 has the empty
+  intersection ``[3.5, 3]``, so it is certified infeasible, and the triple is pruned.
+- Disjoint family ``[0, 1]``, ``[2, 3]``, ``[4, 5]``: every pair fails, so the next level is
+  empty and no triple is generated.
+
+Limits: this exact one-dimensional case does not show the completeness of a nonlinear search.
+There, a search miss stays inconclusive and prunes nothing.
 
 A call of :func:`run`, and also direct execution, prints the expansion cases, the frontier table
-of two interval families, and why the pruning is exact. It records the console output in a new
-``RESULTS/product_family_commonality_frontier/<timestamp>`` folder below the current folder.
+of the two interval families, and why the pruning is exact. It records the console output in a
+new ``RESULTS/product_family_commonality_frontier/<timestamp>`` folder below the current folder.
 ``results_folder=None``, or the script option ``--no-save``, writes no file. The lesson draws no
 figure. Every printed value is checked against its hand-calculated reference.
 
@@ -104,17 +122,15 @@ def midpoint_optimizer(
     """Propose the midpoint of the search bounds, a solver replacement for exact intervals.
 
     The function implements the :class:`~designoptpy.sso.family.BoundedOptimizer` protocol.
-    Its proposal is ``0.5 * (lower_bounds + upper_bounds)``. The rule defines the proposal by
-    the bounds alone, so the start design does not change it. The reported cost is positive
-    infinity when ``constraint`` exists and any of its residuals at the midpoint is positive,
-    else ``objective(midpoint)``.
+    Its proposal is ``0.5 * (lower_bounds + upper_bounds)``, defined by the bounds alone. The
+    module docstring explains why this rule is exact for intervals.
 
     Parameters
     ----------
     objective : ScalarObjective
         Scalar objective of one design vector.
     initial_design : FloatArray
-        Start vector of the protocol; the rule does not use it.
+        Start vector of the protocol; the midpoint rule ignores it.
     lower_bounds, upper_bounds : FloatArray
         Finite bound vectors of one width, lower bounds not above upper bounds.
     constraint : InequalityConstraint | None
@@ -127,8 +143,9 @@ def midpoint_optimizer(
     Returns
     -------
     SubproblemResult
-        The midpoint and its reported cost. The family workflow ignores the reported cost,
-        verifies the midpoint, and recomputes its cost.
+        The midpoint and its reported cost: positive infinity when a residual of ``constraint``
+        at the midpoint is positive, else ``objective(midpoint)``. The family workflow ignores
+        the reported cost, verifies the midpoint, and recomputes its cost.
 
     Raises
     ------
@@ -136,13 +153,6 @@ def midpoint_optimizer(
         If ``equality_constraint`` is given.
     TypeError
         If a keyword option is given.
-
-    Notes
-    -----
-    For one-dimensional intervals, the common bounds of a subset are exactly its intersection.
-    The midpoint of a nonempty intersection is therefore inside every member interval, so the
-    rule always finds a witness when one exists. This exact case replaces a numerical solver,
-    which would need iterations and tolerances to reach the same point.
     """
     del initial_design
     if equality_constraint is not None:
@@ -237,83 +247,30 @@ class CommonalityFrontierResult(ImmutableArrayRecord):
 
 
 def _rows(masks: tuple[str, ...], width: int) -> BoolArray:
-    """Return text masks such as ``"1001"`` as a Boolean matrix.
-
-    Parameters
-    ----------
-    masks : tuple[str, ...]
-        Masks of one width, ``"1"`` for a selected entry.
-    width : int
-        Number of columns, also for zero masks.
-
-    Returns
-    -------
-    BoolArray
-        Matrix of shape ``(len(masks), width)``.
-    """
+    """Return text masks such as ``"1001"`` as a ``(len(masks), width)`` Boolean matrix."""
     if not masks:
         return np.empty((0, width), dtype=np.bool_)
     return np.array([[digit == "1" for digit in mask] for mask in masks], dtype=np.bool_)
 
 
 def _mask(pattern: BoolArray) -> str:
-    """Return a pattern row as a text mask such as ``"101"``.
-
-    Parameters
-    ----------
-    pattern : BoolArray
-        One pattern row.
-
-    Returns
-    -------
-    str
-        One digit per entry, ``"1"`` for a selected entry.
-    """
+    """Return a pattern row as a text mask such as ``"101"``."""
     return "".join("1" if selected else "0" for selected in pattern)
 
 
 def _masks(rows: BoolArray) -> str:
-    """Return the rows of a Boolean matrix as comma-separated text masks.
-
-    Parameters
-    ----------
-    rows : BoolArray
-        Matrix with one mask per row.
-
-    Returns
-    -------
-    str
-        The masks, or ``"no row"`` for zero rows.
-    """
+    """Return the rows of a Boolean matrix as comma-separated text masks, or ``"no row"``."""
     return ", ".join(_mask(row) for row in rows) if rows.shape[0] else "no row"
 
 
 def _check_rows(name: str, actual: BoolArray, expected: BoolArray) -> None:
-    """Raise when a Boolean matrix differs from its reference in shape or order.
-
-    Parameters
-    ----------
-    name : str
-        Name of the checked case, for the error message.
-    actual, expected : BoolArray
-        Computed and reference matrices.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Raises
-    ------
-    RuntimeError
-        If the shapes or values differ.
-    """
+    """Raise ``RuntimeError`` when a Boolean matrix differs from its reference."""
     if actual.shape != expected.shape or not np.array_equal(actual, expected):
         raise RuntimeError(f"the {name} case must match its reference")
 
 
 def _check_frontier(name: str, result: CommonalityValidationResult, expected: _Frontier) -> None:
-    """Raise when a frontier differs from its hand-calculated reference.
+    """Raise ``RuntimeError`` when a frontier differs from its hand-calculated reference.
 
     Witnesses and bounds are compared within an absolute ``1e-12``; patterns, counts, and the
     stop reason exactly. Patterns are compared as sets, because the result lists them in level
@@ -328,16 +285,6 @@ def _check_frontier(name: str, result: CommonalityValidationResult, expected: _F
     expected : _Frontier
         Witnessed patterns with ``(witness, lower, upper)``, failed patterns, checks, and pruned
         patterns.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Raises
-    ------
-    RuntimeError
-        If any listed value differs.
     """
     witnessed, failed, checks, pruned = expected
     found = {
@@ -362,20 +309,7 @@ def _check_frontier(name: str, result: CommonalityValidationResult, expected: _F
 
 
 def _print_frontier(result: CommonalityValidationResult, bounds: FloatArray) -> None:
-    """Print the frontier table: witnessed rows first, then failed rows with the plain intersection.
-
-    Parameters
-    ----------
-    result : CommonalityValidationResult
-        Frontier of the interval family.
-    bounds : FloatArray
-        Interval bounds of shape ``(n_products, 2)``.
-
-    Returns
-    -------
-    None
-        No return value; the function prints with ``flush=True``.
-    """
+    """Print the frontier table: witnessed rows, then failed rows with the plain intersection."""
     print(f"  {'mask':<6} {'lower':>8} {'upper':>8} {'verified':>9} {'witness':>8}", flush=True)
     for pattern, design, lower, upper in zip(
         result.patterns, result.designs, result.lower_bounds, result.upper_bounds, strict=True
@@ -399,9 +333,9 @@ def _print_frontier(result: CommonalityValidationResult, bounds: FloatArray) -> 
 def run(*, results_folder: str | Path | None = "RESULTS") -> CommonalityFrontierResult:
     """Show the cardinality expansion and the commonality frontier of two interval families.
 
-    The call checks seven expansion cases and three binary-vector cases, prints them, and then
-    validates the commonality patterns of two interval families with the midpoint rule. Every
-    printed value is checked against its hand-calculated reference.
+    The call checks the expansion cases and three binary-vector cases, prints them, and then
+    validates the commonality patterns of two interval families with the midpoint rule. The
+    module docstring lists the expected results.
 
     Parameters
     ----------
@@ -421,22 +355,6 @@ def run(*, results_folder: str | Path | None = "RESULTS") -> CommonalityFrontier
     RuntimeError
         If an expansion, a binary-vector matrix, or a frontier differs from its reference. A
         correct library never raises it.
-
-    Notes
-    -----
-    Expansion cases (input rows, then output rows): ``1001, 0011, 0101`` give
-    ``1101, 1011, 0111``; ``1010`` gives ``1110, 1011``; the ten rows of width 5 and
-    cardinality 2 give the ten rows of cardinality 3; ``1001, 1001, 0011`` give
-    ``1101, 1011, 0111``; ``1111`` gives no row; no row gives no row; ``100, 110`` raises,
-    because the rows have different cardinalities.
-
-    Mixed family ``[0, 4]``, ``[1, 3]``, ``[3.5, 5]``: the pair of products 2 and 3 has the
-    empty intersection ``[3.5, 3]``, so it is certified infeasible. The triple contains this
-    pair, so it is pruned without a search: adding a product can only shrink an intersection.
-    Disjoint family ``[0, 1]``, ``[2, 3]``, ``[4, 5]``: every pair fails, so the next level is
-    empty and no triple is generated. This exact one-dimensional case does not show the
-    completeness of a nonlinear search, where a search miss stays inconclusive and prunes
-    nothing.
     """
     with (
         nullcontext()

@@ -1,17 +1,29 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Select Gaussian process families with explicit validation partitions and scoring.
+"""Validation partitions and losses for the family selection of the Gaussian process.
 
-The module fits on training partitions and predicts held-out rows in their original order.
-It minimizes the configured loss in original response units.
-Default partitions and scores are deterministic (reproducible for the same inputs) and
-unweighted.
+:class:`~designoptpy.surrogate.GaussianProcessSurrogate` selects its kernel and basis
+families by cross-validation. :class:`ModelSelectionPolicy` decides how the rows are split
+and how the predictions are scored.
 
-A validation fold is a group of observations withheld from fitting and then used to
-assess the model. Repeating this with different withheld folds is cross-validation.
-A loss is a scalar measure of prediction error; smaller values receive priority during
-selection.
+Cross-validation splits the training rows into validation folds. A validation fold is a
+group of rows withheld from one fit. The model fitted on the other rows predicts them: these
+are out-of-fold predictions. Every row receives exactly one out-of-fold prediction. A loss is
+a scalar measure of the prediction error of all out-of-fold predictions, in original response
+units. The search selects the smallest loss.
+
+Modulo folds assign the rows cyclically by index: row ``i`` joins fold ``i % k``. They are
+deterministic: the same inputs give the same folds.
+
+A partition gives each row a group label, and each group forms one fold. Related rows that
+share a label are withheld together, so a fit does not predict a row from related rows that it
+saw.
+
+The policy reassembles the out-of-fold predictions in original row order before scoring, so
+observation weights stay aligned with their rows. The Gaussian process selects the families of
+each output separately and scores one output at a time. A weight across outputs would not
+change any selection, so the policy has none.
 """
 
 from __future__ import annotations
@@ -31,55 +43,43 @@ type SelectionSplitter = Callable[[FloatArray, FloatArray], Sequence[tuple[np.nd
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ModelSelectionPolicy(ImmutableArrayRecord):
-    """Choose built-in Gaussian process (GP) validation partitions and an original-unit loss.
+    """Validation partitions and loss of the Gaussian-process family selection.
+
+    The default policy uses modulo folds and the unweighted mean squared error (MSE). The
+    record stores snapshots of its fields (see
+    :class:`~designoptpy.core.arrays.ImmutableArrayRecord`); the callables stay shared.
 
     Parameters
     ----------
-    partition : array_like, optional
-        One group/fold label per accepted finite observation. Each label is held
-        out as a whole, retaining related observations together.
-    splitter : callable, optional
-        Alternative returning disjoint nonempty (training_indices,
-        validation_indices) pairs for accepted designs and measures. Validation
-        rows must cover every observation exactly once.
-    scorer : callable, optional
-        Receives complete original-order true and out-of-fold predicted measures of
-        the selected output, each of shape ``(n_samples, 1)``, and score_options.
-        Returns one finite scalar loss, minimized by search.
-    score_options : mapping, optional
-        Keyword options for the scorer.
-    sample_weight : ndarray, optional
-        Nonnegative observation weights for the default mean squared error (MSE).
-        Explicit scorer owns its own weighting through score_options.
+    partition : array_like of shape (n_samples,) or None, default=None
+        Group label of each accepted row, with at least two distinct labels. Each group forms
+        one fold. None with no ``splitter`` selects modulo folds.
+    splitter : callable or None, default=None
+        Called as ``splitter(x, y)`` with copies of the accepted designs and responses. Returns
+        a sequence of ``(training_indices, validation_indices)`` pairs; :meth:`splits` states
+        the rules. None selects ``partition`` or modulo folds.
+    scorer : callable or None, default=None
+        Called as ``scorer(true, predicted, **score_options)`` with the observed responses
+        and the out-of-fold predictions of one output, each of shape ``(n_samples, 1)`` in
+        original row order. Returns a finite real scalar
+        loss; smaller is better. None selects the weighted MSE of :meth:`score`.
+    score_options : mapping, default={}
+        Keyword options of ``scorer``.
+    sample_weight : ndarray of shape (n_samples,) or None, default=None
+        Nonnegative finite weights of the accepted rows for the default MSE, with a positive
+        entry. None gives equal weights. A ``scorer`` ignores it; pass its weights through
+        ``score_options``.
 
     Raises
     ------
     ValueError
-        If both ``partition`` and ``splitter`` are supplied, or ``score_options`` is
-        supplied without a ``scorer``.
+        If both ``partition`` and ``splitter`` are given, or ``score_options`` is given
+        without a ``scorer``.
 
     Notes
     -----
-    Without a partition, splitter, or scorer, the policy uses deterministic
-    (reproducible for the same inputs) modulo folds and the uniformly weighted raw MSE.
-    Partition/splitter and custom scoring are validated before candidate fitting;
-    callback errors propagate as configuration or data errors.
-
-    The Gaussian process selects the families of each output separately, so the policy
-    scores one output at a time. A weight across outputs would not change any
-    selection, so the policy has none.
-
-    The policy keeps grouped observations in the same held-out fold. It reconstructs
-    predictions in original row order before scoring, so observation weights remain
-    aligned.
-
-    A fold is a group of observations withheld from fitting and then used to assess the
-    model. Comparing results across these fits is cross-validation.
-    An out-of-fold prediction comes from a model trained without that observation's
-    fold.
-    Modulo folds assign rows cyclically by their indices. A scorer is a function that
-    calculates a scalar prediction-error loss.
-    Option mappings store names as keys and their values as settings.
+    ``partition`` and ``sample_weight`` align with the accepted rows of one fit. Configure a
+    new policy when the rows change.
     """
 
     partition: ArrayLike | None = None
@@ -89,21 +89,7 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
     sample_weight: FloatArray | None = None
 
     def __post_init__(self) -> None:
-        """Validate model-selection routing and freeze its metadata.
-
-        No call-time inputs.
-
-        The method reads the optional ``partition``, ``splitter``, ``scorer``, and
-        ``score_options``. A fixed partition and a splitter are mutually exclusive.
-        Scoring options require a scorer. The method copies retained data into read-only
-        storage. This check prevents ambiguous validation routing; it does not execute a
-        split or estimate generalization error.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Check that the split and score options are not ambiguous, then store snapshots."""
         if self.partition is not None and self.splitter is not None:
             raise ValueError("model_selection partition and splitter are mutually exclusive")
         if self.scorer is None and self.score_options:
@@ -113,34 +99,33 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
     def splits(
         self, x: FloatArray, y: FloatArray, folds: int
     ) -> tuple[tuple[np.ndarray, np.ndarray], ...]:
-        """Return validated row partitions with complete out-of-fold coverage.
+        """Return the validated (training, validation) index pairs.
 
         Parameters
         ----------
-        x, y : ndarray
-            Accepted finite sample-major (one row per sample) training data. A splitter
-            receives copies.
+        x : ndarray of shape (n_samples, n_dimensions)
+            Accepted finite training designs.
+        y : ndarray of shape (n_samples, n_outputs)
+            Accepted finite training responses.
         folds : int
-            Fold count of the default modulo partition, used when neither a partition nor
-            a splitter is supplied. Row ``i`` joins fold ``i % folds``, so the default is
-            deterministic (reproducible for the same inputs). At least 2.
+            Number of modulo folds, at least 2. Used only without ``partition`` and
+            ``splitter``.
 
         Returns
         -------
-        tuple
-            At least two (training, validation) pairs of int64 index vectors in accepted
-            observation order. Every row appears in exactly one validation vector.
+        tuple of (ndarray, ndarray)
+            At least two pairs of int64 index vectors. Every row appears in exactly one
+            validation vector. Without ``splitter``, the indices ascend and the pairs follow
+            the sorted labels.
 
         Raises
         ------
         ValueError
-            If groups, row indices, separation, or validation coverage is invalid.
-
-        Notes
-        -----
-        Each validation fold is withheld from its corresponding training fit.
-        Out-of-fold coverage means every observation receives a prediction from a fit
-        that excluded that observation.
+            If ``partition`` does not have one label per row or has fewer than two labels.
+            If an index vector is not one-dimensional, empty, not of integer type (a Boolean
+            mask is rejected), out of range, or holds a repeated index. If a training and a
+            validation vector share a row. If there are fewer than two pairs or a row is not
+            validated exactly once. Errors of ``splitter`` propagate unchanged.
         """
         rows = x.shape[0]
         if self.splitter is not None:
@@ -185,12 +170,13 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         return tuple(result)
 
     def score(self, true: FloatArray, predicted: FloatArray) -> float:
-        """Score complete out-of-fold predictions with the selected loss policy.
+        """Return the loss of complete out-of-fold predictions.
 
         Parameters
         ----------
         true, predicted : ndarray of shape (n_samples, n_outputs)
-            Original-order observed measures and their out-of-fold predictions.
+            Observed responses and their out-of-fold predictions, finite, in original row
+            order. The Gaussian process passes one output column.
 
         Returns
         -------
@@ -200,18 +186,16 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            If the matrices are not finite and aligned. If the weight vector is
-            misaligned, negative, non-finite, or all zero. If the loss is not a finite
-            scalar.
+            If the matrices are not real, two-dimensional, finite, and of equal shape. If
+            ``scorer`` does not return a finite real scalar. If ``sample_weight`` is not
+            aligned, finite, and nonnegative with a positive entry. If the default loss
+            overflows. Errors of ``scorer`` propagate unchanged.
 
         Notes
         -----
-        A loss is a scalar measure of prediction error. An out-of-fold prediction
-        excludes its observation from training.
-        The default loss is ``sum_i sum_j a_i * (true_ij - predicted_ij)**2 / n_outputs``.
-        The row weights ``a`` are normalized to sum to one, so the loss is a weighted mean
-        of squared errors in original response units. Rows with zero weight do not enter
-        the sum. The Gaussian process passes one output column, so ``n_outputs`` is 1.
+        The default loss is ``sum_i a_i * sum_j (true_ij - predicted_ij)**2 / n_outputs``.
+        The row weights ``a`` are ``sample_weight`` normalized to sum to one, so the loss is
+        a weighted mean of squared errors. Rows with zero weight do not enter the sum.
         """
         true = _real_numeric_array(true, "model_selection true")
         predicted = _real_numeric_array(predicted, "model_selection predicted")

@@ -5,8 +5,9 @@
 
 A product family is a set of products that can share component designs. Five quadrotor products
 (indoor, cinematic, racer, surveyor, and spot-sprayer) use five component types: motor, frame,
-electronic speed controller (ESC), battery, and propeller. :func:`run` runs the study in seven
-steps:
+electronic speed controller (ESC), battery, and propeller. The study asks which products should
+share each component design, and how much the family saves against products designed alone.
+:func:`run` runs the study in seven steps:
 
 1. Seeds. It checks the stored starting design of each product and repairs a design that fails
    (:func:`~uav_seed_search.uav_seed_search`). A seed is a valid design inside the bounds.
@@ -24,15 +25,11 @@ steps:
 Then it compares the family cost with the independent designs (:func:`cost_summary`), prints
 the reports, and draws the figures (``uav_product_family_figures.py``).
 
-A good design meets all performance requirements of its product. A physically feasible design
-lies inside the catalogue hull of each component. A valid design is good and physically
-feasible. In the family search, a shared component design is feasible when it lies inside the
-solution space of every product that shares it and inside the component hull.
-
-:func:`run` runs the full study by default: 300 exploration and 300 consolidation iterations
-with 300 samples each, and the other defaults of :class:`UavFamilyOptions`. The component
-searches of step 2 take most of the time, and a default run is very long. A fast first run with
-the small settings of :data:`FAST_FIRST_RUN` runs every step::
+Running the example
+-------------------
+:func:`run` runs the full study by default (:class:`UavFamilyOptions`). The component searches
+of step 2 take most of the time, and a default run is very long. A fast first run with the
+small settings of :data:`FAST_FIRST_RUN` runs every step::
 
     from examples.application_examples.uav_product_family import FAST_FIRST_RUN, run
 
@@ -41,27 +38,121 @@ the small settings of :data:`FAST_FIRST_RUN` runs every step::
 
 The regions of this short run are small, so few products can share a design. To preview the
 stored designs without any search, call ``run(UavFamilyOptions(run_optimization=False))``.
+From the command line, ``python uav_product_family.py`` runs the full study;
+``--fast-first-run`` runs the small study, ``--workers N`` grows the solution spaces of step 2
+in ``N`` processes, and ``--no-save`` and ``--no-show`` turn off the files and the windows.
+Importing the module runs no search.
 
-A run, imported or direct, records itself in a new ``RESULTS/uav_product_family/<timestamp>``
-folder below the current folder: the console log, one checkpoint per product
-(``checkpoint-product-<p>.json``, written when the solution spaces of product ``p`` finished, so
-a failed later product keeps the finished ones), ``Results.json`` with the settings, the results,
-and the figure data, the summary figures, and the case figures. Then it shows the summary figures
-and waits until their windows close. ``results_folder=None`` writes no file,
-``show_figures=False`` shows nothing, and ``keep_figures=True`` keeps the summary figures open
-after :func:`run` returns. ``python uav_product_family.py`` runs the full study;
-``--fast-first-run`` runs the small study, and ``--no-save`` and ``--no-show`` turn off the files
-and the windows. Importing the module runs no search.
+The console reports each step and its time. Near the end, it gives the relative cost difference
+of each family search (box, component, and with step 4 compensation) against the independent
+designs; a negative value is a saving. The reports of steps 5 and 6 compare the heuristic and
+the genetic algorithm with the exhaustive search of step 3. :class:`UavFamilyResult` holds the
+results of every step for interactive inspection.
 
-A saved run can be drawn again without any search: ``Results.json`` holds every value that a
-figure draws (``uav_product_family_results.UavFigureData``), so::
+A run records itself in a new ``RESULTS/uav_product_family/<timestamp>`` folder below the
+current folder: the console log, one checkpoint per product, ``Results.json`` with the
+settings, the results, and the figure data, and the figures (see :func:`run`). Then it shows the
+summary figures and waits until their windows close. ``run(..., results_folder=None)`` writes no
+file, ``show_figures=False`` shows nothing, and ``keep_figures=True`` keeps the summary figures
+open after :func:`run` returns. A saved run can be drawn again without any search, because
+``Results.json`` holds every value that a figure draws::
 
     from examples.application_examples.uav_product_family import redraw_figures
 
     redraw_figures("RESULTS/uav_product_family/<timestamp>/Results.json")
 
-draws the figures of that run into a new run folder; ``python uav_product_family.py --redraw
-RESULTS_FILE`` does the same from the command line.
+``python uav_product_family.py --redraw RESULTS_FILE`` does the same from the command line.
+
+Terms
+-----
+A good design meets all performance requirements of its product. A physically feasible design
+lies inside the catalogue hull of each component (``quadrotor_uav.py`` defines it). A valid
+design is good and physically feasible.
+
+An assignment gives each product a group label of one component type; products with equal
+labels share one design. Five products have 52 assignments. A commonality pattern is a set of
+products that share one design. In the family search, a shared design is feasible when it lies
+inside the solution space of every product of its group and inside the component hull. The
+family check verifies this for every design that a search returns.
+
+The family cost of one component type is a sum over the groups. A group with the summed demand
+``n`` and the design ``x`` costs ``n * c(x) * n**e``, with the unit cost ``c(x)`` of the
+component and the economies-of-scale exponent ``e < 0``. Each distinct design adds a fixed
+complexity cost. Sharing raises the demand of a design and lowers its unit cost, but it forces
+the products into a common region.
+
+Family searches
+---------------
+In the box spaces, products can share a design when their component intervals intersect. The
+intersection is exact, so no commonality search runs. In the component spaces, each region is
+a convex polytope cut by planes (planar trimming), and a commonality check decides each pattern.
+It first verifies the retained inside samples and runs a local score search (SLSQP, Sequential
+Least Squares Programming). Two planar regions can share only a thin sliver far from every
+retained sample, and the local search can miss it. A linear program of the planes, the bounds,
+and the hull facet rows (:func:`component_hull_rows`) then finds a witness or proves that the
+regions share no point. A pattern stays unresolved only when the regions touch or lie closer
+than the tolerances, or when the solver fails. An unresolved pattern proves nothing and gives
+no assignment. The check is deterministic, so step 5 reuses the stored answers of step 3, and
+with ``share_metaheuristic_answers`` the runs of step 6 share theirs. This reuse of a computed
+result is memoization (:func:`memoized_common_design`).
+
+Each assignment cost search is a hybrid search (:func:`hybrid_family_optimizer`). Pattern search
+is local and derivative-free: it polls the coordinate directions on an adaptive mesh relative to
+the bounds and prefers feasible improvements. SLSQP then refines its design. The cheapest design
+of an assignment often lies on a region boundary, where a region score is zero. SLSQP accepts a
+violation up to its tolerance, so on the original problem it can stop slightly outside the
+region, and the family check rejects that design. The refinement therefore solves a tightened
+problem: each inequality ``c(x)`` must meet ``c(x) + d <= 0`` with the back-off ``d``, and each
+bound moves inward by a share of its width, because the coordinates span four orders of
+magnitude. A design that SLSQP accepts on this problem passes the exact check. Tradeoff: the
+refined design lies inside the boundary by about its back-offs, so it can cost slightly more;
+to first order, the extra cost is each back-off times its Lagrange multiplier.
+
+The family cost is a sum of group costs, and the bounds, the regions, and the hull act on the
+block of each group alone. The cheapest block of a group therefore does not depend on the other
+groups of an assignment. Separable group searches use this: one search per group serves every
+assignment that holds the group, and each search has the width of one component instead of the
+width of all groups. Both kinds of search are local, so their designs can differ.
+
+The clique heuristic of step 5 groups products that are pairwise compatible. Pairwise
+compatibility does not imply a common intersection, so each group still needs a verified common
+design. The genetic algorithm of step 6 evolves a population of assignments over generations,
+so it searches the assignments without enumerating them. Repeated runs show how reproducible
+this random search is.
+
+Compensation
+------------
+In step 4, an A-space design is accepted when a bounded B-space search finds a propeller that
+makes the full design valid (:class:`~designoptpy.sso.CompensationEvaluator`). Such a design is
+compensable. An accepted label is verified by a found propeller, but a rejected label can be a
+search miss. After the shared family is fixed, each product needs a valid propeller. A recovery
+that changes a shared component would invalidate the family costs and the designs of the other
+products, so the study rejects it with an error.
+
+Independent designs
+-------------------
+Pattern search ends at the minimum of the basin of attraction of its start: the set of starts
+that lead to this minimum. The seed comes from a repair that depends on the requirements, so a
+search from the seed alone can end more expensive than a valid design that the run already
+holds. Step 7 therefore runs a multi-start search: it keeps the cheapest result of local searches
+from the seed, the stored design, and the family designs. Every search returns a valid design
+that costs no more than its start, so an independent design never costs more than any valid
+start. A cheaper reference makes the family comparison less favorable, but truer.
+
+Random streams
+--------------
+Each product of step 2 and each genetic algorithm run of step 6 draws from its own random stream
+(:func:`unit_stream`). :class:`numpy.random.SeedSequence` mixes the seed of the run with the
+identity of the unit, so the streams are independent, and a stream does not depend on the order
+in which the units run. A process pool therefore gives the same results as the serial loop. The
+seed and A-space searches of step 4 draw from one study stream in step order.
+
+Limits
+------
+Every cost search is local and bounded, and the commonality checks can leave patterns
+unresolved. The exhaustive enumeration, the heuristic, and the genetic algorithm therefore prove
+no global optimum. The SSO settings of :func:`sso_options` are selected policies of the study,
+not calibrated optima.
 """
 
 from __future__ import annotations
@@ -261,24 +352,20 @@ class UavFigureOptions:
     Attributes
     ----------
     figure_size : tuple of (float, float) or None, default=None
-        Width and height in inches of the cost figure. Every other figure keeps its
-        proportion to it: each width scales by ``width / 6.4`` and each height by
-        ``height / 3.955``, the default cost-figure size. ``None`` keeps the default sizes:
-        solution spaces ``(12.6, 8.0)`` for a two-coordinate component and ``(8.4, 14.6)`` for
-        a three-coordinate component, cost ``(6.4, 3.955)`` (a golden landscape), one
-        assignment ``(4.8, 4.8)`` (a square) for three coordinates and ``(6.4, 5.0)`` for two,
-        run distributions ``(4.0 * panels, 4.0 / GOLDEN_RATIO)`` (golden landscape panels,
-        4.0 by 2.472 each), and compensation work counts
-        ``(6.4, 3.955)``. Both numbers must be positive and finite.
-        The text scales with the figures: for ``figure_size=(W, H)``, its base size is
-        ``12 * scale`` points with ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 12
-        points and ``(3.2, 2.2)`` gives 6 points. Reason: Matplotlib leaves the axis labels of
-        3-D axes out of the constrained layout (``mpl_toolkits/mplot3d/axis3d.py``), so at a
-        fixed text size the 3-D labels of a reduced figure reach the legend below the axes or
-        the title of the next tile. Tradeoff: markers and line widths keep their point sizes,
-        so they are relatively larger in a reduced figure. Below the default size, a 3-D
-        solution-space figure also gets a right margin of ``(1 - scale) * 25`` points for its
-        z labels. The SSO convergence views keep their own sizes and their own style.
+        Width and height in inches of the cost figure, both positive and finite. Every other
+        figure keeps its proportion to it: each width scales by ``width / 6.4`` and each height
+        by ``height / 3.955``. ``None`` keeps the default sizes: solution spaces
+        ``(12.6, 8.0)`` for a two-coordinate component and ``(8.4, 14.6)`` for a
+        three-coordinate component, cost ``(6.4, 3.955)``, one assignment ``(4.8, 4.8)`` for
+        three coordinates and ``(6.4, 5.0)`` for two, run distributions ``(4.0, 2.472)`` per
+        panel, and compensation work counts ``(6.4, 3.955)``. The text scales with the
+        figures: for ``figure_size=(W, H)``, its base size is ``12 * scale`` points with
+        ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 12 points and ``(3.2, 2.2)``
+        gives 6 points. Below the default size, a 3-D solution-space figure also gets a right
+        margin of ``(1 - scale) * 25`` points for its z labels (the Notes of
+        ``uav_product_family_figures._draw_solution_spaces`` explain why). Tradeoff: markers
+        and line widths keep their point sizes, so they are relatively larger in a reduced
+        figure. The SSO convergence views keep their own sizes and style.
     formats : tuple of {"png", "pdf", "svg"}, default=("png", "pdf")
         File formats of each saved figure, also of the SSO convergence views: one file per
         format with the same name, Portable Network Graphics (PNG) at 200 dots per inch,
@@ -290,7 +377,7 @@ class UavFigureOptions:
         Also write the editable figure file ``<name>.pickle.gz`` of each saved figure, also
         of the SSO convergence views; ``designoptpy.core.plotting.load_figure`` opens it
         again. ``False`` leaves it out, so ``formats=("png",)`` then writes one file per
-        figure. DesignOptRs has no counterpart: it writes no editable figure files.
+        figure.
     metaheuristic_median : bool, default=True
         Draw the dashed ``Median`` line in the final-cost and the runtime panels of the
         run-distribution figure.
@@ -319,22 +406,7 @@ class UavFigureOptions:
     cost_parameters_in_title: bool = True
 
     def __post_init__(self) -> None:
-        """Validate the figure size and the formats.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Raises
-        ------
-        ValueError
-            If ``figure_size`` is not ``None`` or two positive finite numbers, or if
-            ``formats`` is not a nonempty tuple of distinct values from ``"png"``, ``"pdf"``,
-            and ``"svg"``.
-        """
+        """Validate and normalize the figure size and the formats (see the class Raises)."""
         # A caller can pass any value; the annotation states only the accepted one.
         formats: object = self.formats
         if isinstance(formats, list):
@@ -378,11 +450,8 @@ class UavFamilyOptions:
     Attributes
     ----------
     random_seed : int or None, default=4
-        Seed of the random streams of the run. ``None`` draws fresh operating-system entropy.
-        Each product of step 2 and each genetic algorithm run of step 6 draws from its own
-        stream, derived from this seed and the product index or the component and run indices
-        (:func:`unit_stream`). The seed and A-space searches of step 4 draw from one study
-        stream of this seed in step order.
+        Nonnegative seed of the random streams of the run (see the module docstring). ``None``
+        draws fresh operating-system entropy.
     case_figures : bool, default=True
         With a run folder, also draw the case figures: one figure per assignment of each
         family search, the convergence figures of every SSO search (with step 4 also of the
@@ -429,8 +498,9 @@ class UavFamilyOptions:
         Fewest and most padding rows of each component iteration. Padding rows are acceptable,
         not useful rows that help trimming, without model evaluations.
     check_redundancy_cadence : int, default=5
-        Planar-trimming updates between redundancy checks of the cuts (the
-        :class:`~designoptpy.sso.PlanarRegion` default). A smaller value checks more often and
+        Planar-trimming updates that add cuts between redundancy checks of the cuts (the
+        :class:`~designoptpy.sso.PlanarRegion` default). A plane is redundant when the other
+        planes already exclude everything it excludes. A smaller value checks more often and
         costs more; a larger value keeps redundant planes longer.
     shape_definition : {"none", "extremes", "extremes-and-anchors"}, default="none"
         Rows of each planar region that trimming keeps as shape rows (the planar default).
@@ -466,8 +536,10 @@ class UavFamilyOptions:
     refinement_iterations : int, default=100
         Iteration limit of the SLSQP refinement of each cost search.
     constraint_backoff : float, default=1e-4
-        Inward back-off ``d`` of the refinement of the component cost searches (Notes of
-        :func:`hybrid_family_optimizer`).
+        Finite, nonnegative inward back-off ``d`` of the SLSQP refinement of the component cost
+        searches (:func:`hybrid_family_optimizer`). A larger back-off moves the refined designs
+        farther inside the region boundaries, so they pass the family check more surely but
+        can cost more. The box cost searches use ``0``.
     individual_maximum_evaluations : int or None, default=100000
         Evaluation allowance of each independent-design search of step 7, in pattern-search
         evaluations. ``None`` leaves the stopping rules as the only bound.
@@ -501,18 +573,14 @@ class UavFamilyOptions:
         of 245.
     separable_group_searches : bool, default=False
         Search each group of the family searches of steps 3 and 4 once, and assemble every
-        assignment from these group designs, instead of one joint cost search per assignment.
-        The family cost is a sum of group costs, and the bounds, the regions, and the hull
-        act on each group alone, so the cheapest design of a group does not depend on the
-        other groups. Each assembled design still gets the family check. A group search has
-        the width of one component instead of the width of all groups, and one search serves
-        every assignment with that group. Tradeoff: both searches are local, so the designs
-        and costs can differ from the joint search, mostly at the level of the search
-        tolerances; a nonconvex group problem can end in another local minimum. The candidate
-        records hold the check of the assembled design, not a joint search output. The
-        genetic runs of step 6 keep the joint search. On regions of 10 iterations with 100
-        samples, the component cost searches of step 3 took about 22 s instead of 47 s, with
-        equal or lower costs.
+        assignment from these group designs, instead of one joint cost search per assignment
+        (see the module docstring). Each assembled design still gets the family check.
+        Tradeoff: both searches are local, so the designs and costs can differ from the joint
+        search, mostly at the level of the search tolerances; a nonconvex group problem can
+        end in another local minimum. The candidate records hold the check of the assembled
+        design, not a joint search output. The genetic runs of step 6 keep the joint search.
+        On regions of 10 iterations with 100 samples, the component cost searches of step 3
+        took about 22 s instead of 47 s, with equal or lower costs.
     search_history_limit : int or None, default=None
         Most iteration records that each pattern search of the study keeps in its result: the
         cost searches of steps 3, 4, and 6, the recoveries of step 4, and the
@@ -582,22 +650,7 @@ class UavFamilyOptions:
     workers: int = 1
 
     def __post_init__(self) -> None:
-        """Validate the counts, rates, and tolerances.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Raises
-        ------
-        TypeError
-            If ``figures`` is not a :class:`UavFigureOptions` record.
-        ValueError
-            If a setting is outside its documented range.
-        """
+        """Validate the counts, rates, and tolerances (see the class Raises)."""
         if not isinstance(self.figures, UavFigureOptions):
             raise TypeError("figures must be a UavFigureOptions record")
         positive = (
@@ -727,8 +780,6 @@ class ComponentFamily(ImmutableArrayRecord):
     def finite_candidates(self) -> tuple[FamilyOptimizationCandidate, ...]:
         """Return the assignments with a verified design and a finite cost, in search order.
 
-        No call-time inputs.
-
         Returns
         -------
         tuple of FamilyOptimizationCandidate
@@ -812,8 +863,8 @@ def component_hull_rows(
     """Return facet rows ``A @ x <= b`` that every design accepted by a component hull meets.
 
     Each facet with point ``p`` and inward unit normal ``n`` gives the row
-    ``-n @ x <= -n @ p + m + feasibility_tolerance``. The family searches pass these rows to the
-    linear-program test of :func:`~designoptpy.sso.family.find_common_design`
+    ``-n @ x <= -n @ p + m + feasibility_tolerance``. The commonality checks pass these rows to
+    the linear-program test of :func:`~designoptpy.sso.family.find_common_design`
     (``physical_linear_inequalities``), so that test includes the hull.
 
     Parameters
@@ -822,7 +873,7 @@ def component_hull_rows(
         Component type.
     lower, upper : ndarray of shape (width,)
         Finite design bounds of the component coordinates.
-    data_folder : pathlib.Path, optional
+    data_folder : pathlib.Path or None, default=None
         Catalogue folder; ``None`` uses the adjacent snapshots.
     feasibility_tolerance : float, default=1e-6
         Nonnegative allowance of the hull residual in the family check.
@@ -841,9 +892,9 @@ def component_hull_rows(
     at most about ``10 * eps * |n| @ (xmax + |p| + w)`` for these widths. Here ``xmax`` is the
     largest coordinate magnitude of the bounds and ``w`` the coordinate range of the facet
     points. The outward move ``m = 1e-12 * (|n| @ (xmax + w) + |n| @ |p|)`` is more than 100
-    times that bound. Every accepted design therefore meets the rows, and the rows are an outer
-    description of the hull. This keeps the emptiness certificate of the linear program valid.
-    The hull check stays the check of every witness.
+    times that bound. Every accepted design therefore meets the rows: they describe the hull
+    from outside, so an emptiness certificate of the linear program stays valid. The hull check
+    still decides every witness.
     """
     points, normals = component_hull_facets(component, data_folder=data_folder)
     hull_width = np.ptp(points, axis=0)
@@ -865,7 +916,7 @@ def hull_constraint(
     ----------
     component : {"motor", "frame", "esc", "battery", "propeller"}
         Component type.
-    data_folder : pathlib.Path, optional
+    data_folder : pathlib.Path or None, default=None
         Catalogue folder; ``None`` uses the adjacent snapshots.
 
     Returns
@@ -879,25 +930,14 @@ def hull_constraint(
     -----
     The function loads the facets once (:func:`~quadrotor_uav.component_hull_facets`), and
     every call of the constraint reuses them. The family searches call the constraint with
-    one row at a time, so the file check per call of the model functions would be most of
-    its cost. The constraint therefore does not detect a catalogue file that changes during
-    the run; a missing or invalid catalogue raises when this function runs.
+    one row at a time, so a file check per call would be most of its cost. The constraint
+    therefore does not detect a catalogue file that changes during the run; a missing or
+    invalid catalogue raises when this function runs.
     """
     facets = component_hull_facets(component, data_folder=data_folder)
 
     def constraint(block: FloatArray) -> FloatArray:
-        """Return the hull deficit of one component design.
-
-        Parameters
-        ----------
-        block : FloatArray
-            Positive finite component design, shape ``(width,)``.
-
-        Returns
-        -------
-        FloatArray
-            Largest facet deficit, shape ``(1,)``; nonpositive inside the hull.
-        """
+        """Return the largest hull facet deficit of one component design, shape ``(1,)``."""
         return component_physical_feasibility(
             component, np.asarray(block, dtype=np.float64)[None, :], hull=facets
         )
@@ -935,16 +975,9 @@ def assignment_cost(
     -------
     float
         ``sum over groups of n * c(x) * n**e`` plus ``complexity_cost`` times the number of
-        groups.
-
-    Notes
-    -----
-    The demand ``n`` of a group is the component demand per aircraft times the summed volume of
-    its products. Sharing raises the demand of a design and lowers its unit cost
-    (economies of scale); each distinct design adds the complexity cost.
-
-    One call of the cost fit prices the blocks of every group with a positive demand; the fits
-    act on each row alone. The group terms are then added in group order.
+        groups (see the module docstring). The demand ``n`` of a group is the component demand
+        per aircraft times the summed volume of its products. A group with zero demand adds
+        only its complexity cost.
     """
     groups = np.asarray(assignment.groups)
     width = len(component.indices)
@@ -965,34 +998,16 @@ def assignment_cost(
 def _batch(
     function: Callable[[FloatArray], FloatArray] | None,
 ) -> Callable[[FloatArray], FloatArray] | None:
-    """Return a row-batch version of a one-design residual function.
+    """Return a row-batch version of a one-design residual function; ``None`` passes through.
 
-    Parameters
-    ----------
-    function : callable or None
-        Residual function of one design vector; ``None`` passes through.
-
-    Returns
-    -------
-    callable or None
-        Function of a design matrix ``(n, d)`` that stacks the residual rows, or ``None``.
+    The returned function maps a design matrix ``(n, d)`` to the stacked residual rows
+    ``(n, n_residuals)``.
     """
     if function is None:
         return None
 
     def batched(points: FloatArray) -> FloatArray:
-        """Stack the residuals of each design row.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design matrix of shape ``(n_samples, d)``.
-
-        Returns
-        -------
-        FloatArray
-            Residual matrix of shape ``(n_samples, n_residuals)``.
-        """
+        """Stack the residuals of each design row."""
         return np.vstack([np.atleast_1d(function(point)) for point in points])
 
     return batched
@@ -1014,10 +1029,9 @@ def budgeted_score_search(
     The function has the signature of :class:`~designoptpy.sso.family.BoundedOptimizer`, so
     :class:`~designoptpy.sso.family.CommonDesignOptions` takes it as ``score_optimizer``. It
     minimizes ``objective`` from ``initial_design`` inside the bounds, subject to
-    ``constraint(x) <= 0`` and ``equality_constraint(x) = 0``, with SciPy Sequential Least
-    Squares Programming (SLSQP). The point adapter :func:`~designoptpy.point.scipy_minimize`
-    runs SLSQP, so the evaluation allowance of the point solvers
-    (:class:`~designoptpy.point.EvaluationBudget`) bounds the work.
+    ``constraint(x) <= 0`` and ``equality_constraint(x) = 0``. The point adapter
+    :func:`~designoptpy.point.scipy_minimize` runs SLSQP, so the evaluation allowance of the
+    point solvers (:class:`~designoptpy.point.EvaluationBudget`) bounds the work.
 
     Parameters
     ----------
@@ -1055,24 +1069,18 @@ def budgeted_score_search(
 
     Notes
     -----
-    SciPy receives the same objective and inequality values as in a direct call of
-    :func:`~designoptpy.sso.family.scipy_bounded_optimizer` with ``options={"maxiter": N}``,
-    and both calls use the finite differences of SciPy. So SLSQP follows the same path and
-    returns the same design. The adapter adds rows that the direct call does not request:
-    the objective and the constraint residuals at the start, and the feasibility check of the
-    returned design. These rows count toward the allowance. The first-order stationarity
-    check of the adapter is off (``StationarityOptions(verify=False)``), so it adds no rows.
-    The adapter rejects a nonfinite objective value; the score objective of the commonality
-    workflow is finite by construction.
+    SLSQP follows the same path and returns the same design as a direct call of
+    :func:`~designoptpy.sso.family.scipy_bounded_optimizer` with ``options={"maxiter": N}``:
+    SciPy receives the same values and uses the same finite differences. The adapter adds rows
+    that count toward the allowance: the objective and the constraint residuals at the start,
+    and the feasibility check of the returned design. Its stationarity check is off, so it adds
+    no rows. The adapter rejects a nonfinite objective value; the score objective of the
+    commonality workflow is finite by construction.
 
-    An exhausted allowance stops the local search. It proves neither that no common design
-    exists nor that the returned design has the best score; the independent check of the
-    commonality workflow still decides.
-
-    Limit: :class:`~designoptpy.sso.family.CommonDesignOptions` runs its early linear-program
-    test (``linear_program_before_score_search``, also with ``accept_linear_program_witness``)
-    only with the default ``scipy_bounded_optimizer``. A caller who sets it together with this
-    score search gets no early test. The study sets neither, so nothing changes there.
+    An exhausted allowance proves neither that no common design exists nor that the returned
+    design has the best score. Limit: the early linear-program test of
+    :class:`~designoptpy.sso.family.CommonDesignOptions` (``linear_program_before_score_search``)
+    runs only with its default score optimizer, so it does not run with this function.
     """
     if not _is_integer(maximum_iterations, 1):
         raise ValueError("maximum_iterations must be a positive integer")
@@ -1080,18 +1088,7 @@ def budgeted_score_search(
         raise ValueError("maximum_evaluations must be a positive integer or None")
 
     def batch_objective(points: FloatArray) -> FloatArray:
-        """Return the score of each design row.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design matrix of shape ``(n_samples, d)``.
-
-        Returns
-        -------
-        FloatArray
-            Score of each row, shape ``(n_samples,)``.
-        """
+        """Return the score of each design row, shape ``(n_samples,)``."""
         return np.array([objective(point) for point in points], dtype=np.float64)
 
     problem = OptimizationProblem(
@@ -1142,17 +1139,18 @@ def hybrid_family_optimizer(
     """Minimize a cost by pattern search, refine it with SLSQP, and return the better design.
 
     The function has the signature of :class:`~designoptpy.sso.family.BoundedOptimizer`, so the
-    family searches can call it. It runs three steps:
+    family searches can call it. The module docstring explains why the refinement solves a
+    tightened problem. It runs three steps:
 
     1. Pattern search minimizes the cost from ``initial_design`` on the original bounds and
        constraints, with the constraint tolerance ``constraint_tolerance``.
-    2. SLSQP (sequential least squares programming) refines the pattern-search design on a
-       tightened problem: every inequality ``c(x)`` must meet ``c(x) + d <= 0`` and every
-       coordinate ``lb + s <= x <= ub - s``, with the back-off ``d = constraint_backoff`` and
-       ``s = min(d, 1/2) * (ub - lb)``. A back-off of 1/2 or more collapses each bound pair to
-       its midpoint instead of inverting it. The SLSQP tolerance is ``d / 10`` (``1e-6`` for
-       ``d = 0``). The
-       refinement returns its best feasible iterate (``return_best_feasible``).
+    2. SLSQP refines the pattern-search design on a tightened problem: every inequality
+       ``c(x)`` must meet ``c(x) + d <= 0`` and every coordinate ``lb + s <= x <= ub - s``,
+       with the back-off ``d = constraint_backoff`` and ``s = min(d, 1/2) * (ub - lb)``. A
+       back-off of 1/2 or more collapses each bound pair to its midpoint instead of inverting
+       it. The constraint tolerance of the tightened problem is ``d / 10`` (``1e-6`` for
+       ``d = 0``), so a design that SLSQP accepts meets each original inequality with a
+       margin of at least ``0.9 * d``. The refinement returns its best feasible iterate.
     3. It checks both designs exactly against the original problem: inside the bounds, every
        inequality at most ``constraint_tolerance``, every equality within it, and a finite
        cost. It returns the cheaper design that passes; equal costs return the refinement.
@@ -1178,7 +1176,9 @@ def hybrid_family_optimizer(
         Run the SLSQP refinement.
     constraint_backoff : float, default=0.0
         Inward back-off ``d`` of the refinement; finite and nonnegative. The bound pairs move
-        inward by at most half their width (step 2).
+        inward by at most half their width (step 2). Tradeoff: the refined design lies inside
+        the boundary by about its back-offs, so it can cost slightly more than a design on the
+        boundary.
     refinement_iterations : int, default=100
         SLSQP iteration limit.
     history_limit : int or None, default=None
@@ -1196,24 +1196,7 @@ def hybrid_family_optimizer(
     Raises
     ------
     ValueError
-        ``constraint_backoff`` is negative or not finite.
-
-    Notes
-    -----
-    The cheapest design of an assignment often lies on a region boundary, where a region score
-    is zero. SLSQP accepts a violation up to its tolerance, so on the original problem it can
-    stop slightly outside the region, and the exact check rejects that design. On the tightened
-    problem, a design that SLSQP accepts meets each original inequality with a margin of at
-    least ``0.9 * d``, and it keeps the bound back-off ``s``. It therefore passes the exact
-    check. The bound back-off follows the width of each coordinate, because the coordinates
-    span four orders of magnitude. Tradeoff: the refined design lies inside the boundary by
-    about its back-offs, so it can cost slightly more than a design on the boundary; to first
-    order, the extra cost is each back-off times its Lagrange multiplier. The box searches use
-    ``d = 0``.
-
-    Pattern search is local and derivative-free. It polls the coordinate directions on an
-    adaptive mesh relative to the bounds, and it prefers feasible improvements. A start that
-    passes the check is a feasible start.
+        If ``constraint_backoff`` is negative or not finite.
     """
     if not np.isfinite(constraint_backoff) or constraint_backoff < 0.0:
         raise ValueError("constraint_backoff must be finite and nonnegative")
@@ -1223,32 +1206,13 @@ def hybrid_family_optimizer(
     dimension = start.size
 
     def batch_objective(points: FloatArray) -> FloatArray:
-        """Return the cost of each design row.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design matrix of shape ``(n_samples, d)``.
-
-        Returns
-        -------
-        FloatArray
-            Cost of each row, shape ``(n_samples,)``.
-        """
+        """Return the cost of each design row, shape ``(n_samples,)``."""
         return np.array([objective(point) for point in points], dtype=np.float64)
 
     def passes(design: FloatArray) -> tuple[bool, float]:
-        """Check one design exactly against the original problem.
+        """Check one design exactly; return whether it passes, and its cost.
 
-        Parameters
-        ----------
-        design : FloatArray
-            Candidate design of shape ``(d,)``.
-
-        Returns
-        -------
-        tuple of (bool, float)
-            Whether the design passes, and its cost (``inf`` when it does not).
+        The cost is ``inf`` when the bounds or the constraints reject the design.
         """
         if not np.all(np.isfinite(design)) or np.any(design < lower) or np.any(design > upper):
             return False, np.inf
@@ -1341,34 +1305,13 @@ def hybrid_family_optimizer(
 def _shifted(
     function: Callable[[FloatArray], FloatArray], backoff: float
 ) -> Callable[[FloatArray], FloatArray]:
-    """Return ``function(x) + backoff``: the tightened inequalities of the refinement.
+    """Return ``x -> function(x) + backoff``: the tightened inequalities of the refinement.
 
-    Parameters
-    ----------
-    function : callable
-        Inequality residuals of one design.
-    backoff : float
-        Nonnegative inward back-off.
-
-    Returns
-    -------
-    callable
-        Shifted residual function; nonpositive values keep the margin ``backoff``.
+    A nonpositive shifted residual keeps the margin ``backoff`` on the original inequality.
     """
 
     def shifted(design: FloatArray) -> FloatArray:
-        """Return the residuals of one design plus the back-off.
-
-        Parameters
-        ----------
-        design : FloatArray
-            Design vector.
-
-        Returns
-        -------
-        FloatArray
-            Shifted residuals.
-        """
+        """Return the residuals of one design plus the back-off."""
         return np.asarray(function(design), dtype=np.float64) + backoff
 
     return shifted
@@ -1404,9 +1347,9 @@ def qualify_seeds(
 
     Notes
     -----
-    The phase I repair minimizes the largest requirement deficit ``s`` subject to
-    ``g_i(x) <= s`` (:func:`~uav_seed_search.repair_seed`). A result with ``s < 0`` meets every
-    requirement with the margin ``-s``. Only the independent check qualifies a seed.
+    The phase I repair (:func:`~uav_seed_search.repair_seed`) minimizes the largest
+    requirement deficit and only proposes a design. Only the independent check qualifies a
+    seed.
     """
     repair = functools.partial(
         repair_seed,
@@ -1452,14 +1395,14 @@ def sso_options(
 
     Notes
     -----
-    Both phases run a fixed number of iterations with an adaptive growth rate. The Omega2
-    requirement space (the library default) accepts good designs and counts physically
-    feasible designs as useful. Leanness after every iteration (the library default) removes
-    geometry without useful evaluated support. Trimming uses one pass
-    (``TrimmingPasses.SINGLE``) in the ascending and the descending order of the requirement
-    scores. The component searches trim with planes (:class:`~designoptpy.sso.PlanarRegion`),
-    use padding rows, and do not reuse the samples of earlier iterations. These are selected
-    policies of the study, not calibrated optima.
+    Both phases run a fixed number of iterations with an adaptive growth rate. The library
+    defaults hold for the rest: the Omega2 requirement space accepts good designs and counts
+    physically feasible designs as useful, and leanness after every iteration removes geometry
+    without useful evaluated support. Trimming uses one pass (``TrimmingPasses.SINGLE``) in the
+    ascending and the descending order of the requirement scores. The component searches trim
+    with planes (:class:`~designoptpy.sso.PlanarRegion`), use padding rows, and do not reuse
+    the samples of earlier iterations. These are selected policies of the study, not
+    calibrated optima.
     """
     box = BoxSsoOptions(
         number_samples=settings.number_samples,
@@ -1533,15 +1476,8 @@ def unit_stream(entropy: int, *key: int) -> np.random.Generator:
     Returns
     -------
     numpy.random.Generator
-        New generator whose stream depends only on ``entropy`` and ``key``.
-
-    Notes
-    -----
-    :class:`numpy.random.SeedSequence` mixes the entropy with the spawn key, so units with
-    different keys get independent streams. The study stream of the run has the empty key, so
-    no unit shares it. A stream that depends only on the seed and the unit identity does not
-    depend on the order in which the units run. A process pool therefore gives the same
-    result as the serial loop.
+        New generator whose stream depends only on ``entropy`` and ``key`` (see the module
+        docstring). The study stream of the run has the empty key, so no unit shares it.
     """
     return np.random.default_rng(np.random.SeedSequence(entropy, spawn_key=key))
 
@@ -1586,17 +1522,14 @@ def grow_solution_spaces(
     SSO grows a region of good designs around the seed. Exploration grows the region;
     consolidation removes the bad designs that sampling finds in it. A box solution space is a
     product of coordinate intervals. A component solution space bounds each component in its
-    own coordinates, so a product can accept more component designs. The component regions are
-    cut by planes (planar trimming). A plane is redundant when the other planes already exclude
-    everything it excludes; the regions check their planes for redundancy at every
-    ``check_redundancy_cadence``-th update that adds cuts.
+    own coordinates, so a product can accept more component designs.
 
-    No search reads the result of another search, and each product draws from its own stream.
-    The products are therefore independent units. With ``settings.workers > 1``, a process
-    pool runs them, and each process returns the result and the progress text of its product.
-    The progress text holds the printed lines, the warnings, and, when the root logger of this
-    process has a handler, the log records in the :data:`logging.BASIC_FORMAT` layout. This
-    function prints the text of a product when its process ends.
+    No search reads the result of another search, and each product draws from its own stream,
+    so the products are independent units. With ``settings.workers > 1``, a process pool runs
+    them, and each process returns its result and its progress text: the printed lines, the
+    warnings, and, when the root logger of this process has a handler, the log records in the
+    :data:`logging.BASIC_FORMAT` layout. This function prints the text of a product when its
+    process ends.
     """
     design_space = Box(problem.design_lower, problem.design_upper)
     names = problem.variant_names
@@ -1648,25 +1581,7 @@ def _product_solution_spaces(
 ) -> ProductSolutionSpaces:
     """Grow the box and then the component solution space of one product (one unit of step 2).
 
-    Parameters
-    ----------
-    evaluator : MappingEvaluator
-        Deficit evaluator of the product.
-    seed : ndarray of shape (13,)
-        Qualified seed of the product.
-    design_space : Box
-        Design bounds of the study.
-    name : str
-        Product name of the progress lines.
-    settings : UavFamilyOptions
-        Study settings (:func:`sso_options`).
-    rng : numpy.random.Generator
-        Stream of the product; the box search draws from it first.
-
-    Returns
-    -------
-    ProductSolutionSpaces
-        Box and component search of the product, with run times.
+    The box search draws from ``rng`` first, then the component search.
     """
     box_options, component_options = sso_options(settings)
     started = time.perf_counter()
@@ -1735,22 +1650,10 @@ def _run_with_captured_progress[T](
 def _cost_function(
     problem: UavProblem, name: ComponentName, members: Sequence[int] | None = None
 ) -> Callable[[FloatArray, AssignmentScheme], float]:
-    """Return the assignment cost function of one component type.
+    """Return ``cost(design, assignment)`` of one component type (:func:`assignment_cost`).
 
-    Parameters
-    ----------
-    problem : UavProblem
-        Product definitions with the cost parameters.
-    name : ComponentName
-        Component type.
-    members : sequence of int or None, default=None
-        Zero-based products whose assignments the function prices, in this order. ``None``
-        prices assignments of every product.
-
-    Returns
-    -------
-    callable
-        ``cost(design, assignment)``; see :func:`assignment_cost`.
+    ``members`` lists the zero-based products whose assignments the function prices, in this
+    order; ``None`` prices assignments of every product.
     """
     index = COMPONENT_NAMES.index(name)
     return functools.partial(
@@ -1774,8 +1677,9 @@ def assembled_group_designs(
 
     The function has the signature of :class:`~designoptpy.sso.family.BoundedOptimizer`. With
     ``separable_group_searches``, the start of an assignment already joins the searched design
-    of each of its groups, so no joint search follows. The family workflow checks the start
-    against the bounds, the regions, and the constraints, and recomputes its cost.
+    of each of its groups, so no joint search follows. The function ignores the bounds and the
+    constraints: the family workflow checks the start against them and the regions, and
+    recomputes its cost.
 
     Parameters
     ----------
@@ -1784,11 +1688,9 @@ def assembled_group_designs(
     initial_design : ndarray of shape (d,)
         Assembled group designs, one block per group.
     lower_bounds, upper_bounds : ndarray of shape (d,)
-        Bounds of the assignment; the family check applies them.
-    constraint : callable or None
-        Inequality residuals of one design; the family check applies them.
-    equality_constraint : callable or None, default=None
-        Equality residuals of one design; the family check applies them.
+        Bounds of the assignment; unused here, because the family check applies them.
+    constraint, equality_constraint : callable or None
+        Residuals of one design; unused here, because the family check applies them.
 
     Returns
     -------
@@ -1829,14 +1731,10 @@ def separable_box_family(
 
     Notes
     -----
-    The family cost is a sum of group costs plus one complexity cost per group, and the hull
-    and the box of a group act on its own block. The cheapest block of a group therefore does
-    not depend on the other groups. The function searches each group with a nonempty box
-    intersection once, from the midpoint of that box, with :func:`hybrid_family_optimizer`.
-    The design of a group then serves every assignment that holds the group (memoization over
-    groups). A group whose search ends without a checked design keeps the midpoint, and the
-    family check then rejects its assignments. The family workflow checks each assembled
-    design and recomputes its cost, so the candidate records keep their form.
+    The function searches each group with a nonempty box intersection once, from the midpoint
+    of that box, with :func:`hybrid_family_optimizer` (see the module docstring). A group
+    whose search ends without a checked design keeps the midpoint, and the family check then
+    rejects its assignments.
     """
     width = component_boxes.shape[1]
     schemes = tuple(iter_assignment_schemes(component_boxes.shape[2]))
@@ -1903,13 +1801,11 @@ def box_family_search(
 
     Notes
     -----
-    Products can share a component design when their component intervals intersect; the
-    intersection is exact, so no commonality search runs. The function enumerates every
-    assignment of the products (52 for five products). An assignment with an empty group
-    intersection is unavailable without a cost search; the other assignments are minimized
-    inside their intersection boxes, subject to the hull, by :func:`hybrid_family_optimizer`
-    without back-off. With ``separable_group_searches``, :func:`separable_box_family` searches
-    each group once instead and assembles the assignments.
+    The function enumerates every assignment of the products. An assignment with an empty
+    group intersection is unavailable without a cost search. The other assignments are
+    minimized inside their intersection boxes, subject to the hull, by
+    :func:`hybrid_family_optimizer` without back-off. With ``separable_group_searches``,
+    :func:`separable_box_family` searches each group once instead.
     """
     boxes = np.stack([space.box.candidate_box.as_array() for space in spaces], axis=2)
     families: list[ComponentFamily] = []
@@ -1959,32 +1855,19 @@ def memoized_common_design(options: CommonDesignOptions) -> CommonDesignFinder:
 
     Notes
     -----
-    Every family workflow starts with an empty memo, so steps 3 and 5 search the same subsets
-    of the same regions again, and so do the genetic runs of step 6. The search is
-    deterministic: a fixed start, one SLSQP solve, and one linear program after a miss. A
-    stored result therefore equals a new search; this reuse is memoization. The key is the
-    identity of the region objects in member order. The store keeps the regions, so no
-    identity can be reused while the store lives. A stored search miss stays a search miss
-    and prunes nothing. The workflow still checks each witness (exact bounds, membership,
-    score); the hull residual is checked inside ``find_common_design``. The workflow counts
-    each finder call and adds the evaluations of the returned result, so its counters keep
-    their values. Only the elapsed times fall.
+    Without this finder, every family workflow starts with an empty memo, so steps 3 and 5
+    would search the same subsets of the same regions again. The search is deterministic (a
+    fixed start, one SLSQP solve, and one linear program after a miss), so a stored result
+    equals a new search. The key is the identity of the region objects in member order; the
+    store keeps the regions, so no identity can be reused while the store lives. A stored
+    search miss stays a search miss and prunes nothing. The workflow still checks each
+    witness, and it adds the evaluations of each returned result, so its counters keep their
+    values. Only the elapsed times fall.
     """
     answers: dict[tuple[int, ...], tuple[tuple[RegionQuery, ...], CommonDesignResult]] = {}
 
     def finder(regions: Sequence[RegionQuery]) -> CommonDesignResult:
-        """Return the stored or new common-design result of these regions.
-
-        Parameters
-        ----------
-        regions : sequence of RegionQuery
-            Regions of one subset of products, in member order.
-
-        Returns
-        -------
-        CommonDesignResult
-            Result of :func:`~designoptpy.sso.family.find_common_design` with ``options``.
-        """
+        """Return the stored or new common-design result of these regions, in member order."""
         key = tuple(id(region) for region in regions)
         if key not in answers:
             answers[key] = (tuple(regions), find_common_design(regions, options))
@@ -2051,12 +1934,12 @@ def component_family_search(
 ) -> tuple[ComponentFamily, ...]:
     """Search the family assignments of component types inside component regions (step 3).
 
-    For each component type, the function runs three steps:
+    The function also serves step 4. For each component type, it runs three steps:
 
     1. It tests the commonality patterns with
-       :func:`~designoptpy.sso.family.validate_component_commonality`. A pattern lists the
-       products that share one design. It is feasible when a verified design lies inside the
-       region of every product of the pattern and inside the hull.
+       :func:`~designoptpy.sso.family.validate_component_commonality` (see the module
+       docstring). A pattern is feasible when a verified design lies inside the region of
+       every product of the pattern and inside the hull.
     2. It builds every assignment whose groups are feasible patterns, with the group bounds
        and the witness of each group as the start
        (:func:`~designoptpy.sso.family.vectors_for_assignment_schemes`).
@@ -2085,15 +1968,6 @@ def component_family_search(
 
     Notes
     -----
-    The commonality check first verifies the retained inside samples and runs a local score
-    search (SLSQP). The regions are planar, so two regions can share only a thin sliver far
-    from every retained sample, and the local search can miss it. A linear-program test of the
-    planes, the bounds, and the hull facet rows (:func:`component_hull_rows`) then finds a
-    witness or proves that the regions share no point. A pattern stays unresolved only when the
-    regions touch or are separated by less than the tolerances, or when the solver fails. An
-    unresolved pattern proves nothing and gives no assignment. The enumeration of the
-    assignments does not prove a global optimum: every cost search is local and bounded.
-
     With ``separable_group_searches``, step 3 searches each feasible pattern once
     (:func:`separable_group_starts`) and checks each assignment of these group designs
     (:func:`assembled_group_designs`) instead of a joint search per assignment.
@@ -2192,13 +2066,10 @@ def separable_group_starts(
 
     Notes
     -----
-    The family cost is a sum of group costs plus one complexity cost per group, and the region
-    score, the hull, and the bounds of a group act on its own block. The cheapest block of a
-    group therefore does not depend on the other groups of an assignment. One search per
-    pattern, from its witness inside its outer bounds, serves every assignment that holds the
-    pattern (memoization over groups). The search has the width of one component (2 or 3
-    coordinates) instead of the width of all groups, so its polls and iteration limit shrink.
-    The family check of each assignment then verifies the joined design.
+    Each pattern gets one search, from its witness inside its outer bounds (see the module
+    docstring). The search has the width of one component (2 or 3 coordinates), so its polls
+    and its iteration limit shrink. The family check of each assignment then verifies the
+    joined design.
     """
     width = len(QUADROTOR_COMPONENTS[name].indices)
     blocks: dict[tuple[int, ...], FloatArray] = {}
@@ -2250,7 +2121,7 @@ def candidate_regions(result: ComponentOptimizationResult) -> tuple[RegionQuery,
     Raises
     ------
     TypeError
-        If a region lacks the region-query interface.
+        If a region is not a :class:`~designoptpy.sso.PlanarRegion`.
     """
     regions: list[RegionQuery] = []
     for region in result.candidate_regions:
@@ -2327,34 +2198,10 @@ class CompensationStudy(ImmutableArrayRecord):
 def _latin_hypercube(
     rng: np.random.Generator,
 ) -> Callable[[FloatArray, FloatArray, int], FloatArray]:
-    """Return a seed-search start sampler that draws Latin-hypercube rows from ``rng``.
-
-    Parameters
-    ----------
-    rng : numpy.random.Generator
-        Generator of the run.
-
-    Returns
-    -------
-    callable
-        ``sampler(lower, upper, count)`` returns ``count`` rows inside the bounds.
-    """
+    """Return ``sampler(lower, upper, count)``, which draws Latin-hypercube rows from ``rng``."""
 
     def sampler(lower: FloatArray, upper: FloatArray, count: int) -> FloatArray:
-        """Return ``count`` Latin-hypercube rows inside the bounds.
-
-        Parameters
-        ----------
-        lower, upper : FloatArray
-            Finite bounds with ``lower < upper``.
-        count : int
-            Nonnegative number of rows.
-
-        Returns
-        -------
-        FloatArray
-            Rows of shape ``(count, d)``.
-        """
+        """Return ``count`` Latin-hypercube rows of shape ``(count, d)`` inside the bounds."""
         return latin_hypercube_sample(Box(lower, upper), count, rng=rng)
 
     return sampler
@@ -2384,18 +2231,7 @@ def _fixed_a_space_evaluator(
     payload = float(problem.payloads[variant])
 
     def responses(designs: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Return the model responses of full designs built from propeller rows.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Propeller rows of shape ``(n, 3)``.
-
-        Returns
-        -------
-        tuple of FloatArray
-            Performance measures ``(n, 5)`` and hull scores ``(n, 5)``.
-        """
+        """Return the performance ``(n, 5)`` and hull scores ``(n, 5)`` of propeller rows."""
         full = np.empty((designs.shape[0], A_SPACE_MASK.size))
         full[:, A_SPACE_MASK] = shared
         full[:, ~A_SPACE_MASK] = designs
@@ -2453,17 +2289,14 @@ def qualify_design(
 
 
 def _evaluation_series(result: ComponentOptimizationResult) -> EvaluationSeries:
-    """Count the B-space evaluations of each A-space iteration.
-
-    Parameters
-    ----------
-    result : ComponentOptimizationResult
-        A-space component search with saved evaluation metadata.
+    """Count the B-space evaluations of each A-space iteration of a component search.
 
     Returns
     -------
     EvaluationSeries
-        Count per iteration (NaN when missing), observed subtotal, and the end of exploration.
+        Count per iteration (NaN when the iteration has no compensation metadata), the sum of
+        the observed counts (``None`` without any), and the index of the last exploration
+        iteration (``None`` without one).
     """
     counts = np.full(len(result.iterations), np.nan)
     subtotal: int | None = None
@@ -2523,14 +2356,13 @@ def compensation_study(
 ) -> CompensationStudy:
     """Develop solution-compensation spaces and search their family (step 4).
 
-    The A-space holds the early-decision variables: the coordinates of the motor, frame,
-    electronic speed controller (ESC), and battery, which the products can share. The B-space
-    holds the late-decision (compensation) variables: the propeller coordinates, which stay
-    free for each product. The study runs four steps:
+    The A-space holds the early-decision variables: the coordinates of the motor, frame, ESC,
+    and battery, which the products can share. The B-space holds the late-decision
+    (compensation) variables: the propeller coordinates, which stay free for each product.
+    The study runs four steps:
 
-    1. For each product, it grows component solution spaces in the A-space. An A-space design
-       is accepted when a bounded B-space search finds a propeller that makes the full design
-       valid (:class:`~designoptpy.sso.CompensationEvaluator`). Such a design is compensable.
+    1. For each product, it grows component solution spaces of compensable designs in the
+       A-space (see the module docstring).
     2. It searches the family assignments of the shared components.
     3. It fixes the cheapest shared design of each product and searches a qualified propeller
        start. If none qualifies, it proposes a full-design recovery and keeps it only when it
@@ -2564,13 +2396,6 @@ def compensation_study(
     UavFamilyError
         If a shared component has no finite family cost, if only a recovery that changes the
         shared components qualifies, or if no propeller start and no recovery qualifies.
-
-    Notes
-    -----
-    A label of an A-space design comes from a bounded B-space search. An accepted label is
-    verified by a found propeller, but a rejected label can be a search miss. A recovery that
-    changes a shared component would invalidate the family costs and the designs of the other
-    products, so the study rejects it with an error instead of accepting an invalid family.
     """
     started = time.perf_counter()
     _, component_options = sso_options(settings, save_evaluation_metadata=True)
@@ -2756,9 +2581,9 @@ def _propose_recovery(
     Notes
     -----
     The search minimizes the squared change of the shared coordinates, scaled by their bound
-    widths, subject to every deficit (pattern search, then SLSQP on the original problem; see
-    :func:`hybrid_family_optimizer`). Only the check with the shared coordinates restored can
-    accept the recovery into the existing family.
+    widths, subject to every deficit (:func:`hybrid_family_optimizer` without back-off). Only
+    the check with the shared coordinates restored can accept the recovery into the existing
+    family.
     """
     lower, upper = problem.design_lower, problem.design_upper
     scale = upper[A_SPACE_MASK] - lower[A_SPACE_MASK]
@@ -2767,32 +2592,14 @@ def _propose_recovery(
     start[~A_SPACE_MASK] = b_start
 
     def change(design: FloatArray) -> float:
-        """Return the scaled squared change of the shared coordinates.
-
-        Parameters
-        ----------
-        design : FloatArray
-            Full design of shape ``(13,)``.
-
-        Returns
-        -------
-        float
-            Sum of squared scaled changes.
-        """
+        """Return the sum of squared scaled changes of the shared coordinates."""
         return float(np.sum(((design[A_SPACE_MASK] - shared) / scale) ** 2))
 
     def deficits(design: FloatArray) -> FloatArray:
-        """Return the finite performance and physical deficits of one full design.
+        """Return the finite deficits of one full design.
 
-        Parameters
-        ----------
-        design : FloatArray
-            Full design of shape ``(13,)``.
-
-        Returns
-        -------
-        FloatArray
-            Deficits; ``-inf`` (inactive) becomes ``-1`` and ``+inf`` (rejected) ``+1``.
+        A ``-inf`` deficit (inactive limit) becomes ``-1``, and ``+inf`` (rejected) becomes
+        ``+1``.
         """
         evaluation = coerce_evaluation(evaluator.evaluate(design[None, :]), 1)
         values = np.concatenate(
@@ -2853,11 +2660,9 @@ def commonality_heuristic(
 
     Notes
     -----
-    A clique is a group of products that are pairwise compatible. Each accepted group still
-    needs a verified common design, because pairwise compatibility does not imply a common
-    intersection. The commonality checks pass the hull facet rows of step 3 to the
-    linear-program test, so steps 3, 5, and 6 decide a group with the same regions and rows.
-    The heuristic does not prove that its number of designs is the smallest possible.
+    The commonality checks use the hull facet rows of step 3, so steps 3, 5, and 6 decide a
+    group with the same regions and rows. The heuristic does not prove that its number of
+    designs is the smallest possible.
     """
     return tuple(
         clique_compatible_groups(
@@ -3021,8 +2826,6 @@ class ComponentMetaheuristic(ImmutableArrayRecord):
     def best(self) -> FamilyOptimizationCandidate:
         """Return the selected assignment of the best-ranked run.
 
-        No call-time inputs.
-
         Returns
         -------
         FamilyOptimizationCandidate
@@ -3033,18 +2836,7 @@ class ComponentMetaheuristic(ImmutableArrayRecord):
 
 
 def run_cost(run: MetaheuristicFamilyResult) -> float:
-    """Return the verified cost of the selected assignment of one run, ``inf`` when none.
-
-    Parameters
-    ----------
-    run : MetaheuristicFamilyResult
-        One genetic algorithm run.
-
-    Returns
-    -------
-    float
-        Finite verified cost or positive infinity.
-    """
+    """Return the verified cost of the selected assignment of one run, ``inf`` when none."""
     optimization = run.candidate.optimization
     if optimization.design is None or not np.isfinite(optimization.cost):
         return np.inf
@@ -3217,22 +3009,14 @@ def metaheuristic_study(
 
     Notes
     -----
-    A genetic algorithm evolves a population of assignments over generations, so it searches
-    the assignments without enumerating them. Each proposed assignment gets a commonality
-    check and the cost search of step 3 (:func:`hybrid_family_optimizer`). Repeated runs show
-    how reproducible the random search is; they prove no global optimum. Each run has its own
-    stream, so no run depends on the draws of another run. One call of
-    :func:`~designoptpy.sso.family.optimize_component_product_family_metaheuristic_runs` runs
-    the runs of one component one after another and records the time of each run. The runs
-    still run in this process: a run result holds local functions of the cost search, so a
-    worker process could not return it. The family check of
-    these runs uses the tolerance ``constraint_tolerance``, while step 3 uses the library
-    default ``1e-6``, so the two searches can judge a pattern differently. Both pass the same
-    hull rows to the linear-program test. With ``share_metaheuristic_answers``, the runs of one
-    component share one memoizing finder (:func:`memoized_common_design`) and the solved
-    assignments of their call (``share_solved_assignments``). A later run then repeats no
-    commonality search and no cost solve of an earlier run; its run time counts only its new
-    work.
+    Each proposed assignment gets a commonality check and the cost search of step 3
+    (:func:`hybrid_family_optimizer`). The runs of one component run one after another in this
+    process, because a run result holds local functions of the cost search, which a worker
+    process could not return. The family check of these runs uses the tolerance
+    ``constraint_tolerance``, while step 3 uses the library default ``1e-6``, so the two
+    searches can judge a pattern differently. With ``share_metaheuristic_answers``, the runs
+    of one component share one memoizing finder (:func:`memoized_common_design`) and their
+    solved assignments, so the run time of a later run counts only its new work.
     """
     studies: list[ComponentMetaheuristic] = []
     genetic = AssignmentGeneticOptions(
@@ -3297,22 +3081,7 @@ def metaheuristic_study(
 
 
 def _print_run_start(name: ComponentName, number_runs: int, index: int) -> None:
-    """Print the progress line of one genetic algorithm run of step 6 when it starts.
-
-    Parameters
-    ----------
-    name : ComponentName
-        Component type of the run.
-    number_runs : int
-        Runs per component.
-    index : int
-        Zero-based run index.
-
-    Returns
-    -------
-    None
-        No return value; the line goes to standard output at once.
-    """
+    """Print the progress line of genetic algorithm run ``index`` (zero-based) when it starts."""
     print(f"Metaheuristic: component {name}, run {index + 1} of {number_runs}.", flush=True)
 
 
@@ -3329,7 +3098,9 @@ class StartRecord(ImmutableArrayRecord):
     design : ndarray of shape (13,) or None
         Start design; ``None`` when unavailable.
     status : {"searched", "invalid", "duplicate", "unavailable"}
-        Outcome of the start.
+        Outcome of the start. ``"searched"``: a valid start with a finite cost, searched.
+        ``"invalid"``: the start is not valid or has no finite cost. ``"duplicate"``: the
+        start equals an earlier start. ``"unavailable"``: the source gave no design.
     start_residual : ndarray or None
         Deficits of the start; ``None`` when not checked.
     start_cost : float or None
@@ -3486,28 +3257,15 @@ class _ProductModel:
     """Evaluate the cost and the constraints of one product with one model call per design.
 
     Pattern search asks for the objective and the constraints of the same design in two
-    calls. The object keeps the responses of the last design, so the model runs once. This
-    reuse of a computed result is memoization.
+    calls. The object keeps the responses of the last design (memoization), so the model runs
+    once.
     """
 
     def __init__(self, problem: UavProblem, variant: int, data_folder: Path | None) -> None:
-        """Store the product data of the model.
+        """Store the product data and load the catalogue facets once.
 
-        Parameters
-        ----------
-        problem : UavProblem
-            Product definitions.
-        variant : int
-            Zero-based product row.
-        data_folder : pathlib.Path or None
-            Catalogue folder of the model. Its facets load once here: the searches call the
-            model with one row at a time, and a file check per call would dominate. A
-            catalogue file that changes during the search is not detected.
-
-        Returns
-        -------
-        None
-            No return value.
+        As in :func:`hull_constraint`, a catalogue file that changes during the search is not
+        detected.
         """
         self.problem = problem
         self.variant = variant
@@ -3520,18 +3278,9 @@ class _ProductModel:
         self._physical = np.zeros(len(COMPONENT_NAMES))
 
     def responses(self, design: FloatArray) -> tuple[FloatArray, FloatArray, FloatArray]:
-        """Return the component production costs, performance, and hull deficits of a design.
+        """Return the production costs, performance, and hull deficits of a design, each ``(5,)``.
 
-        Parameters
-        ----------
-        design : FloatArray
-            Positive finite design of shape ``(13,)``.
-
-        Returns
-        -------
-        tuple of FloatArray
-            Production costs ``(5,)``, performance measures ``(5,)``, and hull deficits
-            ``(5,)``.
+        The returned arrays are the stored arrays of the last design, not copies.
         """
         row = np.ascontiguousarray(design, dtype=np.float64)
         key = row.tobytes()
@@ -3551,34 +3300,15 @@ class _ProductModel:
         return self._costs, self._performance, self._physical
 
     def cost(self, points: FloatArray) -> FloatArray:
-        """Return the total production cost of each design row.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design matrix of shape ``(n, 13)``.
-
-        Returns
-        -------
-        FloatArray
-            Total cost of each row, shape ``(n,)``.
-        """
+        """Return the total production cost of each row of a design matrix ``(n, 13)``."""
         return np.array([float(np.sum(self.responses(point)[0])) for point in points])
 
     def constraints(self, points: FloatArray) -> FloatArray:
         """Return the active requirement deficits and the hull deficits of each design row.
 
-        Parameters
-        ----------
-        points : FloatArray
-            Design matrix of shape ``(n, 13)``.
-
-        Returns
-        -------
-        FloatArray
-            Lower-limit deficits ``limit - measure`` of the finite lower limits, upper-limit
-            deficits ``measure - limit`` of the finite upper limits, then the hull deficits;
-            nonpositive values meet the requirements.
+        Each row holds the lower-limit deficits ``limit - measure`` of the finite lower
+        limits, the upper-limit deficits ``measure - limit`` of the finite upper limits, then
+        the hull deficits; nonpositive values meet the requirements.
         """
         lower = self.problem.performance_lower[self.variant]
         upper = self.problem.performance_upper[self.variant]
@@ -3606,7 +3336,8 @@ def independent_designs(
     """Find the cheapest independent design of each product from several valid starts (step 7).
 
     An independent design is the cheapest valid design of one product that shares no
-    component. For each product, the function runs four steps:
+    component. The function runs a multi-start search (see the module docstring). For each
+    product, it runs four steps:
 
     1. It takes the starts of :func:`independent_starts`.
     2. It skips a start that is unavailable, not valid, or equal to an earlier start.
@@ -3635,17 +3366,6 @@ def independent_designs(
     ------
     UavFamilyError
         If the seed of a product is not a valid design with a finite cost.
-
-    Notes
-    -----
-    Pattern search is local: it ends at the minimum of the basin of attraction of its start,
-    the set of starts that lead to this minimum. The seed comes from a repair that depends on
-    the requirements, so a search from the seed alone can end more expensive than a valid
-    design that the run already holds. The cheapest result of several local searches from
-    different starts is a multi-start search. Every search returns a valid design that costs
-    no more than its start, so an independent design never costs more than any valid start.
-    A cheaper reference makes the family comparison less favorable, but truer. The search does
-    not prove a global minimum: every search is local and bounded.
     """
     lower = problem.design_lower
     count = len(problem.variant_names)
@@ -3734,9 +3454,8 @@ def _search_from_start(
     Returns
     -------
     StartRecord
-        ``"invalid"`` for a start that does not qualify; ``"searched"`` with the kept design
-        otherwise. The search result replaces the start only when it is valid and costs the
-        same or less.
+        Status ``"invalid"`` or ``"searched"``. The search result replaces the start only when
+        it is valid and costs the same or less.
     """
     lower, upper = model.problem.design_lower, model.problem.design_upper
     valid, residual = qualify_design(evaluator, design, lower, upper)
@@ -3867,8 +3586,7 @@ def cost_summary(families: Sequence[FamilySearch], independent: IndependentDesig
     Notes
     -----
     A missing component cost cannot be replaced by a number without claiming a cost that no
-    search found, so the total stays unavailable. A zero individual total also leaves the
-    difference unavailable.
+    search found, so the total stays unavailable (``None``).
     """
     totals = independent.component_total_costs
     individual = float(np.sum(totals)) if np.all(np.isfinite(totals)) else None
@@ -3916,7 +3634,8 @@ class UavFamilyResult(ImmutableArrayRecord):
     run_folder : pathlib.Path or None
         Folder of the recorded run; ``None`` without files.
     status : {"model-preview", "complete"}
-        ``"model-preview"`` when only the stored designs were evaluated.
+        ``"model-preview"``: only the stored designs were evaluated, and every step field is
+        ``None``. ``"complete"``: steps 1 to 3 and 7 ran, and steps 4 to 6 ran when selected.
     problem : UavProblem
         Product definitions.
     stored_performance, stored_physical_feasibility : ndarray of shape (5, 5)
@@ -3976,8 +3695,6 @@ class UavFamilyResult(ImmutableArrayRecord):
     def families(self) -> tuple[FamilySearch, ...]:
         """Return the family searches that ran: box, component, and compensation.
 
-        No call-time inputs.
-
         Returns
         -------
         tuple of FamilySearch
@@ -4001,15 +3718,10 @@ def print_commonality_report(
     heuristic : sequence of CliqueGroupingResult
         Clique heuristic (step 5).
 
-    Returns
-    -------
-    None
-        The function prints only.
-
     Notes
     -----
     The exhaustive row is the finite assignment with the fewest designs; the heuristic row
-    stays an estimate.
+    is an estimate.
     """
     for component, grouping in zip(family.components, heuristic, strict=True):
         print(f"Component: {component.name}")
@@ -4032,15 +3744,7 @@ def print_commonality_report(
 def _print_pattern_counts(component: ComponentFamily) -> None:
     """Print the feasible, failed, and unresolved patterns of one component family.
 
-    Parameters
-    ----------
-    component : ComponentFamily
-        Component family with a commonality validation.
-
-    Returns
-    -------
-    None
-        The function prints only; a box family prints nothing.
+    A box family has no commonality validation and prints nothing.
     """
     validation = component.validation
     if validation is None:
@@ -4066,15 +3770,10 @@ def print_metaheuristic_report(
     study : sequence of ComponentMetaheuristic
         Metaheuristic study (step 6).
 
-    Returns
-    -------
-    None
-        The function prints only.
-
     Notes
     -----
-    Cost summaries use the finite runs; hit percentages divide by all runs. The exhaustive
-    result is the bounded reference, not a certified optimum.
+    The exhaustive result is the bounded reference, not a certified optimum (see the module
+    docstring).
     """
     for component, runs in zip(family.components, study, strict=True):
         statistics = runs.statistics
@@ -4120,18 +3819,7 @@ def print_metaheuristic_report(
 
 
 def _value_text(value: float) -> str:
-    """Format a cost for a report; ``"N/A"`` for an unavailable (nonfinite) cost.
-
-    Parameters
-    ----------
-    value : float
-        Cost.
-
-    Returns
-    -------
-    str
-        Ten significant digits, or ``"N/A"``.
-    """
+    """Format a cost with ten significant digits; ``"N/A"`` for a nonfinite cost."""
     return f"{value:.10g}" if np.isfinite(value) else "N/A"
 
 
@@ -4189,12 +3877,14 @@ def run(
         budgets.
     results_folder : str or pathlib.Path or None, default="RESULTS"
         Parent of a new ``uav_product_family/<timestamp>`` run folder; a relative path starts
-        at the current folder. The run folder records the console output in
-        ``Console Output.txt``, one checkpoint ``checkpoint-product-<p>.json`` per finished
-        product, and ``Results.json``, and saves the summary figures and, with
-        :attr:`UavFamilyOptions.case_figures`, the case figures in the formats of
-        :attr:`UavFigureOptions.formats` (PNG and PDF files by default). ``None`` writes no
-        file.
+        at the current folder. The run folder receives the console output in
+        ``Console Output.txt``, the checkpoint ``checkpoint-product-<p>.json`` of each product
+        when its solution spaces finish (so a failed later product keeps the finished ones),
+        ``Results.json``, the summary figures, and, with
+        :attr:`UavFamilyOptions.case_figures`, the case figures. ``None`` writes no file.
+        A saved run also builds the figure data of ``Results.json``; in one measurement, this
+        made a saved fast first run about 10 percent longer. ``None`` skips that work when the
+        run also draws no figure.
     show_figures : bool, default=True
         Display the summary figures at the end of the run, after the run folder closes.
         Without ``keep_figures``, the display blocks until the user closes the windows, and
@@ -4220,33 +3910,25 @@ def run(
 
     Notes
     -----
-    Each product of step 2 and each genetic run of step 6 draws from its own stream of
-    ``random_seed``; the seed and A-space searches of step 4 draw from one study stream of
-    ``random_seed`` in step order (:func:`unit_stream`).
-
     The run draws figures only when :attr:`UavFamilyOptions.create_figures` holds and the run
-    saves, shows, or keeps them. The summary figures show, for each component, the solution
-    spaces, the family cost against the number of component designs, and with step 6 the run
-    distributions. ``results_folder``, ``show_figures``, and ``keep_figures`` decide whether
-    they are saved, shown, and kept. The case figures are only saved (see
-    :attr:`UavFamilyOptions.case_figures`). :attr:`UavFamilyOptions.figures` sets their sizes
-    and display toggles. The preview draws no figure. ``step_seconds["figures"]`` exists only
-    when the run drew figures.
+    saves, shows, or keeps them; the preview draws none. The summary figures show, for each
+    component, the solution spaces, the family cost against the number of component designs,
+    and with step 6 the run distributions. ``step_seconds["figures"]`` exists only when the
+    run drew figures.
 
     ``Results.json`` holds the settings (the catalogue as ``"bundled"`` or ``"custom"``, never a
     path) and the results: the status, the products, and the stored-design responses; a
     complete run adds the seeds, the step times, the cost summary, and the figure data. The
-    preview writes it at its end. A complete run writes it after the cost summary, before the
-    figures, so a figure failure cannot lose the data of a redraw, and, when it draws figures,
-    again after them with ``step_seconds["figures"]`` and the final run time. Each checkpoint
-    holds its own product: the seeds, its box space, its component regions as polytopes, its
-    run times, and its two run histories. With workers, the checkpoints are written in
-    completion order; the file set and the numbers do not depend on the worker count.
+    preview writes it at its end. A complete run writes it before the figures, so a figure
+    failure cannot lose the data of a redraw, and again after them with the figure time and
+    the final run time. Each checkpoint holds its own product: the seeds, its box space, its
+    component regions as polytopes, its run times, and its two run histories. With workers,
+    the checkpoints are written in completion order; the file set and the numbers do not
+    depend on the worker count.
 
-    The windows open only after the run folder closes. While the run folder is open, it
-    captures the console output of the whole process. Showing after it closes makes
-    ``Console Output.txt`` complete before any window opens, and releases the console for
-    the time that the windows are open.
+    While the run folder is open, it captures the console output of the whole process. The
+    windows therefore open only after it closes, so ``Console Output.txt`` is complete first
+    and the console is free while the windows are open.
 
     The run time grows with the SSO iterations and samples, the padding, and the planar cut
     counts; the component searches of step 2 take most of it. Step 4 adds a second set of
@@ -4326,20 +4008,7 @@ def run(
         step_started = time.perf_counter()
 
         def checkpoint(index: int, space: ProductSolutionSpaces) -> None:
-            """Write the checkpoint of one finished product into the run folder.
-
-            Parameters
-            ----------
-            index : int
-                Zero-based product index.
-            space : ProductSolutionSpaces
-                Box and component search of the product.
-
-            Returns
-            -------
-            None
-                No return value.
-            """
+            """Write the checkpoint of finished product ``index`` (zero-based)."""
             assert run_folder is not None
             write_product_checkpoint(
                 run_folder,
@@ -4534,7 +4203,8 @@ def redraw_figures(
         Display settings of the redraw; ``None`` uses ``UavFigureOptions()``. The saved settings
         of the run are informative only.
     input_limits : InputLimits or None, default=None
-        Limits of the file reader; ``None`` uses ``InputLimits()`` (50 MiB).
+        Limits of the file reader; ``None`` uses ``InputLimits()`` (50 MiB). See
+        :func:`read_uav_figure_data` for the file size of a run.
 
     Returns
     -------

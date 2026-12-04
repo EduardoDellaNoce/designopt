@@ -3,10 +3,11 @@
 
 """Grow, sample, evaluate, and trim axis-aligned solution spaces.
 
-Solution space optimization (SSO) keeps each candidate hyperrectangle inside the design domain.
-Sampled requirement labels determine which unacceptable designs to exclude.
-Arrays have shape ``(n_samples, n_variables)``, with one sample per row. All indices are zero based.
-Lengths use the design-variable units. Products of lengths use the corresponding product of units.
+Solution space optimization (SSO) searches for a large set of designs that meet the requirements.
+Box SSO represents this set as one hyperrectangle, a box in any number of dimensions, inside the
+design space. Arrays have shape ``(n_samples, n_variables)``, with one sample per row. All indices
+are zero based. Lengths use the design-variable units. Products of lengths use the corresponding
+product of units.
 
 Theory and limitations
 ----------------------
@@ -31,6 +32,42 @@ Alternating growth and trimming approximates the largest acceptable box near the
 search uses finite samples only, so it cannot prove that every design inside the returned box
 is acceptable. :func:`designoptpy.sso.estimate_solution_space_purity` checks a returned box with
 independent samples.
+
+Greedy trimming
+---------------
+A removal order lists the rows to exclude, ranked by score (:func:`trimming_order`). A row in any
+removal order is a requested exclusion. A pass processes one removal order. For each listed row
+that is still inside the box, the pass tries ``2 * n_variables`` boundary moves: each moves one
+face toward that row by the slack rule of step 4. The pass keeps the best move and continues with
+the next row. This
+greedy rule chooses one cut at a time; it does not search all combinations of cuts.
+
+Moves and boxes are ranked by measure, then by fewer requested exclusions inside, then by more
+viable rows inside. A fixed design variable gives every box zero volume, so the counts then
+separate the cuts. An exact tie keeps the box found first, so the choice is repeatable.
+
+An anchor is a viable row that a pass must keep inside. Passes with different anchors reach
+different boxes; :class:`TrimmingPasses` selects which anchors to try. A requested exclusion that
+the selected box still contains is a residual exclusion. Inclusive bounds, a slack of one, or a
+viable row with the same coordinate can leave one.
+
+Leanness
+--------
+Leanness moves faces inward when no kept row supports them (:func:`make_box_lean`). For each
+listed row inside the box, each variable, and each side, it tries to move the face to
+``s * r + (1 - s) * c`` for the trimming slack ``s``. Here ``r`` is the coordinate of the listed
+row, and ``c`` is the nearest kept coordinate inside the box on the side that remains, or ``r``
+when no kept row lies there.
+A move is accepted only when the box keeps exactly the same kept rows.
+
+Examples
+--------
+Trim the box ``[0.1, 0.9]`` so that it excludes the nonviable sample at 0.9:
+
+>>> from designoptpy.sso.box import trim_box
+>>> box, measure = trim_box([[0.1], [0.5], [0.9]], [True, True, False], [2])
+>>> box.lower.tolist(), box.upper.tolist(), round(measure, 12)
+([0.1], [0.7], 0.6)
 """
 
 from __future__ import annotations
@@ -93,31 +130,29 @@ BoxMeasure = Callable[[Box, float | None], float]
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BoxTrimResult(ImmutableArrayRecord):
-    """Selected box/measure and diagnostics that report actual bounded-search work.
+    """Box selected by a trimming search, its measure, and the search diagnostics.
 
-    Iteration yields the selected box and measure for geometric callers.
-    Search completeness and residual requested exclusions are separate facts;
-    neither establishes unsampled feasibility. Omitted configured function search
-    facts are ``None`` rather than fabricated completed work. The record stores its array
-    as a read-only copy and compares values exactly.
+    Unpacking yields ``(candidate_box, measure)``. The diagnostics describe the search only; they do
+    not show that unsampled designs inside the box are acceptable. The record stores its array as a
+    read-only copy and compares values exactly.
 
     Attributes
     ----------
     candidate_box : Box
         Selected box.
     measure : float
-        Measured objective of ``candidate_box``.
+        Measure of ``candidate_box``.
     passes_completed : int or None, default=None
-        Evaluated order and anchor passes, or ``None`` when the producer did not report them.
+        Evaluated order and anchor passes. None: the trimmer did not report them.
     search_complete : bool or None, default=None
-        Whether every requested pass ran, or ``None`` when not reported.
+        True when every requested pass ran. None: the trimmer did not report it.
     residual_exclusions : int or None, default=None
-        Requested exclusions (rows listed in any removal order) that remain inside
-        ``candidate_box``. Box membership includes the boundary.
+        Residual exclusions (see the module docstring): requested exclusions inside
+        ``candidate_box``, boundary included. None: the trimmer did not report them.
     residual_exclusion_indices : IntArray or None, default=None
-        Zero-based rows of the trimming input that ``residual_exclusions`` counts, in
-        ascending order, as ``int64``. Its length equals ``residual_exclusions`` when both are
-        available. ``None`` when the producer did not report the rows.
+        Rows of the trimming input that ``residual_exclusions`` counts, ascending, as ``int64``.
+        When both fields are available, its length equals ``residual_exclusions``. None: the
+        trimmer did not report the rows.
     """
 
     candidate_box: Box
@@ -129,73 +164,42 @@ class BoxTrimResult(ImmutableArrayRecord):
 
     @property
     def all_requested_exclusions_removed(self) -> bool | None:
-        """Return whether no requested exclusion remains inside the selected box.
+        """True when no requested exclusion remains inside the box.
 
-        No call-time inputs.
-
-        Returns
-        -------
-        bool or None
-            ``residual_exclusions == 0``, or ``None`` when the count is unavailable. An empty
-            removal order requests nothing, so it gives True. Inclusive boundaries, a slack of
-            one, or rows that share coordinates with viable rows can leave an exclusion
-            inside.
+        None when ``residual_exclusions`` is unavailable. An empty removal order requests
+        nothing, so it gives True.
         """
         return None if self.residual_exclusions is None else self.residual_exclusions == 0
 
     def __iter__(self) -> Iterator[Box | float]:
-        """Yield the selected geometric result and its measured objective.
-
-        No call-time inputs.
-
-        Yields
-        ------
-        Box or float
-            First yield the selected candidate_box, then its measured objective.
-            This two-item order supports unpacking the trimming result.
-        """
+        """Yield ``candidate_box``, then ``measure``, so that the result unpacks as a pair."""
         yield self.candidate_box
         yield self.measure
 
 
 @dataclass(frozen=True, slots=True)
 class BoxTrimmingControls:
-    """Work cap that box SSO passes to a box trimmer.
+    """Work cap that box SSO passes to every box trimmer as the keyword ``controls``.
 
-    Box solution space optimization (SSO) calls every box trimmer with the keyword
-    ``controls``. The built-in and custom trimmers receive the same object, so wrapping a
-    trimmer does not change its cap. A custom trimmer must honor ``maximum_passes``. With a
-    pass cap, it must also return a :class:`BoxTrimResult` that reports ``passes_completed``
-    and ``search_complete``. :func:`trim_box` accepts the cap only through ``controls``.
+    A custom trimmer must honor ``maximum_passes``. With a cap, it must also return a
+    :class:`BoxTrimResult` that reports ``passes_completed`` and ``search_complete``.
 
     Attributes
     ----------
     maximum_passes : int or None, default=None
-        Positive cap on evaluated order/anchor passes. A capped search returns its best
-        completed candidate and reports ``search_complete=False``. ``None`` sets no cap.
+        Cap on the evaluated order and anchor passes, at least 1. A search that the cap stops
+        returns its best completed candidate with ``search_complete=False``. None sets no cap.
 
     Raises
     ------
     ValueError
-        If ``maximum_passes`` is not a positive integer or ``None``.
+        ``maximum_passes`` is not a positive integer or None. A bool is rejected.
     """
 
     maximum_passes: int | None = None
 
     def __post_init__(self) -> None:
-        """Require a positive integer pass cap or None.
-
-        No call-time inputs.
-
-        The method reads ``maximum_passes`` from the trimming controls. A supplied cap must be
-        a positive non-Boolean integer. None leaves repeated passes uncapped. The check does
-        not run trimming or assert that any pass improves the box.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate ``maximum_passes``; the class docstring states its domain."""
         if self.maximum_passes is not None and (
             isinstance(self.maximum_passes, bool)
             or not isinstance(self.maximum_passes, int)
@@ -209,28 +213,15 @@ _DEFAULT_BOX_TRIMMING_CONTROLS = BoxTrimmingControls()
 
 
 def _available_measure(measure: BoxMeasure, box: Box) -> float | None:
-    """Return the unweighted measure of a box, or None when it is not finite.
+    """Return ``measure(box, 1.0)``, or None when the value is infinite or NaN.
 
-    A completed run keeps its result when a summary measure overflows. The metric is then
-    unavailable. A result of another type or a negative value still raises an error, because
-    it breaks the measure contract.
-
-    Parameters
-    ----------
-    measure : BoxMeasure
-        Measure function called as ``measure(box, 1.0)``.
-    box : Box
-        Box to measure.
-
-    Returns
-    -------
-    float or None
-        Finite nonnegative measure, or ``None`` for an infinite or NaN value.
+    A completed run keeps its result when a summary measure overflows; the metric is then
+    unavailable.
 
     Raises
     ------
     ValueError
-        If the result is not a real scalar or is negative.
+        The value is not a real scalar or is negative.
     """
     raw = np.asarray(measure(box, 1.0))
     if raw.ndim != 0 or raw.dtype.kind not in "buif" or raw < 0:
@@ -239,27 +230,14 @@ def _available_measure(measure: BoxMeasure, box: Box) -> float | None:
 
 
 def _measure_value(measure: BoxMeasure, box: Box, fraction: float | None) -> float:
-    """Validate every measure function result at the public boundary.
+    """Return ``measure(box, fraction)`` as a float.
 
-    Parameters
-    ----------
-    measure : BoxMeasure
-        Measure function called as ``measure(box, fraction)``.
-    box : Box
-        Box to measure.
-    fraction : float or None
-        Useful fraction in ``[0, 1]`` passed to ``measure``. ``None`` means that no sampled row
-        gives a fraction.
-
-    Returns
-    -------
-    float
-        Finite nonnegative measure.
+    ``fraction`` is in ``[0, 1]``, or None when no sampled row gives a fraction.
 
     Raises
     ------
     ValueError
-        If the result is not a finite nonnegative real scalar.
+        The value is not a finite nonnegative real scalar.
     """
     raw = np.asarray(measure(box, fraction))
     if raw.ndim != 0 or raw.dtype.kind not in "buif" or not np.isfinite(raw) or raw < 0:
@@ -268,32 +246,13 @@ def _measure_value(measure: BoxMeasure, box: Box, fraction: float | None) -> flo
 
 
 def _normalized_geometric_volume(box: Box, domain: Box) -> float:
-    """Return the volume of a box relative to the design-space volume.
-
-    The value is ``prod(box.lengths / domain.lengths)``, in ``[0, 1]`` for a box inside the
-    domain. A domain with a zero-width variable gives every box inside it zero width in that
-    variable, so the function returns zero.
-
-    Parameters
-    ----------
-    box : Box
-        Box inside ``domain``.
-    domain : Box
-        Design space of equal dimension.
-
-    Returns
-    -------
-    float
-        Normalized geometric volume in ``[0, 1]``.
+    """Return ``prod(box.lengths / domain.lengths)``, or zero when a domain width is zero.
 
     Notes
     -----
-    Growth adaptation needs a geometric volume, because purity times volume estimates the
-    acceptable volume only for a volume. The configured ``BoxSsoOptions.measure`` can weight
-    side lengths or describe another objective, so growth adaptation does not use it.
-    :func:`designoptpy.core.geometry.box_measure` divides each side length by its domain width
-    and accumulates binary exponents, so wide and thin intervals compensate without an
-    intermediate overflow or underflow.
+    Growth adaptation assumes that purity times volume estimates the acceptable volume. The
+    configured ``BoxSsoOptions.measure`` can weight side lengths or describe another objective, so
+    growth adaptation uses this geometric volume instead.
     """
     if np.any(domain.lengths == 0):
         return 0.0
@@ -309,48 +268,45 @@ def box_measure_volume(
 ) -> float:
     """Return the usefulness-weighted generalized volume of a box.
 
-    A hyperrectangle is a box in any number of dimensions.
-    The product of its interval lengths gives volume; the exponents change each variable's
-    contribution.
+    The volume is the product of the interval lengths; the exponents ``weight`` change the
+    contribution of each variable.
 
     Parameters
     ----------
     box : Box
-        Hyperrectangle to measure.
+        Box to measure.
     fraction_useful : float or None, default=1.0
-        Fraction of sampled points considered useful.  The geometric volume
-        is multiplied by this value. ``None`` means that no sampled row gives a fraction, which
-        differs from a zero fraction. The volume is then unweighted.
-    weight : array-like, default=1.0
-        Per-dimension exponents, broadcast to ``(box.dimension,)``.
+        Fraction of the sampled rows that are useful, in ``[0, 1]``. It multiplies the volume.
+        None means that no sampled row gives a fraction, which differs from a zero fraction; the
+        volume is then unweighted.
+    weight : float or array-like, default=1.0
+        Finite positive exponents, broadcast to ``(box.dimension,)``.
     reference_box : Box or None, default=None
-        Box of equal dimension with positive side lengths, such as the design space. Each
-        side length is divided by the matching reference side length, which gives a
-        dimensionless relative volume. ``None`` keeps physical units.
+        Box of equal dimension with positive side lengths, such as the design space. Each side
+        length is divided by the matching reference length, which gives a dimensionless relative
+        volume. None keeps physical units.
 
     Returns
     -------
     float
-        ``fraction_useful * prod((box.lengths / reference_lengths) ** weight)``, nonnegative,
-        from :func:`designoptpy.core.geometry.box_measure`. Intermediate products never overflow
-        or underflow, so compensating side lengths give their finite product. A zero
-        ``fraction_useful`` or a zero side length returns zero. A final volume above the
-        float64 range returns ``+inf``; box SSO rejects it, because it checks every measure
-        result and raises ``ValueError`` for a non-finite value. A final volume below the
-        range returns zero.
+        ``fraction_useful * prod((box.lengths / reference_lengths) ** weight)``, nonnegative.
+        Intermediate products do not overflow or underflow, so very long and very short sides
+        compensate. A zero fraction or a zero side length gives zero. A volume above the float64
+        range gives ``+inf``, which box SSO rejects with ``ValueError`` during the search. A volume
+        below the range gives zero.
 
     Raises
     ------
     ValueError
-        If a weight is not finite and positive, ``fraction_useful`` lies outside ``[0, 1]``,
-        or ``reference_box`` has another dimension or a zero side length.
+        A weight is not finite and positive, ``fraction_useful`` lies outside ``[0, 1]``, or
+        ``reference_box`` has another dimension or a zero side length.
     TypeError
-        If ``reference_box`` is not a :class:`~designoptpy.core.geometry.Box` or None.
+        ``reference_box`` is not a :class:`~designoptpy.core.geometry.Box` or None.
 
     Notes
     -----
-    A weight other than one acts on the binary exponent of each side length. This changes a
-    weighted volume at about 1e-15 relative to the plain power.
+    A weight other than one acts on the binary exponent of each side length. A weighted volume can
+    then differ from the plain power by about 1e-15 relative.
     """
 
     fraction = 1.0 if fraction_useful is None else fraction_useful
@@ -369,17 +325,14 @@ def box_measure_minimum_length(
 ) -> float:
     """Return the smallest weighted interval length of a box.
 
-    ``fraction_useful`` belongs to the common measure-function interface, so every measure
-    accepts it. This measure ignores it.
-
     Parameters
     ----------
     box : Box
-        Hyperrectangle to measure.
+        Box to measure.
     fraction_useful : float or None, default=1.0
-        Ignored; part of the common measure-function interface.
+        Ignored. Every box measure accepts it, so that all measures share one call form.
     weight : array-like, default=1.0
-        Positive per-dimension divisors, broadcast to the box dimension.
+        Finite positive divisors, broadcast to the box dimension.
 
     Returns
     -------
@@ -389,7 +342,7 @@ def box_measure_minimum_length(
     Raises
     ------
     ValueError
-        If any broadcast weight is nonpositive.
+        A broadcast weight is not finite and positive.
     """
 
     del fraction_useful
@@ -402,27 +355,24 @@ def box_measure_minimum_length(
 def sample_box(box: Box, number_samples: int, rng: np.random.Generator) -> FloatArray:
     """Draw independent uniformly distributed points from a box.
 
-    Each sample uses the same lower and upper interval vectors. NumPy repeats these vectors across
-    sample rows, called broadcasting.
-
     Parameters
     ----------
     box : Box
         Sampling bounds.
     number_samples : int
-        Number of points to draw; may be zero.
+        Number of points to draw, at least 0.
     rng : numpy.random.Generator
-        Generator whose state is advanced by the draw.
+        Generator; the draw advances its state.
 
     Returns
     -------
     numpy.ndarray
-        Float array with shape ``(number_samples, box.dimension)``.
+        Float array of shape ``(number_samples, box.dimension)``.
 
     Raises
     ------
     ValueError
-        If ``number_samples`` is negative.
+        ``number_samples`` is negative.
     """
 
     if number_samples < 0:
@@ -438,46 +388,40 @@ def trimming_order(
     rng: np.random.Generator | int | None = None,
     order_preference: Callable[[FloatArray], object] | None = None,
 ) -> np.ndarray:
-    """Order excluded samples for greedy trimming.
+    """Order the excluded samples for greedy trimming (see the module docstring).
 
     Parameters
     ----------
     is_exclude : array-like of bool, shape (n_samples,)
-        Mask selecting samples that may be removed.
+        Samples that a removal order lists.
     score : array-like of float, shape (n_samples,)
-        Ranking score aligned with ``is_exclude``. Positive infinity represents
-        explicit requirement rejection and sorts after finite scores ascending.
-        Negative infinity sorts before finite scores ascending.
+        Ranking score aligned with ``is_exclude``, without NaN. Positive infinity marks an
+        explicit requirement rejection and sorts after the finite scores in ascending order.
+        Negative infinity sorts before them.
     mode : TrimmingOrderMode, default=TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
-        Ascending, descending, both, or random ordering policy. Ascending and
-        descending orders use independent stable sorts. Equal scores preserve
-        original sample order in both directions. ``SCORE_ASCENDING_THEN_DESCENDING`` returns
-        these two orders.
-    rng : numpy.random.Generator | int | None
-        Generator used only for random ordering.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-    order_preference : callable, optional
-        Custom low-level ordering configured function receiving scores for excluded rows.
-        It returns a zero-based permutation vector, or a matrix whose columns
-        are independent permutations.  When supplied it takes precedence over
-        ``mode``.
+        Ascending, descending, both, or random order. The sorts are stable, so equal scores keep
+        the sample order in both directions. ``SCORE_ASCENDING_THEN_DESCENDING`` returns both
+        orders.
+    rng : numpy.random.Generator or int or None, default=None
+        Generator of the random order only. An integer seeds a new generator through
+        ``numpy.random.default_rng``.
+    order_preference : callable or None, default=None
+        Custom ordering function. It receives the scores of the excluded rows and returns a
+        zero-based permutation of them, or a matrix whose columns are permutations. When given, it
+        replaces ``mode``.
 
     Returns
     -------
     numpy.ndarray
-        Integer array of zero-based sample indices.  Each column is one full
-        removal order; the empty case has shape ``(0, 0)``.
+        Integer sample indices, shape ``(n_excluded, n_orders)``. Each column is one complete
+        removal order. Without an excluded sample, the shape is ``(0, 0)``.
 
     Raises
     ------
     ValueError
-        If masks and scores are not aligned one-dimensional arrays, or a score
-        contains NaN.
-
-    Notes
-    -----
-    Infinite scores have a defined sort position, so they give a complete order. A NaN score has
-    no position.
+        ``is_exclude`` and ``score`` are not aligned one-dimensional arrays, a score is NaN (it has
+        no sort position), or ``order_preference`` does not return integer permutations of the
+        excluded rows.
     """
 
     exclude = np.asarray(is_exclude, dtype=bool)
@@ -520,26 +464,9 @@ def _candidate_statistics(
     viable: BoolArray,
     measure: BoxMeasure,
 ) -> tuple[float, int]:
-    """Return candidate measure and viable count for an inclusion mask.
+    """Return the measure of a box and the number of viable samples inside it.
 
-    The useful fraction passed to the measure is the viable share of the inside rows. A box
-    with no inside row gets the fraction zero.
-
-    Parameters
-    ----------
-    box : Box
-        Candidate box.
-    inside : BoolArray, shape (n_samples,)
-        True for a sample inside ``box``.
-    viable : BoolArray, shape (n_samples,)
-        True for an acceptable and useful sample.
-    measure : BoxMeasure
-        Measure function.
-
-    Returns
-    -------
-    tuple[float, int]
-        Finite nonnegative measure, and the number of viable samples inside the box.
+    The measure receives the viable share of the inside samples, or zero when no sample is inside.
     """
     viable_count = int(np.count_nonzero(inside & viable))
     inside_count = int(np.count_nonzero(inside))
@@ -555,28 +482,11 @@ def _is_better_box_trim(
     viable_current: int,
     excluded_current: int,
 ) -> bool:
-    """Rank a box by measure, then fewer retained requested exclusions, then more viable rows.
+    """Return True when the candidate box ranks above the current box.
 
-    The search starts with a current measure of ``-inf``. The public measure contract accepts
-    only finite values, so the first allowed candidate always replaces that start.
-    Volume cannot distinguish cuts when a domain coordinate is fixed. Sample counts then retain
-    useful evidence and distinguish a completed exclusion from an unchanged boundary.
-    An exact tie keeps the current box, which the search found first. This first-tie rule needs
-    no geometric comparison; the search order is deterministic, so the choice is repeatable.
-
-    Parameters
-    ----------
-    measure_candidate, measure_current : float
-        Measures of the candidate and current boxes; the current measure can be ``-inf``.
-    viable_candidate, viable_current : int
-        Viable samples inside each box.
-    excluded_candidate, excluded_current : int
-        Samples requested for exclusion that each box still contains.
-
-    Returns
-    -------
-    bool
-        True when the candidate replaces the current box.
+    The ranking is the one in the module docstring: larger measure, then fewer requested
+    exclusions inside, then more viable samples inside. An exact tie keeps the current box. The
+    search starts with a current measure of ``-inf``, so the first candidate always replaces it.
     """
     if measure_candidate != measure_current:
         return measure_candidate > measure_current
@@ -593,25 +503,25 @@ _BOUNDARY_MOVE_STATE_HEADER_BYTES = 1536
 
 @dataclass(frozen=True, slots=True)
 class _BoundaryMoves:
-    """Hold the anchor-independent data of the boundary moves of one trimming state.
+    """Anchor-independent data of the boundary moves of one trimming state.
 
-    A trimming state is the current box, its inside samples, and the removal sample. Move
-    ``2k`` moves the lower face of dimension ``k``, and move ``2k + 1`` its upper face. An
-    anchor only restricts which moves are allowed, so this data does not depend on it.
+    A trimming state is the current box, its inside samples, and the removal sample. Move ``2k``
+    moves the lower face of dimension ``k``, and move ``2k + 1`` its upper face. An anchor only
+    restricts which moves are allowed, so this data does not depend on it.
 
     Attributes
     ----------
     new_lower, new_upper : FloatArray, shape (n_variables,)
-        Face position of the lower and of the upper move in each dimension.
+        New position of the lower and of the upper face in each dimension.
     fits : BoolArray, shape (2 * n_variables,)
         Moves that do not cross the opposite face.
     fractions : FloatArray, shape (2 * n_variables,)
         Viable share of the inside samples of each moved box, zero without inside samples.
     viable_counts, excluded_counts : IntArray, shape (2 * n_variables,)
-        Viable samples and samples requested for exclusion inside each moved box.
+        Viable samples and requested exclusions inside each moved box.
     volumes : FloatArray or None
-        Built-in volume measure of each fitting move, NaN for the other moves. ``None`` for
-        another measure, which :func:`_best_boundary_move` calls for each allowed move.
+        Built-in volume of each fitting move, NaN for the other moves. None for another measure,
+        which :func:`_best_boundary_move` calls for each allowed move.
     """
 
     new_lower: FloatArray
@@ -635,10 +545,8 @@ def _boundary_moves(
 ) -> _BoundaryMoves:
     """Return the boundary moves that exclude one removal sample, with their counts.
 
-    In each dimension, the lower face can move up and the upper face down to the removal
-    sample. Take ``slack`` below one and a viable inside sample on the retained side. The
-    new face then lies between the removal sample and the nearest such sample:
-    ``remove * slack + nearest * (1 - slack)``. This weighted average is linear interpolation.
+    The face positions follow the slack rule of the module docstring. A side without a viable
+    inside sample moves the face to the removal coordinate.
 
     Parameters
     ----------
@@ -647,16 +555,16 @@ def _boundary_moves(
     viable : BoolArray, shape (n_samples,)
         Viable samples.
     count_weights : IntArray, shape (3, n_samples)
-        Integer rows: all ones, the viable samples, and the samples requested for exclusion.
-        One matrix product with the move masks counts all three per move.
+        Rows of all ones, of the viable samples, and of the requested exclusions. One matrix
+        product with the move masks counts all three for every move.
     inside : BoolArray, shape (n_samples,)
         Samples inside ``current``.
     current : Box
         Current box.
     remove_index : int
-        Zero-based index of the sample to exclude; it lies inside ``current``.
+        Zero-based row to exclude; it lies inside ``current``.
     slack : float
-        Interpolation fraction in ``[0, 1]``.
+        Trimming slack in ``[0, 1]``.
     measure : BoxMeasure
         Measure function. Only the built-in :func:`box_measure_volume` is evaluated here.
 
@@ -667,11 +575,10 @@ def _boundary_moves(
 
     Notes
     -----
-    Each move changes one bound, so its membership is one inclusive comparison per sample.
-    All moves of one removal sample are built as arrays. The built-in
-    :func:`box_measure_volume` measures every fitting move in one
-    :func:`~designoptpy.core.geometry.box_volumes` call, which repeats the arithmetic of
-    :func:`~designoptpy.core.geometry.box_measure` exactly for each box.
+    The built-in volume measures all fitting moves in one
+    :func:`~designoptpy.core.geometry.box_volumes` call. That call repeats the arithmetic of
+    :func:`~designoptpy.core.geometry.box_measure` exactly, so the result equals a move-by-move
+    search.
     """
     dimension_count = points.shape[1]
     remove = points[remove_index]
@@ -732,22 +639,7 @@ def _boundary_moves(
 
 
 def _moved_box(current: Box, moves: _BoundaryMoves, move: int) -> Box:
-    """Return the current box with the face of one boundary move at its new position.
-
-    Parameters
-    ----------
-    current : Box
-        Current box.
-    moves : _BoundaryMoves
-        Boundary moves of the current trimming state.
-    move : int
-        Move index: ``2k`` moves the lower face of dimension ``k``, ``2k + 1`` its upper face.
-
-    Returns
-    -------
-    Box
-        Box with one bound replaced.
-    """
+    """Return ``current`` with the face of boundary move ``move`` at its new position."""
     dimension, is_upper = divmod(move, 2)
     lower, upper = current.lower.copy(), current.upper.copy()
     if is_upper:
@@ -765,41 +657,16 @@ def _best_boundary_move(
     anchor: int | None,
     measure: BoxMeasure,
 ) -> tuple[Box, BoolArray] | None:
-    """Return the best boundary move that excludes one removal sample, or ``None``.
+    """Return the best allowed boundary move and the samples inside the moved box, or None.
 
-    A move must keep ``anchor`` inside and must not cross the opposite face. The allowed moves
-    are ranked as :func:`_is_better_box_trim` ranks them, and the first best move in dimension
-    order, lower face first, wins.
-
-    Parameters
-    ----------
-    points : FloatArray, shape (n_samples, n_variables)
-        Samples, one per row.
-    inside : BoolArray, shape (n_samples,)
-        Samples inside ``current``.
-    current : Box
-        Current box.
-    moves : _BoundaryMoves
-        Boundary moves of the removal sample, from :func:`_boundary_moves`.
-    anchor : int or None
-        Zero-based index of a protected sample, or ``None``.
-    measure : BoxMeasure
-        Measure function called as ``measure(box, viable_fraction)``.
-
-    Returns
-    -------
-    tuple of Box and BoolArray, or None
-        The moved box and the samples inside it, or ``None`` when no move is allowed.
+    A move is allowed when it fits and keeps ``anchor`` inside. The allowed moves are ranked as
+    :func:`_is_better_box_trim` ranks them. The first best move in dimension order, lower face
+    first, wins. Without ``moves.volumes``, ``measure`` is called once per allowed move.
 
     Raises
     ------
     ValueError
-        If a measure is not a finite nonnegative real scalar.
-
-    Notes
-    -----
-    ``moves`` holds the built-in volume of each move. Another measure is called once per
-    allowed move, in ranking order.
+        A measure is not a finite nonnegative real scalar.
     """
     allowed = moves.fits.copy()
     if anchor is not None:
@@ -850,101 +717,70 @@ def trim_box(
     passes: TrimmingPasses = TrimmingPasses.FULL,
     controls: BoxTrimmingControls = _DEFAULT_BOX_TRIMMING_CONTROLS,
 ) -> BoxTrimResult:
-    """Trim a box by greedily removing nonviable samples.
+    """Trim a box with greedy boundary moves that exclude nonviable samples.
 
-    Each requested order is tried, optionally with viable samples as anchors.
-    The candidate with greatest finite measured objective is selected; exact
-    ties retain fewer requested exclusions, then preserve more viable samples.
-    A remaining tie keeps the box that the search found first: the first cut in
-    variable and lower-then-upper order, and the first pass in order and anchor order.
-    A fixed coordinate makes volume zero, so sample counts distinguish these cuts.
-    Greedy trimming chooses a cut for the current rejected sample, then processes the next sample.
-    A viable anchor is a sample whose coordinates restrict cuts to protect that sample.
+    The module docstring describes greedy trimming, anchors, and the ranking of boxes. The function
+    runs one pass per removal order and anchor, and returns the best box over all passes.
 
     Parameters
     ----------
     samples : array-like, shape (n_samples, n_variables)
-        Evaluated design points.
+        Evaluated designs.
     is_viable : array-like of bool, shape (n_samples,)
-        Samples that a trim should preserve when possible.
+        Samples to keep inside when possible.
     order : array-like of int, shape (n_removals,) or (n_removals, n_orders)
-        Zero-based indices of points to remove in greedy order.
-    candidate_box : Box, optional
-        Starting box.  If omitted, the sample bounding box is used.
+        Zero-based rows to exclude, in greedy order. Each column is one removal order.
+    candidate_box : Box or None, default=None
+        Starting box. None uses the bounding box of ``samples``.
     measure : callable, default=box_measure_volume
-        Called as ``measure(box, viable_fraction)``.
-        The viable fraction counts acceptable and useful rows among rows inside the box.
-        This cut ranking favored better trimmed boxes in practical studies. Ordinary
-        optimizer measurement instead uses the useful fraction, as the problem defines it.
-        Only the built-in :func:`box_measure_volume` itself ranks all moves of one trimming
-        step with one array call. Every other function, also a ``functools.partial`` of
-        :func:`box_measure_volume`, is called once per allowed move, up to
-        ``2 * n_variables`` calls per step, each with a newly built box.
+        Called as ``measure(box, viable_fraction)``, where the viable fraction is the viable share
+        of the samples inside ``box``. This fraction gave better trimmed boxes than the useful
+        fraction in practical studies. Tradeoff: only :func:`box_measure_volume` itself ranks all
+        moves of one step in one array call. Every other function, also a ``functools.partial`` of
+        :func:`box_measure_volume`, is called once per allowed move: up to ``2 * n_variables``
+        calls per step.
     slack : float, default=0.5
-        Interpolation fraction from the nearest viable coordinate toward the
-        removed coordinate; must lie in ``[0, 1]``. Every value, such as a NumPy scalar or a
-        ``Fraction``, is converted with ``float(slack)``.
+        Position of a new face between the nearest viable coordinate (0) and the removed
+        coordinate (1), in ``[0, 1]``. The value is converted with ``float(slack)``.
     passes : TrimmingPasses, default=TrimmingPasses.FULL
-        SINGLE tries all orders without an anchor. FULL also tries each viable
-        anchor initially inside the box. REDUCED marks as covered the anchors that the
-        best pass of each anchor group retains. It accumulates the marks over the groups and
-        continues with the first uncovered anchor (see :class:`TrimmingPasses`). The group's
-        best pass uses the ranking that selects the result. Fewer passes save work
-        but can select different geometry; FULL does not enumerate all possible cuts.
+        Anchor passes to try. :class:`TrimmingPasses` describes each choice and its
+        work-versus-geometry tradeoff.
     controls : BoxTrimmingControls, default=BoxTrimmingControls()
-        ``maximum_passes`` caps the evaluated order/anchor passes. The best completed
-        candidate is returned with explicit search-completeness diagnostics.
-        A skipped duplicate pass (see Notes) counts toward this cap.
+        ``maximum_passes`` caps the evaluated passes. A skipped duplicate pass (see Notes) counts
+        toward the cap.
 
     Returns
     -------
     BoxTrimResult
-        Selected candidate/objective, completed-pass count, search completeness, and the
-        requested exclusions that remain inside the selected box: their count and their
-        zero-based rows of ``samples`` in ascending order (``residual_exclusion_indices``). A
-        requested exclusion is a row listed in any column of ``order``. An empty order gives
-        no rows. Unpacking yields the box and measure.
+        Selected box and measure, completed passes, search completeness, and the residual
+        exclusions with their rows of ``samples``. An empty ``order`` returns the starting box with
+        zero passes.
 
     Raises
     ------
     ValueError
-        If array shapes, indices, or ``slack`` are invalid.
+        Array shapes or indices are invalid, ``slack`` lies outside ``[0, 1]``, or ``measure``
+        returns a value that is not a finite nonnegative real scalar.
+    TypeError
+        ``controls`` is not a :class:`BoxTrimmingControls`.
 
     Notes
     -----
-    An anchored pass repeats the unanchored pass with the same removal order up to the
-    position at which that unanchored pass excluded the anchor. Both passes start from the
-    same box and samples. At each step, the anchor rule only removes candidate cuts that
-    would exclude the anchor. Before that position, the unanchored pass selected cuts that
-    kept the anchor, and removing other candidates cannot displace the first best candidate
-    of a fixed ranking. The anchored pass therefore selects the same cuts there and reaches
-    that position with the same box and inside samples.
-    The function records, for each unanchored pass, the box before each order position and
-    the position at which each sample left the box. An anchored pass starts at the position
-    at which the unanchored pass excluded its anchor, from the recorded box and the samples
-    that were still inside. It runs only the remaining removals, with the anchor rule.
-    When the unanchored pass kept the anchor to the end, the anchored pass is an exact
-    duplicate. Its box was already ranked, so ranking it again cannot change the selection,
-    and the function does not run it. A shortened or skipped pass counts as completed in
-    ``passes_completed`` and toward ``maximum_passes``. The best pass of its anchor group and
-    the REDUCED coverage use its box and inside samples. The selected box and every reported
-    count are the same as if every pass had run from the start. The skipped removals make no
-    ``measure`` calls, so this reuse requires a measure that returns the same value for the
-    same box and fraction.
+    Two shortcuts reduce work and keep the selected box and every reported count unchanged. They
+    require a measure that returns the same value for the same box and fraction.
 
-    Different anchors often reach the same trimming state: the same box, inside samples, and
-    removal sample. The face positions, the sample counts, and the built-in volumes of the
-    boundary moves depend only on that state. The anchor only restricts which moves are
-    allowed. The function therefore stores the moves of each state and reuses them when a pass
-    reaches the state again, which is memoization. Another measure is still called for every
-    allowed move. A stored state holds its packed inside mask (``n_samples / 8`` bytes), about
-    ``98 * n_variables`` bytes of box and move arrays, and about 1.5 KiB of Python object
-    headers. The cache keeps at most 32 MiB of such states, and it stores nothing when one
-    state is larger than that. When it is full, it drops the state that a pass used least
-    recently, which is least-recently-used (LRU) eviction. A dropped state is computed again
-    when a pass reaches it, so the bound changes only the run time, not the result. One pass
-    reaches a state again only when its order repeats a sample, so the cache stores nothing
-    when at most one pass can run.
+    An anchored pass makes the same cuts as the unanchored pass with the same order, up to the
+    position where the unanchored pass excluded the anchor. Before that position, the anchor rule
+    removes only moves that the unanchored pass did not select, so the first best move of the fixed
+    ranking does not change. The anchored pass therefore resumes from the recorded box at that
+    position. When the unanchored pass kept the anchor to the end, the anchored pass is an exact
+    duplicate and does not run. A shortened or skipped pass counts as completed.
+
+    Different passes often reach the same trimming state: the same box, inside samples, and removal
+    sample. The face positions, counts, and built-in volumes of the moves depend only on that state,
+    so the function stores them for reuse (memoization). The store holds at most 32 MiB and drops
+    the least recently used state first. A measure other than the built-in volume is still called
+    for every allowed move.
     """
 
     points, viable, removal = _trim_inputs(
@@ -994,6 +830,8 @@ def trim_box(
     )
     if maximum_passes is not None:
         pass_limit = min(pass_limit, maximum_passes)
+    # A stored state holds its packed inside mask (n_samples / 8 bytes), about
+    # 98 * n_variables bytes of box and move arrays, and the Python object headers.
     state_bytes = (
         -(-points.shape[0] // 8) + 98 * points.shape[1] + _BOUNDARY_MOVE_STATE_HEADER_BYTES
     )
@@ -1158,53 +996,49 @@ def make_box_lean(
     *,
     slack: float = 0.5,
 ) -> Box:
-    """Remove unsupported box edges without losing retained samples.
+    """Move unsupported box faces inward without losing kept samples.
+
+    The module docstring describes the leanness move.
 
     Parameters
     ----------
     samples : array-like, shape (n_samples, n_variables)
-        Points used to establish support for each boundary.
+        Samples that support or justify each face move.
     is_keep : array-like of bool, shape (n_samples,)
-        Retained/useful sample mask.
+        Samples that must stay inside, such as the acceptable and useful rows.
     order : array-like of int
-        Zero-based candidate-removal order.
-    candidate_box : Box, optional
-        Box to make lean.  If omitted, the relaxed bounding box of the
-        retained samples is used.
+        Zero-based rows that may leave the box, in the order of their moves. A matrix is flattened.
+    candidate_box : Box or None, default=None
+        Box to make lean. None uses the relaxed bounding box of the kept samples
+        (:func:`~designoptpy.core.geometry.bounding_boxes`).
     slack : float, default=0.5
-        Boundary interpolation fraction, consistent with :func:`trim_box`.
+        Face position between the nearest kept coordinate (0) and the removal coordinate (1), in
+        ``[0, 1]``, as in :func:`trim_box`.
 
     Returns
     -------
     Box
-        Leaned box containing exactly the same retained in-box samples.
+        Lean box. It contains exactly the same kept samples as the starting box.
 
     Raises
     ------
     ValueError
-        If ``candidate_box`` is omitted and no sample is retained.
+        ``candidate_box`` is None and no sample is kept, ``slack`` lies outside ``[0, 1]``, or the
+        array shapes or indices are invalid.
 
     Notes
     -----
-    For each removal row inside the box, each variable, and each side, the function tries to
-    move that boundary to ``slack * removal + (1 - slack) * closest``. Here ``closest`` is the
-    nearest kept coordinate inside the box on the side that remains, or the removal coordinate
-    when no kept row lies there. A move is accepted only when the box keeps exactly the same
-    kept rows.
+    With ``slack < 1``, a move is skipped when the nearest kept coordinate on the remaining side
+    equals the nearest coordinate of any inside row there. While the removal row is inside, this
+    happens when a kept row shares the removal coordinate or no kept row lies on that side. The new
+    face would then equal the removal coordinate. Bounds are inclusive, so such a move cannot
+    exclude the removal row; it could only shrink the interval, for example to zero width, which
+    removes volume and later growth and sampling domains. Tied coordinates cause this case: fixed
+    variables, grid samplers, and discrete designs.
 
-    With ``slack < 1``, a move is skipped when ``closest`` equals the nearest coordinate of
-    any inside row on the remaining side. While the removal row is inside, that nearest
-    coordinate is the removal coordinate. The move is then skipped when a kept row shares the
-    removal coordinate or no kept row lies on the remaining side. The new bound would then
-    equal the removal coordinate. Bounds are inclusive, so such a move cannot exclude the
-    removal row. It could only shrink the interval, for example to zero width, which destroys
-    volume and later growth and sampling domains. Continuous uniform samples almost never
-    tie; fixed variables, grid samplers, and discrete designs do.
-
-    The function tests whether a removal row is inside only before the first move of that
-    row. After a move has excluded the row, the nearest inside row on the remaining side is
-    another row. A later move of the same row is then skipped when that nearest row is kept,
-    so that face can stay beyond the kept rows.
+    The function tests whether a removal row is inside only before its first move. After a move
+    has excluded the row, a later move of that row is skipped when the nearest inside row on the
+    remaining side is kept, so that face can stay beyond the kept rows.
     """
 
     points, keep, removal = _trim_inputs(
@@ -1292,43 +1126,11 @@ def _record(
     growth_rate_after_rollback: float | None = None,
     geometry_change: float | None = None,
 ) -> BoxIterationRecord:
-    """Build a read-only iteration record honoring all retention flags.
+    """Build the read-only iteration record; the ``save_...`` options select the retained arrays.
 
-    Purity is the acceptable share of the evaluated samples, and zero for an empty sample.
-
-    Parameters
-    ----------
-    phase : OptimizationPhase
-        Phase of the iteration.
-    rate : float | None
-        Growth rate used, or ``None`` when no growth step ran.
-    samples : FloatArray, shape (n_samples, n_variables)
-        Evaluated designs.
-    evaluation_data : DesignEvaluation
-        Deficits of ``samples``.
-    labels : DesignLabels
-        Labels of ``samples``.
-    before, after : Box
-        Candidate box before and after trimming.
-    measure_before, measure_after : float
-        Measures of ``before`` and ``after``.
-    options : BoxSsoOptions
-        Run options; their ``save_...`` flags select the retained arrays.
-    timings : IterationTimings
-        Elapsed seconds of the iteration steps.
-    trimming_result : BoxTrimResult | None, optional
-        Trimming diagnostics, or ``None`` when trimming did not run.
-    growth_rate_update : GrowthRateUpdate | None, optional
-        Outcome of the exploration growth-rate update, or ``None`` in consolidation.
-    growth_rate_after_rollback : float | None, optional
-        Reduced rate after an adaptive rollback, or ``None``.
-    geometry_change : float | None, optional
-        Convergence metric of the batch, or ``None`` when no comparison ran.
-
-    Returns
-    -------
-    BoxIterationRecord
-        Counts, measures, purity, timings, and the retained arrays.
+    Purity is zero for an empty sample. A None argument marks a step that did not run: no growth
+    (``rate``), no trimming (``trimming_result``), no growth-rate update (consolidation), no
+    rollback reduction, or no geometry comparison.
     """
     count = samples.shape[0]
     purity = float(np.count_nonzero(labels.is_acceptable) / count) if count else 0.0
@@ -1363,14 +1165,14 @@ def _record(
 
 
 class _BoxTrimTimes(NamedTuple):
-    """Seconds of the trimming stages of one box iteration, ``None`` for a stage that did not run.
+    """Seconds of the trimming stages of one box iteration; None for a stage that did not run.
 
     Attributes
     ----------
     trimming_order : float or None
         Removal order of the trimming search.
     trim : float or None
-        Check of the order, the trimming function, and the checks of its result.
+        Order check, trimming function, and checks of its result.
     leanness : float or None
         Iteration leanness pass with its own order.
     measure : float or None
@@ -1398,62 +1200,27 @@ def _trim_box_candidate(
     measure_before: float,
     lean_orderer: Callable[..., np.ndarray],
 ) -> tuple[BoxTrimResult, _BoxTrimTimes]:
-    """Apply configured trimming and optional per-iteration leanness.
+    """Trim the grown box and apply iteration leanness when the policy asks for it.
 
-    A rollback keeps the current box without trimming. Otherwise the function orders the
-    nonacceptable samples for removal, calls the trimmer on the grown box, and checks that
-    the trimmed box lies inside it. A batch without a nonacceptable sample needs no trimming:
-    the function makes no trimmer call, keeps the grown box and its measure, and reports zero
-    passes. With ``LeannessPolicy.ALWAYS``, it then removes
-    boundaries that no useful sample supports and measures the lean box with its useful
+    A rollback returns ``current`` without trimming. A batch without a nonacceptable sample makes no
+    trimmer call: it keeps the grown box and ``measure_before`` and reports zero passes. Under
+    ``LeannessPolicy.ALWAYS``, the trimmed box is then made lean and measured with its useful
     fraction.
-
-    Parameters
-    ----------
-    samples : FloatArray, shape (n_samples, n_variables)
-        Evaluated designs.
-    labels : DesignLabels
-        Labels of ``samples``.
-    before : Box
-        Grown box that the trimmer cuts.
-    current : Box
-        Current box, returned unchanged on rollback.
-    current_measure : float
-        Measure of ``current``.
-    rollback : bool
-        True when the iteration keeps the previous geometry.
-    options : BoxSsoOptions
-        Trimming order, slack, passes, work cap, and leanness policy.
-    rng : numpy.random.Generator
-        Generator of a random trimming order.
-    measure : BoxMeasure
-        Measure function.
-    orderer : callable
-        Trimming-order function.
-    trimmer : callable
-        Trimming function that returns a ``BoxTrimResult`` or ``(box, measure)``.
-    measure_before : float
-        Measure of ``before``, kept when the batch has no row to exclude.
-    lean_orderer : callable
-        Removal-order function of the leanness pass.
 
     Returns
     -------
     BoxTrimResult
-        Trimmed (and possibly lean) box, its measure, and the trimming diagnostics with the
-        count and the zero-based batch rows of the requested exclusions still inside the
-        trimmed box. Iteration leanness changes the box but not these rows.
+        Trimmed (and possibly lean) box, its measure, and the trimming diagnostics. The residual
+        exclusions are recounted for every trimmer and describe the trimmed box, not the lean box.
     _BoxTrimTimes
-        Seconds of the removal order, the trimming function with the order and result checks,
-        the leanness pass, and the lean-box measurement. A stage that did not run is ``None``:
-        every stage after a rollback, and the leanness stages without
-        ``LeannessPolicy.ALWAYS``.
+        Stage seconds. Every stage is None after a rollback, and the leanness stages are None
+        without ``LeannessPolicy.ALWAYS``.
 
     Raises
     ------
     ValueError
-        If the trimmer returns a box outside ``before``, a measure that is not a finite
-        nonnegative real scalar, or more passes than the work cap.
+        The trimmer returns a box outside ``before``, a measure that is not a finite nonnegative
+        real scalar, or more passes than the work cap.
     """
 
     if rollback:
@@ -1542,45 +1309,22 @@ def _apply_box_leanness(
     measure: BoxMeasure,
     orderer: Callable[..., np.ndarray],
 ) -> tuple[Box, float, _BoxTrimTimes]:
-    """Apply per-iteration leanness to one box and measure the lean box.
+    """Apply iteration leanness to one box and measure the lean box.
 
-    The function orders the rows that are not useful by ``options.leanness_order`` (from low
-    to high score by default). It removes the boundaries that no acceptable and useful row
-    supports (:func:`make_box_lean`). It then
-    measures the lean box with the useful fraction of the rows still inside it. A lean box
-    without a row has no fraction, so the measure receives ``None``: no rows give no
-    information, and a zero would state an empty box. Both the
-    trimming path and a consolidation batch that meets ``consolidation_purity`` call this
-    function under ``LeannessPolicy.ALWAYS``, so purity skips trimming, not leanness.
-
-    Parameters
-    ----------
-    samples : FloatArray, shape (n_samples, n_variables)
-        Evaluated designs of the iteration.
-    labels : DesignLabels
-        Labels of ``samples``.
-    box : Box
-        Box to make lean: the trimmed box, or the current box of a pure batch.
-    options : BoxSsoOptions
-        Supplies the trimming slack and ``leanness_order``.
-    rng : numpy.random.Generator
-        Generator passed to the order function.
-    measure : BoxMeasure
-        Measure function.
-    orderer : callable
-        Removal-order function of leanness.
+    The rows that are not useful form the removal order (``options.leanness_order``). The lean box
+    keeps every acceptable and useful row of ``box``. Its measure receives the useful fraction of
+    the rows inside it, or None when no row is inside (see ``BoxSsoOptions.measure``). A pure
+    consolidation batch also calls this function, because purity skips trimming, not leanness.
 
     Returns
     -------
     tuple[Box, float, _BoxTrimTimes]
-        Lean box, which keeps every acceptable and useful row of ``box``, its finite
-        nonnegative measure, and the seconds of the leanness pass (``leanness``) and of the
-        lean-box measurement (``measure``).
+        Lean box, its measure, and the seconds of the leanness pass and of the measurement.
 
     Raises
     ------
     ValueError
-        If the measure function returns a value that is not a finite nonnegative real scalar.
+        The measure is not a finite nonnegative real scalar.
     """
     start = perf_counter()
     lean_order = orderer(
@@ -1610,36 +1354,14 @@ def _apply_box_leanness(
 def _box_geometry_change(prior: Box, current: Box, domain: Box, options: BoxSsoOptions) -> float:
     """Return the exploration convergence metric between two accepted boxes.
 
-    Without ``BoxSsoOptions.geometry_change``, the metric is the largest endpoint change in
-    unit coordinates of the design space: ``max(abs(unit(prior) - unit(current)))`` over both
-    bounds of every variable. Otherwise the metric is ``options.geometry_change(prior,
-    current)``.
-
-    Parameters
-    ----------
-    prior, current : Box
-        Accepted box before and after one exploration batch.
-    domain : Box
-        Design space that defines the unit coordinates.
-    options : BoxSsoOptions
-        Supplies the optional custom metric.
-
-    Returns
-    -------
-    float
-        Finite nonnegative geometry change.
+    Without ``options.geometry_change``, the metric is the largest endpoint change in unit
+    coordinates of ``domain`` (see :class:`BoxSsoOptions`). Otherwise it is
+    ``options.geometry_change(prior, current)``.
 
     Raises
     ------
     ValueError
-        If the custom metric does not return a finite nonnegative real scalar.
-
-    Notes
-    -----
-    The default metric divides each endpoint change by the design-space width of its variable,
-    so one tolerance applies to variables with different units. A custom metric can state
-    convergence in problem terms, for example a relative volume change. A custom metric passes
-    extra settings through a closure or :func:`functools.partial`.
+        The custom metric does not return a finite nonnegative real scalar.
     """
     if options.geometry_change is None:
         return float(
@@ -1666,33 +1388,10 @@ def _box_iteration_converged(
     purity: float,
     options: BoxSsoOptions,
 ) -> bool:
-    """Evaluate the configured phase-specific convergence policy.
+    """Return True when the phase meets its convergence rule in :class:`BoxSsoOptions`.
 
-    Exploration converges when the iteration is successful, purity reaches
-    ``exploration_purity``, and the geometry change (see :func:`_box_geometry_change`) is at
-    most ``exploration_geometry_tolerance``. Consolidation converges when the iteration is
-    successful and purity reaches ``consolidation_purity``. A fixed iteration count for the
-    phase disables convergence.
-
-    Parameters
-    ----------
-    phase : OptimizationPhase
-        Current phase.
-    geometry_change : float | None
-        Geometry change of an accepted exploration batch, or ``None`` when no comparison ran.
-        ``None`` cannot certify exploration convergence.
-    successful : bool
-        True when the iteration kept its sample (no rollback) and its trimming search, if it
-        ran, completed within the pass cap.
-    purity : float
-        Acceptable share of the evaluated samples, in ``[0, 1]``.
-    options : BoxSsoOptions
-        Convergence thresholds and fixed-iteration switches.
-
-    Returns
-    -------
-    bool
-        True when the phase has converged.
+    ``successful`` is True when the batch did not roll back and its trimming search, if any,
+    completed. A ``geometry_change`` of None cannot certify exploration convergence.
     """
 
     if phase is OptimizationPhase.EXPLORATION:
@@ -1717,29 +1416,14 @@ def _end_box_leanness(
     rng: np.random.Generator,
     orderer: Callable[..., np.ndarray],
 ) -> tuple[Box, float | None]:
-    """Apply the optional final leanness pass when the last sample is valid, and time it.
-
-    Parameters
-    ----------
-    current : Box
-        Final candidate box.
-    last_data : tuple[FloatArray, DesignLabels] | None
-        Last evaluated samples and labels, or ``None`` when no valid sample exists.
-    options : BoxSsoOptions
-        Leanness policy, ``leanness_order``, and trimming slack.
-    rng : numpy.random.Generator
-        Generator passed to the order function.
-    orderer : callable
-        Removal-order function of leanness.
+    """Apply final leanness under ``ALWAYS`` or ``END_ONLY`` when the last accepted batch exists.
 
     Returns
     -------
     box : Box
-        Lean box for ``ALWAYS`` or ``END_ONLY`` with a valid last sample; otherwise
-        ``current``.
+        Lean box, or ``current`` when the pass does not run.
     seconds : float or None
-        Wall-clock seconds of the pass, including its removal order, or ``None`` when the
-        pass did not run.
+        Seconds of the pass with its removal order, or None when the pass does not run.
     """
 
     if (
@@ -1775,8 +1459,8 @@ def optimize_box(
 ) -> BoxOptimizationResult:
     """Approximate a box-shaped solution space by stochastic growth and trimming.
 
-    Stochastic growth and trimming use random samples to estimate the acceptable region.
-    Leanness removes unsupported boundaries while preserving the kept evaluated designs.
+    The module docstring describes the method and its limits. :class:`BoxSsoOptions` states the
+    schedules, stopping rules, and strategies.
 
     Parameters
     ----------
@@ -1784,63 +1468,37 @@ def optimize_box(
         Evaluates a design matrix with one sample per row and returns a value accepted by
         :func:`designoptpy.core.coerce_evaluation`.
     initial_box : Box or array-like
-        Initial viable design or hyperrectangle.  A point has shape ``(n_variables,)``. A
-        two-row array has shape ``(2, n_variables)`` with lower and upper bounds in the rows.
+        Initial viable design or box, inside ``design_space``. A point has shape
+        ``(n_variables,)``. A two-row array of shape ``(2, n_variables)`` holds the lower bounds in
+        row 0 and the upper bounds in row 1.
     design_space : Box
-        Outer domain that bounds exploration.
-    options : BoxSsoOptions, optional
-        Sampling schedules, stopping rules, retention flags, and strategy
-        configured functions.  Defaults to :class:`BoxSsoOptions`.
-    rng : numpy.random.Generator | int | None
-        Random number generator (RNG) of the run, converted once by
-        ``numpy.random.default_rng``. A Generator is used directly and advances. An integer seed
-        creates a new generator, so equal seeds reproduce the run. None draws fresh
-        operating-system entropy. The options hold no random state; this keyword is the only
-        source of randomness.
+        Outer domain that bounds growth.
+    options : BoxSsoOptions or None, default=None
+        None uses ``BoxSsoOptions()``.
+    rng : numpy.random.Generator or int or None, default=None
+        The only source of randomness of the run, converted once by ``numpy.random.default_rng``.
+        A Generator is used directly and advances. An integer seed creates a new generator, so
+        equal seeds reproduce the run. None draws fresh operating-system entropy.
 
     Returns
     -------
     BoxOptimizationResult
-        Final ``candidate_box`` together with the reproducibility state, the requested and
-        effective options, the optional evaluator snapshot, and an ordered
-        exploration/consolidation trace.
+        Final box after final leanness, the requested and effective options, the optional
+        evaluator snapshot, the initial random state, and the iteration records in run order.
+        :class:`SsoTerminationReason` defines each status.
 
     Raises
     ------
     ValueError
-        If bounds or configured function outputs have invalid shapes/values, or a strategy
-        violates its documented input and result rules.
+        ``initial_box`` has another dimension than ``design_space`` or lies outside it, or a
+        strategy returns a value that breaks its documented rules.
 
     Notes
     -----
-    Exploration grows before sampling; consolidation samples the current box.
-    Both phases default to fixed iteration counts, subject to other stopping
-    conditions and evaluation caps. A phase admits a scheduled batch only when the whole
-    batch fits every remaining evaluation cap; otherwise that phase stops. Disable the
-    corresponding fixed switch to permit convergence stopping. Exploration then needs a
-    successful trim, configured purity, and a sufficiently small geometry change: the
-    largest normalized endpoint change, or ``BoxSsoOptions.geometry_change``. Consolidation
-    can stop when a suitable sample meets its purity threshold, before trimming. Such a
-    batch skips ordinary trimming, but iteration leanness still applies under
-    ``LeannessPolicy.ALWAYS``.
-
-    An iteration with no acceptable, useful, or jointly acceptable/useful
-    point rolls back to the previous candidate. During adaptive exploration,
-    purity below ``minimum_purity_reset`` also retains prior geometry.
-    Each exploration batch then updates the growth rate once. A rollback reduces it. An
-    accepted batch adapts it from purity and the normalized geometric volumes of the
-    grown and accepted boxes (see :class:`GrowthRateUpdate`).
-    Optional leanness removes unsupported boundaries without changing the
-    retained useful sample set. After final leanness, the run checks that the returned box
-    still contains an acceptable and useful row of the latest accepted batch. A run that
-    evaluated a batch and keeps no such witness reports ``no-valid-sample``. Finite sample
-    evidence does not certify requirements throughout the returned box.
-
-    The result keeps every triggered stopping reason in ``termination_reasons``, in the
-    :class:`SsoTerminationReason` priority, and ``termination_reason`` is the first one.
-    For example, a final consolidation batch that meets ``consolidation_purity`` reports
-    ``consolidation-complete`` also with fixed consolidation iterations. A cap that refuses
-    the first batch reports ``not-run`` with ``evaluation-limit`` second.
+    A batch rolls back, and the box keeps its previous geometry, when no row is both acceptable and
+    useful, or when its purity is below ``minimum_purity_reset`` during adaptive exploration. A
+    rollback in consolidation also stops the run. A batch that meets ``consolidation_purity``
+    skips trimming, but iteration leanness still runs under ``LeannessPolicy.ALWAYS``.
     """
 
     config = BoxSsoOptions() if options is None else options
@@ -2239,7 +1897,7 @@ def optimize_box(
 
 
 def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
-    """Convert a box optimization trace into aligned cumulative metrics.
+    """Convert a box optimization trace into metric series aligned by iteration.
 
     Parameters
     ----------
@@ -2249,23 +1907,19 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
     Returns
     -------
     BoxRunMetrics
-        Series aligned by iteration.  Measures are normalized by the design
-        space evaluated with the configured measure function; a zero-measure
-        design space yields unavailable ``NaN`` values. A non-finite design-space measure makes
-        the normalized measures ``None``, and the completed run stays available. Interval sizes
-        are normalized by the design-space side lengths.  Times are in seconds.
+        Measures are divided by the measure of the design space under the configured measure
+        function. A zero design-space measure gives NaN; a nonfinite one gives None for the
+        normalized measures. Interval sizes are divided by the design-space side lengths; a zero
+        side length gives NaN. Change ratios divide each iteration by its predecessor. They are NaN
+        after a zero or nonfinite predecessor and for a nonfinite quotient, so the first entry is
+        NaN. Times are in seconds.
 
     Notes
     -----
-    ``measure_before_trim`` uses the sampled useful fraction. Ordinary trimming reports
-    ``measure_after_trim`` with the viable fraction among retained inside rows. After
-    leanness, the measure uses the useful fraction among rows inside the lean box.
-    The fractions differ because trimming ranks cuts, while the optimizer measures the
-    useful part of the solution space.
-
-    Change ratios divide each iteration by its predecessor. A ratio after a zero or nonfinite
-    predecessor, or with a nonfinite quotient, is NaN. The first iteration has a zero
-    predecessor, so the leading entry is NaN.
+    The measures use different fractions. ``measure_before_trim`` uses the sampled useful fraction.
+    ``measure_after_trim`` uses the viable fraction among the inside rows after ordinary trimming,
+    and the useful fraction among the inside rows after leanness. Trimming ranks cuts with the
+    viable fraction, while the optimizer measures the useful part of the solution space.
     """
 
     records = result.iterations

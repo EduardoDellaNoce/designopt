@@ -3,10 +3,47 @@
 
 """Parse the DesignOptPy spreadsheet literal grammar without executing code.
 
-Supported text describes Booleans, numbers, quoted strings, numeric matrices, and cell arrays.
-A cell array is a bracketed list of rows whose entries can hold any value, including another
-cell array. Other text remains unchanged. Text length, nesting depth, and parsed element counts
-limit parsing work.
+A spreadsheet cell holds text, but a configuration value can be a number, a matrix, or a list.
+A grammar is the set of rules that decides which texts are accepted and what they mean. The
+spreadsheet literal grammar is a restricted grammar: it describes data only. The parser never
+calls ``eval`` and never evaluates an expression, so a cell cannot run code.
+
+After surrounding white space is removed, a text is tested in this order:
+
+- empty text gives ``""``;
+- ``true`` and ``false``, in any ASCII letter case, give Booleans;
+- an optionally signed decimal number with an optional ``e``, ``E``, ``d``, or ``D``
+  exponent (``d`` is the Fortran exponent marker, as in ``1d3``), or an optionally signed
+  ``inf``, ``infinity``, or ``nan`` in any ASCII letter case, gives a ``float``;
+- text enclosed in matching single or double quotes gives the text inside, with each doubled
+  quote reduced to one quote;
+- ``[...]`` gives a ``float64`` matrix. White space or commas separate columns, and
+  semicolons separate rows. ``[]`` gives shape ``(0, 0)``;
+- ``{...}`` gives a cell array: a list of row lists whose entries can hold any value of the
+  grammar, also another cell array. Commas separate columns and semicolons separate rows,
+  only outside quotes and nested brackets. ``{}`` gives an empty list;
+- any other text is returned unchanged, with its white space.
+
+Matrix and cell-array rows must have equal lengths. Tokens use only ASCII characters: the
+digits 0-9 and ASCII letter case. A token with other Unicode digits, such as Arabic-Indic
+digits, or with a letter that matches only under Unicode case folding, such as the dotless i
+or the long s, is ordinary text.
+
+Text length, cell-array nesting depth, and the count of scalar elements bound the parsing work
+(:class:`~designoptpy.core.InputLimits`). Nested values share one element count, so they
+cannot each use a separate allowance. The element count does not count containers or bytes,
+so empty nested containers use text and depth allowance only. The limits therefore bound the
+work, but they are not a guarantee of peak memory.
+
+Examples
+--------
+>>> parse_spreadsheet_value("[1, 2; 3 4]")
+array([[1., 2.],
+       [3., 4.]])
+>>> parse_spreadsheet_value("{'a;b', TRUE; [], 1d3}")
+[['a;b', True], [array([], shape=(0, 0), dtype=float64), 1000.0]]
+>>> parse_spreadsheet_value("x + 1")
+'x + 1'
 """
 
 from __future__ import annotations
@@ -21,7 +58,7 @@ from designoptpy.core.input_limits import InputLimits
 type SpreadsheetScalar = float | bool | str
 type SpreadsheetValue = SpreadsheetScalar | NDArray[np.float64] | list[list[object]]
 
-# Tokens use ASCII only, as in DesignOptRs. ``[0-9]`` excludes other Unicode digits, and
+# Tokens use ASCII only. ``[0-9]`` excludes other Unicode digits, and
 # ``re.ASCII`` limits IGNORECASE to ASCII letters, so "inf" spelled with a dotless i stays text.
 _NUMBER_PATTERN = re.compile(
     r"^[+-]?(?:(?:[0-9]+(?:\.[0-9]*)?)|(?:\.[0-9]+))(?:[eEdD][+-]?[0-9]+)?$"
@@ -34,64 +71,30 @@ def parse_spreadsheet_value(
     *,
     limits: InputLimits | None = None,
 ) -> SpreadsheetValue | object:
-    """Parse numbers, strings, numeric matrices, and cell arrays from spreadsheet text.
-
-    The accepted text forms are the DesignOptPy spreadsheet literal grammar. A grammar specifies
-    accepted text forms, such as numbers inside square brackets. This restricted grammar treats
-    input as data. It never evaluates expressions or executes code.
+    """Parse one spreadsheet cell by the spreadsheet literal grammar of the module docstring.
 
     Parameters
     ----------
     raw_value : object
         Text, numeric scalar, Boolean, or NumPy array read from a cell.
-    limits : InputLimits | None, optional
-        Input limits for one cell. ``maximum_string_length`` bounds the characters of a text
-        cell, ``maximum_literal_depth`` bounds the nested cell-array depth, and
-        ``maximum_literal_elements`` bounds the scalar elements that the cell produces or
-        holds. ``None`` uses ``InputLimits()``: 1,000,000 characters, depth 32, and 100,000
-        elements.
+    limits : InputLimits or None, default=None
+        Limits for one cell: ``maximum_string_length`` bounds the characters of a text,
+        ``maximum_literal_depth`` the cell-array nesting depth, and ``maximum_literal_elements``
+        the scalar elements that the cell holds or produces. None uses ``InputLimits()``.
 
     Returns
     -------
     object
-        Existing numeric/Boolean/array values unchanged; parsed Booleans, floating-point
-        scalars, quoted text, numeric matrices, or nested cell arrays; unrecognized plain
-        text unchanged.
+        A number, Boolean, or array input unchanged; for text, the parsed Boolean, ``float``,
+        quoted text, ``float64`` matrix, or cell array, or unrecognized text unchanged.
 
     Raises
     ------
     TypeError
-        If the input or ``limits`` has an unsupported type.
+        If ``raw_value`` or ``limits`` has an unsupported type.
     ValueError
-        If a bracketed literal is malformed, has unequal row lengths, or contains
-        unsupported elements, or exceeds a text, depth, or element limit.
-
-    Notes
-    -----
-    The parser never calls ``eval``. Text is tested in this order, after surrounding white
-    space is removed:
-
-    - empty text gives ``""``;
-    - ``true`` and ``false``, in any ASCII letter case, give Booleans;
-    - an optionally signed decimal number with an optional ``e``, ``E``, ``d``, or ``D``
-      exponent, or an optionally signed ``inf``, ``infinity``, or ``nan`` in any ASCII letter
-      case, gives a ``float``;
-    - text enclosed in matching single or double quotes gives the text inside, with each
-      doubled quote reduced to one quote;
-    - ``[...]`` gives a ``float64`` matrix, and ``[]`` gives shape ``(0, 0)``;
-    - ``{...}`` gives a list of row lists, and ``{}`` gives an empty list;
-    - any other text is returned unchanged, without the white-space removal.
-
-    Tokens use only ASCII characters: the digits 0-9 and ASCII letter case. A token with other
-    Unicode digits, such as Arabic-Indic digits, or with a letter that matches only under Unicode
-    case folding, such as the dotless i, is ordinary text. DesignOptRs uses the same token rule,
-    so one cell gives the same value in both readers.
-
-    Numeric matrices use whitespace or commas between columns and semicolons between rows.
-    Cell arrays use commas and semicolons at top-level nesting depth. The element limit counts
-    scalar values, not containers or bytes held in memory. Empty nested containers therefore
-    consume text/depth limits but no scalar-element allowance; these limits are not a
-    peak-memory guarantee.
+        If a bracketed literal is malformed, has rows of unequal length, or holds an
+        unsupported element, or if a text, depth, or element limit is exceeded.
     """
 
     if limits is None:
@@ -118,37 +121,17 @@ def _parse_spreadsheet_value(
     maximum_elements: int,
     state: list[int],
 ) -> SpreadsheetValue | object:
-    """Parse one value while sharing scalar-element accounting with nested values.
+    """Parse one value at a cell-array ``depth``, adding its scalar elements to the shared count.
 
-    Parameters
-    ----------
-    raw_value : object
-        Supported scalar, text, or NumPy array. Existing numeric values are returned unchanged.
-    depth : int
-        Current cell-array nesting depth, starting at zero for the outer value.
-    maximum_text_length, maximum_nesting_depth, maximum_elements : int
-        Validated positive limits for text, cell-array nesting, and scalar elements.
-    state : list of int
-        One mutable accumulated element count, shared by all recursive calls.
-
-    Returns
-    -------
-    object
-        Parsed numeric, Boolean, quoted-text, matrix, or cell-array value. Unrecognized plain
-        text remains unchanged.
+    ``state`` holds one mutable element count, shared by all recursive calls. The three
+    ``maximum_*`` limits are validated and positive.
 
     Raises
     ------
     TypeError
-        If raw_value has an unsupported type.
+        If ``raw_value`` has an unsupported type.
     ValueError
-        If syntax or matrix widths are invalid, or a configured limit is exceeded.
-
-    Notes
-    -----
-    Recognize complete tokens before decoding arrays. Recursive calls share the element count,
-    so nested values cannot each consume a separate allowance. Quoted strings remain data;
-    no expression is evaluated.
+        If the syntax or the row lengths are invalid, or a limit is exceeded.
     """
     if depth > maximum_nesting_depth:
         raise ValueError(
@@ -205,27 +188,12 @@ def _parse_spreadsheet_value(
 
 
 def _consume_elements(state: list[int], count: int, maximum_elements: int) -> None:
-    """Count parsed elements and reject a total above the shared limit.
-
-    Parameters
-    ----------
-    state : list of int
-        One shared accumulated element count, increased in place.
-    count : int
-        Number of scalar elements just parsed.
-    maximum_elements : int
-        Largest accepted total for the whole literal.
-
-    Returns
-    -------
-    None
-        The function updates ``state[0]`` in place. It raises after the update if the total
-        exceeds the limit.
+    """Add ``count`` to the shared element count ``state[0]`` and reject a total above the limit.
 
     Raises
     ------
     ValueError
-        If the new total exceeds ``maximum_elements``.
+        If the new total exceeds ``maximum_elements``. The count is already updated.
     """
     state[0] += count
     if state[0] > maximum_elements:
@@ -233,38 +201,16 @@ def _consume_elements(state: list[int], count: int, maximum_elements: int) -> No
 
 
 def _ascii_lower(text: str) -> str | None:
-    """Lowercase ASCII text for keyword comparison.
+    """Lowercase ASCII text for keyword comparison, or return None for non-ASCII text.
 
-    Parameters
-    ----------
-    text : str
-        Candidate keyword without surrounding white space.
-
-    Returns
-    -------
-    str or None
-        The text with ASCII letters lowercased, or None when the text holds a non-ASCII
-        character. Non-ASCII text can match a keyword only under Unicode case folding, as
-        "false" spelled with the long s (U+017F) folds to ``"false"``. The grammar rejects
-        that match.
+    Non-ASCII text can match a keyword only under Unicode case folding: ``"false"`` spelled
+    with the long s (U+017F) folds to ``"false"``. The grammar rejects that match.
     """
     return text.lower() if text.isascii() else None
 
 
 def _numeric_scalar(text: str) -> float | None:
-    """Parse one numeric token: a decimal, exponent, infinity, or NaN text.
-
-    Parameters
-    ----------
-    text : str
-        Candidate token without surrounding white space.
-
-    Returns
-    -------
-    float or None
-        The parsed value, or None when the token is not numeric. A ``d`` or ``D`` exponent
-        marker, as in Fortran-style ``1d3``, is read as ``e``.
-    """
+    """Parse one numeric token, reading ``d`` or ``D`` as ``e``; return None for another token."""
     if not (_NUMBER_PATTERN.fullmatch(text) or _SPECIAL_PATTERN.fullmatch(text)):
         return None
     return float(re.sub("[dD]", "e", text))
@@ -275,33 +221,16 @@ def _numeric_array(
     state: list[int],
     maximum_elements: int,
 ) -> NDArray[np.float64]:
-    """Parse numeric matrix contents and require equal row lengths.
+    """Parse the contents of ``[...]`` into a row-major ``float64`` matrix.
 
-    Parameters
-    ----------
-    contents : str
-        Text inside square brackets, with commas or spaces between columns and semicolon rows.
-    state : list of int
-        Shared accumulated scalar-element count, updated for each parsed row.
-    maximum_elements : int
-        Maximum accumulated count across the whole literal.
-
-    Returns
-    -------
-    ndarray of float
-        Row-major numeric matrix, or shape (0, 0) for empty contents.
+    Empty contents give shape ``(0, 0)``. The function counts each row against the element limit
+    before it builds the matrix.
 
     Raises
     ------
     ValueError
-        If a field is absent or nonnumeric, rows have unequal widths, or the count exceeds its
-        limit.
-
-    Notes
-    -----
-    The function splits rows before columns and decodes each complete numeric token. Equal row
-    widths permit direct rectangular array construction. It counts values before constructing
-    the final array.
+        If a field is empty or not numeric, rows have unequal lengths, or the element limit is
+        exceeded.
     """
     if not contents.strip():
         return np.empty((0, 0), dtype=np.float64)
@@ -338,33 +267,13 @@ def _cell_array(
     maximum_elements: int,
     state: list[int],
 ) -> list[list[object]]:
-    """Parse cell-array contents recursively and require equal row lengths.
-
-    Parameters
-    ----------
-    contents : str
-        Text inside curly braces. Commas separate columns and semicolons separate rows.
-    depth : int
-        Current enclosing depth. Each contained value is parsed at depth + 1.
-    maximum_text_length, maximum_nesting_depth, maximum_elements : int
-        Validated positive limits passed unchanged to each contained value.
-    state : list of int
-        Shared accumulated scalar-element count.
-
-    Returns
-    -------
-    list of list
-        Rectangular rows of parsed values, or an empty list for empty contents.
+    """Parse the contents of ``{...}`` into rectangular rows; each entry is parsed at ``depth + 1``.
 
     Raises
     ------
     ValueError
-        If fields, delimiters, or row widths are invalid, or a configured limit is exceeded.
-
-    Notes
-    -----
-    Split only outside quotes and nested containers. This keeps a nested matrix or quoted
-    separator inside its own cell. Recursive parsing enforces one depth and count policy.
+        If an entry is empty, delimiters do not balance, rows have unequal lengths, or a limit
+        is exceeded.
     """
     if not contents.strip():
         return []
@@ -395,29 +304,15 @@ def _cell_array(
 
 
 def _split_top_level(text: str, separator: str) -> list[str]:
-    """Split text only outside quoted strings and nested square or curly brackets.
+    """Split text at ``separator`` only outside quoted strings and nested brackets.
 
-    Parameters
-    ----------
-    text : str
-        Cell-array row or complete contents, without the outer enclosing braces.
-    separator : str
-        Single-character column or row separator.
-
-    Returns
-    -------
-    list of str
-        Slices between separators at the outer depth. Empty slices remain for validation.
+    A separator inside a quote or a nested bracket belongs to that entry. A doubled quote is one
+    literal quote. Empty slices stay in the result, so that the caller can reject them.
 
     Raises
     ------
     ValueError
-        If quotes or delimiters do not balance.
-
-    Notes
-    -----
-    Scan once while counting each bracket depth and tracking the active quote.
-    Doubled quotes represent a literal quote. Separators inside either state cannot divide cells.
+        If quotes, square brackets, or curly braces do not balance.
     """
     parts: list[str] = []
     start = 0
@@ -456,19 +351,10 @@ def _split_top_level(text: str, separator: str) -> list[str]:
 
 
 def _is_quoted(text: str) -> bool:
-    """Check whether one pair of matching quotes encloses all of the text.
+    """Return whether one pair of matching quotes encloses the whole text.
 
-    Parameters
-    ----------
-    text : str
-        Candidate text without surrounding white space.
-
-    Returns
-    -------
-    bool
-        True when the text starts and ends with the same single or double quote and every
-        inner occurrence of that quote is doubled. A doubled quote represents one literal
-        quote character.
+    True requires the same single or double quote at both ends and every inner occurrence of
+    that quote doubled.
     """
     if len(text) < 2 or text[0] not in {"'", '"'} or text[-1] != text[0]:
         return False

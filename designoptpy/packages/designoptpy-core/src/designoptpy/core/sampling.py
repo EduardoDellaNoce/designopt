@@ -1,20 +1,54 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Generate design samples within a box using an explicit random generator.
+"""Design samples in a box, drawn with an explicit random generator.
 
-Methods include uniform, Latin-hypercube, full-factorial, and hybrid hit-and-run sampling. A
-region predicate can restrict samples. Here, feasible means inside the box and accepted by
-the region predicate. Sampling evaluates no performance or physical feasibility requirements.
-Iteration budgets bound candidate work; the
-optional proposal limit and chain-step budget state hard work limits. Each
-sampling method uses its own geometric construction or random rule for moving from the current
-point to the next point.
+The samplers place points in a box. A region criterion can restrict them further: a function
+that receives the in-box candidate rows in one call and returns one Boolean per row, optionally
+as the first element of a tuple. A candidate is accepted if it lies in the box, bounds included,
+and the region criterion returns True for it. The criterion sees only in-box rows, so a region
+model is never called outside its domain. Sampling evaluates no performance or physical
+feasibility requirement; a caller that needs them puts them into the region criterion.
+
+The methods:
+
+- Uniform rejection sampling (:func:`random_sample`) draws independent uniform candidates and
+  keeps the accepted ones in draw order. If the region covers a fraction ``p`` of the box, a
+  batch of ``m`` candidates gives about ``p * m`` accepted rows.
+- Latin-hypercube sampling (:func:`latin_hypercube_sample`) divides the range of each
+  coordinate into ``m`` equal intervals, the strata, and places one of its ``m`` points in each
+  stratum of every coordinate. This stratification covers each coordinate evenly. Strength two
+  (an orthogonal array) also balances every pair of coordinates. SciPy can then optimize the
+  design: random coordinate descent (``"random-cd"``) reduces the uneven coverage
+  (discrepancy) and keeps one point per stratum. Lloyd iteration (``"lloyd"``) improves the
+  spacing but can lose that property. Rejection by the region criterion also loses it.
+- Full-factorial sampling (:func:`full_factorial_sample`) takes every combination of equally
+  spaced levels of the coordinates. It uses no random numbers.
+- Hit-and-run sampling (:func:`point_hit_and_run_sample`) runs a Markov chain: each step
+  proposes a new point from the current point only, and moves there if the proposal is
+  accepted. A hit-and-run step draws a uniform random direction, finds the accepted interval
+  of the line through the current point with
+  :func:`~designoptpy.core.regions.region_limit_line_search`, and proposes a uniform point on
+  it. A ball-walk step proposes ``current + radius * u`` for a uniform unit direction ``u``:
+  a point on the surface (shell) of a scaled sphere, not inside it. The ball-walk radius adapts
+  to the fraction of accepted ball-walk proposals. Burn-in discards the first steps, so that
+  the start point has less influence. Thinning returns one state per group of steps, which
+  reduces the correlation between returned rows. The chain works in unit coordinates, so radii
+  are fractions of the box side lengths, and fixed coordinates (zero width) do not move.
+  Adaptation and distance-based thinning change the chain rule, so the returned rows are
+  neither independent nor guaranteed uniform draws from the region.
 
 Each random sampler requires the keyword ``rng``: a NumPy ``Generator``, an integer seed, or
-None. ``numpy.random.default_rng`` converts the value into the generator of the call. A
-Generator is used directly, an integer seed creates a new seeded generator, and None draws fresh
-operating-system entropy. No sampler uses NumPy's global generator.
+None. ``numpy.random.default_rng`` converts it. A Generator is used directly, and its state
+advances with each draw. An integer seed creates a new generator, so equal seeds give equal
+samples. None draws fresh operating-system entropy. No sampler uses NumPy's global generator.
+
+A NumPy generator has two parts of state. The bit state (``generator.bit_generator.state``)
+determines each direct draw. The seed sequence derives independent child streams from one
+seed: spawning a child increments its spawn count and leaves the bit state unchanged. SciPy's
+Latin-hypercube sampler spawns a child of ``rng`` and draws from the child. Restoring the bit
+state alone therefore does not replay a Latin-hypercube design. :func:`copy_generator` copies
+both parts.
 """
 
 from __future__ import annotations
@@ -39,48 +73,26 @@ RegionCriterion = Callable[[FloatArray], object]
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RandomBackendOptions:
-    """Store the floating-point data type for NumPy uniform random draws.
-
-    The selected type controls rounding precision and how many random values the generator
-    consumes. A generator stores state that determines later draws; this state advances when
-    drawing values.
+    """Draw precision of :func:`random_sample`.
 
     Parameters
     ----------
     dtype : numpy.dtype, default=numpy.float64
-        Draw precision; only ``float32`` and ``float64`` are supported.
+        ``float32`` or ``float64``. The precision changes the drawn values and how far each draw
+        advances the generator.
 
     Raises
     ------
     TypeError
         If NumPy does not understand ``dtype`` as a data type.
     ValueError
-        If ``dtype`` is a data type other than ``float32`` or ``float64``.
-
-    Notes
-    -----
-    NumPy supports single- and double-precision draws. Selecting single precision changes both
-    the generated values and generator advancement before box scaling.
+        If ``dtype`` is another data type.
     """
 
     dtype: DTypeLike = np.float64
 
     def __post_init__(self) -> None:
-        """Normalize the floating-point data type used for random draws.
-
-        No input arguments. The method reads ``dtype`` supplied to this option record.
-
-        Returns
-        -------
-        None
-            The method stores a NumPy dtype for ``float32`` or ``float64``. Unknown dtype
-            specifications raise ``TypeError``. Other recognized dtypes raise ``ValueError``.
-
-        Notes
-        -----
-        Draw precision affects rounding and the number of random-generator values consumed.
-        This method validates the choice without drawing values or advancing a generator.
-        """
+        """Store ``dtype`` as a validated NumPy data type."""
         dtype = np.dtype(self.dtype)
         if dtype not in {np.dtype(np.float32), np.dtype(np.float64)}:
             raise ValueError("random backend dtype must be float32 or float64")
@@ -89,44 +101,39 @@ class RandomBackendOptions:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LatinHypercubeBackendOptions:
-    """Store validated SciPy and quality-criterion controls for Latin-hypercube generation.
+    """SciPy and design-ranking options of :func:`latin_hypercube_sample`.
 
-    A Latin hypercube places one sample in each marginal stratum before optional optimization or
-    rejection. Each marginal stratum is one equal interval along an individual coordinate.
+    The module docstring explains strata, strength, and the optimization methods. The defaults give
+    one scrambled design without optimization.
 
     Parameters
     ----------
     scramble : bool, default=True
-        Whether SciPy randomizes each position within its assigned coordinate interval,
-        called a stratum.
+        True places each point at a random position in its stratum. False places it at the
+        center of the stratum.
     strength : {1, 2}, default=1
-        Latin-hypercube strength. Strength two requests an orthogonal-array design, which
-        balances combinations of coordinate intervals in every pair of dimensions, and
-        imposes SciPy's restrictions on sample count.
-    optimization : {"random-cd", "lloyd"}, optional
-        SciPy optimization method applied after the initial Latin design.
-    criterion : {"none", "maximin", "correlation"}, optional
-        Quality criterion. Maximin maximizes the smallest pairwise distance. Correlation
-        minimizes the largest absolute correlation between coordinate columns.
+        Latin-hypercube strength. Strength two restricts the number of rows of a batch, as SciPy
+        requires.
+    optimization : {"random-cd", "lloyd"} or None, default=None
+        SciPy optimization after the initial design. None uses the optimization that
+        ``criterion`` selects (see :attr:`resolved_optimization`).
+    criterion : {"none", "maximin", "correlation"} or None, default=None
+        Ranking criterion of the candidate designs. ``"maximin"`` prefers the largest smallest
+        pairwise distance. ``"correlation"`` prefers the smallest largest absolute correlation
+        between coordinates. None and ``"none"`` rank nothing.
     iterations : int, default=1
-        Number of independently randomized Latin designs considered per batch.
+        Number of candidate designs per batch, at least 1. The best design under ``criterion`` is
+        kept; ties and no criterion keep the first. Tradeoff: more candidates can improve the
+        criterion but cost more generation work, and they do not guarantee the best design.
 
     Raises
     ------
     TypeError
-        If ``scramble`` is not Boolean or ``iterations`` is not an integer.
+        If ``scramble`` is not Boolean or ``iterations`` is not an integer, or
+        ``optimization`` or ``criterion`` is not a string.
     ValueError
         If ``strength``, ``optimization``, or ``criterion`` is not an accepted value, or
         ``iterations`` is below one.
-
-    Notes
-    -----
-    ``maximin`` and ``correlation`` select SciPy's ``random-cd`` optimization. This
-    optimization reduces uneven coverage through randomized coordinate descent, and candidates
-    are then ranked by the requested quality. ``none`` disables post-optimization. Random-CD
-    preserves one point per stratum in each coordinate. Lloyd improves spacing but can lose
-    the Latin stratum property; rejection also removes that guarantee. Defaults use one
-    scrambled design without optimization.
     """
 
     scramble: bool = True
@@ -136,26 +143,7 @@ class LatinHypercubeBackendOptions:
     iterations: int = 1
 
     def __post_init__(self) -> None:
-        """Validate SciPy and quality-criterion Latin-hypercube controls.
-
-        No input arguments. The method reads ``scramble``, ``strength``, ``optimization``,
-        ``criterion``, and ``iterations`` from this option record.
-
-        Returns
-        -------
-        None
-            The method keeps accepted controls and stores ``iterations`` as a positive built-in
-            integer. Invalid types or values raise the errors in
-            :class:`LatinHypercubeBackendOptions`.
-
-        Notes
-        -----
-        Strength is one or two. Optimization is absent, ``random-cd``, or ``lloyd``.
-        Criterion is absent, ``none``, ``maximin``, or ``correlation``. The method stores the
-        canonical name of each choice (choice-name rule, :mod:`designoptpy.core.choices`).
-        Sample-count restrictions and the quality tradeoffs apply when sampling, not during
-        this validation.
-        """
+        """Validate the options and store the canonical name of each choice."""
         if not isinstance(self.scramble, bool):
             raise TypeError("scramble must be bool")
         if self.strength not in {1, 2} or isinstance(self.strength, bool):
@@ -178,16 +166,10 @@ class LatinHypercubeBackendOptions:
 
     @property
     def resolved_optimization(self) -> Literal["random-cd", "lloyd"] | None:
-        """Return the SciPy optimization selected through either supported option form.
+        """SciPy optimization of the design: ``"random-cd"``, ``"lloyd"``, or None.
 
-        No input arguments.
-
-        Returns
-        -------
-        {"random-cd", "lloyd"} or None
-            Explicit ``optimization`` when supplied, because it takes precedence. Otherwise
-            ``"random-cd"`` for the criteria ``"maximin"`` and ``"correlation"``, and ``None``
-            for ``"none"`` or an absent criterion.
+        An explicit ``optimization`` takes precedence. Otherwise, ``"maximin"`` and
+        ``"correlation"`` select ``"random-cd"``, and ``"none"`` or no criterion select None.
         """
 
         if self.optimization is not None:
@@ -198,11 +180,9 @@ class LatinHypercubeBackendOptions:
 def copy_generator(generator: np.random.Generator) -> np.random.Generator:
     """Return an independent full copy of a NumPy random generator.
 
-    The copy draws the same numbers as ``generator`` would draw from its current state, also
-    in samplers that spawn child generators. Draws from the copy do not advance
-    ``generator``, and draws from ``generator`` do not advance the copy. A generator without
-    a seed sequence gives a copy without a seed sequence, so a spawning sampler fails for the
-    copy as it fails for ``generator``.
+    The copy draws the same numbers as ``generator`` from its current state, also in samplers that
+    spawn child generators, such as :func:`latin_hypercube_sample`. The two generators do not
+    advance each other.
 
     Parameters
     ----------
@@ -212,47 +192,35 @@ def copy_generator(generator: np.random.Generator) -> np.random.Generator:
     Returns
     -------
     numpy.random.Generator
-        New generator of the same bit-generator type with an equal bit state. Its seed
-        sequence is an equal, separate ``SeedSequence``, or None when ``generator`` has none.
+        New generator of the same bit-generator type with an equal bit state. Its seed sequence
+        is an equal, separate ``SeedSequence``, or None when ``generator`` has none.
 
     Raises
     ------
     TypeError
-        ``generator`` is not a ``numpy.random.Generator``, or its seed source is not one of
-        the three forms listed in the Notes.
+        If ``generator`` is not a ``numpy.random.Generator``, or its seed source is not one of
+        the three forms in the Notes.
 
     Notes
     -----
-    A generator has two parts of state. The bit state, ``generator.bit_generator.state``,
-    determines every direct draw. The seed sequence is the NumPy object that derives
-    independent child streams from one seed. Spawning a child increments its spawn count and
-    does not change the bit state. SciPy quasi-Monte Carlo (QMC) samplers, such as the
-    Latin-hypercube sampler, spawn a child and draw from it. A full replay therefore needs
-    both parts. The function builds a new bit generator with an equal seed source and then
-    sets the copied bit state. It accepts the three seed sources that NumPy creates:
+    The module docstring explains the bit state and the seed sequence. The function accepts the
+    three seed sources that NumPy creates:
 
-    - A ``SeedSequence``. ``default_rng`` and every bit-generator constructor that takes a
-      seed create one. The function copies its entropy, spawn key, pool size, and spawn
-      count into a new ``SeedSequence``. It also copies the entropy object itself, because a
-      list or array entropy is mutable. A shared entropy would let a change to the copy alter
-      the child streams of ``generator``.
+    - A ``SeedSequence``, as from ``default_rng`` or a bit-generator constructor with a seed. The
+      copy gets a new ``SeedSequence`` with a copy of its entropy, spawn key, pool size, and spawn
+      count. The entropy is copied too, because a list or array entropy is mutable.
     - No seed sequence, for a Philox generator built with an explicit key, such as
-      ``Generator(Philox(key=42))``. The new Philox gets a placeholder key, which the copied
-      bit state replaces.
-    - No seed sequence, for an MT19937 generator from legacy seeding, such as the bit
-      generator of ``RandomState(7)``. The new MT19937 gets NumPy's legacy seeding with a
-      placeholder seed, which the copied bit state replaces.
+      ``Generator(Philox(key=42))``.
+    - No seed sequence, for an MT19937 generator from legacy seeding, such as the bit generator of
+      ``RandomState(7)``.
 
-    A generator without a seed sequence cannot spawn children, so SciPy QMC samplers fail
-    for it. Its copy keeps that limit. A copy with a new seed sequence from fresh entropy
-    would spawn unrelated child streams, so two copies of one generator would give different
-    Latin-hypercube designs. Another seed source, such as a user-defined ``ISeedSequence``,
-    raises ``TypeError``, because the function cannot copy it in full.
+    A generator without a seed sequence cannot spawn children, so a spawning sampler fails for it
+    and for its copy. A new seed sequence from fresh entropy would instead give the copy unrelated
+    child streams. A user-defined ``ISeedSequence`` cannot be copied in full, so it raises.
 
-    ``copy.deepcopy(generator)`` keeps the seed sequence, or its absence, only with NumPy 2.0
-    and later. NumPy 1.26 gives the copy a new seed sequence from fresh entropy, so a spawning
-    sampler then draws different values. This function gives the same full copy with both
-    versions.
+    ``copy.deepcopy(generator)`` keeps the seed sequence only with NumPy 2.0 and later; NumPy 1.26
+    gives the copy a new seed sequence from fresh entropy. This function gives the same full copy
+    with both versions.
     """
 
     if not isinstance(generator, np.random.Generator):
@@ -298,80 +266,62 @@ def random_sample(
     backend_options: RandomBackendOptions | Mapping[str, object] | None = None,
     adaptive_batch_size: bool = False,
 ) -> FloatArray:
-    """Draw uniform samples from a box and optionally reject samples outside the requested region.
+    """Draw uniform samples in a box and keep those that the region criterion accepts.
 
-    Each candidate uses independent unit coordinates mapped into the box. The function rejects
-    rows where the supplied region function returns false. Drawing candidates and retaining
-    accepted rows is rejection sampling. The iteration limit bounds the candidate batches, and
-    the optional proposal limit bounds the candidate rows exactly.
+    Each batch draws at most ``min(n_sample, max_proposals - proposed)`` candidates, where
+    ``proposed`` counts the candidates of the earlier batches; without ``adaptive_batch_size`` it
+    draws exactly that many. The work is therefore at most
+    ``min(max_iterations * n_sample, max_proposals)`` candidates, and as many region-criterion
+    rows.
 
     Parameters
     ----------
     design_box : Box
-        Nonempty finite bounds to sample.
+        Finite bounds with at least one dimension.
     n_sample : int
-        Nonnegative number of accepted rows to return.
-    rng : numpy.random.Generator, int, or None
-        Random number generator (RNG) source for every draw, converted by
-        ``numpy.random.default_rng``. A Generator is used directly, and its stored state
-        advances as draws occur; a repeated initial state reproduces the same draws. An
-        integer seed creates a new generator, so equal seeds give equal samples. None creates
-        a generator from fresh operating-system entropy.
-    region_criterion : callable, optional
-        Function called once for all candidate rows, returning one Boolean per candidate,
-        optionally as the first element of a tuple.
+        Number of accepted rows to return, at least 0.
+    rng : numpy.random.Generator or int or None
+        Source of the random numbers (see the module docstring).
+    region_criterion : callable or None, default=None
+        Region criterion (see the module docstring). None accepts every in-box candidate.
     max_iterations : int, default=1000
-        Maximum number of candidate batches.
+        Largest number of candidate batches, at least 1.
     max_proposals : int or None, default=None
-        Nonnegative hard total of proposed candidate rows, including rejected rows of every
-        batch. ``None`` sets no proposal limit.
-    backend_options : RandomBackendOptions or mapping, optional
-        Draw precision. A mapping accepts the NumPy data type key ``dtype``.
+        Largest total number of candidates, rejected ones included, at least 0. It bounds the
+        region-criterion work exactly, while ``max_iterations`` bounds it only in multiples of
+        ``n_sample``. None sets no limit.
+    backend_options : RandomBackendOptions or mapping or None, default=None
+        Draw precision. A mapping accepts the key ``dtype``, with letter case, ``_``, and ``-``
+        ignored. None uses ``RandomBackendOptions()``.
     adaptive_batch_size : bool, default=False
-        If false, every batch holds ``n_sample`` candidates, within ``max_proposals``. If
-        true, the first batch keeps that size, and a later batch holds the candidates expected
-        to fill the remaining need at the acceptance fraction observed so far, at most
-        ``n_sample`` (see :func:`_adaptive_batch_rows`). At high acceptance this evaluates
-        fewer candidates that are not used, which matters for an expensive
-        ``region_criterion``. The returned rows equal those of the default for a criterion
-        that labels each row on its own: the draws form one sequence in both cases, and both
-        return its first ``n_sample`` accepted rows. Tradeoff: fewer candidates are drawn, so
-        a passed Generator ends in another state and its later draws change. More batches can
-        be needed, so ``max_iterations`` can stop a request that the default fills. A
-        criterion whose labels depend on the other rows of its call can accept other rows.
-        ``sample_individual_feasible`` and ``sample_all_feasible`` of ``designoptpy.sso`` use
-        the same option name and rule.
+        False draws ``n_sample`` candidates per batch, within ``max_proposals``. True keeps that
+        size for the first batch and sizes a later batch to fill the remaining need at the
+        acceptance fraction observed so far, at most ``n_sample`` (see
+        :func:`_adaptive_batch_rows`). At high acceptance, fewer unused candidates reach an
+        expensive ``region_criterion``. For a criterion that labels each row on its own, the
+        returned rows are the same as with False: both take the first ``n_sample`` accepted rows
+        of one draw sequence. Tradeoff: a passed Generator ends in another state, more batches can
+        be needed, so ``max_iterations`` can stop a request that False fills, and a criterion
+        whose labels depend on the other rows of its call can accept other rows.
 
     Returns
     -------
     numpy.ndarray
-        Accepted points with shape ``(n_sample, design_box.dimension)``.
+        Accepted points of shape ``(n_sample, design_box.dimension)``, in draw order.
 
     Raises
     ------
     TypeError
-        If ``design_box`` is not a :class:`Box`, or ``n_sample``, ``max_iterations``, or
-        ``max_proposals`` is not an integer. Also if ``backend_options`` has an unsupported
-        type, or ``adaptive_batch_size`` is not a Boolean.
+        If ``design_box`` is not a :class:`Box`, ``n_sample``, ``max_iterations``, or
+        ``max_proposals`` is not an integer, ``backend_options`` has an unsupported type, or
+        ``adaptive_batch_size`` is not Boolean.
     ValueError
-        If the box has no dimension, or ``n_sample`` or ``max_proposals`` is negative. Also if
-        ``max_iterations`` is below one or a backend option is unknown or invalid. Also if the
+        If the box has no dimension, ``n_sample`` or ``max_proposals`` is negative,
+        ``max_iterations`` is below one, or a backend option is unknown or invalid. Also if the
         criterion does not return one Boolean per in-box candidate.
     RuntimeError
-        If rejection sampling cannot collect the requested count within the maximum number
-        of candidate batches (message ``maximum iterations reached``). Also if it cannot do so
-        within the proposal limit (message ``proposal limit reached``).
-
-    Notes
-    -----
-    Accepted rows keep their draw order. Each batch draws ``min(n_sample, max_proposals -
-    proposed)`` candidates, where ``proposed`` counts the rows of the earlier batches. The
-    work bound is therefore ``min(max_iterations * n_sample, max_proposals)`` candidate rows,
-    and so also region-criterion evaluations. ``max_proposals`` states this bound exactly,
-    which matters for an expensive criterion; ``max_iterations`` bounds it only in multiples
-    of ``n_sample``. When the region covers a fraction ``p`` of the box, one batch accepts
-    about ``p`` times its row count on average. ``adaptive_batch_size`` can only make a later
-    batch smaller, so the same work bound holds.
+        If the batches end before ``n_sample`` rows are accepted (message ``maximum iterations
+        reached``), or the proposal limit does (message ``proposal limit reached``).
     """
 
     _validate_box_dimension(design_box)
@@ -428,87 +378,56 @@ def latin_hypercube_sample(
     iterations: int | None = None,
     backend_options: LatinHypercubeBackendOptions | Mapping[str, object] | None = None,
 ) -> FloatArray:
-    """Generate Latin-hypercube batches and retain samples accepted by the region predicate.
+    """Draw Latin-hypercube batches in a box and keep the rows that the region criterion accepts.
 
-    The initial design places one point in each equal interval along every coordinate. These
-    intervals are called strata. Placing samples across those intervals is stratification.
-    Optimization and rejection can change the final stratification as documented below.
+    Each batch is its own Latin hypercube of ``min(n_sample, max_proposals - proposed)`` rows,
+    where ``proposed`` counts the rows of the earlier batches. A smaller last batch therefore has
+    wider strata. Fixed coordinates (equal bounds) stay at their bound; only the free coordinates
+    get strata.
 
     Parameters
     ----------
     design_box : Box
-        Nonempty finite bounds to sample.
+        Finite bounds with at least one dimension.
     n_sample : int
-        Nonnegative number of accepted rows to return.
-    rng : numpy.random.Generator, int, or None
-        Random number generator (RNG) source, converted by ``numpy.random.default_rng``. Each
-        SciPy Latin-hypercube sampler spawns an independent child generator from it; see the
-        Notes for replay. An integer seed creates a new generator, so equal seeds give equal
-        designs. None creates a generator from fresh operating-system entropy.
-    region_criterion : callable, optional
-        Function called once for all candidate rows, returning one Boolean per candidate,
-        optionally as the first element of a tuple.
+        Number of accepted rows to return, at least 0.
+    rng : numpy.random.Generator or int or None
+        Source of the random numbers (see the module docstring). Each SciPy sampler spawns a
+        child generator from it, so two calls with one Generator give different designs.
+        Restoring only ``rng.bit_generator.state`` does not replay a design. To replay one, pass
+        the same integer seed or a :func:`copy_generator` copy made before the call.
+    region_criterion : callable or None, default=None
+        Region criterion (see the module docstring). None accepts every in-box row.
     max_iterations : int, default=1000
-        Maximum number of Latin-hypercube batches.
+        Largest number of Latin-hypercube batches, at least 1.
     max_proposals : int or None, default=None
-        Nonnegative hard total of proposed candidate rows, including rejected rows of every
-        batch. ``None`` sets no proposal limit. When the remaining budget is smaller than
-        ``n_sample``, the last batch is a smaller Latin hypercube with one row per remaining
-        proposal.
-    scramble : bool, optional
-        Override implementation scrambling.
-    strength : {1, 2}, optional
-        Override implementation design strength.
-    optimization : {"random-cd", "lloyd"}, optional
-        Override SciPy optimization applied after the initial design.
-    criterion : {"none", "maximin", "correlation"}, optional
-        Override the quality criterion.
-    iterations : int, optional
-        Override the number of independent Latin designs ranked per batch.
-    backend_options : LatinHypercubeBackendOptions or mapping, optional
-        Option object or dictionary supplying defaults for SciPy and quality-criterion
-        controls.
+        Largest total number of rows, rejected ones included, at least 0. It bounds the
+        region-criterion work exactly. None sets no limit.
+    scramble, strength, optimization, criterion, iterations : optional, default=None
+        Options of :class:`LatinHypercubeBackendOptions`. None keeps the value of
+        ``backend_options``.
+    backend_options : LatinHypercubeBackendOptions or mapping or None, default=None
+        Base options. A mapping uses the field names, with letter case, ``_``, and ``-``
+        ignored. None uses ``LatinHypercubeBackendOptions()``.
 
     Returns
     -------
     numpy.ndarray
-        Accepted points with shape ``(n_sample, design_box.dimension)``.
+        Accepted points of shape ``(n_sample, design_box.dimension)``.
 
     Raises
     ------
     TypeError
-        If ``design_box`` is not a :class:`Box`, or ``n_sample``, ``max_iterations``, or
-        ``max_proposals`` is not an integer. Also if a Latin-hypercube option has an
-        unsupported type.
+        If ``design_box`` is not a :class:`Box`, ``n_sample``, ``max_iterations``, or
+        ``max_proposals`` is not an integer, or a Latin-hypercube option has an unsupported type.
     ValueError
-        If the box has no dimension, or ``n_sample`` or ``max_proposals`` is negative. Also if
-        ``max_iterations`` is below one or a Latin-hypercube option is unknown or invalid.
-        Also if the criterion does not return one Boolean per in-box candidate. SciPy also
-        raises it when a strength-two design does not accept the row count of a batch.
+        If the box has no dimension, ``n_sample`` or ``max_proposals`` is negative,
+        ``max_iterations`` is below one, or a Latin-hypercube option is unknown or invalid. Also
+        if the criterion does not return one Boolean per in-box row, or SciPy rejects the row
+        count of a strength-two batch.
     RuntimeError
-        If the requested feasible count is not reached within ``max_iterations`` batches
-        (message ``maximum iterations reached``), or within the proposal limit (message
-        ``proposal limit reached``).
-
-    Notes
-    -----
-    Fixed dimensions, with equal bounds, stay at their bound. Only free dimensions receive
-    Latin strata.
-
-    Each batch draws ``min(n_sample, max_proposals - proposed)`` rows, where ``proposed``
-    counts the rows of the earlier batches. ``max_proposals`` therefore bounds the
-    region-criterion evaluations exactly. Each batch is its own Latin hypercube, so the strata
-    of a smaller last batch are wider than those of a full batch.
-
-    SciPy does not draw Latin-hypercube values from ``rng`` itself. Each sampler spawns a
-    child generator from the seed sequence of ``rng`` and draws from that child. A seed
-    sequence is the NumPy object that derives independent streams from one seed; spawning
-    increments its count of derived streams. The spawn therefore changes the generator's seed
-    sequence but not ``rng.bit_generator.state``. Two consecutive calls give different
-    designs, because each spawn derives a new stream. Restoring only
-    ``rng.bit_generator.state`` does not replay a design: the spawn count stays advanced. To
-    replay a design, pass a full copy of the generator made before the call with
-    :func:`copy_generator`, or pass the same integer seed again.
+        If the batches end before ``n_sample`` rows are accepted (message ``maximum iterations
+        reached``), or the proposal limit does (message ``proposal limit reached``).
     """
 
     _validate_box_dimension(design_box)
@@ -565,30 +484,24 @@ def _best_latin_hypercube(
     rng: np.random.Generator,
     options: LatinHypercubeBackendOptions,
 ) -> FloatArray:
-    """Generate independent Latin designs and keep the best under the configured criterion.
+    """Draw ``options.iterations`` Latin designs and return the best under ``options.criterion``.
 
     Parameters
     ----------
     dimension : int
-        Number of free coordinate columns.
+        Number of free coordinates.
     number_samples : int
-        Candidate rows in each design.
+        Rows of each design.
     rng : numpy.random.Generator
-        Parent generator. Each SciPy sampler spawns its own child generator from it, as
-        described in :func:`latin_hypercube_sample`.
+        Parent generator. Each SciPy sampler spawns its own child generator from it.
     options : LatinHypercubeBackendOptions
-        Validated generation controls, ranking criterion, and candidate count.
+        Validated options.
 
     Returns
     -------
     numpy.ndarray
-        Unit-coordinate design with shape ``(number_samples, dimension)``. The function keeps
-        the first design when qualities tie or no ranking criterion is active.
-
-    Notes
-    -----
-    Candidate ranking maximizes the selected quality measure. More candidates can improve
-    that measure at the cost of more generation work; they do not guarantee a global optimum.
+        Unit-coordinate design of shape ``(number_samples, dimension)``. Ties keep the first
+        design.
     """
     # Import SciPy's quasi-Monte Carlo (QMC) module here, at first use, not at module level.
     # Importing it loads all of scipy.stats, which costs much more than this module itself.
@@ -623,26 +536,21 @@ def _latin_hypercube_quality(
     samples: FloatArray,
     criterion: Literal["none", "maximin", "correlation"] | None,
 ) -> float:
-    """Calculate a Latin-design quality score for which larger values are better.
+    """Return the quality of a unit-coordinate design; larger is better.
 
     Parameters
     ----------
     samples : numpy.ndarray
-        Unit-coordinate design with one candidate point per row.
+        Unit-coordinate design, one point per row.
     criterion : {"none", "maximin", "correlation"} or None
-        Validated design-ranking rule.
+        Validated ranking criterion.
 
     Returns
     -------
     float
-        Minimum pairwise Euclidean distance for maximin, or negative maximum absolute
-        column correlation. The score is zero when no meaningful comparison is available.
-
-    Notes
-    -----
-    Maximin uses the smallest pairwise distance, favoring separated samples. Correlation negates
-    the largest absolute coordinate-column correlation, favoring weaker correlation. If the
-    criterion has no meaningful comparison, the score is zero.
+        The smallest pairwise Euclidean distance for ``"maximin"``, or the negative largest
+        absolute correlation between columns for ``"correlation"``. Zero without a criterion, or
+        when the design has too few rows or columns for the criterion.
     """
 
     if criterion == "maximin" and samples.shape[0] > 1:
@@ -666,40 +574,38 @@ def full_factorial_sample(
     *,
     condensed: bool = False,
 ) -> FloatArray:
-    """Generate every combination of equally spaced coordinate levels in a box.
-
-    The requested count must be a perfect power of the box dimension. The first coordinate
-    varies fastest.
+    """Return every combination of equally spaced coordinate levels in a box.
 
     Parameters
     ----------
     design_box : Box
-        Nonempty finite lower and upper bounds.
+        Finite bounds with at least one dimension.
     n_sample : int
-        Positive total sample count. It must be an exact ``dimension``-th power.
+        Total number of rows, at least 1. It must equal ``n_levels ** dimension`` for an integer
+        number of levels per coordinate.
     condensed : bool, default=False
-        If true, place levels strictly inside the bounds at ``i/(n_levels+1)``; otherwise
-        include both bounds when more than one level exists.
+        False includes both bounds when there is more than one level. True places the levels
+        inside the bounds, at the fractions ``i / (n_levels + 1)`` for ``i = 1, ..., n_levels``.
+        A single level lies at the box center in both cases.
 
     Returns
     -------
     numpy.ndarray
-        Full-factorial design with ``n_sample`` rows.
+        Design of shape ``(n_sample, dimension)``. The first coordinate varies fastest: it goes
+        through all its levels before the second coordinate advances by one level.
 
     Raises
     ------
     TypeError
         If ``design_box`` is not a :class:`Box` or ``n_sample`` is not an integer.
     ValueError
-        If the box has no dimension, ``condensed`` is not Boolean, or ``n_sample`` is below
-        one or is not an exact ``dimension``-th power.
+        If the box has no dimension, ``condensed`` is not Boolean, or ``n_sample`` is below one
+        or is not an exact ``dimension``-th power.
 
     Notes
     -----
-    The first design variable changes fastest. It cycles through all its levels before the
-    second design variable advances by one level. An integer binary search finds the level
-    count ``n_levels`` with ``n_levels**dimension == n_sample``, so no floating-point root can
-    round to a wrong level count. A single level lies at the box center.
+    An integer binary search finds ``n_levels``, so a floating-point root cannot round to a wrong
+    level count.
     """
 
     _validate_box_dimension(design_box)
@@ -729,60 +635,81 @@ def full_factorial_sample(
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class HitAndRunOptions(ImmutableArrayRecord):
-    """Store controls for hybrid hit-and-run and adaptive ball-walk sampling.
+    """Options of :func:`point_hit_and_run_sample`.
 
-    A chain updates the current point to form each next candidate. Burn-in discards initial
-    updates. Thinning keeps selected updates and discards intervening ones.
+    The module docstring explains the chain, its steps, burn-in, and thinning.
 
     Parameters
     ----------
-    initial_point : array_like, optional
-        Preferred feasible start; the box center is tried when omitted.
+    initial_point : array_like or None, default=None
+        Preferred start, a finite vector of box width. None tries the box center. If the start
+        is not accepted, the search goes on with random draws and line scans.
     initial_random_draws : int, default=100
-        Uniform candidates tried when the preferred point is infeasible.
-    initial_line_scans, initial_line_scan_grid_points : int, default=100
-        Number of random rays and points per ray used as a final start search.
+        Uniform candidates tried as a start, at least 1.
+    initial_line_scans : int, default=100
+        Rays from random candidates, scanned for a start after the draws fail, at least 1.
+    initial_line_scan_grid_points : int, default=100
+        Equally spaced points per ray, from its start to the box face, at least 1. One point
+        takes the middle of the ray.
     burn_in_steps : int, default=100
-        Initial updates discarded before collecting samples. Each Markov-chain update
-        depends on the current point.
+        Steps discarded before the first returned row, at least 0.
     thinning_steps : int, default=10
-        Transitions generated between returned samples.
+        Steps per returned row, at least 1.
     max_steps : int or None, default=None
-        Nonnegative hard budget of chain transitions. A call with ``n_sample > 0`` raises
-        ``ValueError`` before the chain starts when
-        ``burn_in_steps + n_sample * thinning_steps`` exceeds it. ``None`` sets no budget.
-        Initialization has its own finite attempt controls above.
+        Largest number of chain steps, at least 0. A call with ``n_sample > 0`` raises
+        ``ValueError`` before the chain starts if ``burn_in_steps + n_sample * thinning_steps``
+        exceeds it. None sets no limit. The start search has its own limits above.
     thinning_criterion : {"last", "max-distance"}, default="max-distance"
-        Retain the final transition or the thinning candidate farthest from already returned
-        samples.
+        State returned from each group of steps. ``"last"`` returns the last state.
+        ``"max-distance"`` returns the state farthest from the rows returned so far (see
+        :func:`~designoptpy.core.regions.select_max_distance`); the first row is the last state.
     ball_walk_probability : float, default=0.2
-        Probability of choosing an adaptive ball-walk proposal instead of a hit-and-run line
-        proposal.
-    ball_walk_initial_radius_factor, ball_walk_minimum_radius_factor,
-    ball_walk_maximum_radius_factor : float
-        Per-dimension radii expressed as fractions of box side lengths.
+        Probability of a ball-walk step instead of a hit-and-run step, in [0, 1].
+    ball_walk_initial_radius_factor : float, default=0.1
+        Initial ball-walk radius, as a fraction of each box side length.
+    ball_walk_minimum_radius_factor : float, default=1e-6
+        Smallest radius fraction. The radius factors must be positive, with
+        ``minimum <= initial <= maximum``.
+    ball_walk_maximum_radius_factor : float, default=0.5
+        Largest radius fraction.
     ball_walk_update_frequency : int, default=10
-        Proposal count between radius adaptations.
-    ball_walk_minimum_acceptance_ratio, ball_walk_maximum_acceptance_ratio,
-    ball_walk_target_acceptance_ratio : float
-        Acceptance thresholds and target in ``(0, 1]``.
+        Ball-walk proposals between radius updates, at least 1. Each update uses the acceptance
+        fraction ``r`` of the ball-walk proposals since the last update.
+    ball_walk_minimum_acceptance_ratio : float, default=0.3
+        If ``r`` is below this value, the radius is divided by the update factor.
+    ball_walk_maximum_acceptance_ratio : float, default=0.7
+        If ``r`` is above this value, the radius is multiplied by the update factor. Otherwise,
+        the radius is multiplied by ``r / ball_walk_target_acceptance_ratio``. The radius is then
+        clipped to the radius limits. Acceptance ratios lie in (0, 1], with minimum at most
+        maximum.
+    ball_walk_target_acceptance_ratio : float, default=0.5
+        Target acceptance fraction, in (0, 1].
     ball_walk_radius_update_factor : float, default=1.5
-        Multiplicative radius adjustment, strictly greater than one.
+        Radius update factor, finite and above one.
     ball_walk_ensure_in_box : bool, default=False
-        Clip each ball proposal to the box boundary along its displacement.
-    line_search_iterations, line_search_first_search, line_search_tolerance
-        Controls forwarded to :func:`region_limit_line_search`.
-    thinning_normalize_dimensions, thinning_distance_metric, thinning_distance_options
-        Controls forwarded to :func:`select_max_distance`.
+        True shortens a ball-walk proposal that crosses the box boundary to end on the boundary.
+        The region criterion can still reject the shortened proposal. False rejects such a
+        proposal.
+    line_search_iterations : int, default=20
+        ``max_iterations`` of :func:`~designoptpy.core.regions.region_limit_line_search`, at
+        least 1.
+    line_search_first_search : {"bracketing", "linear", "none"}, default="bracketing"
+        ``first_search`` of the line search.
+    line_search_tolerance : float or None, default=None
+        ``tolerance`` of the line search, positive and finite. None sets no tolerance.
+    thinning_normalize_dimensions : bool, default=True
+        ``normalize_dimensions`` of the ``"max-distance"`` thinning.
+    thinning_distance_metric : str, default="euclidean"
+        ``metric`` of the ``"max-distance"`` thinning, a nonempty SciPy distance name.
+    thinning_distance_options : mapping or None, default=None
+        ``distance_options`` of the ``"max-distance"`` thinning.
 
     Raises
     ------
     ValueError
-        If a count is not a positive integer (``burn_in_steps`` may be zero). Also if
-        ``max_steps`` is neither a nonnegative integer nor None. Also if a probability or
-        acceptance ratio lies outside its interval. Also if the radius factors are not
-        positive with ``minimum <= initial <= maximum``, or the radius update factor does not
-        exceed one. Also if a switch is not Boolean, or a search or thinning control is
+        If a count is not an integer at least 1 (``burn_in_steps``: at least 0), ``max_steps``
+        is neither None nor an integer at least 0, a probability, ratio, or radius factor is
+        outside its domain, a switch is not Boolean, or a line-search or thinning option is
         invalid.
     TypeError
         If ``thinning_criterion`` or ``line_search_first_search`` is not a string.
@@ -814,26 +741,10 @@ class HitAndRunOptions(ImmutableArrayRecord):
     thinning_distance_options: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
-        """Validate hybrid-chain initialization, transition, and search controls.
+        """Validate the options and store them as snapshots.
 
-        No input arguments. The method reads the fields documented by
-        :class:`HitAndRunOptions`.
-
-        Returns
-        -------
-        None
-            The method stores a finite initial-point vector when supplied and snapshots
-            supported settings. Invalid counts, intervals, modes, switches, or option mappings
-            raise ``ValueError``. Box-dependent width and transition-budget checks occur when
-            sampling.
-
-        Notes
-        -----
-        Counts are positive integers except nonnegative ``burn_in_steps`` and optional
-        ``max_steps``. The ball-walk probability lies in ``[0, 1]``. Acceptance ratios lie in
-        ``(0, 1]``, with minimum no greater than maximum. Positive radius factors satisfy
-        ``minimum <= initial <= maximum``. The radius update factor exceeds one. These
-        controls bound or adapt work without guaranteeing independent or uniform samples.
+        The checks that need the call, the width of ``initial_point`` and the step count against
+        ``max_steps``, run in :func:`point_hit_and_run_sample`.
         """
         if self.initial_point is not None:
             object.__setattr__(
@@ -936,70 +847,42 @@ def point_hit_and_run_sample(
     region_criterion: RegionCriterion | None = None,
     options: HitAndRunOptions | None = None,
 ) -> FloatArray:
-    """Sample a box region with a hybrid hit-and-run and adaptive ball-walk chain.
+    """Sample a region in a box with a hybrid hit-and-run and adaptive ball-walk chain.
 
-    Here, feasible means inside the box and accepted by the region criterion. This sampler
-    evaluates no performance or physical feasibility requirements.
-
-    The sampler alternates bounded directional moves with local shell proposals.
-    Acceptance-rate feedback adjusts the ball radius within the configured bounds.
-
-    Each transition proposes a candidate from the current point. Under a fixed proposal rule,
-    this state-to-state construction is a Markov chain. Here adaptation and distance-based
-    thinning modify its sampling rule; returned rows are not guaranteed to be independent
-    uniform draws.
+    The module docstring explains the chain. The returned rows are not independent and not
+    guaranteed uniform draws from the region.
 
     Parameters
     ----------
     design_box : Box
-        Nonempty axis-aligned containing box.
+        Finite bounds with at least one dimension.
     n_sample : int
-        Nonnegative number of samples to return.
-    rng : numpy.random.Generator, int, or None
-        Random number generator (RNG) source, converted by ``numpy.random.default_rng``. A
-        Generator is used directly, and its stored state advances with each draw. An integer
-        seed creates a new generator, so equal seeds give equal chains. None creates a
-        generator from fresh operating-system entropy. NumPy's global generator is never used.
-    region_criterion : callable, optional
-        Additional function returning one Boolean feasibility result per row inside the box.
-    options : HitAndRunOptions, optional
-        Initialization, transition, adaptation, and thinning controls.
+        Number of rows to return, at least 0.
+    rng : numpy.random.Generator or int or None
+        Source of the random numbers (see the module docstring).
+    region_criterion : callable or None, default=None
+        Region criterion (see the module docstring). None accepts every in-box point.
+    options : HitAndRunOptions or None, default=None
+        Chain options. None uses ``HitAndRunOptions()``.
 
     Returns
     -------
     numpy.ndarray
-        Feasible samples with shape ``(n_sample, design_box.dimension)``.
+        Accepted points of shape ``(n_sample, design_box.dimension)``.
 
     Raises
     ------
     TypeError
-        If ``design_box`` is not a :class:`Box`, ``n_sample`` is not an integer, or
-        ``options`` is not a :class:`HitAndRunOptions`.
+        If ``design_box`` is not a :class:`Box`, ``n_sample`` is not an integer, or ``options``
+        is not a :class:`HitAndRunOptions`.
     ValueError
         If the box has no dimension, ``n_sample`` is negative, or ``initial_point`` has another
         width. Also if the criterion does not return one Boolean per in-box row. Also if
-        ``burn_in_steps + n_sample * thinning_steps`` exceeds ``options.max_steps``. The
-        budget check runs before the chain starts, so no criterion call is spent.
+        ``burn_in_steps + n_sample * thinning_steps`` exceeds ``options.max_steps``; this check
+        runs before any criterion call.
     RuntimeError
-        If no feasible initial point can be found.
-
-    Notes
-    -----
-    Hit-and-run chooses a random line through the current point and moves within its feasible
-    interval. The chain maps free coordinates to the interval [0, 1] before proposing moves.
-    Free coordinates have nonzero box width; fixed coordinates remain unchanged. For a local
-    ball-walk move, it draws a uniform unit direction ``u`` over the free coordinates, then
-    proposes ``current + radius * u`` with elementwise multiplication. The radius vector scales
-    each coordinate direction. In physical coordinates, box lengths also scale the move.
-    Proposals lie on this scaled sphere's surface, called a shell; the method does not draw a
-    random interior radius. Normalizing independent Gaussian coordinates gives uniform
-    directions because their joint distribution is rotation-invariant. With
-    ``ball_walk_ensure_in_box=True``, ray truncation shortens moves that cross the box
-    boundary. The region criterion can still reject the shortened proposal.
-
-    The chain mixes these moves and adapts the ball radius to observed acceptance. Burn-in means
-    discarded initial moves. Under ``"max-distance"`` thinning, one intermediate state is
-    selected to improve separation from previously returned rows.
+        If the start search finds no accepted point. This does not prove that the region is
+        empty.
     """
 
     _validate_box_dimension(design_box)
@@ -1028,18 +911,7 @@ def point_hit_and_run_sample(
     if original_criterion is not None:
 
         def unit_criterion(points: FloatArray) -> object:
-            """Map unit coordinates to physical coordinates, then evaluate the region predicate.
-
-            Parameters
-            ----------
-            points : numpy.ndarray
-                In-box unit-coordinate sample rows.
-
-            Returns
-            -------
-            object
-                Original predicate output for the physical-coordinate rows.
-            """
+            """Map unit-coordinate rows to the box, then apply the original region criterion."""
             return original_criterion(original_box.interpolate(points))
 
         region_criterion = unit_criterion
@@ -1140,39 +1012,36 @@ def _initial_point(
     rng: np.random.Generator,
     options: HitAndRunOptions,
 ) -> FloatArray:
-    """Find a feasible initial point from the preferred point, random draws, then line scans.
+    """Find an accepted start: the preferred point, then random draws, then line scans.
 
     Parameters
     ----------
     box : Box
-        Validated containing box.
+        Validated box.
     criterion : callable or None
-        Additional Boolean acceptance predicate for rows inside the box.
+        Region criterion.
     rng : numpy.random.Generator
-        Explicit generator for fallback candidates, starts, and ray directions.
+        Generator of the random draws, scan starts, and scan directions.
     options : HitAndRunOptions
-        Preferred start and finite budgets for random candidates and line scans.
+        Preferred start and limits of the search.
 
     Returns
     -------
     numpy.ndarray
-        Feasible coordinate vector with ``box.dimension`` entries.
+        Accepted point with ``box.dimension`` entries.
 
     Raises
     ------
     ValueError
-        If the preferred point width or predicate result is invalid.
+        If the preferred point has another width or the criterion result is invalid.
     RuntimeError
-        If every bounded initialization attempt fails.
+        If every attempt fails.
 
     Notes
     -----
-    A chain requires an accepted state before proposing transitions. Random candidates and
-    bounded rays broaden the start search, but failure does not prove that the region is empty.
-    Scan rays move only free coordinates, which have nonzero box width, as chain transitions
-    do. A ray component along a fixed coordinate would leave the box at once and give a zero
-    ray length. A box without free coordinates holds one point, which the random candidates
-    have already tested.
+    Scan rays move only the free coordinates, as the chain does. A ray component along a fixed
+    coordinate would leave the box at once and give a zero ray length. A box without free
+    coordinates holds one point, which the random draws have already tested.
     """
     initial = (
         box.lower / 2.0 + box.upper / 2.0
@@ -1219,27 +1088,27 @@ def _initial_point(
 
 
 def _unit_directions(rng: np.random.Generator, count: int, dimension: int) -> FloatArray:
-    """Draw unit directions by normalizing nonzero Gaussian vectors.
+    """Draw ``count`` uniform unit directions of ``dimension`` coordinates.
 
     Parameters
     ----------
     rng : numpy.random.Generator
-        Explicit generator for standard-normal draws.
+        Generator of the standard-normal draws.
     count : int
-        Nonnegative number of direction rows.
+        Number of directions, at least 0.
     dimension : int
-        Positive coordinate count per direction.
+        Number of coordinates, at least 1.
 
     Returns
     -------
     numpy.ndarray
-        Unit vectors with shape ``(count, dimension)``.
+        Unit vectors of shape ``(count, dimension)``.
 
     Notes
     -----
-    Independent standard-normal coordinates have a rotation-invariant joint distribution.
-    Removing their lengths therefore gives uniform directions on the unit hypersphere.
-    Redraw zero-length rows because they have no direction.
+    Independent standard-normal coordinates have a rotation-invariant joint distribution, so
+    their normalized vectors are uniform on the unit sphere. A zero vector has no direction and is
+    drawn again.
     """
     direction = rng.normal(size=(count, dimension))
     norm = np.linalg.norm(direction, axis=1)
@@ -1254,33 +1123,26 @@ def _is_feasible(
     box: Box,
     criterion: RegionCriterion | None,
 ) -> BoolArray:
-    """Return inclusive box membership combined with the optional region predicate.
+    """Return True for each candidate that lies in the box and that the criterion accepts.
 
     Parameters
     ----------
     candidates : numpy.ndarray
-        Finite coordinate rows with ``box.dimension`` columns.
+        Finite rows with ``box.dimension`` columns.
     box : Box
-        Inclusive containing bounds.
+        Bounds, included in the box.
     criterion : callable or None
-        Predicate receiving only in-box rows. A tuple stores its Boolean mask first.
+        Region criterion. It receives only the in-box rows; it is not called if there are none.
 
     Returns
     -------
     numpy.ndarray
-        One Boolean per original candidate row. Out-of-box rows remain False.
+        One Boolean per candidate. Out-of-box rows are False.
 
     Raises
     ------
     ValueError
-        If the predicate does not return one Boolean per in-box row.
-
-    Notes
-    -----
-    Checking box bounds first avoids calling a region model outside its declared domain.
-    The retained row positions pair predicate results with the original candidates.
-    :meth:`Box.contains` gives the inclusive membership without the violation scores of
-    :meth:`Box.classify`, which this test does not use.
+        If the criterion does not return one Boolean per in-box row.
     """
     inside = box.contains(candidates)
     if criterion is None:
@@ -1298,16 +1160,16 @@ def _is_feasible(
 
 
 def _adaptive_batch_rows(need: int, full: int, tested: int, accepted: int) -> int:
-    """Return the need-sized rows of a later rejection batch for ``adaptive_batch_size``.
+    """Return the size of a later rejection batch for ``adaptive_batch_size``.
 
     Parameters
     ----------
     need : int
-        Positive number of accepted rows still missing.
+        Accepted rows still missing, at least 1.
     full : int
-        Positive size of the first batch, the largest batch of the rule.
+        Size of the first batch, at least 1. No batch is larger.
     tested : int
-        Candidates that this sampler tested so far for the same request.
+        Candidates tested so far for the same request.
     accepted : int
         Candidates among ``tested`` that were accepted and used.
 
@@ -1315,16 +1177,13 @@ def _adaptive_batch_rows(need: int, full: int, tested: int, accepted: int) -> in
     -------
     int
         ``ceil(need * tested / accepted)``, the candidates that fill the need at the observed
-        acceptance fraction, clipped to ``[1, full]``. ``full`` when no candidate was accepted
-        yet, so a sampler without acceptance evidence keeps its first batch size.
+        acceptance fraction, clipped to ``[1, full]``. ``full`` if no candidate was accepted yet.
 
     Notes
     -----
-    The expected acceptance of a batch of this size equals the need. A batch therefore fills
-    the need in about half of the cases, and the rows after the last needed accepted row stay
-    few. A low acceptance fraction gives the full batch, so the rule never makes a batch larger
-    than the first one. The integer form avoids rounding of the fraction. The rejection
-    samplers of ``designoptpy.sso.regions`` apply the same rule.
+    The expected number of accepted rows of such a batch equals the need. The batch therefore
+    fills the need in about half of the cases, and few rows after the last needed row are tested.
+    Integer arithmetic avoids rounding of the fraction.
     """
     if accepted == 0:
         return full
@@ -1337,14 +1196,14 @@ def _proposal_batch_size(
     proposed: int,
     generated: int,
 ) -> int:
-    """Return the row count of the next rejection batch within the proposal limit.
+    """Return the size of the next rejection batch within the proposal limit.
 
     Parameters
     ----------
     n_sample : int
         Requested number of accepted rows.
     proposal_limit : int or None
-        Hard total of proposed rows, or None for no limit.
+        Largest total of proposed rows, or None for no limit.
     proposed : int
         Rows proposed by the earlier batches.
     generated : int
@@ -1358,7 +1217,7 @@ def _proposal_batch_size(
     Raises
     ------
     RuntimeError
-        If the proposal limit is spent before the sample is full.
+        If the proposal limit is spent before the sample is complete.
     """
     if proposal_limit is None:
         return n_sample
@@ -1372,25 +1231,7 @@ def _proposal_batch_size(
 
 
 def _validate_box_dimension(design_box: Box) -> None:
-    """Require a :class:`Box` with at least one design dimension.
-
-    Parameters
-    ----------
-    design_box : Box
-        Candidate sampling box.
-
-    Returns
-    -------
-    None
-        Return when the box has at least one coordinate. No box value is changed.
-
-    Raises
-    ------
-    TypeError
-        If ``design_box`` is not a :class:`Box`.
-    ValueError
-        If the box has no dimension, so a sample would have no coordinates.
-    """
+    """Require a :class:`Box` with at least one dimension (``TypeError``, ``ValueError``)."""
 
     if not isinstance(design_box, Box):
         raise TypeError("design_box must be a Box")
@@ -1401,14 +1242,13 @@ def _validate_box_dimension(design_box: Box) -> None:
 def _random_backend_options(
     value: RandomBackendOptions | Mapping[str, object] | None,
 ) -> RandomBackendOptions:
-    """Validate typed or mapping options for uniform random draws.
+    """Return validated :class:`RandomBackendOptions` from a record, a mapping, or None.
 
     Parameters
     ----------
-    value : RandomBackendOptions, mapping, or None
-        Option record, mapping, or None for the defaults. Mapping keys ignore letter case,
-        underscores, and hyphens. The only key is ``dtype``, the NumPy element data type of
-        the draws.
+    value : RandomBackendOptions or mapping or None
+        Options. A mapping accepts only the key ``dtype``, with letter case, ``_``, and ``-``
+        ignored. None gives the defaults.
 
     Returns
     -------
@@ -1420,7 +1260,7 @@ def _random_backend_options(
     TypeError
         If ``value`` has another type, or NumPy does not understand the ``dtype`` value.
     ValueError
-        If a mapping has an unknown key or a ``dtype`` other than ``float32`` or ``float64``.
+        If a mapping has an unknown key, or ``dtype`` is not ``float32`` or ``float64``.
     """
 
     if value is None:
@@ -1441,15 +1281,13 @@ def _random_backend_options(
 def _latin_hypercube_backend_options(
     value: LatinHypercubeBackendOptions | Mapping[str, object] | None,
 ) -> LatinHypercubeBackendOptions:
-    """Validate typed or mapping Latin-hypercube controls.
+    """Return validated :class:`LatinHypercubeBackendOptions` from a record, a mapping, or None.
 
     Parameters
     ----------
-    value : LatinHypercubeBackendOptions, mapping, or None
-        Option record, mapping, or None for the defaults. Mapping keys ignore letter case,
-        underscores, and hyphens. The keys are the field names of
-        :class:`LatinHypercubeBackendOptions`. The record matches a text ``criterion`` under
-        the choice-name rule of :mod:`designoptpy.core.choices`.
+    value : LatinHypercubeBackendOptions or mapping or None
+        Options. A mapping uses the field names of :class:`LatinHypercubeBackendOptions`, with
+        letter case, ``_``, and ``-`` ignored. None gives the defaults.
 
     Returns
     -------

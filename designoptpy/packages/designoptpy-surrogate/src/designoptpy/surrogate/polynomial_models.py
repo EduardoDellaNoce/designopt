@@ -1,18 +1,38 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Fit and predict total-degree polynomial response models.
+"""Total-degree polynomial response surfaces fitted by least squares.
 
-The module enumerates only retained exponent combinations and evaluates their monomial
-features.
-An enumeration budget bounds the number of basis terms. A byte budget bounds the
-estimated model-owned feature arrays of each fit and prediction. Features use fixed-size
-tiles. This module depends on core arrays and shared model interfaces.
+A monomial multiplies coordinates raised to nonnegative integer powers; one exponent row
+lists these powers. The total degree of a monomial is the sum of its powers. The
+total-degree basis of degree ``p`` holds every monomial of total degree at most ``p``:
+``comb(n_dimensions + p, p)`` terms, including the constant term. This count grows
+combinatorially with the dimension and the degree. Each feature column of the design
+matrix evaluates one monomial. Least squares fits the coefficients that minimize the sum
+of squared residuals. When the feature matrix is rank deficient, for example with fewer
+rows than terms, :func:`numpy.linalg.lstsq` gives the minimum-norm coefficients.
 
-A monomial multiplies variables raised to nonnegative integer powers. Total degree is
-the sum of those powers.
-A basis is the set of monomials used by the fitted model. Tiles are small blocks of
-temporary feature calculations.
+Two budgets bound the work before any allocation. The term budget bounds the basis size.
+The term count alone does not bound memory, because the feature matrix also grows with
+the row count, so a byte budget bounds a row-dependent estimate of the feature arrays of
+each fit and each prediction. A request above a budget raises a ``ValueError`` that names
+the budget, instead of a :class:`MemoryError` or swapping after part of the work.
+
+Large coordinates or high powers can overflow float64 (about ``1.8e308``). The model
+reports such an overflow as an error that asks the user to scale the data; it does not
+apply rescue arithmetic.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designoptpy.surrogate import PolynomialSurrogate
+>>> from designoptpy.surrogate.polynomial_models import polynomial_exponents
+>>> polynomial_exponents(2, 2).tolist()
+[[0, 0], [1, 0], [0, 1], [2, 0], [1, 1], [0, 2]]
+>>> x = np.linspace(0.0, 1.0, 6).reshape(-1, 1)
+>>> model = PolynomialSurrogate(degree=2).fit(x, 1.0 + 2.0 * x - x**2)
+>>> np.round(model.predict(np.array([[0.5]])).mean, 6)
+array([[1.75]])
 """
 
 from __future__ import annotations
@@ -43,27 +63,12 @@ _FEATURE_TILE_VALUES = 2 * 1024**2
 
 
 def _checked_term_count(n_dimensions: int, degree: int, maximum_terms: int) -> int:
-    """Count the basis terms and reject a basis above the term budget.
-
-    Parameters
-    ----------
-    n_dimensions : int
-        Validated positive number of input variables.
-    degree : int
-        Validated nonnegative maximum total degree.
-    maximum_terms : int
-        Validated positive term budget.
-
-    Returns
-    -------
-    int
-        ``comb(n_dimensions + degree, degree)``, the number of monomials with total degree
-        at most ``degree``, including the constant term.
+    """Return ``comb(n_dimensions + degree, degree)``, the basis size with the constant term.
 
     Raises
     ------
     ValueError
-        If the term count exceeds ``maximum_terms``. The message names ``maximum_terms``.
+        If the count exceeds ``maximum_terms``. The message names ``maximum_terms``.
     """
     term_count = comb(n_dimensions + degree, degree)
     if term_count > maximum_terms:
@@ -76,35 +81,17 @@ def _checked_term_count(n_dimensions: int, degree: int, maximum_terms: int) -> i
 def _require_feature_byte_budget(
     n_samples: int, n_dimensions: int, n_terms: int, maximum_feature_bytes: int
 ) -> None:
-    """Reject a feature expansion whose estimated model-owned arrays exceed the byte budget.
+    """Reject a feature expansion whose estimated arrays exceed the byte budget.
 
-    Parameters
-    ----------
-    n_samples : int
-        Nonnegative number of design rows to expand.
-    n_dimensions : int
-        Positive number of input variables.
-    n_terms : int
-        Positive basis term count, including the constant term.
-    maximum_feature_bytes : int
-        Validated positive byte budget.
-
-    Returns
-    -------
-    None
-        No return value.
+    The estimate is ``8 * ((2 * n_samples + 3 * n_dimensions + 2) * (n_terms - 1) +
+    n_samples)`` bytes; ``n_terms - 1`` is the count of nonconstant features. Python integers
+    are exact, so the estimate cannot overflow.
 
     Raises
     ------
     ValueError
-        If ``8 * ((2 * n_samples + 3 * n_dimensions + 2) * (n_terms - 1) + n_samples)``
-        exceeds ``maximum_feature_bytes``. The message names ``maximum_feature_bytes``.
-
-    Notes
-    -----
-    The estimate counts 8 bytes per value, and ``n_terms - 1`` is the number of
-    nonconstant monomials (features). Python integers are exact, so the estimate cannot
-    overflow.
+        If the estimate exceeds ``maximum_feature_bytes``. The message names
+        ``maximum_feature_bytes``.
     """
     n_features = n_terms - 1
     estimated_bytes = 8 * ((2 * n_samples + 3 * n_dimensions + 2) * n_features + n_samples)
@@ -116,35 +103,31 @@ def _require_feature_byte_budget(
 
 
 def _finite_polynomial_features(samples: FloatArray, exponents: IntArray) -> FloatArray:
-    """Evaluate the monomial features of a fit or a prediction and reject an overflow.
+    """Return the features of a fit or a prediction, and reject an overflow.
 
     Parameters
     ----------
     samples : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major design coordinates.
+        Finite designs.
     exponents : ndarray of int, shape (n_terms, n_dimensions)
-        Exponent rows of the basis, from :func:`polynomial_exponents`.
+        Exponent rows of the basis.
 
     Returns
     -------
     ndarray of shape (n_samples, n_terms)
-        Finite monomial feature matrix.
+        Finite feature matrix.
 
     Raises
     ------
     ValueError
-        If a feature is not finite. The message names the float64 overflow and the
-        remedy.
+        If a feature is not finite. The message names the float64 overflow and the remedy.
 
     Notes
     -----
-    A power of a large coordinate can leave the float64 range (about ``1.8e308``), for
-    example ``(1e200)**2``. The public :func:`polynomial_features` then returns an
-    infinite feature, as documented. A fit or a prediction cannot use such a feature:
-    least squares would fail with an unrelated singular-value error, and a product would
-    give an infinite mean. The NumPy overflow warning is suppressed, so the owned error
-    is the only signal. Policy: data outside ordinary magnitudes get an owned error,
-    not rescue arithmetic.
+    :func:`polynomial_features` returns an infinite feature on overflow. A fit cannot use it
+    (least squares fails with an unrelated error), and a prediction would give an infinite
+    mean, so this helper raises a clear error instead. The NumPy overflow warning is
+    suppressed, so this error is the only signal.
     """
     with np.errstate(over="ignore", invalid="ignore"):
         features = polynomial_features(samples, exponents)
@@ -162,47 +145,37 @@ def polynomial_exponents(
     *,
     maximum_terms: int = _DEFAULT_MAXIMUM_POLYNOMIAL_TERMS,
 ) -> IntArray:
-    """Return total-degree polynomial exponents in graded order.
+    """Return the exponent rows of the total-degree basis in graded order.
 
     Parameters
     ----------
     n_dimensions : int
         Positive number of input variables.
     degree : int
-        Maximum nonnegative total polynomial degree.
+        Nonnegative maximum total degree.
     maximum_terms : int, default=100000
-        Enumeration budget for the basis. The basis has ``comb(n_dimensions + degree,
-        degree)`` terms, a count that grows combinatorially with both arguments. A larger
-        basis raises ValueError before enumeration. Increase the budget explicitly for a
-        larger basis.
+        Positive term budget. A basis with more terms raises before enumeration. Increase
+        the budget explicitly for a larger basis.
 
     Returns
     -------
     ndarray of int, shape (n_terms, n_dimensions)
-        Exponent vectors sorted first by total degree and then in a fixed order within
-        a degree. The order is deterministic (reproducible for the same inputs). Row 0
-        is the constant term.
+        Exponent rows sorted by total degree, then in a fixed order within a degree. Row 0
+        is the constant term. The matrix uses ``8 * n_terms * n_dimensions`` bytes.
 
     Raises
     ------
     TypeError
-        If ``n_dimensions``, ``degree``, or ``maximum_terms`` is not an integer.
+        If an argument is not an integer.
     ValueError
-        If ``n_dimensions`` or ``maximum_terms`` is below one, ``degree`` is negative, or the
+        If ``n_dimensions`` or ``maximum_terms`` is below 1, ``degree`` is negative, or the
         basis has more than ``maximum_terms`` terms.
 
     Notes
     -----
-    The function enumerates nonnegative integer compositions for each total degree. This
-    visits retained monomials directly instead of a larger Cartesian grid with rejected
-    terms.
-
-    A monomial multiplies coordinates raised to integer powers. Total degree is the sum
-    of those powers.
-    An integer composition lists nonnegative powers with a specified sum. Graded order
-    groups terms by total degree.
-    Constant and linear bases use direct allocation after the same budget check.
-    The returned matrix stores ``8 * n_terms * n_dimensions`` bytes.
+    For each total degree, the function enumerates the integer compositions of that degree
+    (lists of nonnegative powers with that sum). It visits only the kept monomials, not a
+    larger grid of power combinations with rejected terms.
     """
     n_dimensions = validate_integer(n_dimensions, "n_dimensions", minimum=1)
     degree = validate_integer(degree, "degree", minimum=0)
@@ -239,21 +212,20 @@ def polynomial_features(
     samples: FloatArray,
     exponents: IntArray,
 ) -> FloatArray:
-    """Evaluate monomials described by exponent rows.
+    """Evaluate the monomials of the exponent rows at each sample.
 
     Parameters
     ----------
     samples : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major (one row per sample) input coordinates.
+        Finite input coordinates.
     exponents : ndarray of int, shape (n_terms, n_dimensions)
-        Nonnegative integer power of each input variable in each monomial, below
-        ``2**63``.
+        Nonnegative integer powers below ``2**63``, one row per monomial.
 
     Returns
     -------
     ndarray of shape (n_samples, n_terms)
-        Monomial feature matrix. A zero power contributes the factor 1, including for a
-        zero coordinate. Large coordinates or powers can overflow to infinity.
+        Feature matrix of ``8 * n_samples * n_terms`` bytes. A zero power gives the factor
+        1, also for a zero coordinate. Large coordinates or powers can overflow to infinity.
 
     Raises
     ------
@@ -263,24 +235,11 @@ def polynomial_features(
 
     Notes
     -----
-    The function raises each input coordinate to its monomial exponent and multiplies
-    across dimensions. It tiles feature calculations so each temporary power tile holds
-    at most 2,097,152 values. Tiling does not change any feature value, because each
-    value is the same product over dimensions in the same order. The returned matrix
-    stores ``8 * n_samples * n_terms`` bytes.
-
-    For each dimension, only the terms with a nonzero exponent receive a factor, because
-    a zero power contributes exactly 1. The function evaluates each distinct exponent of
-    the dimension once per sample and gathers the powers into the terms that use it. A
-    term of total degree ``k`` uses at most ``k`` dimensions, so this evaluates about
-    ``n_samples * degree`` powers per dimension instead of ``n_samples * n_terms``. Each
-    feature is still the same product of the same powers in the same order.
-
-    A monomial multiplies coordinates raised to the powers in one exponent row.
-    Each feature column evaluates one monomial. A tile is a small block calculated with
-    bounded temporary storage. Array operations evaluate many samples and terms
-    together; this is vectorization within each tile. Length-one axes, called singleton
-    dimensions, let NumPy broadcast samples against exponent rows.
+    The function computes in tiles of at most 2,097,152 values, so the temporary memory is
+    bounded. In each dimension it computes each distinct power once per sample and multiplies
+    it only into the terms that use it. This takes about ``n_samples * degree`` powers per
+    dimension instead of ``n_samples * n_terms``. Each feature is the same product of the
+    same powers in the same order, so neither choice changes a value.
     """
     x = _matrix(samples, "samples")
     numeric_powers = _real_numeric_array(exponents, "exponents")
@@ -321,50 +280,46 @@ def polynomial_features(
 
 @dataclass(slots=True)
 class PolynomialSurrogate:
-    """Fit total-degree polynomial least-squares models to multiple outputs.
+    """Fit total-degree polynomial least-squares models to all outputs.
 
-    ``maximum_terms`` is the enumeration budget for the basis, which has
-    ``comb(n_dimensions + degree, degree)`` terms. Fitting stores an
-    ``n_samples``-by-``n_terms`` feature matrix, ``8 * n_samples * n_terms`` bytes, and
-    the least-squares solve takes on the order of ``n_samples * n_terms**2`` operations.
-    ``maximum_feature_bytes`` bounds the estimated model-owned arrays of each fit and of
-    each prediction call before the features are allocated.
+    The fit stores an ``n_samples``-by-``n_terms`` feature matrix and takes on the order of
+    ``n_samples * n_terms**2`` operations. The module docstring explains the basis and the
+    budgets.
 
     Parameters
     ----------
     degree : int, default=2
-        Nonnegative maximum total degree. Degree 0 keeps only the constant term, so the
-        fit is the constant mean model: each output's prediction is its training mean.
+        Nonnegative maximum total degree. Degree 0 keeps only the constant term: each
+        output is predicted by its training mean (weighted mean with weights).
     maximum_terms : int, default=100000
-        Positive enumeration budget for the basis. It counts every basis term,
-        including the constant (intercept) term, so it equals the coefficient count per
-        output. A basis with more terms raises ``ValueError`` before enumeration.
+        Positive term budget, equal to the coefficient count per output. A larger basis
+        raises ``ValueError`` before enumeration.
     maximum_feature_bytes : int, default=536870912
-        Positive budget, in bytes, for the estimated model-owned feature arrays (512 MiB by
-        default). Each fit and each prediction call estimates
-        ``8 * ((2 * n_rows + 3 * n_dimensions + 2) * (n_terms - 1) + n_rows)`` bytes for
-        its ``n_rows`` design rows. A larger estimate raises ``ValueError`` before the
-        features are allocated.
+        Positive byte budget (512 MiB) for the feature arrays of each fit and each
+        prediction call. The estimate for ``n_rows`` rows is
+        ``8 * ((2 * n_rows + 3 * n_dimensions + 2) * (n_terms - 1) + n_rows)`` bytes; a
+        larger estimate raises ``ValueError`` before allocation. With a nonconstant term,
+        the estimate is at least the size of the feature and exponent matrices. The
+        coefficients, the predictions, the workspace of :func:`numpy.linalg.lstsq`, and the
+        16 MiB feature tiles lie outside it. With the default, a quadratic in two variables
+        (6 terms) accepts about 6.1 million rows per call. A pool of 1,000,000 rows passes
+        only for at most 34 terms, for example a quadratic in six variables (28 terms).
+        :func:`~designoptpy.surrogate.sampling.default_candidate_count` gives the pool size
+        of the samplers. Split a larger query into row batches, or raise the budget.
 
     Attributes
     ----------
     design_samples, measures : ndarray or None
-        Accepted finite training data, one row per sample. None before fitting.
+        Accepted finite training rows. None before fitting.
     accepted_rows : ndarray of int64 or None
-        Ascending zero-based indices of the input rows that the last fit or update kept,
-        because every design and measure value of the row is finite. After :meth:`fit`,
-        they index the rows passed to it. After :meth:`update` of a fitted model, they
-        index ``[previous design_samples; new rows as passed]``, so the previous rows are
-        ``0 .. n_previous - 1``. None before the first successful fit. A failed fit or
-        update keeps the previous value.
+        Ascending indices of the input rows that the last fit or update kept, because all
+        their values are finite. After :meth:`update`, they index
+        ``[previous design_samples; new rows as passed]``. None before the first fit.
     discarded_rows : int or None
-        Number of input rows of the last fit or update that held a NaN or infinite value.
-        The discarded indices are the complement of ``accepted_rows`` in
-        ``range(accepted_rows.size + discarded_rows)``. None before the first successful
-        fit.
+        Number of input rows of the last fit or update with a NaN or infinite value. None
+        before the first fit.
     sample_weight : ndarray of shape (n_samples,) or None
-        Observation weights of the accepted training rows, as supplied. None for an
-        unweighted fit.
+        Weights of the accepted rows, as given. None for an unweighted fit.
     exponents : ndarray of int or None
         Exponent rows of the fitted basis, from :func:`polynomial_exponents`.
     coefficients : ndarray of shape (n_terms, n_measures) or None
@@ -376,35 +331,7 @@ class PolynomialSurrogate:
         If ``degree``, ``maximum_terms``, or ``maximum_feature_bytes`` is not an integer.
     ValueError
         If ``degree`` is negative, or ``maximum_terms`` or ``maximum_feature_bytes`` is
-        below one.
-
-    Notes
-    -----
-    A monomial multiplies coordinates raised to integer powers. Total degree is the sum
-    of those powers. Least squares fits coefficients by minimizing squared response
-    errors. When the feature matrix is rank deficient, for example with fewer samples
-    than terms, :func:`numpy.linalg.lstsq` returns the minimum-norm coefficients.
-
-    The term count alone does not bound memory, because the feature matrix also grows
-    with the number of rows. For example, 100,000 query rows with a 1,000-term basis need
-    about 800 MB of features. The byte budget therefore checks a row-dependent estimate
-    before allocation. A request above the budget raises a ``ValueError`` that names
-    ``maximum_feature_bytes``, instead of a :class:`MemoryError` or swapping after part
-    of the work.
-
-    With the default budget, a quadratic basis in two variables (6 terms) accepts up to
-    about 6.1 million rows per call. A candidate pool of 1,000,000 rows passes only for a
-    basis of at most 34 terms, for example a quadratic in six variables (28 terms). The
-    samplers use this pool size by default for up to 15 variables. Split a larger query
-    into row batches, or raise the budget explicitly.
-
-    When the basis has a nonconstant term, the estimate is at least the size of the
-    feature matrix, ``8 * n_rows * n_terms`` bytes, plus the size of the exponent matrix,
-    ``8 * n_terms * n_dimensions`` bytes. It is therefore conservative for these two
-    arrays, which grow with the row count and the basis size. The coefficients,
-    the predictions, the least-squares workspace of :func:`numpy.linalg.lstsq`, and the
-    16 MiB feature tiles lie outside the estimate. The model applies the byte check to
-    each fit and each prediction call.
+        below 1.
     """
 
     degree: int = 2
@@ -419,21 +346,7 @@ class PolynomialSurrogate:
     coefficients: FloatArray | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
-        """Validate polynomial degree and feature-expansion budgets.
-
-        No call-time inputs.
-
-        The method reads ``degree``, ``maximum_terms``, and ``maximum_feature_bytes``.
-        Degree is a nonnegative integer; term and byte budgets are positive integers.
-        The method normalizes them through the shared integer validator. Actual expansion
-        size depends on the training dimension and is checked when the polynomial basis
-        is built.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the degree and the budgets."""
         self.degree = validate_integer(self.degree, "degree", minimum=0)
         self.maximum_terms = validate_integer(self.maximum_terms, "maximum_terms", minimum=1)
         self.maximum_feature_bytes = validate_integer(
@@ -447,62 +360,47 @@ class PolynomialSurrogate:
         *,
         sample_weight: FloatArray | None = None,
     ) -> Self:
-        """Fit total-degree polynomial coefficients by ordinary or weighted least squares.
+        """Fit the coefficients by ordinary or weighted least squares.
+
+        The method checks the term budget, then the byte budget, before it enumerates the basis
+        or allocates the features. A failed fit leaves the model unchanged.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major (one row per sample) training designs.
+            Training designs.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
             Training responses.
-        sample_weight : ndarray of shape (n_samples,), optional
-            Nonnegative observation weights, one per input row. The weights of rows
-            removed for NaN or infinite data are ignored. The retained weights must be
-            finite and hold at least one positive entry. None (default) gives every row
-            the same weight.
+        sample_weight : ndarray of shape (n_samples,) or None, default=None
+            Nonnegative weight of each input row. Weights of rows with a NaN or infinite value
+            are ignored; the kept weights must be finite with at least one positive entry. None
+            gives every row the same weight.
 
         Returns
         -------
         Self
-            This fitted polynomial model.
+            This model.
 
         Raises
         ------
         ValueError
-            If no training row is finite. If ``sample_weight`` is not a vector with one
-            entry per input row, or a retained weight is negative or not finite, or no
-            retained weight is positive. If the basis exceeds ``maximum_terms``. If the
-            estimated feature arrays of the finite training rows exceed
-            ``maximum_feature_bytes``. If a monomial feature overflows float64
-            (``"polynomial features overflow float64; ..."``). If a fitted coefficient is
-            not finite (``"polynomial coefficients are not finite; ..."``).
+            If no training row is finite. If ``sample_weight`` is not one value per input row,
+            a kept weight is negative or not finite, or no kept weight is positive. If a budget
+            is exceeded. If a feature overflows float64 (``"polynomial features overflow
+            float64; ..."``). If a coefficient is not finite (``"polynomial coefficients are not
+            finite; ..."``); for example, a line through -1.7e308 and 1.7e308 has a slope above
+            the float64 range.
 
         Notes
         -----
-        The method constructs the total-degree monomial basis and solves multi-output
-        least squares for its coefficients. It checks the term budget first and the byte
-        budget second, both before the exponent enumeration and the feature allocation.
-        It rejects an overflowing feature before the least-squares solve.
-
-        Weighted least squares minimizes ``sum_i w_i * r_i**2`` for each output residual
-        ``r``. The method multiplies each feature row and response row by
-        ``s_i = sqrt(w_i) / max_j sqrt(w_j)`` and solves the ordinary minimum-norm problem
-        of the scaled rows. Only the weight ratios change the minimizer, so the division
-        by the largest root weight changes no coefficient. It keeps the scaled rows at
-        most the size of the unscaled rows, so large weights cannot overflow: weights
-        ``1e300`` give the same fit as weights 1. Equal weights give ``s_i = 1`` exactly,
-        so they reproduce the unweighted fit bit for bit. Weights large near a response
-        limit give a fit that is accurate near that limit, where the labels of a
-        classification by regression change.
-
-        A fit whose coefficients overflow raises at once. For example, a line through the
-        responses -1.7e308 and 1.7e308 at the designs 0 and 1 has the slope 3.4e308, above
-        the largest float64 value. Without this check, the nonfinite coefficient would
-        appear only at prediction.
-
-        A monomial multiplies coordinates raised to integer powers. Total degree is the
-        sum of those powers.
-        Least squares chooses coefficients that minimize squared prediction errors.
+        Weighted least squares minimizes ``sum_i w_i * r_i**2`` for each output. The method
+        scales each feature row and response row by ``s_i = sqrt(w_i) / max_j sqrt(w_j)`` and
+        solves the ordinary problem. Only the weight ratios change the minimizer, so the
+        division by the largest root weight changes no coefficient. It keeps the scaled rows no
+        larger than the unscaled rows, so weights ``1e300`` give the same fit as weights 1.
+        Equal weights give ``s_i = 1``, which reproduces the unweighted fit exactly. Large
+        weights near a response limit make the fit accurate near that limit, where the labels of
+        a classification by regression change.
         """
         x, y, weights, valid = _weighted_training_rows(design_samples, measures, sample_weight)
         n_terms = _checked_term_count(x.shape[1], self.degree, self.maximum_terms)
@@ -540,7 +438,10 @@ class PolynomialSurrogate:
         *,
         sample_weight: FloatArray | None = None,
     ) -> Self:
-        """Append compatible observations and refit polynomial coefficients.
+        """Append observations and refit the coefficients.
+
+        The new batch must satisfy the rules of :meth:`fit` on its own. An unfitted model fits
+        the new batch only.
 
         Parameters
         ----------
@@ -548,30 +449,21 @@ class PolynomialSurrogate:
             New training designs.
         measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
             New training responses.
-        sample_weight : ndarray of shape (n_new_samples,), optional
-            Weights of the new rows, with the rules of :meth:`fit`. The retained rows keep
+        sample_weight : ndarray of shape (n_new_samples,) or None, default=None
+            Weights of the new rows, with the rules of :meth:`fit`. The previous rows keep
             their stored weights. None gives each new row the weight 1 when the model holds
             weights, and keeps an unweighted model unweighted.
 
         Returns
         -------
         Self
-            This refitted polynomial model.
+            This model.
 
         Raises
         ------
         ValueError
-            If no new row is finite. If the new data widths differ from the fitted
-            widths. If the new weights are invalid. If the basis exceeds
-            ``maximum_terms``. If the estimated feature arrays of all retained rows exceed
-            ``maximum_feature_bytes``. If a fitted coefficient is not finite.
-
-        Notes
-        -----
-        The combined data keep the new rows as passed, so the weights stay aligned with
-        them. :meth:`fit` then removes rows with NaN or infinite values and ignores their
-        weights. The new batch is first checked on its own, so it must hold a finite row
-        with a positive weight.
+            If no new row is finite, the widths differ from the fitted widths, or the new
+            weights are invalid. :meth:`fit` raises the other errors for the combined rows.
         """
         # Apply the rules of fit to the new batch alone: a finite row and valid weights.
         _weighted_training_rows(design_samples, measures, sample_weight)
@@ -595,32 +487,27 @@ class PolynomialSurrogate:
     def predict(self, design_samples: FloatArray) -> Prediction:
         """Evaluate the fitted polynomial at query designs.
 
+        The byte budget applies to the whole call. Split a larger query into row batches.
+
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Finite sample-major (one row per sample) query designs.
+            Finite query designs.
 
         Returns
         -------
         Prediction
-            Polynomial means of shape ``(n_samples, n_measures)`` without uncertainty.
+            Means of shape ``(n_samples, n_measures)``, without uncertainty.
 
         Raises
         ------
         RuntimeError
-            If the model has not been fitted.
+            If the model is not fitted.
         ValueError
-            If the queries are not finite. If their width differs from the fitted width.
-            If the estimated feature arrays of the query rows exceed
-            ``maximum_feature_bytes``. If a monomial feature overflows float64
-            (``"polynomial features overflow float64; ..."``). If the product of finite
-            features and coefficients overflows (``"prediction mean is not finite: ..."``).
-
-        Notes
-        -----
-        The byte check covers this whole call before the features are allocated. Split a
-        larger query into row batches when it exceeds the budget. NumPy overflow warnings
-        are suppressed, so the owned error is the only signal.
+            If the queries are not finite or have the wrong width. If the byte budget is
+            exceeded. If a feature overflows float64 (``"polynomial features overflow float64;
+            ..."``). If the mean overflows (``"prediction mean is not finite: ..."``). NumPy
+            overflow warnings are suppressed, so these errors are the only signal.
         """
         if self.coefficients is None or self.exponents is None or self.design_samples is None:
             raise RuntimeError("the surrogate has not been fitted")
@@ -639,38 +526,33 @@ def _weighted_training_rows(
     measures: FloatArray,
     sample_weight: FloatArray | None,
 ) -> tuple[FloatArray, FloatArray, FloatArray | None, BoolArray]:
-    """Keep the finite training rows and their observation weights.
+    """Return the finite training rows, their weights, and the finite-row mask.
 
     Parameters
     ----------
     design_samples : ndarray of shape (n_samples, n_dimensions)
         Real training designs.
     measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
-        Real responses paired with the designs.
+        Real responses.
     sample_weight : ndarray of shape (n_samples,) or None
-        Observation weights, one per input row, or None.
+        Weight of each input row, or None.
 
     Returns
     -------
     designs : ndarray of shape (n_finite, n_dimensions)
-        Rows whose design and response values are all finite.
+        New array of the rows whose values are all finite.
     responses : ndarray of shape (n_finite, n_measures)
-        The paired responses.
+        New array of the paired responses.
     weights : ndarray of shape (n_finite,) or None
-        Weights of the retained rows, or None without weights.
+        New array of the weights of the kept rows, or None without weights.
     valid : ndarray of bool, shape (n_samples,)
-        True for each retained input row.
+        True for each kept input row.
 
     Raises
     ------
     ValueError
-        If no row is finite, the weights are not a vector with one entry per input row,
-        or a retained weight is negative or not finite, or no retained weight is positive.
-
-    Notes
-    -----
-    One finite-row mask selects the designs, the responses, and the weights. The three
-    results are new float64 arrays, because Boolean indexing always copies.
+        If no row is finite, the weights are not one value per input row, a kept weight is
+        negative or not finite, or no kept weight is positive.
     """
     x, y, valid = _finite_training_rows(design_samples, measures)
     if sample_weight is None:

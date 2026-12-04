@@ -3,11 +3,9 @@
 
 """Run the local package checks and, with ``--release-support``, the release-support checks.
 
-Delegate command-line arguments to ``tooling.qualification``, which the static quality
-runner also uses. The run keeps each stage log, the tested archives in ``distributions/``,
-and ``pre-release-report.json`` in its artifact folder. The default folder is a new
-``.artifacts/YYYY-MM-DD-HH-MM-SS_pre-release``; a folder that already holds a report is
-refused.
+Run it from the ``designoptpy`` folder: ``uv run python run_pre_release_checks.py``.
+``--help`` lists the options. The module docstring of ``tooling.qualification`` describes
+the stages, the artifact folder, and the report.
 """
 
 from __future__ import annotations

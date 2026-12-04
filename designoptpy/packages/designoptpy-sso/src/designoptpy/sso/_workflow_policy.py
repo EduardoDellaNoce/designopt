@@ -1,15 +1,33 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Adapt growth and apply stopping and trimming limits in solution space optimization (SSO).
+"""Adapt the growth rate and classify the stop of solution space optimization (SSO).
 
-Each exploration batch updates the growth rate once. A rollback reduces the rate. An accepted
-batch adapts it from the observed sample purity and the estimated acceptable added volume.
-Iteration limits come only from the iteration options. Evaluation caps only cap: a phase admits a
-scheduled batch only when the whole batch fits every remaining cap. Work diagnostics distinguish
-complete and incomplete trimming searches.
-The module classifies the stopping facts of a run in a fixed priority, so specific stopping
-outcomes take precedence over the general evaluation and iteration limits.
+:mod:`designoptpy.sso.models` defines the terms (purity, rollback, exploration, consolidation)
+and explains the growth-rate adaptation. Each exploration batch updates the growth rate once.
+A rollback reduces the rate. An accepted batch adapts it from the observed purity and the
+estimated acceptable fraction of the added volume.
+
+Evaluation caps admit whole batches only: a phase evaluates a scheduled batch only when the
+whole batch fits every remaining cap. The caps never change the iteration schedule. A cap can
+stop the work with up to one batch minus one row unused, so the row count alone does not show
+that a cap stopped the run. The optimizer therefore records each refusal as a separate fact.
+
+A run can meet several stopping facts at once. The classification lists every fact in a fixed
+priority, and :func:`_primary_termination` selects the run status from them. The priority
+follows these rules:
+
+- A status names the fact that ended the run, so each reason is valid only in the phase that it
+  can stop. Only consolidation stops on an invalid sample; exploration rolls such a batch back.
+  The exploration cap names the run only when no consolidation phase follows.
+- A run without an evaluated row returns its seed without evidence, so "not run" comes first.
+- A region without a retained acceptable and useful row has no supporting evidence. A
+  completion, convergence, or limit status would overstate it.
+- Purity completion and convergence name what the run established, so they come before the
+  work and limit reasons.
+- A work stop ended the run before its schedule, and an incomplete trim means that a complete
+  search could have returned other geometry. Both facts are more specific than a general
+  evaluation or iteration limit.
 """
 
 from __future__ import annotations
@@ -32,34 +50,33 @@ def growth_rate_adaptation_linear(
     dimension: int,
     acceptable_fraction_of_increase: float,
 ) -> float:
-    """Return the direct purity-to-target growth multiplier.
+    """Return the growth-rate factor ``purity / target_purity``.
 
     The function has the :class:`~designoptpy.sso.models.GrowthAdaptationStrategy` call, so it
-    can serve as ``CommonSsoOptions.growth_adaptation``.
+    can serve as ``CommonSsoOptions.growth_adaptation``. Purity above the target increases the
+    rate, and purity below it decreases the rate.
 
     Parameters
     ----------
     purity : float
-        Observed acceptable fraction in ``[0, 1]``.
+        Observed acceptable fraction, in ``[0, 1]``.
     target_purity : float
-        Desired acceptable fraction in ``(0, 1]``.
+        Target acceptable fraction, in ``(0, 1]``.
     dimension : int
-        Number of design variables. This policy ignores it.
+        Number of design variables. The strategy call requires it; this policy ignores it.
     acceptable_fraction_of_increase : float
-        Estimated acceptable fraction of the added volume. This policy ignores it.
+        Estimated acceptable fraction of the added volume. The strategy call requires it;
+        this policy ignores it.
 
     Returns
     -------
     float
-        Ratio ``purity / target_purity``. Validation and clipping belong to
-        the optimization orchestrator.
+        The factor. The optimizer validates and clips it.
 
     Notes
     -----
-    Purity above the target increases the rate; purity below it decreases
-    the rate. This is a direct proportional response. It ignores dimension
-    and added-volume evidence, so it need not match the boundary's response
-    to growth. Sampled purity makes this a heuristic adjustment.
+    The response is proportional. It ignores the dimension and the added-volume evidence, so a
+    change of rate need not cause a proportional change of purity at the region boundary.
     """
 
     del dimension, acceptable_fraction_of_increase
@@ -74,48 +91,40 @@ def growth_rate_adaptation_volume(
     *,
     minimum_growth_exponent: float = 1.0,
 ) -> float:
-    """Compute a growth multiplier from accepted-to-rejected volume ratios.
+    """Return the growth-rate factor of the volume-ratio policy.
 
-    Input domain: p in ``(0, 1)``, t in ``(0, 1)``, and a in ``[0, 1]``. The optimizer clips
-    purity into ``[minimum_purity_for_adaptation, maximum_purity_for_adaptation]`` and computes
-    a in ``[0, 1]`` from geometric volumes, so it never passes an undefined a. This function
-    does not check its inputs; outside this domain the formula can return NaN or infinity,
-    which the optimizer rejects with ``ValueError``.
+    ``CommonSsoOptions.growth_adaptation=None`` selects this policy. It sets the exponent
+    ``e = d - (d - m) * a`` and returns ``((p * (1 - t)) / (t * (1 - p))) ** (1 / e)``.
 
     Parameters
     ----------
-    purity, target_purity : float
-        Observed and desired acceptable fractions, written as p and t below.
+    purity : float
+        Observed acceptable fraction p, in ``(0, 1)``.
+    target_purity : float
+        Target acceptable fraction t, in ``(0, 1)``.
     dimension : int
-        Number of design variables, written as d.
+        Number of design variables d.
     acceptable_fraction_of_increase : float
-        Estimated acceptable fraction of added volume, written as a.
+        Estimated acceptable fraction a of the added volume, in ``[0, 1]``.
     minimum_growth_exponent : float, default=1.0
-        Lower endpoint m of the effective dimensional exponent.
+        Lower endpoint m of the exponent.
 
     Returns
     -------
     float
-        Multiplicative growth-rate adjustment. Validation and clipping belong to the
-        orchestrator.
+        The factor. The function does not check its inputs: outside the domains above, it can
+        return NaN or infinity. The optimizer clips p to
+        ``[minimum_purity_for_adaptation, maximum_purity_for_adaptation]``, computes a in
+        ``[0, 1]``, rejects a nonfinite factor with ``ValueError``, and clips the factor.
 
     Notes
     -----
-    The policy sets ``e = d - (d - m) * a``. It returns
-    ``((p * (1 - t)) / (t * (1 - p))) ** (1 / e)``.
-    The ratio p / (1 - p) compares accepted and rejected volume.
-    Dividing by the target ratio estimates the needed rejected-volume change
-    if accepted volume stays fixed. The e-th root translates modeled volume
-    change into a growth-rate change.
-
-    For a in [0, 1], e interpolates between d and m. Little acceptable added
-    volume uses the dimensional exponent. Mostly acceptable added volume uses
-    an exponent closer to m. This interpolation models boundary response;
-    it is a heuristic, not a geometric identity for arbitrary regions.
-    The optimizer estimates a from geometric sizes and sampled purity: box runs use the
-    normalized geometric volume, and component runs use the product of the component
-    measures. Finite samples and these model assumptions do not establish requirements at
-    unsampled designs.
+    The ratio p / (1 - p) compares the accepted and the rejected volume. Division by the target
+    ratio t / (1 - t) estimates the change of rejected volume that reaches the target when the
+    accepted volume stays fixed. The e-th root turns this volume change into a change of the
+    growth rate, which acts on every side length. The exponent moves from d, when little added
+    volume is acceptable, toward m, when most of it is acceptable. This interpolation is a
+    heuristic model of the boundary response, not a geometric identity.
     """
 
     exponent = dimension - (dimension - minimum_growth_exponent) * acceptable_fraction_of_increase
@@ -132,38 +141,37 @@ def growth_rate_adaptation_volume_conservative(
     *,
     minimum_growth_exponent: float = 1.0,
 ) -> float:
-    """Compute a growth multiplier using only the rejected-fraction ratio.
+    """Return the growth-rate factor from the rejected-fraction ratio only.
+
+    The policy uses the exponent e of :func:`growth_rate_adaptation_volume` and returns
+    ``((1 - t) / (1 - p)) ** (1 / e)``. It omits the accepted-fraction ratio p / t of the
+    volume policy.
 
     Parameters
     ----------
-    purity, target_purity : float
-        Observed and desired acceptable fractions, written as p and t below.
+    purity : float
+        Observed acceptable fraction p, in ``(0, 1)``.
+    target_purity : float
+        Target acceptable fraction t, in ``(0, 1)``.
     dimension : int
-        Number of design variables, written as d.
+        Number of design variables d.
     acceptable_fraction_of_increase : float
-        Estimated acceptable fraction of added volume, written as a.
+        Estimated acceptable fraction a of the added volume, in ``[0, 1]``.
     minimum_growth_exponent : float, default=1.0
-        Lower endpoint m of the effective dimensional exponent.
+        Lower endpoint m of the exponent.
 
     Returns
     -------
     float
-        Multiplicative growth-rate adjustment. It has the same input domain as
+        The factor. The input domains and the optimizer checks and clipping are those of
         :func:`growth_rate_adaptation_volume`.
 
     Notes
     -----
-    The policy sets ``e = d - (d - m) * a`` and returns ``((1 - t) / (1 - p)) ** (1 / e)``.
-    This expression omits the observed-to-target accepted-fraction ratio p / t.
-    For 0 < t < p < 1 and e > 0, it increases the rate less than the volume policy.
-    For 0 < p < t < 1 and e > 0, it decreases the rate less.
-    The word conservative describes the growth response above the target;
-    it does not certify feasibility or improve every search.
-
-    The exponent uses the same heuristic interpolation as the volume policy.
-    Geometric sizes and sampled purity estimate the acceptable added volume.
-    These assumptions can affect search quality. The optimizer
-    clips the resulting factor and rate without changing this policy formula.
+    For ``0 < t < p < 1`` and ``e > 0``, the policy increases the rate less than the volume
+    policy. For ``0 < p < t < 1`` and ``e > 0``, it decreases the rate less. "Conservative"
+    describes the growth response above the target; it does not certify feasibility or improve
+    every search.
     """
 
     exponent = dimension - (dimension - minimum_growth_exponent) * acceptable_fraction_of_increase
@@ -171,23 +179,10 @@ def growth_rate_adaptation_volume_conservative(
 
 
 def _clip_growth_rate(rate: float, options: CommonSsoOptions) -> float:
-    """Return ``rate`` clipped to ``[minimum_growth_rate, maximum_growth_rate]``.
+    """Return ``rate`` clipped to ``[minimum_growth_rate, maximum_growth_rate]`` of ``options``.
 
-    Clipping replaces a value outside an interval by its nearest endpoint. Box and component
-    runs clip the initial rate with this function when ``adaptive_growth`` is True, and every
-    rate update ends with it, so every executed adaptive rate lies inside its bounds.
-
-    Parameters
-    ----------
-    rate : float
-        Finite nonnegative growth rate.
-    options : CommonSsoOptions
-        Supplies the rate bounds.
-
-    Returns
-    -------
-    float
-        The clipped rate.
+    Runs with ``adaptive_growth`` clip the initial rate and every updated rate with this
+    function, so every adaptive rate lies inside its bounds.
     """
     return float(np.clip(rate, options.minimum_growth_rate, options.maximum_growth_rate))
 
@@ -203,25 +198,22 @@ def _update_growth_rate(
 ) -> tuple[float, GrowthRateUpdate]:
     """Update the exploration growth rate once for one evaluated batch.
 
-    The caller first decides whether the batch rolls back. This function then applies the
-    rate update in this step order:
+    The caller first decides whether the batch rolls back. The update then takes the first
+    step that applies:
 
-    1. Without ``adaptive_growth``, the function keeps the rate (``NOT_ADAPTIVE``).
-    2. A rolled-back batch multiplies the rate by ``min(0.5, minimum_growth_factor)``, or by
-       0.5 when that factor is zero (``REDUCED_AFTER_ROLLBACK``).
-    3. An accepted batch keeps the rate in three cases:
+    1. Without ``adaptive_growth``, keep the rate (``NOT_ADAPTIVE``).
+    2. After a rollback, multiply the rate by ``min(0.5, minimum_growth_factor)``, or by 0.5
+       when that factor is zero (``REDUCED_AFTER_ROLLBACK``). A rollback means that the batch
+       did not support the grown region, so the next batch must not repeat the same step,
+       also at purity one.
+    3. Keep the rate when purity is one and ``do_not_adapt_on_full_purity`` is True
+       (``SKIPPED_FULL_PURITY``), when the size increase is NaN (``SKIPPED_UNAVAILABLE_MEASURE``),
+       or when it is not positive (``SKIPPED_NO_MEASURED_INCREASE``).
+    4. Otherwise, clip purity to its bounds and compute the acceptable fraction of the added
+       volume (see :mod:`designoptpy.sso.models`). Call the adaptation policy, clip its
+       factor, and multiply the rate (``ADAPTED``).
 
-       * purity is one and ``do_not_adapt_on_full_purity`` is True
-         (``SKIPPED_FULL_PURITY``);
-       * the measured increase is NaN because a measure is unavailable
-         (``SKIPPED_UNAVAILABLE_MEASURE``);
-       * the grown measure does not exceed the previous measure
-         (``SKIPPED_NO_MEASURED_INCREASE``).
-    4. Otherwise, the function clips purity to its bounds and computes the acceptable
-       fraction of the added volume. It then calls the adaptation policy, clips its factor,
-       and multiplies the rate (``ADAPTED``).
-    5. The function clips every updated rate to
-       ``[minimum_growth_rate, maximum_growth_rate]``.
+    Every changed rate is then clipped with :func:`_clip_growth_rate`.
 
     Parameters
     ----------
@@ -252,24 +244,14 @@ def _update_growth_rate(
     Raises
     ------
     ValueError
-        If the adaptation policy returns a value that is not a finite nonnegative factor.
+        If the adaptation policy returns a value that is not a finite nonnegative real scalar.
 
     Notes
     -----
-    A rollback means that the batch did not support the grown region. Reducing the rate
-    keeps the next batch from repeating the same rejected growth step, also at purity one.
-
-    Let p be the clipped purity, Vg the grown size, and Vp the previous size. The acceptable
-    fraction of the added volume is ``f = max(Vg * p - Vp, 0) / (Vg - Vp)``. The product
-    ``p * Vg`` estimates the acceptable part of the grown region. This holds only when Vg is a
-    geometric volume and the rows are uniform samples of the region. The estimate treats the
-    previous region as acceptable. With
-    p in ``[0, 1]`` and ``Vg > Vp >= 0``, f lies in ``[0, 1]`` and does not depend on the unit of
-    the sizes. Without a positive increase, f is undefined, so the update is skipped. The sizes
-    are finite in ordinary use. Only a NaN increase marks an unavailable size: a
-    NaN size, or two sizes that both overflowed to infinity. An overflowed grown size with a
-    finite previous size gives an undefined f, and the default policies then return NaN, which
-    raises ``ValueError``.
+    Only a NaN increase marks an unavailable size: a NaN size, or two sizes that both
+    overflowed to infinity. An infinite grown size with a finite previous size gives an
+    undefined acceptable fraction; the default policies then return NaN, which raises
+    ``ValueError``.
     """
     if not options.adaptive_growth:
         return rate, GrowthRateUpdate.NOT_ADAPTIVE
@@ -310,21 +292,16 @@ def _update_growth_rate(
 def _validate_trimming_work(result: object, maximum_passes: int | None) -> None:
     """Require valid completed-work evidence from a trimmer that received a pass cap.
 
-    Every trimmer receives the cap through its ``controls`` argument. With a cap, the result
-    must report an integer ``passes_completed`` within the cap and a Boolean ``search_complete``.
-    These facts let the orchestrator report an incomplete search truthfully.
+    With a cap, the result must report an integer ``passes_completed`` within the cap and a
+    Boolean ``search_complete``, so that the run can report an incomplete search truthfully.
 
     Parameters
     ----------
     result : object
         Trimmer result.
     maximum_passes : int | None
-        Positive pass cap, or ``None`` when the trimmer received no cap.
-
-    Returns
-    -------
-    None
-        No return value.
+        Positive pass cap, or ``None`` when the trimmer received no cap. ``None`` skips the
+        check.
 
     Raises
     ------
@@ -363,52 +340,10 @@ def _classify_termination(
 ) -> tuple[SsoTerminationReason, ...]:
     """Classify the stop of one run from its facts, in a fixed priority order.
 
-    The function tests each fact of the finished run and returns every triggered reason in
-    this priority order; the first reason is the run status:
-
-    1. ``NOT_RUN``: no row was evaluated.
-    2. ``NO_VALID_SAMPLE``: an invalid consolidation sample stopped the run, or the run
-       evaluated rows and the returned region keeps no acceptable and useful evaluated row
-       (``has_useful_retained_evidence`` is False).
-    3. ``CONSOLIDATION_COMPLETE``: the last evaluated consolidation batch met
-       ``consolidation_purity``.
-    4. ``EXPLORATION_CONVERGED``: exploration converged in a run without a consolidation
-       phase.
-    5. ``work_stop_reason`` and then ``incomplete_trim_reason``, each ``WORK_LIMIT`` or
-       ``GEOMETRY_UNAVAILABLE`` when present.
-    6. ``EVALUATION_LIMIT``: the run total reached ``maximum_function_evaluations``, or that
-       cap refused a scheduled batch in either phase.
-    7. ``CONSOLIDATION_EVALUATION_LIMIT``: in a run with a consolidation phase, the
-       consolidation rows reached ``maximum_consolidation_evaluations``, or that cap refused
-       a scheduled batch.
-    8. ``EXPLORATION_EVALUATION_LIMIT``: in a run without a consolidation phase, the
-       exploration rows reached ``maximum_exploration_evaluations``, or that cap refused a
-       scheduled batch.
-    9. ``ITERATION_LIMIT``: no other reason applies.
-
-    An unavailable final convergence comparison appends ``GEOMETRY_INCOMPLETE`` after the other
-    reasons. :func:`_primary_termination` computes the run status from these reasons. An omitted
-    comparison, or a comparison requested only as a diagnostic under fixed iterations, does not
-    set this reason.
-
-    A primary status names the fact that ended the run, so each reason is valid only in
-    the phase that it can stop. The order follows these rules:
-
-    * Only consolidation stops on an invalid sample. Exploration rolls such a batch back and
-      continues.
-    * The exploration cap ends only exploration. It names the run only when no consolidation
-      phase follows.
-    * A run without an evaluated row returns its seed without evidence, so ``NOT_RUN`` comes
-      first.
-    * A region without a retained witness has no supporting evidence. A completion,
-      convergence, or limit status would overstate it.
-    * Purity completion and convergence name what the run established, so they precede the
-      work and limit reasons.
-    * A work stop ended the run before its schedule. An incomplete trim means that a complete
-      search could have returned other geometry. Both facts are more specific than a general
-      evaluation or iteration limit.
-    * Whole-batch admission can leave up to one batch minus one row of a cap unused. The row
-      count alone therefore does not show that a cap stopped the work. The refusal fact does.
+    The function returns every triggered reason in the priority order that the
+    :class:`~designoptpy.sso.models.SsoTerminationReason` docstring lists with the condition of
+    each reason; ``work_stop_reason`` precedes ``incomplete_trim_reason``. The module docstring
+    gives the rules behind the order. :func:`_primary_termination` selects the run status.
 
     Parameters
     ----------
@@ -503,11 +438,9 @@ def _operation_summary(
 ) -> SsoOperationSummary:
     """Build the operation summary of one run from the facts that the optimizer tracked.
 
-    The function adds the phase rows to the run total and compares each total with its cap
-    and each batch count with its effective phase limit. A cap is exhausted when its rows
-    reach it or when it refused a scheduled batch: whole-batch admission can leave up to one
-    batch minus one row of a cap unused, so the row count alone does not show the stop. A cap
-    of ``None`` is never exhausted. The other facts pass through unchanged.
+    A cap is exhausted when its rows reach it or when it refused a scheduled batch (see the
+    module docstring). A cap of ``None`` is never exhausted. An iteration count is exhausted
+    when it reaches its effective phase limit. The other facts pass through unchanged.
 
     Parameters
     ----------
@@ -539,22 +472,7 @@ def _operation_summary(
     total_evaluations = exploration_evaluations + consolidation_evaluations
 
     def exhausted(cap: int | None, rows: int, refused: bool) -> bool:
-        """Return whether an optional row cap was reached or refused a batch.
-
-        Parameters
-        ----------
-        cap : int or None
-            Nonnegative row cap, or ``None`` for no cap.
-        rows : int
-            Evaluated rows that count against the cap.
-        refused : bool
-            Whether the cap refused a scheduled batch.
-
-        Returns
-        -------
-        bool
-            False without a cap; otherwise ``refused or rows >= cap``.
-        """
+        """Return whether an optional row cap was reached or refused a batch."""
         return cap is not None and (refused or rows >= cap)
 
     return SsoOperationSummary(
@@ -606,7 +524,6 @@ def _primary_termination(reasons: Sequence[SsoTerminationReason]) -> SsoTerminat
     -----
     An iteration limit only says that the schedule ended. An unavailable final convergence
     comparison is more specific, because it says why the run could not establish convergence.
-    Every other reason names what ended the run or what the run established, so it stays first.
     """
     if (
         reasons[0] is SsoTerminationReason.ITERATION_LIMIT

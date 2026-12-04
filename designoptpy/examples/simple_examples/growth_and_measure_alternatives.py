@@ -26,8 +26,9 @@ defaults:
 - ``"linear"``: linear purity growth model (``growth_adaptation=growth_rate_adaptation_linear``).
 - ``"minimum-length"``: smallest-width measure (``measure=box_measure_minimum_length``).
 
-Every run takes 50 samples per iteration, 10 exploration and 10 consolidation iterations, and
-writes only WARNING records (``logging_level="warning"``).
+Every run uses the same sample and iteration counts and writes only WARNING records
+(``logging_level="warning"``), so the four searches write no INFO iteration record. Warnings,
+such as a rollback, still appear.
 
 Theory. The notation follows the growth-adaptation policies: ``p`` is the sampled purity (the
 fraction of acceptable samples), ``t`` the target purity, ``d`` the dimension, ``a`` the
@@ -66,6 +67,11 @@ Portable Network Graphics (PNG) figure ``growth_and_measure_alternatives.png`` i
 figure shows the growth rates of each run and the returned boxes over the ellipse. Then it shows
 the figure and waits until its window closes. ``results_folder=None``, or the script option
 ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, opens no window.
+
+With the defaults (seed 1), the volume run returns ``[-0.842, 0.875] x [-0.327, 0.354]`` with
+the area 1.169 and ``inside ellipse`` = ``no``. Its area is larger than that of the largest
+inscribed box (area 1), so the box holds bad designs near its corners that the finite samples
+did not reveal.
 
 Interactive path. Import the module and call :func:`compare_alternatives` without a figure:
 
@@ -186,7 +192,7 @@ def _checked_counts(
     maximum_exploration_iterations: object,
     maximum_consolidation_iterations: object,
 ) -> tuple[int, int, int]:
-    """Return the three run counts after their checks.
+    """Return the three run counts as built-in integers, in parameter order, after their checks.
 
     Parameters
     ----------
@@ -196,11 +202,6 @@ def _checked_counts(
         Candidate exploration iterations, an integer of at least 1.
     maximum_consolidation_iterations : object
         Candidate consolidation iterations, an integer of at least 0.
-
-    Returns
-    -------
-    tuple of int
-        The three counts as built-in integers, in parameter order.
 
     Raises
     ------
@@ -265,12 +266,9 @@ def compare_alternatives(
 
     Notes
     -----
-    Every run sets ``logging_level="warning"``, so the four searches write no INFO iteration
-    record, also when the caller displays INFO records. Warnings, such as a rollback, still
-    appear. ``save_evaluated_samples=True`` retains each evaluated batch and changes no result.
-    It makes the shared start observable: ``result.iterations[0].evaluated_samples`` is equal
-    in every run. The first growth rate cannot show it, because it is the initial rate 0.1 in
-    every run.
+    ``save_evaluated_samples=True`` retains each evaluated batch and changes no result. It makes
+    the shared start observable: ``result.iterations[0].evaluated_samples`` is equal in every
+    run. The first growth rate cannot show it, because it is the same initial rate in every run.
     """
     samples, exploration, consolidation = _checked_counts(
         number_samples, maximum_exploration_iterations, maximum_consolidation_iterations
@@ -343,32 +341,10 @@ def compare_alternatives(
 
 
 def _print_runs(runs: Sequence[AlternativeRun]) -> None:
-    """Print the table of returned boxes, the growth rates, and the analytic references.
-
-    Parameters
-    ----------
-    runs : sequence of AlternativeRun
-        Runs of :func:`compare_alternatives`.
-
-    Returns
-    -------
-    None
-        No return value. The function prints to standard output with ``flush=True``.
-    """
+    """Print the table of returned boxes, the growth rates, and the analytic references."""
 
     def interval(lower: float, upper: float) -> str:
-        """Return ``[lower, upper]`` with three decimals.
-
-        Parameters
-        ----------
-        lower, upper : float
-            Finite interval bounds.
-
-        Returns
-        -------
-        str
-            Bracketed interval text.
-        """
+        """Return ``[lower, upper]`` with three decimals."""
         return f"[{lower:.3f}, {upper:.3f}]"
 
     print(
@@ -405,9 +381,9 @@ def draw_alternatives(runs: Sequence[AlternativeRun]) -> Figure:
 
     The left panel draws the growth rates of each run against the one-based exploration
     iteration. The right panel draws the ellipse boundary and each returned box as a closed
-    outline. Run ``i`` takes the item color ``i`` and the line style ``i``, the second cue
-    that keeps the runs apart without color. One legend above the panels names each run and
-    the ellipse.
+    outline, with equal axis scales. Run ``i`` takes the item color ``i`` and the line style
+    ``i``, the second cue that keeps the runs apart without color. One legend above the panels
+    names each run and the ellipse.
 
     Parameters
     ----------
@@ -417,8 +393,9 @@ def draw_alternatives(runs: Sequence[AlternativeRun]) -> Figure:
     Returns
     -------
     Figure
-        Pyplot figure with two panels. Pyplot keeps the figure until
-        ``matplotlib.pyplot.close(figure)``.
+        Pyplot figure with two panels, drawn with the look of the library views
+        (``figure_style()``). Pyplot keeps the figure until ``matplotlib.pyplot.close(figure)``.
+        A figure that fails to draw is closed before the error propagates.
 
     Raises
     ------
@@ -427,11 +404,8 @@ def draw_alternatives(runs: Sequence[AlternativeRun]) -> Figure:
 
     Notes
     -----
-    The function draws inside ``matplotlib.pyplot.rc_context(figure_style())``, the look of
-    the library views. A light item color (cyan and yellow) draws its line, its outline, and
-    its marker edges in a darker shade, so the line stays visible on white. The box panel has
-    equal axis scales, so the ellipse keeps its shape. A figure that fails to draw is closed
-    before the error propagates.
+    A light item color (cyan and yellow) draws its line, its outline, and its marker edges in a
+    darker shade, so the line stays visible on white.
     """
     import matplotlib.pyplot as plt
 
@@ -531,8 +505,9 @@ def run(
 ) -> tuple[AlternativeRun, ...]:
     """Compare the growth models and box measures, print the results, and draw one figure.
 
-    The function calls :func:`compare_alternatives`, prints a table of the returned boxes, the
-    exploration growth rates of each run, and the analytic references, and draws the figure of
+    The function checks every input before it creates the run folder. It calls
+    :func:`compare_alternatives`, prints a table of the returned boxes, the exploration growth
+    rates of each run, and the analytic references, and draws the figure of
     :func:`draw_alternatives`.
 
     Parameters
@@ -549,17 +524,18 @@ def run(
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/growth_and_measure_alternatives/<timestamp>`` run
         folder. A relative path starts at the current folder. The run folder receives
-        ``Console Output.txt``, a copy of the console output of the call, and the Portable
-        Network Graphics (PNG) file ``growth_and_measure_alternatives.png``. None writes no
-        file.
+        ``Console Output.txt``, a copy of the console output of the call, and
+        ``growth_and_measure_alternatives.png``. None writes no file.
     show_figures : bool, default=True
-        Show the figure after the run folder closes. Without ``keep_figures``, the call waits
-        until the user closes the window, and then it closes the figure.
+        Show the figure after the run folder closes, because the open run folder copies the
+        console output of the whole process. Without ``keep_figures``, the call waits until the
+        user closes the window, and then it closes the figure.
     keep_figures : bool, default=False
         Keep the figure open as a pyplot figure after the call. With ``show_figures``, the
         window opens without waiting. Without ``show_figures``, nothing is displayed until the
         caller calls ``matplotlib.pyplot.show()``. With ``results_folder=None`` and both
-        options False, the call draws no figure.
+        options False, the call draws no figure. A figure that fails to draw or save is closed
+        before the error propagates.
 
     Returns
     -------
@@ -576,21 +552,7 @@ def run(
         of ``rng``.
     RuntimeError
         If an exploration record has no growth rate (see :func:`compare_alternatives`).
-
-    Notes
-    -----
-    Every input check runs before the run folder is created. The default run prints, for
-    example (DesignOptPy, seed 1)::
-
-        name                  termination             x1 interval        x2 interval        area   minimum width  inside ellipse
-        volume                consolidation-complete  [-0.842, 0.875]    [-0.327, 0.354]    1.169  0.681          no
-
-    The returned box of the volume run is larger than the largest inscribed box (area 1), so it
-    holds bad designs near its corners that the finite samples did not reveal. The figure is
-    shown only after the run folder closes, because the open run folder copies the console
-    output of the whole process. A figure that fails to draw or save is closed before the
-    error propagates.
-    """  # noqa: E501
+    """
     _checked_counts(
         number_samples, maximum_exploration_iterations, maximum_consolidation_iterations
     )

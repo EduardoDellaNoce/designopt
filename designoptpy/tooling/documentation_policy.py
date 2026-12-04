@@ -1,12 +1,19 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check local links, heading fragments, and text encoding in Python documentation.
+"""Check local links, heading anchors, and text encoding in the Python documentation.
 
-These source consistency rules run in the local static-policy session.
-The documentation is the authored Markdown in the workspace, such as READMEs and changelogs.
-Links and heading fragments follow the GitHub rendering of repository Markdown, because the
-repository is hosted on GitHub.
+The documentation is the authored Markdown in the workspace, such as READMEs and
+changelogs, as selected by :func:`tooling.repository.workspace_source_files`. The link
+check renders each file to HTML (Hypertext Markup Language) and reads the rendered links
+and headings, so a link inside code is not checked.
+
+An anchor names a location in a document, and a link fragment (the part after ``#``)
+selects it. The repository is hosted on GitHub, so anchors follow the GitHub rules. GitHub
+converts the rendered heading text to lowercase. It removes each character that is not a
+word character (letter, digit, or underscore), a hyphen, or a space. It then replaces each
+space with a hyphen, without merging repeated hyphens. A repeated anchor gets the suffix
+``-1``, then ``-2``, and so on.
 """
 
 from __future__ import annotations
@@ -23,29 +30,29 @@ PYTHON_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
-    """Return authored Markdown files from the Python workspace.
+    """Return the authored Markdown files of the workspace.
 
-    The function uses the shared workspace source policy to exclude generated outputs and
-    environments. It keeps authored hidden documents and source namespaces selected by that
-    policy. Local checks and private candidate checks therefore read the same documentation.
+    The shared source selection leaves out generated output and environments, so the local
+    checks and the private candidate checks read the same files.
 
     Parameters
     ----------
-    python_root : Path, optional
-        Workspace root to scan. The default is the workspace containing this module.
+    python_root : pathlib.Path, default=PYTHON_ROOT
+        Workspace root. The default is the workspace that contains this module.
 
     Returns
     -------
-    tuple[Path, ...]
-        Authored Markdown paths selected by the workspace source policy. The tuple can be
-        empty.
+    tuple of pathlib.Path
+        Markdown paths. The tuple can be empty.
     """
 
     return tuple(path for path in workspace_source_files(python_root) if path.suffix == ".md")
 
 
 def _slug_base(heading: str) -> str:
-    """Return the GitHub heading anchor of rendered heading text, before duplicate numbering.
+    """Return the GitHub anchor of a rendered heading, before any repeat suffix.
+
+    The module docstring gives the rules.
 
     Parameters
     ----------
@@ -55,15 +62,12 @@ def _slug_base(heading: str) -> str:
     Returns
     -------
     str
-        Anchor text. ``"Inputs & outputs"`` gives ``"inputs--outputs"``.
+        Anchor text.
 
-    Notes
-    -----
-    An anchor identifies a location within a document. A fragment after # in a link selects that
-    location. GitHub builds the anchor in these steps. It converts the text to lowercase and
-    removes every character that is not a word character (letter, digit, or underscore), a
-    hyphen, or a space. It then replaces each space with a hyphen. It does not merge repeated
-    hyphens, so a removed symbol between two spaces leaves two hyphens.
+    Examples
+    --------
+    >>> _slug_base("Inputs & outputs")
+    'inputs--outputs'
     """
 
     value = re.sub(r"[^\w\- ]", "", heading.strip().lower())
@@ -71,23 +75,21 @@ def _slug_base(heading: str) -> str:
 
 
 class _RenderedMarkdown(HTMLParser):
-    """Collect rendered links and headings outside literal code.
+    """Collect the rendered link targets and headings outside code.
 
-    Hypertext Markup Language (HTML) tags identify what the Markdown renderer displays.
-    The parser keeps inline code text inside a real heading, because that text contributes to
-    its anchor.
+    The parser ignores ``pre`` and ``code`` elements, except that it keeps the text of inline
+    code inside a heading, because that text is part of the anchor.
+
+    Attributes
+    ----------
+    targets : list of str
+        The ``href`` of each link and the ``src`` of each image, in document order.
+    headings : list of str
+        Text of each heading ``h1`` to ``h6``, in document order.
     """
 
     def __init__(self) -> None:
-        """Initialize empty link and heading collections and the HTML parsing state.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Start with no target, no heading, and no open code element."""
         super().__init__(convert_charrefs=True)
         self.targets: list[str] = []
         self.headings: list[str] = []
@@ -95,19 +97,14 @@ class _RenderedMarkdown(HTMLParser):
         self._heading_parts: list[str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """Collect destinations and heading starts from active rendered elements.
+        """Record a link or image target, or start a heading, outside code.
 
         Parameters
         ----------
         tag : str
-            Lowercase HTML tag name supplied by HTMLParser.
-        attrs : list[tuple[str, str | None]]
-            Attribute name/value pairs. A missing attribute value is None.
-
-        Returns
-        -------
-        None
-            No return value.
+            Lowercase tag name.
+        attrs : list of tuple of (str, str or None)
+            Attribute names and values. The value of an attribute without a value is None.
         """
         if tag in {"pre", "code"}:
             self._code_depth += 1
@@ -127,17 +124,12 @@ class _RenderedMarkdown(HTMLParser):
             self.targets.append(target)
 
     def handle_endtag(self, tag: str) -> None:
-        """Finish real headings and leave literal code contexts.
+        """Finish a heading, or leave a code element.
 
         Parameters
         ----------
         tag : str
-            Lowercase closing HTML tag name supplied by HTMLParser.
-
-        Returns
-        -------
-        None
-            No return value.
+            Lowercase tag name.
         """
         if tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and self._heading_parts is not None:
             self.headings.append("".join(self._heading_parts))
@@ -146,41 +138,37 @@ class _RenderedMarkdown(HTMLParser):
             self._code_depth = max(0, self._code_depth - 1)
 
     def handle_data(self, data: str) -> None:
-        """Keep rendered heading text, including text displayed as inline code.
+        """Add text to the open heading, including the text of inline code.
 
         Parameters
         ----------
         data : str
-            Decoded text supplied by HTMLParser, appended only inside a heading.
-
-        Returns
-        -------
-        None
-            No return value.
+            Decoded text.
         """
         if self._heading_parts is not None:
             self._heading_parts.append(data)
 
 
 def _render_markdown(markdown: Path) -> _RenderedMarkdown:
-    """Parse authored Markdown with heading, table, and fenced-code support.
+    """Render a Markdown file to HTML and parse its links and headings.
 
-    Missing renderer dependencies fail with an actionable installation instruction.
+    The renderer uses the ``toc``, ``tables``, and ``fenced_code`` extensions.
 
     Parameters
     ----------
-    markdown : Path
-        UTF-8 Markdown file to render and parse.
+    markdown : pathlib.Path
+        UTF-8 Markdown file.
 
     Returns
     -------
     _RenderedMarkdown
-        Parser containing the rendered link targets and heading texts.
+        Parser that holds the link targets and the heading texts.
 
     Raises
     ------
     ValueError
-        If the required Markdown renderer is unavailable.
+        If the ``markdown`` package is not installed. The message gives the command that
+        installs it.
     """
     try:
         # The renderer has no inline types or required stub distribution.
@@ -200,21 +188,19 @@ def _render_markdown(markdown: Path) -> _RenderedMarkdown:
 
 
 def _anchors(markdown: Path) -> set[str]:
-    """Return the GitHub heading anchors of one document, with duplicate suffixes.
+    """Return every GitHub anchor of one document, with the suffixes of repeated anchors.
 
-    GitHub counts each anchor text. The first heading keeps the text; the n-th repeat gets
-    the suffix ``-n``, starting at 1. Raw attribute syntax, such as ``{#custom}``, stays
-    literal heading text.
+    Raw attribute syntax, such as ``{#custom}``, stays literal heading text.
 
     Parameters
     ----------
-    markdown : Path
-        UTF-8 Markdown file whose rendered headings define the anchors.
+    markdown : pathlib.Path
+        UTF-8 Markdown file.
 
     Returns
     -------
-    set[str]
-        Unique heading anchors, including numbered duplicate-heading suffixes.
+    set of str
+        Heading anchors.
     """
 
     anchors: set[str] = set()
@@ -228,20 +214,24 @@ def _anchors(markdown: Path) -> set[str]:
 
 
 def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PYTHON_ROOT) -> None:
-    """Reject local file links or Markdown fragments that do not resolve.
+    """Raise an error when a local link or its fragment does not resolve.
 
-    Decode link paths and compare fragments with the destination document anchors.
-    Exclude external links and links whose destination is outside the workspace root.
+    The function percent-decodes each link path and resolves it relative to its document. A
+    fragment that points into a Markdown file must match one of its anchors. The function
+    skips external links (``http``, ``https``, ``mailto``, ``data``, and links that start
+    with ``//``). It also skips links that leave the workspace root, because the private
+    candidate copies only this root.
 
     Parameters
     ----------
-    python_root : Path, optional
-        Workspace root whose authored Markdown is checked. The default contains this module.
+    python_root : pathlib.Path, default=PYTHON_ROOT
+        Workspace root.
 
-    Returns
-    -------
-    None
-        No return value.
+    Raises
+    ------
+    ValueError
+        If a link target does not exist or a fragment names no anchor. The message lists
+        each broken link on its own line.
     """
 
     python_root = python_root.resolve()
@@ -276,20 +266,24 @@ def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PY
 
 
 def check_python_docs_are_utf8_without_known_mojibake(python_root: Path = PYTHON_ROOT) -> None:
-    """Reject documentation containing known text-encoding corruption markers.
+    """Raise an error when a document holds a known text-encoding corruption marker.
 
-    The function reads authored Markdown as Unicode Transformation Format, 8-bit (UTF-8),
-    then checks the known invalid sequences.
+    Mojibake is text decoded with the wrong character encoding. For example, an em dash in
+    UTF-8 (Unicode Transformation Format, 8-bit) read as Windows-1252 shows as ``â€”``. The
+    function reads each document as UTF-8 and searches for known mojibake sequences and the
+    Unicode replacement character.
 
     Parameters
     ----------
-    python_root : Path, optional
-        Workspace root whose authored Markdown is checked. The default contains this module.
+    python_root : pathlib.Path, default=PYTHON_ROOT
+        Workspace root.
 
-    Returns
-    -------
-    None
-        No return value.
+    Raises
+    ------
+    ValueError
+        If a document holds a marker. The message lists those documents.
+    UnicodeDecodeError
+        If a document is not valid UTF-8.
     """
 
     python_root = python_root.resolve()

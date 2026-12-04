@@ -5,18 +5,18 @@
 
 Import Linter (the ``lint-imports`` command) checks the dependency directions that
 ``pyproject.toml`` declares, for example that no library imports the X-Ray application. It
-finds each package through Python's import search path, the folders that Python searches
-when it imports a module. If the active environment installed another checkout, Import
-Linter would check that other source and its verdict would not describe this workspace.
+finds each package through the Python import search path. If the active environment
+installed another checkout, Import Linter would check that other source, and its verdict
+would not describe this workspace.
 
-This module compares the folder from which Python imports each declared import root with the
-``src`` folder of its workspace project. The static quality runner calls it before
+This module compares the folder from which Python imports each declared import root with
+the ``src`` folder of its workspace project. The static quality checks run it before
 ``lint-imports``. An editable installation, which imports directly from the working source
 tree, satisfies the check.
 
-The declared contracts allow only upward edges toward ``designoptpy.core`` and the X-Ray edges
-to SSO and core, so a dependency cycle between distributions cannot pass them. A separate
-cycle check is therefore unnecessary.
+The declared contracts allow only edges toward ``designoptpy.core`` and the X-Ray edges to
+SSO and core. Thus a dependency cycle between distributions cannot pass them, and no
+separate cycle check is necessary.
 """
 
 from __future__ import annotations
@@ -30,18 +30,12 @@ from tooling.workspace import WorkspaceProject, discover_workspace
 
 
 def _check_source_locations(projects: Sequence[WorkspaceProject]) -> None:
-    """Reject import roots that do not resolve to the selected workspace's source projects.
+    """Raise an error for an import root that does not resolve to its workspace source folder.
 
     Parameters
     ----------
     projects : sequence of WorkspaceProject
-        Buildable workspace projects with their declared import roots, such as
-        ``designoptpy.core``.
-
-    Returns
-    -------
-    None
-        No return value.
+        Buildable workspace projects with their declared import roots.
 
     Raises
     ------
@@ -51,9 +45,9 @@ def _check_source_locations(projects: Sequence[WorkspaceProject]) -> None:
 
     Notes
     -----
-    ``importlib.util.find_spec`` returns the locations from which Python would load a
-    package without running the package body. A namespace package, such as ``designoptpy``,
-    can list several locations; the expected source folder must be one of them.
+    ``importlib.util.find_spec`` returns the folders from which Python would load a package,
+    without running the package body. A namespace package, such as ``designoptpy``, can list
+    several folders, so the expected source folder must be one of them.
     """
     for project in projects:
         for root in project.import_roots:
@@ -73,14 +67,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Parameters
     ----------
-    argv : sequence of str or None, optional
-        Command-line arguments. ``--root`` selects the workspace; it defaults to the folder
+    argv : sequence of str or None, default=None
+        Command-line arguments. ``--root`` selects the workspace; its default is the folder
         that contains ``tooling``. None reads the process arguments.
 
     Returns
     -------
     int
-        Zero when every import root resolves to its workspace source folder. One when the
+        0 when every import root resolves to its workspace source folder. 1 when the
         workspace has no source project, when discovery fails, or when an import root
         resolves elsewhere; the printed message names the reason.
     """

@@ -3,17 +3,29 @@
 
 """Compare component sharing for three products with one-dimensional good intervals.
 
-Group compatible intervals heuristically and optimize all
-allowed sharing assignments with a common cost function.
-Products can share a component value only inside the intersection of their good intervals.
-The cost adds the number of component variants and 0.01 times the squared design magnitude, so
-fewer variants compete with smaller designs. The other ``product_family_*`` lessons of this
+Three products have the good intervals ``[0, 1]``, ``[0.5, 1.5]``, and ``[2, 3]`` for one
+component. Products can share a component value only inside the intersection of their good
+intervals. A heuristic proposes compatible groups. The exhaustive optimizer enumerates all
+allowed product-to-group assignments and solves the continuous design problem of each
+assignment that has a solution, with one common cost function. The cost adds the number of
+component variants and 0.01 times the squared design magnitude, so fewer variants compete with
+smaller designs. The default continuous solver is local Sequential Least Squares Programming
+(SLSQP), so in general the exhaustive search does not certify a global optimum.
+
+This toy problem has an independent analytic optimum. Products 0 and 1 share the interval
+``[0.5, 1]``; product 2 cannot share with either product. At least two groups are therefore
+necessary. In these nonnegative intervals, the quadratic term is smallest at each lower bound.
+Products 0 and 1 share ``0.5``, product 2 uses ``2.0``, and the cost is
+``2 + 0.01 * (0.5**2 + 2.0**2) = 2.0425``. Every three-group cost is at least three, so this
+two-group design is the global optimum. The printed "optimal" labels refer to this analytic
+reference, not to a general solver guarantee. The other ``product_family_*`` lessons of this
 folder check further family steps against exact references.
 
 A call of :func:`run`, and also direct execution, prints the heuristic and the optimal
-assignments. It records this console output in a new ``RESULTS/product_family_design/<timestamp>``
-folder below the current folder. ``results_folder=None``, or the script option ``--no-save``,
-writes no file. The example draws no figure.
+assignments, the optimal design, and its cost. It records this console output in a new
+``RESULTS/product_family_design/<timestamp>`` folder below the current folder.
+``results_folder=None``, or the script option ``--no-save``, writes no file. The example draws
+no figure.
 """
 
 from __future__ import annotations
@@ -35,32 +47,26 @@ from designoptpy.sso.family import (
 
 
 def sharing_cost(design: np.ndarray, assignment: AssignmentScheme) -> float:
-    """Return a cost combining component-group count and design magnitude.
-
-    Add ``0.01`` times the squared Euclidean norm to the number of groups.
-    Fewer variants reduce the first term; smaller component values reduce the second.
-    This weighted sum trades both terms together rather than imposing a lexicographic ordering.
+    """Return the number of component groups plus 0.01 times the squared design norm.
 
     Parameters
     ----------
     design : ndarray
-        Candidate values selected for all component groups in the assignment.
-        The exhaustive optimizer determines its exact flattened shape.
+        Candidate values of all component groups in the assignment. The exhaustive optimizer
+        sets its flattened shape.
     assignment : AssignmentScheme
-        Product-to-group allocation whose number of distinct groups measures
-        how many component variants the family must manufacture.
+        Product-to-group allocation. Its number of groups is the number of component variants
+        that the family must manufacture.
 
     Returns
     -------
     float
-        Number of component groups plus ``0.01`` times the squared Euclidean
-        norm of ``design``. The group-count term encourages shared components.
-        The magnitude term also affects the total cost.
+        Weighted sum of the group count and the squared Euclidean norm of ``design``.
 
     Notes
     -----
-    Lexicographic ordering gives strict priority to the first objective before considering the next.
-    The weighted sum can instead accept a change in either term when the total decreases.
+    A weighted sum accepts a change in either term when the total decreases. A lexicographic
+    ordering would instead give the group count strict priority over the magnitude.
     """
 
     return float(assignment.number_of_groups + 0.01 * np.sum(design**2))
@@ -69,14 +75,10 @@ def sharing_cost(design: np.ndarray, assignment: AssignmentScheme) -> float:
 def run(
     *, results_folder: str | Path | None = "RESULTS"
 ) -> tuple[BoxGrouping, BoxExhaustiveResult]:
-    """Print and return heuristic interval grouping and exhaustive product-family results.
+    """Print and return the heuristic grouping and the exhaustive product-family result.
 
-    Three products have one-dimensional good intervals: ``[0, 1]``, ``[0.5, 1.5]``,
-    and ``[2, 3]``. Products can share a component value where their intervals intersect.
-    The heuristic proposes compatible groups.
-    For this single component, enumerate all product-to-group assignments and solve each
-    continuous design problem that has a solution using :func:`sharing_cost`.
-    The function prints both assignments, the optimal design, and its cost.
+    The exhaustive search uses :func:`sharing_cost`. The module docstring describes the
+    problem and its analytic optimum.
 
     Parameters
     ----------
@@ -91,23 +93,8 @@ def run(
         First heuristic grouping proposed for the single component.
     optimization : BoxExhaustiveResult
         Assignment candidates and diagnostics per component.
-        ``best_by_component`` selects the lowest-cost eligible candidate for each component.
+        ``best_by_component`` holds the lowest-cost candidate with a design for each component.
         This example requests one component; the result is not a cost curve over variant counts.
-
-    Notes
-    -----
-    Exhaustive means enumerating the discrete assignments.
-    For each assignment with a solution, the default continuous solver uses local Sequential Least
-    Squares Programming (SLSQP). It does not certify global optimality for arbitrary costs.
-
-    This toy problem has an independent analytic optimum.
-    Products 0 and 1 share ``0.5``; product 2 uses ``2.0``.
-    Their shared interval is ``[0.5, 1]``; product 2 cannot share with either product.
-    At least two groups are therefore necessary.
-    Within these nonnegative intervals, the positive quadratic term is smallest at each lower bound.
-    The two-group cost is ``2 + 0.01 * (0.5**2 + 2.0**2) = 2.0425``.
-    Every three-group cost is at least three, so this two-group design is the global optimum here.
-    The printed optimal labels refer to this analytic reference, not a general solver guarantee.
     """
     with (
         nullcontext()

@@ -1,12 +1,12 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Map local component coordinates to full design vectors.
+"""Component layouts: the design variables that belong to each component.
 
-Each component has ordered zero-based column indices. Layout validation rejects overlapping or
-invalid indices.
-Complete layouts cover every design variable. Explicit partial layouts leave uncovered columns
-unavailable.
+A component layout gives each component an ordered tuple of zero-based columns of the full
+design vector. Local coordinate ``k`` of component ``c`` is full column ``indices[c][k]``.
+Components are disjoint: no column belongs to two components. A complete layout covers every
+column. A partial layout leaves the uncovered columns outside every component.
 """
 
 from __future__ import annotations
@@ -23,17 +23,27 @@ from .base import _strict_logical
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ComponentLayout(ImmutableArrayRecord):
-    """Validated disjoint zero-based indices for componentwise sampling.
+    """Validated disjoint component columns of a full design vector.
 
     Attributes
     ----------
     indices : tuple[IntArray, ...]
-        Zero-based component-to-design index arrays.
+        One nonempty array of zero-based full-design columns per component, in local
+        coordinate order. Construction stores read-only ``int64`` copies.
     dimension : int
-        Number of full-design variables.
-    require_complete : bool
-        If true, require component indices to cover every full-design variable
-        exactly once; if false, disjoint uncovered coordinates are allowed.
+        Number of full-design variables, a positive integer.
+    require_complete : bool, default=True
+        True requires the components to cover every column exactly once. False allows
+        uncovered columns.
+
+    Raises
+    ------
+    ValueError
+        ``dimension`` is not a positive integer, ``indices`` is empty, or a component is empty,
+        has an index outside ``range(dimension)``, or repeats a column. With
+        ``require_complete``, a column is not covered.
+    TypeError
+        ``require_complete`` is not a Boolean.
     """
 
     indices: tuple[IntArray, ...]
@@ -41,22 +51,7 @@ class ComponentLayout(ImmutableArrayRecord):
     require_complete: bool = True
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data.
-
-        No call-time inputs.
-
-        The method reads ``indices``, ``dimension``, and ``require_complete`` from the layout.
-        Dimension is a positive integer scalar; each component has nonempty integer indices.
-        The validator checks index range, uniqueness, and complete coverage when requested.
-        The method normalizes the indices to integer arrays and the coverage option to a
-        Boolean flag. This gives component assembly an unambiguous mapping to complete-design
-        columns.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         dimension = np.asarray(self.dimension)
         if (
             dimension.ndim != 0

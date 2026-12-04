@@ -4,16 +4,23 @@
 """Explore stored car-crash responses without evaluating a model in X-Ray.
 
 The example draws five-variable crash designs and evaluates the crash model once. It binds
-the resulting designs and direct quantities of interest to an X-Ray session. Each projection shows
-the stored rows whose other coordinates lie inside the solution box. Changing a
+the resulting designs and direct quantities of interest to an X-Ray session. Each projection
+shows the stored rows whose other coordinates lie inside the solution box. Changing a
 requirement relabels those rows without running the model again.
 
+A good design meets every performance requirement. The crash model has no physical
+feasibility requirement, so a good design is valid. A plot shows a different subset of the
+rows for each variable pair. No interpolation or model fills the gaps. An optimization trims
+the box with the stored evidence only: it cannot evaluate new designs and does not grow the
+box. A trimmed box describes its stored evidence and does not establish that every unsampled
+design inside it meets the requirements.
+
 A default run records a new ``RESULTS/xray_stored_data/<timestamp>`` run folder below the
-current folder. The folder holds the console output, a copy of the workbook, all source rows
-in ``stored_samples.npz``, and one X-Ray export folder. Last, the run writes ``Results.json``,
-the settings and the projection count in one strict JSON file that names the export folder,
-and prints its path. After the run folder closes, the run opens the interactive X-Ray window
-and waits until the user closes it.
+current folder. The folder holds the console output in ``Console Output.txt``, a copy of the
+workbook, all source rows in ``stored_samples.npz``, and one X-Ray export folder. Last, the
+run writes ``Results.json``, the settings and the projection count in one strict JSON file
+that names the export folder, and prints its path. After the run folder closes, the run opens
+the interactive X-Ray window and waits until the user closes it.
 ``run(results_folder=None, show_figures=False)`` writes no file, opens no window, and does
 not import the X-Ray application or its Qt toolkit. The script accepts ``--no-save``
 (no file) and ``--no-show`` (no window).
@@ -98,20 +105,15 @@ def _child_generator(generator: np.random.Generator) -> np.random.Generator:
 
     Notes
     -----
-    The X-Ray controller derives one such child generator for each computation
-    (``XRayController._child_rng``). The direct session path uses the same rule, so a run
-    draws the same samples whether it saves, shows, or keeps a window or does none of these.
+    The X-Ray controller derives one such child generator for each computation. The direct
+    session path uses the same rule, so a run draws the same samples whether it saves, shows,
+    or keeps a window or does none of these.
     """
     return np.random.default_rng(int(generator.integers(0, np.iinfo(np.int64).max)))
 
 
 def _check_crash_declarations(domain: XRayDomain) -> None:
     """Check that a workbook domain declares the inputs and outputs of the crash model.
-
-    Parameters
-    ----------
-    domain : XRayDomain
-        Domain parsed from the workbook.
 
     Raises
     ------
@@ -121,7 +123,7 @@ def _check_crash_declarations(domain: XRayDomain) -> None:
 
     Notes
     -----
-    The model :func:`car_crash_5d` is fixed: it reads ``[F1, F2, m, d1, d2]``, the impact
+    The model :func:`car_crash_5d` is fixed: it reads five design variables and the impact
     speed, and returns three responses. The check turns a late model error inside a run
     folder into an input error before the folder exists.
     """
@@ -151,10 +153,9 @@ def run(
 
     By default, the function reads the same workbook as ``xray_session.py``. It draws uniform
     designs over its design space, then calculates energy balance, peak acceleration, and force
-    order.
-    All later projection and optimization operations use only those stored rows. The function
-    checks the row count, the workbook, and ``monitor`` before it creates a run folder, so
-    invalid input creates no folder.
+    order. All later projection and optimization operations use only those stored rows. The
+    function checks the row count, the workbook, and ``monitor`` before it creates a run
+    folder, so invalid input creates no folder.
 
     A run that saves, shows, or keeps the window builds an X-Ray controller. The controller
     evaluates the projections, draws them, and exports them into the run folder. The window
@@ -169,13 +170,13 @@ def run(
         densely. A projection retains only rows inside the box in its other variables.
     workbook_file : str | Path, default=WORKBOOK
         An ``.xlsx`` or ``.ods`` X-Ray workbook, by default the packaged
-        ``XRayInputCarCrash.xlsx``. It must declare the five crash design variables
-        ``[F1, F2, m, d1, d2]``, one impact-speed parameter, and the three crash quantities
-        of interest, in the model's column order. The run checks these counts before it
-        creates a run folder and copies the workbook into the run folder under its own name.
+        ``XRayInputCarCrash.xlsx``. It must declare the five crash design variables (the two
+        stage forces, the mass, and the two crush distances), one impact-speed parameter, and
+        the three crash quantities of interest, in the model's column order. The run checks
+        these counts before it creates a run folder and copies the workbook into the run
+        folder under its own name.
     optimize : bool, default=False
-        Trim the solution box using stored evidence before drawing projections.
-        The operation cannot evaluate new designs and does not grow the box.
+        Trim the solution box with the stored evidence before drawing projections.
     rng : numpy.random.Generator | int | None, default=5
         Generator or seed for the initial designs and any randomized classification.
         A supplied generator advances. An integer creates a private generator.
@@ -188,11 +189,8 @@ def run(
         connected monitor; the domain still records the requested number.
     results_folder : str | Path | None, default="RESULTS"
         Parent of a new ``<results_folder>/xray_stored_data/<timestamp>`` run folder. A
-        relative path starts at the current folder. The run folder records the console output
-        in ``Console Output.txt``, a copy of the workbook, all source rows in
-        ``stored_samples.npz``, one ``XRay-<timestamp>`` export folder, and last
-        ``Results.json`` with the settings, the projection count, and the name of the export
-        folder (the archive and the export keep the rows). The window's Save command later
+        relative path starts at the current folder. The module docstring lists the files. The
+        export folder is named ``XRay-<timestamp>``. The Save command of the window later
         writes into the same run folder. The console prints the run folder first. None writes
         no file.
     show_figures : bool, default=True
@@ -226,12 +224,6 @@ def run(
 
     Notes
     -----
-    A design is good when every crash quantity meets its performance requirements.
-    The crash model has no physical feasibility requirements, so a good design is valid.
-    A plot shows a different subset for each variable pair. No interpolation or model
-    fills the gaps. A trimmed box describes its stored evidence and does not establish
-    that every unsampled design inside it meets the requirements.
-
     The window opens after the run folder closes, because an open run folder holds a
     process-wide lock on the console streams. A waiting window keeps the call active until
     the user closes it. A kept window responds to the user only while a Qt event loop runs,

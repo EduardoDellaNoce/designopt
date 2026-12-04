@@ -1,18 +1,71 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Train and query support-vector classifiers for active learning.
+"""Support-vector classifiers that learn which designs meet response limits.
 
-Classify designs by inclusive response limits and return labels with signed decision scores.
-Candidates near zero decision score lie near the fitted classification boundary.
-A one-class model supports initialization when all observed labels are the same.
+A design gets the label True when every selected response satisfies its inclusive limits
+(:func:`classify_designs`). A classifier fitted to labeled designs predicts the label of a
+new design without an expensive evaluation. :func:`train_svm_active` selects the designs
+to evaluate by active learning. The classifier fits only the Boolean labels, so infinite
+responses are valid evaluation results.
 
-A support-vector machine fits a boundary using selected training points called support
-vectors.
-A signed decision score indicates the predicted side of that boundary; its magnitude is
-not necessarily geometric distance.
-A one-class model learns the region occupied by observations when only one label is
-available.
+Support-vector machine (SVM). An SVM separates the two labels with a boundary that depends
+only on selected training points, the support vectors. For each design it returns a signed
+decision score. The sign gives the predicted side of the boundary. The magnitude is not
+necessarily a distance in design coordinates, and its scale depends on the estimator. A score
+near zero marks a design near the boundary, where the predicted label is least certain.
+
+Kernel. The Gaussian, or radial basis function (RBF), kernel
+``exp(-||u - v||**2 / s**2)`` compares two standardized designs ``u`` and ``v``. The kernel
+scale ``s`` sets how far the influence of one training point reaches. scikit-learn uses
+``gamma = 1 / s**2`` instead. The box constraint ``C`` sets the penalty of a training point
+on the wrong side of the boundary. A large ``C`` follows the training labels closely; a
+small ``C`` gives a smoother boundary.
+
+Preprocessing. The fit gives each label the same total observation weight: a uniform class
+prior. A rare label, often the True label of a demanding requirement, then keeps the same
+influence on the boundary as the common label. These weights scale the box constraint of
+each row. With unit observation weights, the result equals scikit-learn
+``class_weight='balanced'``. The fit also standardizes each design column with the
+weighted mean and standard deviation, so the kernel geometry does not depend on the units
+of the design variables. A column without spread is only centered.
+
+One-class model. Before both labels are observed, no boundary between them can be fitted.
+A one-class SVM then learns a boundary around the observed designs. Designs near that
+envelope are where the other label can appear, so active learning can start from one label.
+
+Hyperparameter search. ``C`` and ``s`` change the boundary strongly, and no single pair
+suits every problem. The two-class fit can therefore select them by random search with
+cross-validation. Random search needs no model of the score, and for a fixed budget it
+covers each influential parameter better than a grid does. A validation partition splits
+the training rows into folds. The fit without the rows of one fold predicts those rows:
+out-of-fold predictions. Each fold standardizes and weights its own training rows, so no
+validation row influences the preprocessing of the fit that predicts it. The score of a
+pair is the balanced accuracy, the mean of the two class recalls, of all out-of-fold
+predictions together: the pooled score. A pooled score gives each row the same weight. It
+is steadier than a mean of fold scores when the folds are small, as early in active
+learning. Stratified folds hold about the same share of each label.
+
+Active learning. Each round draws a pool of candidate designs, ranks it by absolute decision
+score, and evaluates the candidates nearest zero (uncertainty sampling). The new labels
+refine the boundary where the classifier is least certain. The evaluation ledger records
+the coordinates of every training and evaluated design. Exact coordinates identify a known
+design; nearby coordinates remain distinct.
+
+Limits. The fitted boundary reproduces the labels of the evaluated designs only
+approximately, and it certifies no accuracy at unseen designs. A classifier resumed with
+labels of another rule would answer neither question, so a resumed run requires the
+:class:`ClassificationPredicate` of the earlier labels.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designoptpy.surrogate import classify_designs, train_svm_classifier
+>>> x = np.linspace(0.0, 1.0, 21).reshape(-1, 1)
+>>> labels = classify_designs(x, upper_limits=0.5)
+>>> model = train_svm_classifier(x, labels)
+>>> model.predict(np.array([[0.1], [0.9]])).labels
+array([ True, False])
 """
 
 from __future__ import annotations
@@ -84,13 +137,13 @@ def _binary_labels(value: ArrayLike) -> BoolArray:
     Returns
     -------
     ndarray of bool, shape (n_labels,)
-        Flattened labels. A numeric 1 becomes True and a numeric 0 becomes False.
+        Flattened labels.
 
     Raises
     ------
     ValueError
-        If any value is missing (NaN), infinite, or not 0/1. A signed encoding such
-        as -1/+1 is an error, so a label is never guessed.
+        If any value is NaN, infinite, or not 0/1. A signed encoding such as -1/+1 is an
+        error, so a label is never guessed.
     """
     if not is_binary_label_array(value):
         raise ValueError("labels must contain boolean or finite 0/1 values")
@@ -99,51 +152,32 @@ def _binary_labels(value: ArrayLike) -> BoolArray:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ClassificationPrediction(ImmutableArrayRecord):
-    """Predicted Boolean labels and signed decision-boundary distances.
+    """Predicted labels and signed decision scores of a classifier.
+
+    Fields cannot be reassigned, and the arrays are read-only copies.
 
     Parameters
     ----------
     labels : array_like of bool or 0/1, shape (n_sample,)
-        Predicted class labels; ``True`` denotes a design satisfying selected
-        inclusive measure limits. The record stores a flattened Boolean copy.
+        Predicted labels; True means that the design meets the selected limits. Stored
+        as a flattened Boolean array.
     boundary_distance : array_like of float, shape (n_sample,)
-        Finite classifier decision scores. Values closest to zero are most
-        uncertain; their absolute scale is estimator dependent. The record stores a
-        flattened float64 copy.
+        Finite signed decision scores, not necessarily distances (see the module
+        docstring). The score nearest zero is the least certain. Stored as a flattened
+        float64 array.
 
     Raises
     ------
     ValueError
-        If a label is not Boolean or finite 0/1. If a score is not real, NaN, or
-        infinite. If the label and score counts differ.
-
-    Notes
-    -----
-    The score is a classifier decision value, not necessarily distance in coordinate
-    units. Boolean labels contain only True or False. The record prevents field reassignment
-    and protects independent array copies against ordinary writes. This result is
-    immutable through its public fields.
+        If a label is not Boolean or finite 0/1, a score is not real or not finite, or
+        the label and score counts differ.
     """
 
     labels: BoolArray
     boundary_distance: FloatArray
 
     def __post_init__(self) -> None:
-        """Normalize aligned label/score vectors and reject NaN or infinite scores.
-
-        No call-time inputs.
-
-        The method reads ``labels`` and ``boundary_distance`` from this result. Binary
-        labels and finite real signed distances form aligned one-dimensional vectors.
-        The method copies arrays into read-only storage. A finite distance is
-        classification evidence; it does not independently certify the accuracy of the
-        classifier.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Check the labels and scores and store them as flattened read-only copies."""
         labels = _binary_labels(self.labels)
         distance = _real_numeric_array(self.boundary_distance, "boundary_distance").reshape(-1)
         if distance.shape != labels.shape or np.any(~np.isfinite(distance)):
@@ -156,19 +190,19 @@ class ClassificationPrediction(ImmutableArrayRecord):
 def validate_classification_batch(
     prediction: ClassificationPrediction, expected_rows: int
 ) -> ClassificationPrediction:
-    """Validate one classifier label and distance for each requested design.
+    """Check that a classifier prediction holds one label for each query row.
 
     Parameters
     ----------
     prediction : ClassificationPrediction
-        Classifier response. Its fields are immutable (cannot be changed).
+        Classifier output.
     expected_rows : int
-        Nonnegative number of requested query rows. Zero is valid.
+        Number of query rows, at least 0.
 
     Returns
     -------
     ClassificationPrediction
-        The same prediction object, unchanged.
+        The same object, unchanged.
 
     Raises
     ------
@@ -184,66 +218,43 @@ def validate_classification_batch(
 
 
 class ClassificationModel(Protocol):
-    """Classifier protocol retaining sample-major training data and signed predictions.
+    """Interface of a fitted classifier that keeps its training data.
 
-    Sample-major data contains one row per design. A Python Protocol specifies required
-    attributes and methods without requiring inheritance. Matching these members is
-    called structural typing.
+    A class matches this protocol by its members, without inheritance (structural typing).
+    :func:`train_svm_active` reads the training data to resume a run from the model.
     """
 
     @property
     def design_samples(self) -> FloatArray:
-        """Return fitted finite designs with shape ``(n_sample, n_design)``.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        numpy.ndarray
-            Sample-major (one row per sample) design matrix retained by the fitted classifier.
-        """
+        """Finite training designs, one row per design, shape ``(n_sample, n_design)``."""
         ...
 
     @property
     def labels(self) -> BoolArray:
-        """Return one stored Boolean class label per training design.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        numpy.ndarray
-            Boolean vector with shape ``(n_sample,)`` aligned with :attr:`design_samples`.
-        """
+        """Training labels, shape ``(n_sample,)``, aligned with :attr:`design_samples`."""
         ...
 
     def predict(self, designs: FloatArray) -> ClassificationPrediction:
-        """Classify sample-major designs and return labels plus signed scores.
+        """Classify designs and return their labels and signed decision scores.
 
         Parameters
         ----------
         designs : numpy.ndarray
-            Finite design matrix with shape ``(n_query, n_design)``.
+            Finite designs, one row per design, shape ``(n_query, n_design)``.
 
         Returns
         -------
         ClassificationPrediction
-            Boolean labels and finite signed decision scores for every query row.
-
-        Notes
-        -----
-        Sample-major means one row per design. Decision scores indicate the predicted
-        side of the fitted boundary.
+            One label and one finite score per query row.
         """
         ...
 
 
 class ClassificationTrainer(Protocol):
-    """Train a classifier while retaining one- and two-class options.
+    """Interface of a function or callable object that fits a :class:`ClassificationModel`.
 
-    The trainer is a function or callable object supplied to fit the model.
-    A Python Protocol specifies its call interface without requiring inheritance.
-    Matching that interface by available methods is structural typing.
+    :func:`train_svm_active` calls it with all training data after the initial evaluation
+    and after each round. A callable matches by its signature (structural typing).
     """
 
     def __call__(
@@ -253,17 +264,17 @@ class ClassificationTrainer(Protocol):
         two_class_options: Mapping[str, object] | None,
         one_class_options: Mapping[str, object] | None,
     ) -> ClassificationModel:
-        """Fit and return a classifier using optional two-/one-class estimator options.
+        """Fit a classifier to labeled designs.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Finite training designs, one row per sample, with ``n_samples >= 1``.
+            Finite training designs, one row per design, with ``n_samples >= 1``.
         labels : ndarray of bool, shape (n_samples,)
-            Training labels. All labels can be equal; a trainer then fits a one-class
+            Training labels. All labels can be equal; the trainer then fits a one-class
             model.
         two_class_options, one_class_options : mapping or None
-            Estimator options passed unchanged from the workflow.
+            Options of :func:`train_svm_active`, passed unchanged.
 
         Returns
         -------
@@ -275,51 +286,45 @@ class ClassificationTrainer(Protocol):
 
 @dataclass(slots=True)
 class SklearnSvmClassifier:
-    """Typed adapter around a locally imported sklearn ``SVC`` or ``OneClassSVM``.
+    """Fitted scikit-learn SVM with its training data and standardization.
+
+    :func:`train_svm_classifier` builds it around an ``SVC`` (two labels) or a
+    ``OneClassSVM`` (one label). Callers pass designs in original coordinates; the adapter
+    applies the stored standardization before every estimator call.
 
     Parameters
     ----------
     estimator : sklearn-compatible estimator
-        Fitted estimator providing ``decision_function`` and, for two classes,
-        ``predict``. It works in the standardized coordinates when ``center`` is set.
+        Fitted estimator with ``decision_function`` and, for two labels, ``predict``. It
+        works in standardized coordinates when ``center`` is set.
     design_samples : ndarray, shape (n_sample, n_design)
-        Finite real training designs with at least one row, in original coordinates.
-        The adapter stores a float64 copy.
+        Finite training designs in original coordinates, at least one row. Stored as a
+        float64 copy.
     labels : array_like of bool or 0/1, shape (n_sample,)
-        Training labels, one per design row. The adapter stores a Boolean copy.
-    one_class_label : bool, optional
-        Class represented by a one-class estimator; ``None`` selects normal
-        two-class prediction semantics.
-    center, scale : ndarray of shape (n_design,), optional
-        Standardization of the estimator input: ``(x - center) / scale``. ``scale`` is
-        positive and finite. None (both) passes original coordinates to the estimator.
-    box_constraint : float, optional
-        Selected box constraint ``C`` of a two-class fit. None when unknown or for a
-        one-class fit.
-    kernel_scale : float, optional
-        Selected Gaussian kernel scale ``s`` in standardized units; the estimator uses
-        ``gamma = 1 / s**2``. None when the estimator has no numeric gamma.
-    search_score : float, optional
-        Best pooled out-of-fold balanced accuracy of the hyperparameter search. None
+        Training labels. Stored as a Boolean copy.
+    one_class_label : bool or None, default=None
+        The sole label of a one-class fit. None selects two-class prediction.
+    center, scale : ndarray of shape (n_design,) or None, default=None
+        Standardization ``(x - center) / scale`` of the estimator input, with finite
+        ``center`` and positive finite ``scale``. Give both or neither; None passes
+        original coordinates. Stored as copies.
+    box_constraint : float or None, default=None
+        Box constraint ``C`` of a two-class fit. None when unknown or for a one-class fit.
+    kernel_scale : float or None, default=None
+        Kernel scale ``s`` in standardized units, ``gamma = 1 / s**2``. None when the
+        estimator ``gamma`` is not a positive number.
+    search_score : float or None, default=None
+        Best pooled balanced accuracy of the hyperparameter search, in ``[0, 1]``. None
         when no search ran.
 
     Raises
     ------
     ValueError
-        If ``design_samples`` is not a finite real matrix with at least one row.
-        If a label is not Boolean or finite 0/1.
-        If the label count differs from the row count.
-        If ``one_class_label`` differs from a stored training label.
-        If ``center`` and ``scale`` are not both None or both finite vectors of the
-        design width with positive ``scale``.
-
-    Notes
-    -----
-    An adapter presents a common interface around another estimator. SVC means
-    support-vector classification. OneClassSVM fits the region occupied by one observed
-    class. Support vectors are training points that define its fitted boundary.
-    The adapter applies the stored standardization before every prediction, so callers
-    always pass original design coordinates.
+        If ``design_samples`` is not a finite real matrix with at least one row. If a
+        label is not Boolean or finite 0/1, or the label count differs from the row
+        count. If ``one_class_label`` differs from a training label. If only one of
+        ``center`` and ``scale`` is given, or they are not finite vectors of the design
+        width with positive ``scale``.
     """
 
     estimator: object
@@ -333,22 +338,7 @@ class SklearnSvmClassifier:
     search_score: float | None = None
 
     def __post_init__(self) -> None:
-        """Validate/copy aligned training data, standardization, and one-class labels.
-
-        No call-time inputs.
-
-        The method reads sample-major training designs, binary labels, an optional
-        one-class label, and optional center/scale vectors. Training rows must be
-        nonempty and finite. Center and scale are supplied together, have one value per
-        design column, and scale is positive finite. The method copies training and
-        standardization arrays. A one-class label must match every stored label; no
-        separating boundary is fitted here.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Check the training data and the standardization, and store copies."""
         samples = _real_numeric_array(self.design_samples, "design_samples")
         labels = _binary_labels(self.labels)
         if (
@@ -380,55 +370,35 @@ class SklearnSvmClassifier:
 
     @property
     def is_one_class(self) -> bool:
-        """Whether this adapter uses a one-class decision-function convention.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        bool
-            ``True`` when :attr:`one_class_label` identifies the sole class
-            represented during fitting.
-
-        Notes
-        -----
-        A one-class estimator learns the region occupied by observations of the sole
-        available class.
-        """
+        """Whether the adapter holds a one-class fit (:attr:`one_class_label` is set)."""
         return self.one_class_label is not None
 
     def decision_function(self, designs: FloatArray) -> FloatArray:
-        """Return positive-for-True signed scores for public boundary plotting.
+        """Return signed decision scores that are positive for the label True.
 
         Parameters
         ----------
         designs : ndarray of shape (n_samples, n_dimensions)
-            Finite query designs with the training width.
+            Finite designs in original coordinates, with the training width. Zero rows
+            are valid.
 
         Returns
         -------
         ndarray of shape (n_samples,)
-            Finite decision scores. A positive score predicts True and a negative score
-            predicts False, for two-class and one-class fits alike.
+            Finite scores. A positive score predicts True and a negative score predicts
+            False, for two-class and one-class fits alike.
 
         Raises
         ------
         ValueError
             If ``designs`` is not a finite matrix with the training width, or the estimator
-            returns nonfinite scores or not one score per query row. The messages are
-            those of :meth:`predict` for the same scores.
+            returns nonfinite scores or not one score per row.
 
         Notes
         -----
-        A one-class estimator scores its own class as positive. When the sole class is
-        False, the method negates the score, so the sign always points toward True. A
-        plot of the zero level then separates the predicted labels.
-
-        A decision score indicates the predicted boundary side. Its magnitude is not
-        necessarily geometric distance.
-
-        The method calls only the estimator decision function. It does not call the
-        estimator ``predict``, whose labels a score does not need, so a two-class fit
+        A one-class estimator scores its own label as positive. When that label is False,
+        the method negates the scores, so the zero level separates the predicted labels in
+        a plot. The method does not call the estimator ``predict``, so a two-class fit
         evaluates its kernel once per query.
         """
         samples, score = self._standardized_scores(designs)
@@ -442,22 +412,22 @@ class SklearnSvmClassifier:
         return -score if self.one_class_label is False else score
 
     def _standardized_scores(self, designs: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Validate and standardize designs, then return them with the raw estimator scores.
+        """Check and standardize designs; return them with the raw estimator scores.
 
         Parameters
         ----------
         designs : numpy.ndarray
-            Finite query matrix, one row per design, with the training width. Zero rows
-            are valid.
+            Finite designs, one row per design, with the training width. Zero rows are
+            valid.
 
         Returns
         -------
         samples : ndarray of shape (n_samples, n_dimensions)
             The designs in the standardized coordinates of the estimator.
         distance : ndarray
-            Flattened estimator decision scores in the estimator's sign convention. The
-            function does not check their finiteness or their count, so each caller
-            reports a malformed score vector with its own messages and in its own order.
+            Flattened scores in the sign convention of the estimator. Their finiteness and
+            count are not checked, so each caller reports a malformed score vector with
+            its own messages.
 
         Raises
         ------
@@ -480,21 +450,11 @@ class SklearnSvmClassifier:
 
     @property
     def support_vectors_(self) -> FloatArray:
-        """Return support vectors in original training-design coordinates.
+        """Support vectors in original design coordinates, shape ``(n_support, n_design)``.
 
-        No call-time inputs.
-
-        Returns
-        -------
-        ndarray of shape (n_support, n_dimensions)
-            Finite copies of the training rows that the estimator reports in
-            ``support_``. An estimator that reports no ``support_`` indices gives an
-            empty ``(0, n_dimensions)`` matrix.
-
-        Notes
-        -----
-        Support vectors are the selected training points that define the fitted
-        support-vector machine boundary.
+        The rows are copies of the training rows that the estimator lists in ``support_``,
+        or in the ``support_`` of the last step of a pipeline. An estimator that lists
+        none gives an empty ``(0, n_design)`` matrix.
         """
         estimator = cast(Any, self.estimator)
         indices = getattr(estimator, "support_", None)
@@ -505,33 +465,28 @@ class SklearnSvmClassifier:
         return self.design_samples[np.asarray(indices, dtype=np.int64)].copy()
 
     def predict(self, designs: FloatArray) -> ClassificationPrediction:
-        """Classify finite sample-major designs using estimator decision scores.
+        """Classify designs given in original coordinates.
 
         Parameters
         ----------
         designs : numpy.ndarray
-            Finite query matrix, one row per design (sample-major), with the same
-            number of columns as the retained training designs. Zero rows are valid.
+            Finite designs, one row per design, with the training width. Zero rows are
+            valid.
 
         Returns
         -------
         ClassificationPrediction
-            One Boolean label and finite decision score per query row. For a
-            one-class fit, nonnegative scores select ``one_class_label``.
+            One label and one finite score per row. A two-class fit takes the labels from
+            the estimator ``predict``. A one-class fit gives ``one_class_label`` for a
+            nonnegative score. The scores keep the sign convention of the estimator, so
+            unlike :meth:`decision_function` they are positive for the label False in a
+            one-class fit of False.
 
         Raises
         ------
         ValueError
             If ``designs`` is not a finite matrix with the training width, or the
-            estimator returns non-finite scores or non-binary labels.
-
-        Notes
-        -----
-        The method first standardizes the designs with the stored ``center`` and
-        ``scale``, because the estimator was fitted on standardized coordinates. For
-        one-class fits, a
-        nonnegative score maps to ``one_class_label``; otherwise sklearn's two-class
-        prediction is converted to Boolean.
+            estimator returns nonfinite scores, nonbinary labels, or not one per row.
         """
         samples, distance = self._standardized_scores(designs)
         if samples.shape[0] == 0:
@@ -547,11 +502,9 @@ class SklearnSvmClassifier:
 
 
 SVM_HYPERPARAMETER_SEED = 0
-"""Seed of the fallback generator of the support-vector hyperparameter search.
+"""Seed of the SVM hyperparameter search when :func:`train_svm_classifier` gets no ``rng``.
 
-:func:`train_svm_classifier` uses it when ``rng`` is omitted, so repeated default fits of
-the same data select the same hyperparameters, as :func:`cross_validate` does for its
-partition.
+A fixed seed makes repeated default fits of the same data select the same hyperparameters.
 """
 
 _SVM_SEARCH_RANGE = (1e-3, 1e3)
@@ -559,23 +512,7 @@ _SVM_SEARCH_RANGE = (1e-3, 1e3)
 
 
 def _validate_repartition(value: object) -> None:
-    """Check the ``repartition`` field of a search validation record.
-
-    Parameters
-    ----------
-    value : object
-        Candidate field value.
-
-    Returns
-    -------
-    None
-        The check passes without a change.
-
-    Raises
-    ------
-    TypeError
-        If ``value`` is not a built-in Boolean.
-    """
+    """Raise TypeError unless a ``repartition`` value is a built-in bool."""
     if not isinstance(value, bool):
         raise TypeError("repartition must be bool")
 
@@ -584,11 +521,9 @@ def _validate_repartition(value: object) -> None:
 class SvmKFoldValidation:
     """Stratified k-fold validation of the SVM hyperparameter search (the default).
 
-    The search deals the training rows to ``K = min(fold_count, n_rows)`` stratified folds.
-    It fits each trial on the rows outside one fold and predicts the rows of that fold,
-    for every fold. So every row gets one out-of-fold prediction, and the trial score
-    pools all of them. Cost: ``K * hyperparameter_trials + 1`` SVC fits per two-class
-    model, 251 with the defaults and at least five rows.
+    The search deals the training rows to ``K = min(fold_count, n_rows)`` stratified folds,
+    so every row gets one out-of-fold prediction. Cost: ``K * hyperparameter_trials + 1``
+    SVC fits per two-class model.
 
     Attributes
     ----------
@@ -596,8 +531,8 @@ class SvmKFoldValidation:
         Requested number of folds, at least 2. Fewer rows than folds give one fold per
         row. More folds train each fit on more rows and cost more fits.
     repartition : bool, default=False
-        False deals the rows once and scores every trial on the same folds. True deals
-        new folds for every trial.
+        False deals the folds once and scores every trial on them. True deals new folds
+        for every trial.
 
     Raises
     ------
@@ -611,7 +546,11 @@ class SvmKFoldValidation:
     Dealing rule: the search shuffles the rows of each label, places the label groups one
     after the other (False, then True), and deals the whole sequence to the folds in one
     continuous modulo-K order. Each fold then holds about ``n_k / K`` rows of each label
-    ``k``.
+    ``k``. The rows of one label occupy consecutive positions, and the dealing never gives
+    two consecutive positions to one fold. So when each label has at least two rows, every
+    training part keeps both labels. This holds also for a label with fewer rows than
+    folds, which scikit-learn ``StratifiedKFold`` rejects; that label is then absent from
+    some validation folds, which the pooled score tolerates.
 
     Tradeoff of ``repartition=True``: one fixed partition favors the settings that suit
     its particular folds. New folds for every trial average out this partition luck, so
@@ -624,22 +563,7 @@ class SvmKFoldValidation:
     repartition: bool = False
 
     def __post_init__(self) -> None:
-        """Validate the fold count and the repartition flag.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            The fold count is stored as a built-in ``int``.
-
-        Raises
-        ------
-        TypeError
-            If ``fold_count`` is not an integer, or ``repartition`` is not bool.
-        ValueError
-            If ``fold_count`` is below 2.
-        """
+        """Check the fields and store ``fold_count`` as a built-in ``int``."""
         object.__setattr__(
             self, "fold_count", validate_integer(self.fold_count, "fold_count", minimum=2)
         )
@@ -650,15 +574,15 @@ class SvmKFoldValidation:
 class SvmHoldoutValidation:
     """Stratified holdout validation of the SVM hyperparameter search.
 
-    The search keeps a fraction of the rows of each label apart as validation rows and
-    trains each trial once on the other rows. The trial score uses only the validation
-    rows. Cost: ``hyperparameter_trials + 1`` SVC fits per two-class model, the cheapest
-    validation, but each score rests on fewer rows than a k-fold score.
+    The search keeps a share of the rows of each label apart as validation rows and trains
+    each trial once on the other rows. The trial score uses only the validation rows.
+    Cost: ``hyperparameter_trials + 1`` SVC fits per two-class model, the cheapest
+    validation. Tradeoff: each score rests on fewer rows than a k-fold score.
 
     Attributes
     ----------
     fraction : float
-        Share of the rows of each label that validates, in ``(0, 1)``.
+        Share of the rows of each label that validates, in ``(0, 1)``. No default.
     repartition : bool, default=False
         False draws one holdout split for all trials. True draws a new split for every
         trial; see :class:`SvmKFoldValidation` for the tradeoff.
@@ -685,23 +609,7 @@ class SvmHoldoutValidation:
     repartition: bool = False
 
     def __post_init__(self) -> None:
-        """Validate the holdout fraction and the repartition flag.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            The fraction is stored as a built-in ``float``.
-
-        Raises
-        ------
-        TypeError
-            If ``fraction`` is a Boolean or not a real number, or ``repartition`` is not
-            bool.
-        ValueError
-            If ``fraction`` is not finite or lies outside ``(0, 1)``.
-        """
+        """Check the fields and store ``fraction`` as a built-in ``float``."""
         if isinstance(self.fraction, (bool, np.bool_)) or not isinstance(
             self.fraction, (int, float, np.integer, np.floating)
         ):
@@ -715,17 +623,17 @@ class SvmHoldoutValidation:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SvmPartitionValidation(ImmutableArrayRecord):
-    """Caller-supplied partition of the SVM hyperparameter search.
+    """Caller-supplied fold assignment of the SVM hyperparameter search.
 
-    ``folds[i]`` is the zero-based fold of training row ``i``. The search fits each trial
-    on the rows outside one fold and predicts the rows of that fold, for every fold, so
+    ``folds[i]`` is the zero-based fold of training row ``i``. As in k-fold validation,
     every row validates once. Cost: ``K * hyperparameter_trials + 1`` SVC fits for ``K``
-    folds. A supplied partition draws no random numbers.
+    folds. A supplied partition draws no random numbers and cannot repartition.
 
     Attributes
     ----------
     folds : ndarray of int, shape (n_rows,)
-        Zero-based fold of each training row, stored as a read-only ``int64`` copy.
+        Zero-based fold of each training row. No default. Stored as a read-only ``int64``
+        copy.
 
     Raises
     ------
@@ -735,34 +643,19 @@ class SvmPartitionValidation(ImmutableArrayRecord):
 
     Notes
     -----
-    A supplied partition fits exactly one training set, with one row count. Use it with
+    A supplied partition fits one training set with a fixed row count. Use it with
     :func:`train_svm_classifier`. :class:`PeriodicSearchSvmTrainer` rejects it, because
-    an active-learning run changes the row count at every update.
+    an active-learning run adds rows at every update.
 
-    When a search runs, it checks the partition before any fit: one fold per training
-    row, folds numbered ``0`` to ``K - 1`` with every fold nonempty, at least two folds,
-    and both labels in the training part (the rows outside the fold) of every fold. A
-    repartition is not possible, because a fixed assignment has nothing to draw again.
+    A search checks the partition before any fit. It requires one fold per training row,
+    folds numbered ``0`` to ``K - 1`` without gaps, at least two folds, and both labels in
+    the training part (the rows outside the fold) of every fold.
     """
 
     folds: IntArray
 
     def __post_init__(self) -> None:
-        """Validate the fold assignment and store a read-only ``int64`` copy.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            The assignment is stored as a read-only ``int64`` array.
-
-        Raises
-        ------
-        ValueError
-            If ``folds`` is not a one-dimensional array of nonnegative integers, or if a
-            fold number exceeds the ``int64`` maximum.
-        """
+        """Check the fold assignment and store a read-only ``int64`` copy."""
         folds = np.asarray(self.folds)
         if folds.ndim != 1 or not np.issubdtype(folds.dtype, np.integer) or np.any(folds < 0):
             raise ValueError("search partition folds must be nonnegative integers")
@@ -779,17 +672,7 @@ type SvmSearchValidation = SvmKFoldValidation | SvmHoldoutValidation | SvmPartit
 
 
 def _resolve_search_validation(value: SvmSearchValidation | None) -> SvmSearchValidation:
-    """Check a ``search_validation`` value and replace None by the default k-fold record.
-
-    Parameters
-    ----------
-    value : SvmSearchValidation or None
-        Caller value. None means ``SvmKFoldValidation()``, five stratified folds.
-
-    Returns
-    -------
-    SvmSearchValidation
-        The supplied record, or the default record.
+    """Check a ``search_validation`` value; replace None by ``SvmKFoldValidation()``.
 
     Raises
     ------
@@ -807,7 +690,7 @@ def _resolve_search_validation(value: SvmSearchValidation | None) -> SvmSearchVa
 
 
 def _class_prior_weights(target: BoolArray, weights: FloatArray | None) -> FloatArray:
-    """Return observation weights normalized to a uniform class prior.
+    """Return observation weights normalized to a uniform class prior (see the module docstring).
 
     Parameters
     ----------
@@ -821,19 +704,13 @@ def _class_prior_weights(target: BoolArray, weights: FloatArray | None) -> Float
     ndarray of shape (n_samples,)
         ``w_j / (K * W_k)`` for an observation j of class k. ``W_k`` is the weight sum of
         class k and K is the number of classes present. The weights of each class sum to
-        ``1 / K``, so all weights sum to one.
+        ``1 / K``, so all weights sum to one. With unit weights, ``n`` times these weights
+        is the scikit-learn ``class_weight='balanced'`` value ``n / (K * n_k)``.
 
     Raises
     ------
     ValueError
         If a class present in ``target`` has zero total weight.
-
-    Notes
-    -----
-    This is a uniform class prior: every class receives the same total weight, whatever its row
-    count. With unit weights, ``n`` times these weights equals scikit-learn
-    ``class_weight='balanced'``, ``n / (K * n_k)``. A rare requirement-satisfying class keeps the
-    same influence on the boundary as the common class.
     """
     base = np.ones(target.shape[0]) if weights is None else weights
     classes = np.unique(target)
@@ -866,10 +743,9 @@ def _svc_standardization(
     Returns
     -------
     prior : ndarray of shape (n_samples,)
-        Class-prior weights that sum to one (see ``_class_prior_weights``).
+        Class-prior weights that sum to one (see :func:`_class_prior_weights`).
     center, scale : ndarray of shape (n_dimensions,)
-        Weighted standardization of the estimator input (see
-        ``_weighted_standardization``).
+        Weighted standardization of the estimator input.
 
     Raises
     ------
@@ -878,8 +754,8 @@ def _svc_standardization(
 
     Notes
     -----
-    The preprocessing depends only on the training rows, not on ``C`` or the kernel
-    scale. The hyperparameter search therefore prepares each fold once for all trials.
+    The result depends only on the training rows, not on ``C`` or the kernel scale, so
+    the hyperparameter search prepares each fold once for all trials.
     """
     prior = _class_prior_weights(target, weights)
     center, scale = _weighted_standardization(samples, prior)
@@ -900,11 +776,11 @@ def _fit_standardized_svc(
     Parameters
     ----------
     standardized : ndarray of shape (n_samples, n_dimensions)
-        Training designs after the standardization of ``_svc_standardization``.
+        Training designs after the standardization of :func:`_svc_standardization`.
     target : ndarray of bool, shape (n_samples,)
         Training labels with both labels present.
     prior : ndarray of shape (n_samples,)
-        Class-prior weights of the same rows, from ``_svc_standardization``.
+        Class-prior weights of the same rows, from :func:`_svc_standardization`.
     metadata : FitMetadataPolicy
         Fit metadata aligned with the rows.
     options : mapping
@@ -921,8 +797,9 @@ def _fit_standardized_svc(
 
     Notes
     -----
-    The function passes ``n`` times the class-prior weights as ``sample_weight``.
-    scikit-learn then uses the per-observation box constraint ``C * n * w_j``.
+    The function passes ``n`` times the class-prior weights as ``sample_weight``, so
+    scikit-learn uses the box constraint ``C * n * w_j`` for row ``j``. The weights then
+    average one, and ``C`` keeps its usual scale.
     """
     from sklearn.svm import SVC
 
@@ -938,7 +815,9 @@ def _fit_standardized_svc(
 def _stratified_folds(
     target: BoolArray, generator: np.random.Generator, fold_count: int = 5
 ) -> IntArray:
-    """Assign each row to one of ``min(fold_count, n_rows)`` stratified cross-validation folds.
+    """Assign each row to one of ``min(fold_count, n_rows)`` stratified folds.
+
+    The dealing rule and its guarantee are in :class:`SvmKFoldValidation`.
 
     Parameters
     ----------
@@ -954,23 +833,6 @@ def _stratified_folds(
     ndarray of int, shape (n_rows,)
         Zero-based fold of each row, from 0 to ``min(fold_count, n_rows) - 1``. Every fold
         holds at least one row.
-
-    Notes
-    -----
-    This is a stratified K-fold rule. The function shuffles the rows of each label, places the label
-    groups one after the other (False, then True), and deals the whole sequence to the folds in one
-    continuous modulo-K order. The sequence does not restart for each label. Each fold therefore
-    holds about ``n_k / K`` rows of each label ``k``. With fewer rows than ``fold_count``, K equals
-    the row count.
-
-    When every label has at least two rows, every training part keeps both labels, for
-    every fold count. The rows of one label occupy consecutive positions of the dealt
-    sequence, and the modulo-K dealing never gives two consecutive positions to one fold
-    when ``K >= 2``. So no fold holds every row of a label. Unlike scikit-learn
-    ``StratifiedKFold``, this rule accepts labels with fewer rows than folds, for example
-    three rows of each label with five folds. Such a label is then absent from some
-    validation folds. The pooled score of the search tolerates that, because it scores
-    all out-of-fold predictions together.
     """
     order = np.concatenate(
         [generator.permutation(np.flatnonzero(target == label)) for label in (False, True)]
@@ -985,6 +847,8 @@ def _stratified_holdout(
 ) -> BoolArray:
     """Select the validation rows of a stratified holdout split.
 
+    The count rule is in :class:`SvmHoldoutValidation`.
+
     Parameters
     ----------
     target : ndarray of bool, shape (n_rows,)
@@ -997,14 +861,8 @@ def _stratified_holdout(
     Returns
     -------
     ndarray of bool, shape (n_rows,)
-        True for a validation row. A label with ``n_k`` rows has
-        ``m_k = min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)`` validation rows.
-
-    Notes
-    -----
-    For each label in the order False, True, the function permutes the rows of that
-    label and takes the first ``m_k``. The bounds keep at least one validation row and at
-    least one training row of each label, so both parts hold both labels.
+        True for a validation row. Both the validation and the training rows hold both
+        labels.
     """
     validation = np.zeros(target.shape[0], dtype=bool)
     for label in (False, True):
@@ -1047,7 +905,7 @@ def _supplied_partition(folds: IntArray, target: BoolArray) -> list[tuple[IntArr
     Returns
     -------
     list of (ndarray of int, ndarray of int)
-        The training rows and validation rows of each fold, as
+        The training rows and validation rows of each fold, as from
         :func:`_assignment_partition`.
 
     Raises
@@ -1101,11 +959,6 @@ def _search_partitions(
     ------
     ValueError
         If a supplied partition is invalid (see :func:`_supplied_partition`).
-
-    Notes
-    -----
-    The default static five-fold choice consumes exactly the draws of one fold
-    assignment, so default searches repeat the selections of the fixed five-fold search.
     """
     if isinstance(validation, SvmPartitionValidation):
         return [_supplied_partition(validation.folds, target)]
@@ -1133,11 +986,6 @@ def _require_label_weights(target: BoolArray, weights: FloatArray, rows: IntArra
         Nonnegative observation weights.
     rows : ndarray of int
         Rows to check, for example the training part of one fold.
-
-    Returns
-    -------
-    None
-        The check passes without a change.
 
     Raises
     ------
@@ -1200,41 +1048,20 @@ def _search_svc_hyperparameters(
 
     Notes
     -----
-    The function draws ``C`` and ``s`` independently and log-uniformly from
-    ``[1e-3, 1e3]``, six orders of magnitude around the unit values that suit
-    standardized designs. It then draws the partitions, before any fit: one partition for
-    all trials by default, or one per trial in trial order with ``repartition=True``. A
-    supplied partition draws nothing. A partition is a list of folds, and each fold has
-    training rows and validation rows. K-fold and supplied partitions validate every row
-    once; a holdout partition has one fold and validates only its validation rows.
+    The steps are listed in :func:`train_svm_classifier`. A static partition prepares the
+    class-prior weights and the standardization of each fold once, before the trial loop;
+    with ``repartition=True`` each trial prepares the folds of its own partition.
 
-    The function fits every trial on the training part of each fold. Each fold has its
-    own class-prior weighting and standardization of its own rows, so no validation row
-    influences its preprocessing. This preprocessing does not depend on the trial, so a
-    static partition prepares each fold once before the trial loop, and the trials vary
-    only ``C`` and the kernel scale. With ``repartition=True`` each trial prepares the
-    folds of its own partition. Each validated row then has one out-of-fold prediction,
-    from the fit that excluded it.
+    Without observation weights, each class recall is the exact ratio of correct rows to
+    validated rows of the class, the value of scikit-learn ``balanced_accuracy_score``.
+    With observation weights, a row counts with its weight. The score equals one minus
+    the pooled misclassification rate when the weights of each class are normalized to a
+    class prior of one half.
 
-    The function scores these pooled predictions once by balanced accuracy, the mean of
-    the two class recalls, over the validated rows only. Without observation weights,
-    each recall is the exact ratio of correct rows to validated class rows, the value of
-    scikit-learn's ``balanced_accuracy_score``. Caller observation weights weight each
-    recall, so a row counts with its weight; that case uses ``balanced_accuracy_score``.
-    This equals one minus the pooled misclassification rate when the weights of each class
-    are normalized to a class prior of one half.
-
-    A pooled score gives each row the same weight. It is steadier than a mean of fold
-    scores when the folds are small, as early in active learning. There, one fold of
-    two rows would count as much as a fold of twenty.
-
-    With several workers, threads fit whole trials at the same time. All random draws
-    occur before the trials, the scores are stored by trial index, and the first
-    maximum wins, so the result does not depend on the worker count or the schedule.
-    The libsvm fit releases the interpreter lock, so threads run fits in parallel.
-
-    Cost: ``F * trials`` SVC fits, where ``F`` is the fold count of a partition (``K``
-    for k-fold and supplied partitions, 1 for holdout).
+    All random draws occur before the trials, the scores are stored by trial index, and
+    the first maximum wins, so the result does not depend on the worker count or the
+    thread schedule. The libsvm fit releases the interpreter lock, so threads run fits in
+    parallel. Cost: ``F * trials`` SVC fits for ``F`` folds per partition.
     """
     from scipy.stats import loguniform
     from sklearn.metrics import balanced_accuracy_score
@@ -1242,8 +1069,7 @@ def _search_svc_hyperparameters(
     low, high = _SVM_SEARCH_RANGE
     box_constraints = loguniform(low, high).rvs(size=trials, random_state=generator)
     kernel_scales = loguniform(low, high).rvs(size=trials, random_state=generator)
-    # The partitions are drawn after the trial values and before any fit. The default
-    # static five-fold choice consumes the draws of one fold assignment.
+    # The partitions are drawn after the trial values and before any fit.
     partitions = _search_partitions(validation, target, trials, generator)
     rows = samples.shape[0]
     validated_rows = []
@@ -1258,20 +1084,7 @@ def _search_svc_hyperparameters(
         validated_rows.append(validated)
 
     def prepare(partition: list[tuple[IntArray, IntArray]]) -> list[_PreparedFold]:
-        """Standardize and weight the training rows of each fold of one partition.
-
-        Parameters
-        ----------
-        partition : list of (ndarray of int, ndarray of int)
-            Training rows and validation rows of each fold.
-
-        Returns
-        -------
-        list of _PreparedFold
-            For each fold: its validation rows, its standardized training designs, its
-            training labels, its class-prior weights, its fit metadata, and its
-            standardized validation designs.
-        """
+        """Weight and standardize the training rows of each fold; see ``_PreparedFold``."""
         prepared = []
         for train, valid in partition:
             prior, center, scale = _svc_standardization(
@@ -1293,18 +1106,7 @@ def _search_svc_hyperparameters(
     static = prepare(partitions[0]) if len(partitions) == 1 else None
 
     def out_of_fold_predictions(trial: int) -> BoolArray:
-        """Fit one trial on every fold and predict each validated row by the fit that excluded it.
-
-        Parameters
-        ----------
-        trial : int
-            Zero-based index of the (C, kernel scale) pair.
-
-        Returns
-        -------
-        ndarray of bool, shape (n_rows,)
-            Out-of-fold label of every validated row; False for a training-only row.
-        """
+        """Fit trial ``trial`` on every fold; return out-of-fold labels, False elsewhere."""
         folds = static if static is not None else prepare(partitions[trial])
         predicted = np.zeros(rows, dtype=bool)
         for valid, train_x, train_target, prior, fold_metadata, valid_x in folds:
@@ -1377,149 +1179,109 @@ def train_svm_classifier(
     search_workers: int = 1,
     search_validation: SvmSearchValidation | None = None,
 ) -> SklearnSvmClassifier:
-    """Train a scikit-learn support-vector machine (SVM), including a one-class bootstrap case.
+    """Fit a Gaussian-kernel SVM classifier, with a hyperparameter search for two labels.
 
-    The function standardizes the designs, weights the classes equally, and fits a
-    Gaussian-kernel support-vector classifier. With both labels, it tunes the box
-    constraint and the kernel scale by cross-validated random search. With one label,
-    it fits a one-class model.
+    With both labels, the function fits an ``SVC`` and, by default, selects the box
+    constraint ``C`` and the kernel scale ``s`` by cross-validated random search. With one
+    label, it fits a ``OneClassSVM``. Both fits standardize the designs with class-prior
+    weights, and the two-class fit also weights its rows by them (see the module docstring).
 
     Parameters
     ----------
     design_samples : ndarray, shape (n_sample, n_design)
-        Finite training designs.
-    labels : array-like of bool, shape (n_sample,)
-        Desired inclusive-limit classification labels.
-    two_class_options, one_class_options : mapping, optional
-        Estimator keyword overrides for ``SVC`` and ``OneClassSVM``. Both default to
-        ``kernel="rbf"`` and ``gamma = 1 / d`` (kernel scale ``sqrt(d)`` for ``d`` design
-        variables); one-class fitting also supplies ``nu=0.05``. Both estimators see the
-        standardized designs, so a ``gamma`` override acts in units of the weighted
-        standard deviation of each column, not in design units. ``two_class_options``
-        can set ``C`` and ``gamma`` only with ``hyperparameter_trials=None``. A
-        ``class_weight`` option multiplies the class-prior weights.
-    sample_weight : ndarray of shape (n_sample,), optional
-        Nonnegative aligned observation weights. Each class needs positive total weight.
-    fit_metadata : FitMetadataPolicy, optional
-        Scoped estimator fit keywords, separate from constructor controls.
+        Finite training designs, at least one row.
+    labels : array_like of bool or 0/1, shape (n_sample,)
+        Training labels, for example from :func:`classify_designs`.
+    two_class_options, one_class_options : mapping or None, default=None
+        Keyword overrides of the ``SVC`` and ``OneClassSVM`` constructors. Both
+        default to ``kernel="rbf"``. The one-class fit and a two-class fit without a search use
+        ``gamma = 1 / d``: the kernel scale ``s = sqrt(d)`` for ``d`` design variables,
+        which keeps typical kernel values of order one as ``d`` grows. The one-class fit
+        also sets ``nu=0.05``. A ``gamma`` override acts on standardized designs, not in
+        design units. ``two_class_options`` can set ``C`` and ``gamma`` only with
+        ``hyperparameter_trials=None``. A ``class_weight`` option multiplies the
+        class-prior weights.
+    sample_weight : ndarray of shape (n_sample,) or None, default=None
+        Nonnegative observation weights. None means unit weights. Each label needs a
+        positive total weight.
+    fit_metadata : FitMetadataPolicy or None, default=None
+        Keywords of the estimator ``fit`` calls, kept aligned with the rows of each fold.
+        None uses ``FitMetadataPolicy()``.
     hyperparameter_trials : int or None, default=50
-        Number of random (C, kernel scale) trials of the two-class search. None fits the
-        fixed ``C=1`` and kernel scale ``sqrt(d)``, or the values in ``two_class_options``.
-        A two-class fit whose smaller class has fewer than two rows also uses the fixed
-        values, because stratified folds cannot then keep both labels in every fold.
+        Number of random ``(C, s)`` pairs of the two-class search, at least 1. A search
+        makes ``F * hyperparameter_trials + 1`` SVC fits, where ``F`` is the fold count of
+        the partition (``F = 1`` for a holdout). The defaults make 251 fits from five rows
+        on. None fits once with ``C = 1`` and ``s = sqrt(d)``, or with the values in
+        ``two_class_options``. Tradeoff: the fixed fit is much faster but can classify
+        worse. A two-class fit whose smaller label has fewer than two rows also uses the
+        fixed values, because no partition can then keep both labels in every training
+        part.
     rng : numpy.random.Generator, int, or None, default=None
-        Source of the search trials and the shuffle within each label of the fold
-        assignment. None uses a generator seeded with :data:`SVM_HYPERPARAMETER_SEED`, so
-        repeated default fits select the same hyperparameters. An integer seed creates a
-        new generator.
+        Source of the trial pairs and of the partition shuffles. None seeds a new
+        generator with :data:`SVM_HYPERPARAMETER_SEED`, so repeated default fits select
+        the same pair. An integer seeds a new generator. A generator is used and advanced.
     search_workers : int, default=1
-        Positive number of threads that fit the search trials. The default 1 fits them in
-        order on the calling thread. More workers give the same selected pair and score,
-        because every random draw of the search occurs before the trials and the scores
-        are kept by trial index. When a search runs, a value above 1 requires an integer
-        ``random_state`` in ``two_class_options``: without it, each ``SVC`` fit draws its
-        seed from a shared random state, and the order of these draws would depend on the
-        thread schedule.
-        Threads help from about 200 training rows (measured 0.88 s -> 0.36 s for one
-        search on 200 rows with 4 workers); for 40 rows they gave no gain. The option has
-        no effect when no search runs.
-    search_validation : SvmKFoldValidation, SvmHoldoutValidation, SvmPartitionValidation, or None
-        Validation partition of the search. None (default) means
+        Number of threads that fit the search trials, at least 1. Every value selects the
+        same pair and score, because every random draw occurs before the fits and the
+        scores are kept by trial index. When a search runs, a value above 1 requires an
+        integer ``random_state`` in ``two_class_options``: without it, each ``SVC`` fit
+        draws its seed from a shared random state in the order of the thread schedule.
+        Threads help from about 200 training rows (measured 0.88 s to 0.36 s for one
+        search on 200 rows with 4 workers); at 40 rows they gave no gain. Without a
+        search, the value has no effect.
+    search_validation : SvmSearchValidation or None, default=None
+        Validation partition of the search: :class:`SvmKFoldValidation`,
+        :class:`SvmHoldoutValidation`, or :class:`SvmPartitionValidation`. None selects
         ``SvmKFoldValidation()``: five stratified folds, dealt once for all trials.
-        :class:`SvmKFoldValidation` sets another fold count, :class:`SvmHoldoutValidation`
-        validates a fraction of each label, and :class:`SvmPartitionValidation` supplies
-        the fold of each row. ``repartition=True`` draws a new partition for every trial.
-        The option has an effect only when a search runs. See Notes, "Search".
+        Without a search, the value has no effect.
 
     Returns
     -------
     SklearnSvmClassifier
-        Fitted adapter retaining copies of input data, the standardization, the selected
-        ``box_constraint`` and ``kernel_scale``, and the ``search_score``. A uniform label
-        vector uses ``OneClassSVM`` and remembers which Boolean class it represents.
+        The fitted adapter with copies of the training data, the standardization, the
+        selected ``box_constraint`` and ``kernel_scale``, and the ``search_score``. A
+        single-label input gives a one-class fit that records its label.
 
     Raises
     ------
     ValueError
-        If designs and labels are not finite, aligned sample-major data (one row per
-        sample). If the labels are not binary. If ``hyperparameter_trials`` is not a
-        positive integer or None. If ``two_class_options`` sets ``C`` or ``gamma`` while
-        the search is enabled. If a class has zero total weight. If ``search_workers`` is
-        not positive, or it is above 1 without an integer ``random_state`` in
-        ``two_class_options`` while a search runs. If a search runs with a supplied
-        partition that does not hold one fold per row, numbers its folds with gaps, has
-        fewer than two folds, or leaves a training part with one label. If a search runs
-        and the validated rows or the training part of a fold have zero total weight for
-        a label. These partition checks run before any fit.
+        If the designs are not a finite matrix with at least one row, or the labels are
+        not binary or not one per row. If ``hyperparameter_trials`` or ``search_workers``
+        is below 1. If a two-class fit gets ``C`` or ``gamma`` in ``two_class_options``
+        while ``hyperparameter_trials`` is not None. If ``sample_weight`` is invalid (see
+        :func:`~designoptpy.surrogate.fitting.observation_weights`) or a label has zero
+        total weight. If a search runs and ``search_workers`` is above 1 without an
+        integer ``random_state`` in ``two_class_options``. If a search runs and a
+        supplied partition is invalid (see :class:`SvmPartitionValidation`), or the
+        validated rows or the training part of a fold have zero total weight for a label.
+        The search checks these before any fit.
     TypeError
-        If ``hyperparameter_trials`` or ``search_workers`` is not an integer, or
-        ``hyperparameter_trials`` is not None. If ``search_validation`` is not one of the
-        three validation records or None.
+        If ``hyperparameter_trials`` is neither an integer nor None, ``search_workers``
+        is not an integer, or ``search_validation`` is neither a validation record nor
+        None.
 
     Notes
     -----
-    If both labels occur, the function fits a support-vector classification (SVC)
-    estimator. If only one label occurs, it fits a one-class estimator and retains the
-    represented Boolean label.
+    The search runs when ``hyperparameter_trials`` is an integer and each label has at
+    least two rows. It has four steps:
 
-    Preprocessing. The function normalizes the observation weights so each class has the
-    same total weight. It standardizes each design column with the weighted mean and the
-    weighted standard deviation of these weights. A column without spread is only
-    centered. An exactly constant column gets its constant as the center and the scale
-    1, so the rounding of the weighted mean cannot produce a tiny scale. Each
-    cross-validation fold and the final fit apply these rules to their own training
-    rows. The same weights set the per-observation box constraints, so a rare
-    requirement-satisfying class retains its influence. With unit weights these box
-    constraints equal scikit-learn ``class_weight='balanced'``.
+    1. Draw ``hyperparameter_trials`` pairs of ``C`` and ``s``, independently and
+       log-uniformly from ``[1e-3, 1e3]``: six orders of magnitude around the unit values
+       that suit standardized designs.
+    2. Draw the partition of ``search_validation``, after the pairs and before any fit:
+       one partition for all trials, or one per trial in trial order with
+       ``repartition=True``.
+    3. Fit each pair on the training part of each fold, with the class-prior weights and
+       the standardization of that part. Score the pair by the pooled balanced accuracy
+       of its out-of-fold predictions. K-fold and supplied partitions validate every row
+       once; a holdout validates only its validation rows. With ``sample_weight``, each
+       row counts with its weight. Ties keep the first trial.
+    4. Refit the best pair on all rows.
 
-    Kernel. The radial basis function (RBF) kernel is ``exp(-gamma * ||u - v||**2)`` with
-    ``gamma = 1 / s**2`` for kernel scale ``s``. On standardized data the default
-    ``s = sqrt(d)`` keeps typical kernel values of order one as the dimension grows.
-
-    Search. The search runs when ``hyperparameter_trials`` is an integer and each label
-    occurs at least twice. It has four steps:
-
-    1. The function draws ``hyperparameter_trials`` pairs of ``C`` and ``s``
-       log-uniformly from ``[1e-3, 1e3]``.
-    2. It draws the validation partition of ``search_validation``, after the pairs and
-       before any fit. The default assigns the rows once to ``K = min(5, n_sample)``
-       stratified folds: it shuffles the rows of each label, places the label groups one
-       after the other, and deals them to the folds in one continuous modulo-K order.
-       ``SvmKFoldValidation(fold_count)`` deals ``K = min(fold_count, n_sample)`` folds
-       the same way. ``SvmHoldoutValidation(fraction)`` validates
-       ``m_k = min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)`` shuffled rows of each
-       label ``k`` with ``n_k`` rows and trains on the others. ``SvmPartitionValidation``
-       uses the supplied folds and draws nothing. With ``repartition=True`` the function
-       draws one partition per trial, in trial order.
-    3. It scores each pair by the balanced accuracy of its out-of-fold predictions of
-       all validated rows together (the pooled score). K-fold and supplied partitions
-       validate every row once; a holdout validates only its validation rows. With
-       ``sample_weight``, the balanced accuracy weights each row.
-    4. It refits the best pair on all rows and records it.
-
-    A pooled score gives each row the same weight, so it is steadier than a mean of fold
-    scores when the folds are small. Random search needs no model of the score, and for
-    a fixed budget it covers each influential parameter better than a grid does.
-    ``repartition=True`` averages out the luck of one partition, so its selection is more
-    robust, but each score then mixes setting quality with partition luck, so a reliable
-    choice needs more trials (about twice as many).
-
-    Without a search, the function fits ``C = 1`` and ``s = sqrt(d)``. Cost: each
-    two-class fit makes ``F * hyperparameter_trials + 1`` SVC fits, where ``F`` is the
-    fold count of a partition: ``K`` for k-fold and supplied partitions, 1 for holdout.
-    The defaults give 251 fits from five rows on. Set ``hyperparameter_trials=None`` for
-    one fixed fit when that cost matters. The fixed fit can classify worse.
-
-    One class. The one-class bootstrap fits before both Boolean labels have been seen.
-    With default unit observation weights and ideal optimization, ``nu=0.05`` bounds the
-    training-error fraction above and the support-vector fraction below. The boundary
-    then encloses about 95 percent of the observed class, so candidates with the
-    smallest absolute score lie on its envelope, where the other class can appear.
-    These fitting bounds do not certify unseen-design accuracy.
-
-    A support-vector machine fits a separating boundary using selected observations
-    called support vectors. Option mappings store parameter names as keys and their
-    settings as values.
+    One-class fit. With unit observation weights and exact optimization, ``nu=0.05``
+    bounds the fraction of training errors from above and the fraction of support vectors
+    from below. The boundary then encloses about 95 percent of the observed designs. These
+    bounds do not certify accuracy on unseen designs.
     """
 
     from sklearn.svm import OneClassSVM
@@ -1622,7 +1384,11 @@ def _default_classifier_trainer(
     two_class_options: Mapping[str, object] | None,
     one_class_options: Mapping[str, object] | None,
 ) -> ClassificationModel:
-    """Delegate to the built-in sklearn trainer while satisfying the protocol.
+    """Call :func:`train_svm_classifier` with its defaults: the default trainer of a run.
+
+    The default search has a fixed seed, so every model update of a run is reproducible.
+    For a cheaper search, pass a :class:`PeriodicSearchSvmTrainer` or another
+    :class:`ClassificationTrainer` to :func:`train_svm_active`.
 
     Parameters
     ----------
@@ -1637,18 +1403,6 @@ def _default_classifier_trainer(
     -------
     ClassificationModel
         The fitted :class:`SklearnSvmClassifier`.
-
-    Notes
-    -----
-    The function forwards the same arguments to :func:`train_svm_classifier`, with
-    unit observation weights, no fit metadata, and the default search. The default
-    search uses 50 trials with a fixed seed, so every model update of a run is
-    reproducible. Each two-class update therefore makes ``min(5, n_rows) * 50 + 1`` SVC
-    fits, 251 from five rows on. For
-    another search, pass a ``classifier_trainer``
-    that calls :func:`train_svm_classifier` with ``hyperparameter_trials``, or a
-    :class:`PeriodicSearchSvmTrainer`, which searches only on every k-th two-class fit. The protocol
-    is the required calling interface, independent of a particular trainer class.
     """
     return train_svm_classifier(
         design_samples,
@@ -1660,62 +1414,57 @@ def _default_classifier_trainer(
 
 @dataclass(slots=True)
 class PeriodicSearchSvmTrainer:
-    """Train SVM classifiers and repeat the hyperparameter search on every k-th two-class fit.
+    """Fit SVM classifiers and repeat the hyperparameter search only every k-th two-class fit.
 
-    Pass an instance as ``classifier_trainer`` of :func:`train_svm_active`. A two-class
-    fit with a search calls :func:`train_svm_classifier` with ``hyperparameter_trials``
-    and keeps the selected box constraint ``C`` and kernel scale ``s``. The next
-    ``search_interval - 1`` two-class fits reuse that pair: they call
-    :func:`train_svm_classifier` with ``hyperparameter_trials=None`` and
-    ``C`` and ``gamma = s**-2`` in ``two_class_options``. A one-class fit has no search
-    and does not count.
+    Pass an instance as ``classifier_trainer`` of :func:`train_svm_active`. A search fit
+    keeps the selected pair of box constraint ``C`` and kernel scale ``s``. The next
+    ``search_interval - 1`` two-class fits reuse that pair without a search. One-class
+    fits do not count. The instance keeps the pair between calls, so use one instance per
+    run.
 
     Parameters
     ----------
     search_interval : int, default=5
-        Positive number of two-class fits per search. 1 searches at every fit, as the
+        Number of two-class fits per search, at least 1. 1 searches at every fit, as the
         default trainer of :func:`train_svm_active` does.
     hyperparameter_trials : int, default=50
-        Positive number of random trials of each search.
+        Number of random trials of each search, at least 1.
     rng : numpy.random.Generator, int, or None, default=None
-        Search seed forwarded to :func:`train_svm_classifier`. None uses
-        ``SVM_HYPERPARAMETER_SEED`` at every search, as the default trainer does.
+        Search seed, forwarded to :func:`train_svm_classifier` at each search. None and an
+        integer give every search the same seed; a generator advances from search to
+        search.
     search_workers : int, default=1
         Threads of each search, forwarded to :func:`train_svm_classifier`.
     search_validation : SvmKFoldValidation, SvmHoldoutValidation, or None, default=None
         Validation partition of each search, forwarded to :func:`train_svm_classifier`.
-        None means five stratified folds. ``search_interval=1`` with this field gives a
+        None selects five stratified folds. With ``search_interval=1``, this field gives a
         search in every round with another validation than the default trainer.
 
     Raises
     ------
     ValueError
-        If ``search_interval`` or ``hyperparameter_trials`` is below one. If
-        ``search_validation`` is an :class:`SvmPartitionValidation`.
+        If ``search_interval`` or ``hyperparameter_trials`` is below 1. If
+        ``search_validation`` is an :class:`SvmPartitionValidation`: a run adds rows at
+        every update, so a fixed fold assignment would fail at a later search, after
+        expensive evaluations.
     TypeError
         If ``search_interval`` or ``hyperparameter_trials`` is not an integer. If
-        ``search_validation`` is not a validation record or None.
+        ``search_validation`` is neither a validation record nor None.
 
     Notes
     -----
-    A default search makes ``min(5, n_rows) * 50 + 1`` SVC fits, 251 from five rows on,
-    and the default trainer searches in every round. A fit that reuses the pair makes one
-    SVC fit. With ``search_interval=k``, about ``(k - 1) / k`` of the search fits of a run
-    disappear. Tradeoff: a reused pair was selected for fewer rows, so the classifier can
-    be worse on the new rows than a fresh search would make it. This trades solution
-    quality for speed, so the default trainer of :func:`train_svm_active` keeps a search
-    in every round. A fit that reuses the pair reports ``search_score=None``, because no
-    search scored it. If a search cannot run, for example because the smaller class has
-    fewer than two rows, the trainer keeps no pair and searches again at the next
-    two-class fit. The reused ``gamma`` comes from the recorded kernel scale and can
-    differ from the searched ``gamma`` in its last bits.
+    Tradeoff: a fit that reuses the pair makes one SVC fit instead of a full search (see
+    ``hyperparameter_trials`` of :func:`train_svm_classifier`). So ``search_interval=k``
+    removes about ``(k - 1) / k`` of the search fits of a run. But a reused pair was
+    selected for fewer rows, so the classifier can be worse on the new rows than after a
+    fresh search. The default trainer of :func:`train_svm_active` therefore searches in
+    every round.
 
-    The trainer rejects a supplied partition (:class:`SvmPartitionValidation`) at
-    construction. It refits after every learning round, and each round changes the row
-    count, so a fixed fold assignment would fail at a later search, after expensive
-    evaluations.
-
-    The object keeps the selected pair between calls, so use one instance per run.
+    A reused fit reports ``search_score=None``, because no search scored it. If a search
+    cannot run, for example because the smaller label has fewer than two rows, the
+    trainer keeps no pair and searches again at the next two-class fit. The reused
+    ``gamma = s**-2`` comes from the recorded kernel scale and can differ from the
+    searched ``gamma`` in its last bits.
     """
 
     search_interval: int = 5
@@ -1727,24 +1476,7 @@ class PeriodicSearchSvmTrainer:
     _two_class_fits: int = field(default=0, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Validate the search interval, the trial count, and the search validation.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Raises
-        ------
-        ValueError
-            If ``search_interval`` or ``hyperparameter_trials`` is below one, or
-            ``search_validation`` is a supplied partition.
-        TypeError
-            If ``search_interval`` or ``hyperparameter_trials`` is not an integer, or
-            ``search_validation`` is not a validation record or None.
-        """
+        """Check the interval, the trial count, and the validation choice."""
         validate_integer(self.search_interval, "search_interval", minimum=1)
         validate_integer(self.hyperparameter_trials, "hyperparameter_trials", minimum=1)
         if isinstance(_resolve_search_validation(self.search_validation), SvmPartitionValidation):
@@ -1780,7 +1512,8 @@ class PeriodicSearchSvmTrainer:
         Raises
         ------
         ValueError
-            As :func:`train_svm_classifier`.
+            As :func:`train_svm_classifier`, for example when ``two_class_options`` sets
+            ``C`` or ``gamma`` at a search fit.
         """
         target = _binary_labels(labels)
         if np.all(target) or not np.any(target):
@@ -1828,40 +1561,34 @@ class PeriodicSearchSvmTrainer:
 
 @dataclass(frozen=True, slots=True)
 class SvmActiveLearningOptions:
-    """Validated immutable support-vector machine (SVM) active-learning configuration.
+    """Validated sampling options of an SVM active-learning run.
 
-    Integer controls set the initial and per-round sampling sizes;
-    ``measure_choice`` selects performance or physical output columns, while
-    ``initial_region_growth`` expands a supplied initial sampling box.
+    :func:`train_svm_active` builds this record from its parameters of the same names,
+    which state their meaning, and stores it in the result. Fields cannot be reassigned.
 
     Parameters
     ----------
     iterations : int, default=30
-        Nonnegative number of active-learning rounds.
+        Number of rounds, at least 0.
     number_initial_evaluations : int, default=10
-        Positive number of initial designs requested without an initial model.
+        Number of initial designs, at least 1.
     measure_choice : str or int, default="performance"
-        Measures that determine labels: ``"performance"`` (or ``1``) or
-        ``"physical-feasibility"`` (or ``2``).
+        Measure selector (see :mod:`designoptpy.surrogate.learning_boundaries`):
+        ``"performance"`` (or ``1``) or ``"physical-feasibility"`` (or ``2``). Stored in
+        canonical form.
     initial_region_growth : float, default=0.1
-        Nonnegative finite fraction used to grow a supplied initial region.
+        Growth fraction of the initial region, finite and at least 0.
     candidate_count : int, default=1000
-        Positive candidate-pool size of each round.
+        Candidate-pool size of each round, at least 1.
     number_new_samples_per_iteration : int, default=1
-        Positive maximum number of designs evaluated in each round.
+        Largest number of designs evaluated in each round, at least 1.
 
     Raises
     ------
     ValueError
-        If an integer control has the wrong type or sign, ``initial_region_growth`` is
-        negative or not finite, or ``measure_choice`` selects neither performance nor physical
-        feasibility measures.
-
-    Notes
-    -----
-    Immutable means the saved settings cannot be reassigned. A round whose pool holds no
-    novel design retries once with a larger pool of fixed size; see
-    :func:`train_svm_active`.
+        If a count is not a built-in integer (a bool is rejected) or is below its
+        minimum, ``initial_region_growth`` is negative or not finite, or
+        ``measure_choice`` selects neither performance nor physical feasibility measures.
     """
 
     iterations: int = 30
@@ -1872,22 +1599,7 @@ class SvmActiveLearningOptions:
     number_new_samples_per_iteration: int = 1
 
     def __post_init__(self) -> None:
-        """Validate integer budgets, finite region growth, and measure selection.
-
-        No call-time inputs.
-
-        The method reads the iteration, initial-evaluation, candidate, and new-sample
-        counts, the region growth, and the selection of performance or physical
-        feasibility measures. Iterations may be zero; the other counts are positive
-        non-Boolean integers. Growth is nonnegative finite. The method stores the canonical
-        ``measure_choice``. The checks establish a valid sampling configuration without
-        training a classifier.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Check the fields and store the canonical ``measure_choice``."""
         for name, value, allow_zero in (
             ("iterations", self.iterations, True),
             ("number_initial_evaluations", self.number_initial_evaluations, False),
@@ -1908,24 +1620,24 @@ class SvmActiveLearningOptions:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SvmActiveLearningIteration(ImmutableArrayRecord):
-    """One uncertainty-ranked candidate batch and its optional model update.
+    """Record of one active-learning round: candidates, evaluated designs, and labels.
 
     Parameters
     ----------
     iteration : int
         One-based round number.
     model_before_update : ClassificationModel or None
-        Deep copy of the pre-update classifier when the snapshot policy keeps the refit
-        of this round. None in a round without a refit.
+        Deep copy of the classifier before the refit of this round, when the snapshot
+        policy keeps it. None otherwise, and in a round without a refit.
     candidate_designs : ndarray of shape (n_candidates, n_dimensions)
-        Candidate pool scored in this round. After a duplicate retry, this is the
-        larger retry pool. Empty when ``retain_candidates`` is false.
+        Candidate pool scored in this round; after a duplicate retry, the larger retry
+        pool. Empty when ``retain_candidates`` is False.
     candidate_uncertainty : ndarray of shape (n_candidates,)
-        Absolute decision score of each candidate, in pool order. Empty when
-        ``retain_candidates`` is false.
+        Absolute decision score of each candidate, in pool order. A smaller value is
+        nearer the boundary. Empty when ``retain_candidates`` is False.
     evaluated_designs : ndarray of shape (n_evaluated, n_dimensions)
-        Designs evaluated in this round, after novelty filtering and budget
-        truncation. Empty when the round found no eligible design.
+        Designs evaluated in this round, after the novelty filter and the budget
+        truncation. Empty when the round found no novel design.
     performance, physical_feasibility : ndarray or None
         Bottom-up performance and physical feasibility measures of the evaluated
         designs. None when the mapping did not return the group or the round evaluated
@@ -1935,20 +1647,11 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
     response_metadata : object or None
         Response metadata of the evaluation.
     used_duplicate_retry : bool
-        True when the first pool held no eligible design and the round drew the larger
+        True when the first pool held no novel design and the round drew the larger
         retry pool (see :func:`train_svm_active`).
-    model_parameters_before_update : object or None
-        Pre-update parameter snapshot when the snapshot policy keeps the refit of this
-        round. None in a round without a refit.
-
-    Notes
-    -----
-    Candidate uncertainty is the absolute signed decision score, so smaller values are
-    nearer the current classifier boundary. Empty evaluated designs indicate that no
-    distinct replacement candidate was found or that the budget left no evaluation.
-
-    Decision scores indicate the predicted side of the boundary. Their magnitudes need
-    not be distances in design coordinates.
+    model_parameters_before_update : object or None, default=None
+        Parameter snapshot before the refit of this round, when the snapshot policy keeps
+        it. None otherwise, and in a round without a refit.
     """
 
     iteration: int
@@ -1966,34 +1669,29 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ClassificationPredicate(ImmutableArrayRecord):
-    """Record the feasibility rule that produced a set of classifier labels.
+    """The labeling rule of a classifier: the selected measures and their limits.
 
-    A label is True when every selected response satisfies its inclusive limits. The
-    predicate names the selected measures and the limits of that rule, so a resumed run
-    can prove that its new labels answer the same question as the earlier labels.
+    A label is True when every selected response satisfies its inclusive limits
+    (:func:`classify_designs`). A resumed run compares predicates, so that its new labels
+    answer the same question as the earlier labels.
 
     Parameters
     ----------
     measure_choice : str or int
-        Selected measures: ``"performance"`` (or ``1``) or ``"physical-feasibility"`` (or
-        ``2``), as for :func:`train_svm_active`.
+        Measure selector (see :mod:`designoptpy.surrogate.learning_boundaries`):
+        ``"performance"`` (or ``1``) or ``"physical-feasibility"`` (or ``2``). Stored in
+        canonical form.
     lower_limits, upper_limits : scalar or array_like
         Inclusive limits, one value or one value per output. NaN marks an absent limit
-        and becomes negative or positive infinity. The record stores one-dimensional
+        and becomes negative or positive infinity. Stored as one-dimensional read-only
         float64 copies.
 
     Raises
     ------
     ValueError
         If ``measure_choice`` names neither performance nor physical feasibility
-        measures. If a limit is not real. If the limits cannot broadcast to a common
-        width. If a lower limit exceeds its upper limit.
-
-    Notes
-    -----
-    Two predicates agree when they select the same measures and their limits are equal
-    after the NaN-to-infinity normalization and broadcasting to a common width. A scalar
-    limit therefore agrees with a vector of equal values.
+        measures. If a limit is not real or is empty. If the limits cannot broadcast to a
+        common width. If a lower limit exceeds its upper limit.
     """
 
     measure_choice: str | int
@@ -2001,22 +1699,7 @@ class ClassificationPredicate(ImmutableArrayRecord):
     upper_limits: FloatArray
 
     def __post_init__(self) -> None:
-        """Validate the selected measures and store normalized one-dimensional limit vectors.
-
-        No call-time inputs.
-
-        The method reads ``measure_choice``, ``lower_limits``, and ``upper_limits``. It
-        normalizes limit arrays to vectors and requires broadcast-compatible nonempty
-        widths. It replaces NaN lower limits by negative infinity and NaN upper limits by
-        positive infinity. Ordered inclusive limits define the admissible response
-        interval; missing limits leave the corresponding side unbounded. The method
-        stores the canonical ``measure_choice`` and independent read-only arrays.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Check the fields and store the canonical choice and the normalized limits."""
         object.__setattr__(self, "measure_choice", _canonical_measure_choice(self.measure_choice))
         lower = _real_numeric_array(self.lower_limits, "lower_limits").reshape(-1).copy()
         upper = _real_numeric_array(self.upper_limits, "upper_limits").reshape(-1).copy()
@@ -2044,7 +1727,8 @@ class ClassificationPredicate(ImmutableArrayRecord):
         -------
         bool
             True when both select the same measures and their normalized limits are equal
-            after broadcasting to a common width. Limits that cannot broadcast differ.
+            after broadcasting to a common width. So a scalar limit matches a vector of
+            equal values. Limits that cannot broadcast differ.
         """
         if _use_performance(self.measure_choice) != _use_performance(other.measure_choice):
             return False
@@ -2071,7 +1755,9 @@ class ClassificationPredicate(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SvmActiveLearningResult(ImmutableArrayRecord):
-    """Final support-vector machine (SVM) classifier, training data, and round trace.
+    """Result of :func:`train_svm_active`: the final classifier, its data, and the trace.
+
+    Fields cannot be reassigned, and the arrays are read-only copies.
 
     Parameters
     ----------
@@ -2084,72 +1770,59 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     labels : ndarray of bool, shape (n_samples,)
         Training labels paired with ``design_samples``.
     performance_measures, physical_feasibility_measures : ndarray or None
-        Accumulated performance and physical feasibility measures of every design
-        evaluated in this run. None when any evaluation lacked the group, or when the
+        Performance and physical feasibility measures of every design evaluated in this
+        run, in evaluation order. None when any evaluation lacked the group, or when the
         run resumed an ``initial_model``, whose responses are unknown.
     lower_limits, upper_limits : ndarray of shape (n_measures,)
-        Inclusive limits. After any evaluation, they hold one entry per evaluated
-        output.
+        Inclusive limits after NaN-to-infinity normalization. After any evaluation, they
+        hold one entry per evaluated output.
     initial_designs : ndarray of shape (n_initial, n_dimensions)
         Designs evaluated by initialization. Empty after a resumed model.
     initial_evaluation : BottomUpEvaluation
-        Mapping outputs of the initial designs.
+        Mapping outputs of the initial designs. Both groups are None after a resumed
+        model.
     options : SvmActiveLearningOptions
-        Validated sampling and budget options.
+        Validated sampling options.
     initial_rng_state : mapping
-        Random-generator state before the first draw.
+        Bit-generator state before the first random draw, so the run can be reproduced.
     iterations : tuple of SvmActiveLearningIteration
-        Retained round records. Empty when ``retain_trace`` is false.
-    evaluated_rows : int
-        New expensive evaluations in this run, including initialization.
-    stop_reason : LearningStopReason
+        One record per round that requested proposals. Empty when ``retain_trace`` is
+        False.
+    evaluated_rows : int, default=0
+        New expensive evaluations of this run, including initialization. Resumed
+        observations do not count.
+    stop_reason : LearningStopReason, default=LearningStopReason.ITERATIONS_COMPLETED
         The rule that stopped the run.
-    model_fits : int
-        Initial and update fits in this run.
-    effective_options : LearningRunOptions or None
+    model_fits : int, default=0
+        Initial and update fits of this run.
+    effective_options : LearningRunOptions or None, default=None
         Effective shared stop controls and route options.
-    completed_rounds : int
-        Rounds that evaluated at least one design and refitted the classifier.
+    completed_rounds : int, default=0
+        Rounds that evaluated at least one design and refitted the classifier, also when
+        the trace is not retained. A round that found no novel design does not count.
     proposal_rounds : int, default=0
-        Rounds that requested proposals: each drew a candidate pool, and the retry pool of a
-        round belongs to that round.
-    evaluation_ledger : ndarray of shape (n_known, n_dimensions)
-        Distinct known coordinates: the training designs and every design evaluated in
-        this run.
-    final_checkpoint : SvmActiveLearningIteration or None
-        Record of the final refit with its pre-update state.
-    elapsed_seconds : float or None
-        Wall-clock time of the whole call.
-    predicate : ClassificationPredicate or None
-        Selected measures and normalized limits that labeled the evaluated designs.
-        Pass it as ``resume_predicate`` to resume from ``model``. None only in a record
-        that a caller built directly.
-
-    Notes
-    -----
-    The trace is the sequence of saved training-round records. Generator state records
-    the random source before training, so a run can be reproduced. The evaluation
-    ledger retains evaluated coordinates independently of classifier training data; it
-    contains no response measurements.
-
-    ``final_checkpoint`` holds the record of the final refit, with its pre-update state,
-    when final state retention is enabled, as in the default full-model policy,
-    including streamed runs. Metrics-only mode, ``retain_final=False``, or a run
-    without refits leaves it None. A round without a novel design can follow the final
-    refit. A sparse policy then keeps the pending pre-update state of that refit, and
-    ``final_checkpoint`` is a copy of its record with that state. The record in
-    ``iterations`` and the streamed event keep the cadence decision.
-
-    ``completed_rounds`` counts rounds that evaluated at least one design and refitted
-    the classifier, also when the trace is not retained. A round that found no novel
-    design keeps its record without a snapshot, does not count, and stops the run.
-    ``proposal_rounds`` counts the rounds that requested proposals, also a final round
-    without a novel design and also when the trace is not retained; with
-    ``retain_trace=True`` it equals ``len(iterations)``. A round that the evaluation budget
-    prevents draws no pool and does not count, and a retry pool does not add a round.
-    ``stop_reason`` names the rule that stopped the run. ``elapsed_seconds`` is the
-    wall-clock time of the whole call, including initialization. It is None only in a
-    record that a caller built directly.
+        Rounds that drew a candidate pool, also a last round without a novel design and
+        also when the trace is not retained. With ``retain_trace=True`` it equals
+        ``len(iterations)``. A round that the evaluation budget prevents draws no pool and
+        does not count, and a retry pool adds no round.
+    evaluation_ledger : ndarray of shape (n_known, n_dimensions), default=empty (0, 0) array
+        Distinct coordinates of the training designs and of every design evaluated in
+        this run. It holds no responses.
+    final_checkpoint : SvmActiveLearningIteration or None, default=None
+        Record of the final refit with its pre-update state, when the snapshot policy
+        retains the final state: the default, also for streamed runs. None in
+        metrics-only mode, with ``retain_final=False``, or in a run without refits. If a
+        round without a novel design follows the final refit, a sparse policy keeps the
+        pending pre-update state of that refit, and this field is a copy of its record
+        with that state. The record in ``iterations`` and the streamed record keep the
+        cadence decision.
+    elapsed_seconds : float or None, default=None
+        Wall-clock time of the whole call, including initialization. None only in a
+        record that a caller built directly.
+    predicate : ClassificationPredicate or None, default=None
+        Selected measures and normalized limits that labeled the evaluated designs. Pass
+        it as ``resume_predicate`` to resume from ``model``. None only in a record that a
+        caller built directly.
     """
 
     model: ClassificationModel | None
@@ -2181,40 +1854,36 @@ def classify_designs(
     lower_limits: ArrayLike = -np.inf,
     upper_limits: ArrayLike = np.inf,
 ) -> BoolArray:
-    """Classify rows that lie inclusively within every measure limit.
+    """Label the rows whose measures all lie within inclusive limits.
 
     Parameters
     ----------
-    measures : array-like, shape (n_sample, n_measure)
-        Real response values without NaN; a vector is interpreted as one measure.
-        Negative infinity can mark an inactive upper-bound response. Positive
-        infinity marks a rejected design independently of disabled bounds.
-    lower_limits, upper_limits : scalar or array-like
-        Broadcastable inclusive limits. ``NaN`` is an unavailable-bound
-        marker and becomes ``-inf``/``+inf`` respectively.
+    measures : array_like, shape (n_sample, n_measure) or (n_sample,)
+        Real responses without NaN, one row per design; a vector is one measure.
+        Infinite values are valid (see Returns).
+    lower_limits, upper_limits : scalar or array_like, default=-inf and +inf
+        Inclusive limits, one value or one value per measure. NaN marks an absent limit
+        and becomes ``-inf`` or ``+inf``.
 
     Returns
     -------
     ndarray of bool, shape (n_sample,)
-        ``True`` only when all measure values satisfy both limits.
+        True when every measure of the row satisfies both limits and none is ``+inf``.
+        So ``-inf`` satisfies an upper-only requirement but violates a finite lower
+        limit, and ``+inf`` rejects the design even without limits.
 
     Raises
     ------
     ValueError
         If the measures are not real, contain NaN, or are not a vector or matrix. If a
-        limit cannot broadcast to the output width. If a lower limit exceeds its upper
+        limit cannot broadcast to the measure count. If a lower limit exceeds its upper
         limit.
 
-    Notes
-    -----
-    The function broadcasts lower and upper limits across response rows. Every output
-    must satisfy both inclusive bounds. Negative infinity satisfies an upper-only
-    requirement but violates a finite lower bound. The function rejects any row
-    containing positive infinity, including when all bounds are disabled.
-
-    Broadcasting repeats scalar or per-output limits across rows.
-    NaN means not a number; here it marks an unavailable bound rather than a failed
-    response.
+    Examples
+    --------
+    >>> import numpy as np
+    >>> classify_designs(np.array([[0.2], [0.7], [np.inf], [-np.inf]]), upper_limits=0.5)
+    array([ True, False, False,  True])
     """
 
     values = _real_numeric_array(measures, "measures")
@@ -2242,12 +1911,12 @@ def _append_optional(
     current: FloatArray | None,
     new: FloatArray | None,
 ) -> FloatArray | None:
-    """Append optional sample-major measures only when both histories exist.
+    """Append the measures of a round to the history when both exist.
 
     Parameters
     ----------
     current : ndarray of shape (n_current, n_outputs) or None
-        Accumulated response history, one row per sample.
+        Accumulated response history, one row per design.
     new : ndarray of shape (n_new, n_outputs) or None
         Responses of the current round.
 
@@ -2327,8 +1996,8 @@ def _nearest_boundary_rows(
 
     Notes
     -----
-    A small absolute decision score means the classifier is uncertain about the label.
-    Removing known rows after ranking keeps a known nearest row from hiding a novel row.
+    The function removes known rows after the ranking, so a known row nearest the
+    boundary cannot hide a novel row.
     """
     prediction = validate_classification_batch(model.predict(candidates), candidates.shape[0])
     uncertainty = np.abs(prediction.boundary_distance)
@@ -2366,171 +2035,135 @@ def train_svm_active(
     max_evaluations: int | None = None,
     retain_trace: bool = True,
 ) -> SvmActiveLearningResult:
-    """Train a classifier by repeatedly sampling nearest its decision boundary.
+    """Learn which designs meet response limits, with an SVM classifier and active learning.
 
-    The default trainer uses the required scikit-learn dependency. Supplying a
-    ``classifier_trainer`` keeps the complete workflow independent of the training implementation.
+    The run evaluates initial designs and fits a classifier. Each round then evaluates the
+    novel candidates with the smallest absolute decision score, labels them with
+    :func:`classify_designs`, and refits (see the module docstring).
 
     Parameters
     ----------
     bottom_up_mapping : BottomUpMapping or callable
-        Evaluates selected designs to performance/physical measure matrices.
+        Maps a design matrix to performance and physical feasibility measures.
     design_space : Box
-        Inclusive candidate domain.
-    lower_limits, upper_limits : scalar, array-like, or None
-        Required inclusive selected-measure limits. None or NaN leaves that side
-        unrestricted. For example, ``(None, 0.0)`` labels designs with responses
-        ``<= 0`` as meeting the selected requirements.
+        Inclusive domain of the candidates. The training rows of a resumed model can lie
+        outside it, because a smaller domain does not invalidate earlier observations.
+    lower_limits, upper_limits : scalar, array_like, or None
+        Inclusive limits of the selected measures, one value or one value per measure.
+        None or NaN leaves that side unbounded. For example, ``(None, 0.0)`` labels a
+        design True when all its selected responses are ``<= 0``.
     iterations : int, default=30
-        Nonnegative number of active-learning rounds.
+        Number of active-learning rounds, at least 0.
     number_initial_evaluations : int, default=10
-        Positive number of initial designs requested when no initial model is
-        supplied.
-    candidate_count : int, default=1000
-        Positive number of candidates scored in each standard round.
+        Number of initial designs, at least 1. Not used with ``initial_model``.
     measure_choice : str or int, default="performance"
-        ``1`` selects performance/solution measures and ``2`` selects physical
-        feasibility measures for classification. The run preserves both available
-        response groups and metadata. Only the selected group determines fitted labels.
-    initial_model : ClassificationModel, optional
-        Existing classifier/data; skips initial mapping evaluation. Requires
-        ``resume_predicate``.
-    resume_predicate : ClassificationPredicate, optional
+        Measure selector of the labels (see :mod:`designoptpy.surrogate.learning_boundaries`):
+        ``"performance"`` (or ``1``) or ``"physical-feasibility"`` (or ``2``). The result
+        keeps both measure groups and the response metadata.
+    initial_model : ClassificationModel or None, default=None
+        Fitted classifier to resume from, with its training data. It replaces the initial
+        evaluation and requires ``resume_predicate``.
+    resume_predicate : ClassificationPredicate or None, default=None
         Rule that labeled the training data of ``initial_model``, usually the
         ``predicate`` of the earlier result. Required with ``initial_model`` and rejected
-        without it. It must select the same measures as ``measure_choice`` and hold the
-        same limits after NaN-to-infinity normalization and broadcasting; otherwise
-        the run raises before any sampling or evaluation.
-    classifier_trainer : ClassificationTrainer
-        Injectable two-/one-class training route. The default calls
-        :func:`train_svm_classifier`: standardized designs, equal class weights, and a
-        50-trial cross-validated search of ``C`` and the kernel scale per two-class fit,
-        on five stratified folds. For another search validation in every round, pass
-        ``PeriodicSearchSvmTrainer(search_interval=1, search_validation=...)`` with an
-        :class:`SvmKFoldValidation` or :class:`SvmHoldoutValidation` record.
-    two_class_options, one_class_options : mapping, optional
-        Option data passed unchanged to ``classifier_trainer`` for every
-        two-class or one-class fit.
-    initial_region : Box, optional
-        Equal-dimensional region used for initial sampling after growth and
-        clipping within ``design_space``.
+        without it. It must match ``measure_choice`` and the limits
+        (:meth:`ClassificationPredicate.matches`); otherwise the run raises before any
+        sampling or evaluation.
+    classifier_trainer : ClassificationTrainer, default=train_svm_classifier with its defaults
+        Fits the classifier after the initial evaluation and after each round. The default
+        runs a full hyperparameter search at every two-class fit (see
+        :func:`train_svm_classifier`). :class:`PeriodicSearchSvmTrainer` searches less
+        often: faster, but the classifier can be worse.
+    two_class_options, one_class_options : mapping or None, default=None
+        Passed unchanged to ``classifier_trainer`` at every fit.
+    initial_region : Box or None, default=None
+        Region of the initial designs, inside ``design_space``. It is grown by
+        ``initial_region_growth`` and clipped to ``design_space``. None samples
+        ``design_space``.
     initial_region_growth : float, default=0.1
-        Nonnegative fraction used to grow ``initial_region``.
+        Fraction of each design-space side length by which each face of
+        ``initial_region`` moves outward (:meth:`Box.grown`), finite and at least 0.
+    candidate_count : int, default=1000
+        Number of candidates scored in each round, at least 1.
     number_new_samples_per_iteration : int, default=1
-        Positive maximum number of distinct candidates selected in each round. The candidates
-        with the smallest absolute boundary distance, which are the most uncertain, come first.
-    initial_sampling_function, sampling_function : BoxSamplingFunction, optional
-        Initial-design and per-round candidate generators, respectively.
-    initial_sampling_options, sampling_options : mapping, optional
-        Keyword arguments forwarded to the corresponding sampling function.
-    rng : numpy.random.Generator | int | None
-        Random source whose initial state is saved in the result. An integer seed creates a
-        new generator through ``numpy.random.default_rng``; None draws fresh operating-system
-        entropy.
-    allow_repeated_evaluations : bool, default=False
-        By default the run excludes already observed designs, including duplicate
-        initial rows. Set True to retain repeated observations, including duplicates
-        within a batch. The run keeps a ledger of the training designs and every
-        evaluated design. A resumed run starts the ledger from the model's training rows
-        only.
-    max_evaluations : int, optional
-        Limit on new expensive evaluations, including initialization rows. Resumed
-        observations do not count. The run truncates the final batch to the remaining
-        budget.
-    retain_trace : bool, default=True
-        True stores every completed SvmActiveLearningIteration in the result.
-    snapshot_policy : ActiveLearningSnapshotPolicy, optional
-        Controls full, checkpoint, parameter-only, or absent model snapshots. The default
-        keeps every pre-update classifier. The cadence counts completed refits, and a
-        round without a refit keeps no snapshot.
-        :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost of
-        each mode.
+        Largest number of designs evaluated in each round, at least 1.
+    initial_sampling_function : BoxSamplingFunction, default=uniform_design_box_sampler
+        Generator of the initial designs.
+    sampling_function : BoxSamplingFunction, default=uniform_design_box_sampler
+        Generator of the candidate pool of each round.
+    initial_sampling_options, sampling_options : mapping or None, default=None
+        Keyword arguments of the corresponding sampling function.
+    rng : numpy.random.Generator, int, or None, default=None
+        Random source. An integer seeds a new generator; None draws fresh operating-system
+        entropy. The result saves the initial state.
+    snapshot_policy : ActiveLearningSnapshotPolicy or None, default=None
+        Classifier state that the round records keep from before each refit. None keeps a
+        full copy before every refit. :class:`ActiveLearningSnapshotPolicy` states the
+        memory and run-time cost of each mode.
     retain_candidates : bool, default=True
-        Retain candidate designs and scores in each iteration record, so the record
-        shows why each design was selected. A retained trace then stores about
-        ``8 * candidate_count * (n_dimensions + 1)`` bytes per round. A retry round
-        stores the retry pool instead, usually ten times more.
-    trace_sink : callable, optional
-        The run passes each completed trace record to this callable as the record
-        completes. Set ``retain_trace=False`` to stream records without storing them.
+        Keep the candidate pool and its scores in each round record, to show why each
+        design was selected. Cost: about ``8 * candidate_count * (n_dimensions + 1)``
+        bytes per retained round; a retry round stores its larger retry pool.
+    trace_sink : callable or None, default=None
+        Receives each round record as the round completes. With ``retain_trace=False``,
+        the records stream without being stored.
+    allow_repeated_evaluations : bool, default=False
+        False skips every design in the evaluation ledger and repeated designs within a
+        batch, including repeated initial designs. Skipped designs cost no evaluation.
+        True evaluates repeats. A resumed run starts its ledger from the training rows of
+        the model.
+    max_evaluations : int or None, default=None
+        Largest number of new expensive evaluations, including initialization, at least
+        0; a run without ``initial_model`` needs at least 1. Resumed observations do not
+        count. The run truncates the last batch to the remaining budget. None sets no
+        limit.
+    retain_trace : bool, default=True
+        Store every round record in ``iterations`` of the result.
 
     Returns
     -------
     SvmActiveLearningResult
-        Final classifier, all designs/labels/measures, one trace record per round, and
-        the labeling ``predicate``. ``completed_rounds`` counts the rounds that refitted
-        the classifier, and ``elapsed_seconds`` holds the wall-clock time of the call.
-        The selection policy prefers smallest absolute decision score.
+        Final classifier, all training data, the round records, the counts and stop
+        reason, and the labeling ``predicate``.
 
     Raises
     ------
     ValueError
-        If configuration, sampling/classifier batches or mapping outputs are invalid.
-        If ``initial_model`` is given without ``resume_predicate`` (or the reverse).
-        If ``resume_predicate`` does not match ``measure_choice`` and the limits.
+        If an option, a sampler batch, a classifier prediction, or a mapping output is
+        invalid. A mapping output with NaN is invalid; infinite values are valid. If
+        ``max_evaluations`` is 0 without ``initial_model``. If ``initial_model`` is given
+        without ``resume_predicate``, or the reverse, or the predicate does not match
+        ``measure_choice`` and the limits. If the training data of ``initial_model`` are
+        not finite, aligned, and of the design-space dimension.
+    TypeError
+        If ``snapshot_policy`` is neither a policy nor None, ``retain_trace`` is not
+        bool, or the mapping result has none of the accepted forms.
 
     Notes
     -----
-    Each round ranks candidate designs by the absolute decision score and selects
-    eligible rows nearest zero. It evaluates actual measures, classifies them against
-    inclusive limits, and refits.
+    Duplicate retry. If every candidate of a pool is known, the round draws one retry
+    pool of ``max(C, min(10 * C, 2_000_000, floor(67_108_864 / (3 * d + 8))))`` rows, for
+    ``C = candidate_count`` and ``d`` design variables. The rule keeps the retry pool
+    within an estimated 512 MiB (``67_108_864`` doubles at ``3 * d + 8`` doubles per row)
+    and never below the first pool. If the retry pool also holds no novel design, the
+    round keeps its record and the run stops with ``no-novel-designs``.
 
-    If every candidate of the pool is known, the round draws one retry pool of
-    ``max(C, min(10 * C, 2_000_000, floor(67_108_864 / (3 * d + 8))))`` rows. Here
-    ``C = candidate_count`` and ``d`` is the number of design variables. The rule keeps
-    the retry pool within an estimated 512 MiB (``67_108_864`` doubles at ``3 * d + 8``
-    doubles per row) and never below the first pool. If the retry pool also holds no
-    novel design, the round keeps its record and the run stops with
-    ``no-novel-designs``. The run drops duplicate initial rows before physical
-    evaluation. Dropped coordinates consume no evaluation budget.
+    Progress. The run writes records to the logger
+    ``designoptpy.surrogate.classification`` while it works. At INFO level, it reports the
+    initial sampling, the initial fit, the start of each round, a retry pool, the end of
+    each round, and the round count with the stop reason. At WARNING level, it reports a
+    round without a novel design. A resumed run writes no initialization records. The
+    records give the new evaluations and the wall-clock seconds of each stage:
 
-    Progress records. The run writes live records to the logger
-    ``designoptpy.surrogate.classification`` while it works:
+    - proposal: the candidate pools, the decision scores, the novelty filter, the retry,
+      and the budget truncation;
+    - evaluation: the bottom-up mapping call and its output checks;
+    - fitting: the classifier training.
 
-    - INFO ``Performing initial sampling...`` before it draws the initial designs, and
-      INFO ``Initial model fitted: new evaluations N; evaluation T s, fitting T s`` after
-      the initial fit. A resumed ``initial_model`` writes neither record.
-    - INFO ``Starting iteration N...`` when a round starts.
-    - INFO ``No new unique samples to evaluate in iteration N. Trying a candidate pool of
-      R rows...`` before the retry pool, where ``R`` is the retry pool size.
-    - WARNING ``No new points to evaluate found in iteration N. Stopping.`` when the retry
-      pool also holds no novel design.
-    - INFO ``Done with iteration N: new evaluations N; proposal T s, evaluation T s,
-      fitting T s`` at the end of each round, also of the empty last round.
-    - INFO ``Completed N rounds; <stop reason>`` once at the end.
-
-    Each ``T`` is a stage time in wall-clock seconds (:func:`time.perf_counter`). The
-    proposal stage covers the candidate pools, the decision scores, the novelty filter,
-    the retry, and the budget truncation. The evaluation stage covers the bottom-up
-    mapping call and its output checks, and the fitting stage covers the classifier
-    training. No stage includes the snapshot copy. A skipped stage reports 0. The
-    library adds no log handler, so the application decides what is displayed.
-    ``logging.basicConfig(level=logging.INFO)`` displays the records, and
+    No stage includes the snapshot copy, and a skipped stage reports 0. The library adds
+    no log handler: ``logging.basicConfig(level=logging.INFO)`` shows the records, and
     ``logging.getLogger("designoptpy.surrogate").setLevel(logging.WARNING)`` hides the
-    INFO progress. The records change no result, count, or random draw.
-
-    Labels from one feasibility rule mixed with labels from another would make the
-    classifier answer neither question. The resume check therefore requires the
-    predicate of the earlier labels before it evaluates anything.
-
-    Exact coordinates identify known designs. Nearby coordinates remain distinct.
-    A coordinate ledger records past evaluations without inventing missing labels.
-
-    Physical truth can contain signed-infinity requirement signals, but cannot
-    contain NaN. Negative infinity is neutral for an upper-only requirement.
-    Positive infinity in selected measures rejects that design even without bounds.
-    The classifier fits Boolean labels rather than infinite numerical responses.
-
-    The trainer is a function supplied by the caller. A mapping stores option names and
-    their values.
-    A decision score indicates the predicted boundary side; its magnitude need not be a
-    coordinate distance.
-    Current bounds constrain new proposals. Historical model and ledger rows can cover
-    a broader domain, because narrowing proposals does not invalidate prior observations.
-    A snapshot is a saved independent copy of model state. A checkpoint saves that state
-    at selected rounds.
-    The trace stores completed-round records; a trace sink receives each record as it
-    completes.
+    INFO records. The records change no result, count, or random draw.
     """
 
     started = time.perf_counter()

@@ -6,30 +6,20 @@
 The problem. Each row of a case table is one case: one set of Solution Space Optimization
 (SSO) options. Every case searches the radius-five ball around the origin (a design is good
 when its distance ``d = |x|`` meets ``d <= 5``) for three variables in ``[-6, 6]``, from the
-point ``[0, 0, 0]``, with the same evaluator and bounds. The distance is the system function
-idea of tutorial 01. The packaged workbook ``data/batch_tutorial_sphere.xlsx`` holds six
-cases: the reference case S001 and five cases that change one of its options (the sample
-count, the growth rate, the consolidation purity, or the total iteration count). One fixed
-option applies to every case: adaptive growth is off, so each case keeps its growth rate.
+point ``[0, 0, 0]``, with the same evaluator and bounds. The distance is the system function,
+the model that maps a design to its measures (tutorial 01). The packaged workbook
+``data/batch_tutorial_sphere.xlsx`` holds six cases: the reference case S001 and five cases
+that change one of its options (the sample count, the growth rate, the consolidation purity,
+or the total iteration count). One fixed option applies to every case: adaptive growth is
+off, so each case keeps its growth rate.
 
 The batch runner ``batch_sso_stochastic_analysis`` runs every case from the same random
 state. It returns the solution space, the postprocessed metrics, and the optimization record
 of each case. The solution space type selects box SSO, or component SSO with the variable
-groups ``[x1, x3]`` and ``x2``.
-
-A call of :func:`run`, and also direct execution, prints the SSO progress records of every
-case (in the script), one line per case with the settings that it ran and its result, and the
-elapsed time. It records the console output in a new
-``RESULTS/tutorial_07_batch_analysis/<timestamp>`` folder below the current folder, copies the
-case table into it, and saves the figures below its ``batch_metrics`` folder: the comparison
-and sensitivity figures of all cases and, by default with a run folder, the metric figures of
-each case. It also writes ``Results.json``: the settings and, for each case, its executed
-settings and its search record in one strict JSON file. Then it shows the comparison and
-sensitivity figures. ``results_folder=None``, or
-the script option ``--no-save``, writes no file. The case table can be a file in any format of
+groups ``[x1, x3]`` and ``x2``. The case table can be a file in any format of
 ``read_batch_cases``: delimited text (``.csv``, ``.tsv``, ``.txt``, ``.dat``), an Excel
 workbook (``.xlsx``, ``.xlsm``, ``.xltx``, ``.xltm``), or an OpenDocument workbook
-(``.ods``); ``.xls`` and ``.xlsb`` must be saved as ``.xlsx`` first.
+(``.ods``); save ``.xls`` and ``.xlsb`` files as ``.xlsx`` first.
 
 Theory, in four parts:
 
@@ -49,9 +39,7 @@ Theory, in four parts:
 3. Figures. The comparison figures show every case over its evaluations. The sensitivity
    figures show the effect of each option that a case changes alone, read from the executed
    options: cases that ran alike show no effect, although their declared options differ. The
-   case figures repeat the metric figures of a single run for every case. A saved run is a
-   record, so it keeps every case figure on disk by default; they are saved and closed at
-   once. A run without a run folder skips them by default.
+   case figures repeat the metric figures of a single run for every case.
 4. Component mode. Component SSO grows one region per variable group and trims them
    together, so it costs more than box SSO. Start it with small caps, such as 3 iterations
    and 50 samples.
@@ -61,15 +49,26 @@ random variation also affects each outcome. A bounded comparison does not establ
 that are best for every problem, and one run per case gives no replicate evidence; tutorial 10
 repeats cases with several seeds. The same seed repeats every result.
 
+The output. The run prints one line per case with the settings that it ran and its result,
+and the elapsed time. The figures go below the ``batch_metrics`` folder of the run: the
+comparison and sensitivity figures of all cases and, by default in a saved run, the metric
+figures of each case.
+
 Measured with the default call (seed 4, box mode, no caps) on one development computer: all
 six cases ended with ``consolidation-complete`` after 8000, 4000, 12000, 8000, 8000, and 4000
 evaluations, with the final box measures 220.6 (S001), 246 (S002), 225.5 (S003), 231.5
 (S004), 305.7 (S005), and 247.8 (S006). Only S005, whose consolidation stops at the purity
 0.85, ended with a last sample purity below 1 (0.98), and its box is the largest. Every
 final volume exceeds the volume 192.45 of the largest cube in the ball (tutorial 04), so every
-box holds bad designs, also where the last sample purity is 1. A saved
-default run draws 61 figures (9 per case and 7 summary figures), and the figures take most
-of its time.
+box holds bad designs, also where the last sample purity is 1. A saved default run draws 61
+figures (9 per case and 7 summary figures), and the figures take most of its time.
+
+Run ``uv run python examples/tutorials/tutorial_07_batch_analysis.py`` from ``designoptpy``.
+The script prints the SSO progress records of every case, records the run in a new
+``RESULTS/tutorial_07_batch_analysis/<timestamp>`` folder below the current folder, copies the
+case table into it, writes ``Results.json`` (the settings and, for each case, its executed
+settings and its search record), and shows the comparison and sensitivity figures.
+``--no-save`` writes no file, and ``--no-show`` opens no window.
 
 Interactive path (from a Python session started in ``designoptpy``)::
 
@@ -193,7 +192,7 @@ class BatchLessonResult(ImmutableArrayRecord):
 
 
 def _samples_text(options: BoxSsoOptions | ComponentSsoOptions) -> str:
-    """Return the executed sample setting of a case as printed text.
+    """Return the executed sample setting of a case, for example ``"200"`` or ``"200 / 100"``.
 
     Parameters
     ----------
@@ -204,8 +203,8 @@ def _samples_text(options: BoxSsoOptions | ComponentSsoOptions) -> str:
     Returns
     -------
     str
-        The common sample setting of both phases, for example ``"200"``, or
-        ``"<exploration> / <consolidation>"`` when the phases differ.
+        The common sample setting of both phases, or ``"<exploration> / <consolidation>"``
+        when the phases differ.
     """
     exploration, consolidation = options.exploration_samples, options.consolidation_samples
     if exploration == consolidation:
@@ -220,6 +219,12 @@ def _print_case_line(
 ) -> None:
     """Print the settings that one case ran and its result in one line.
 
+    The settings come from ``result.effective_options``, the options that the run executed.
+    The evaluation count comes from ``result.operation_summary``, which counts the evaluated
+    rows also without a retained history. A missing value, or the empty purity series of a run
+    that evaluated no batch, prints ``unavailable``; 0 evaluated rows is a measured count and
+    prints 0.
+
     Parameters
     ----------
     case : BatchCase
@@ -228,21 +233,6 @@ def _print_case_line(
         Postprocessed metrics of the case (``ComponentRunMetrics`` in component mode).
     result : BoxOptimizationResult or ComponentOptimizationResult
         Optimization result of the case.
-
-    Returns
-    -------
-    None
-        The function prints one line.
-
-    Notes
-    -----
-    The sample setting and the phase iteration limits come from ``result.effective_options``,
-    the options that the run executed. The final measure and the last sample purity come
-    from the metrics, and the evaluation count from ``result.operation_summary``, which counts
-    the evaluated rows also without a retained history. A missing value, or an empty purity
-    series of a run that evaluated no batch, prints ``unavailable``; a count of 0 evaluated
-    rows is a measured count and prints 0. Adaptive growth is off, so the growth rate is not
-    clipped.
     """
     effective = cast("BoxSsoOptions | ComponentSsoOptions | None", result.effective_options)
     if effective is None:
@@ -281,6 +271,9 @@ def run(
 ) -> BatchLessonResult:
     """Run every case of a case table as one SSO batch, print what each ran, and draw them.
 
+    The module docstring explains the cases, the caps, and the figures. Figures that fail to
+    draw or save are closed before the error propagates.
+
     Parameters
     ----------
     rng : numpy.random.Generator, int, or None, default=4
@@ -301,27 +294,22 @@ def run(
         all cases by one common factor. None sets no cap. With both caps, each case may
         evaluate at most ``2 * sample_count * maximum_iterations`` designs.
     case_figures : bool or None, default=None
-        Also draw the metric figures of every case. None means True with a run folder and
-        False without one. With a run folder, the case figures are saved below
-        ``batch_metrics/<case ID>`` and closed at once; without one, they follow
-        ``show_figures`` and ``keep_figures``.
+        Also draw the metric figures of every case. None means True with a run folder, because
+        a saved run is a record, and False without one. With a run folder, the case figures
+        are saved below ``batch_metrics/<case ID>`` and closed at once; without one, they
+        follow ``show_figures`` and ``keep_figures``.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped run folder,
-        ``<results_folder>/tutorial_07_batch_analysis/<timestamp>``. A relative path starts
-        at the current folder. The run folder holds ``Console Output.txt``, a copy of the
-        console output, a copy of the case table file, the figures as Portable Network
-        Graphics (PNG) files below ``batch_metrics``, and ``Results.json``, the settings and
-        the executed settings and search record of each case. None writes no file. Source
-        files are never copied.
+        Parent of a new run folder ``<results_folder>/tutorial_07_batch_analysis/<timestamp>``,
+        which holds ``Console Output.txt``, a copy of the case table file, the figures below
+        ``batch_metrics``, and ``Results.json``. A relative path starts at the current folder.
+        None writes no file.
     show_figures : bool, default=True
         Show the comparison and sensitivity figures in windows after the run folder closes.
-        Without ``keep_figures``, the call waits until the user closes the windows, and then
-        closes the figures.
+        Without ``keep_figures``, the call waits until the windows close, and then closes the
+        figures.
     keep_figures : bool, default=False
-        Leave the figures open in pyplot after the call returns, for further interaction.
-        With ``show_figures``, the windows open and the call returns without waiting.
-        Without ``show_figures``, nothing is displayed until the caller calls
-        ``matplotlib.pyplot.show()``.
+        Leave the figures open after the call returns. With ``show_figures``, the call does not
+        wait; without it, call ``matplotlib.pyplot.show()`` to display the figures.
 
     Returns
     -------
@@ -343,13 +331,6 @@ def run(
     CaseLimitsWarning
         When the caps change the executed settings of a case, or make two cases execute
         equal settings.
-
-    Notes
-    -----
-    The inputs are checked and the case table is read before the run folder is created, so
-    an invalid input or an unreadable table writes no file. With ``results_folder=None`` and
-    both figure options false, no figure is drawn and Matplotlib is not imported. Figures
-    that fail to draw or save are closed before the error propagates.
     """
     # Read the cases first, so an unreadable table creates no run folder. A str is also a
     # Sequence, so the path types are tested first.
@@ -451,7 +432,11 @@ def run(
             )
 
             def draw(families: tuple[str, ...], close_after_saving: bool) -> tuple[Figure, ...]:
-                """Draw the selected figure families with the plotter of the search type.
+                """Draw the selected figure families with the batch plotter of the search type.
+
+                Both plotters read the executed options, so the sensitivity figures show
+                only the effects of settings that ran. In component mode, the figures use
+                the raw measures, without box normalization.
 
                 Parameters
                 ----------
@@ -464,12 +449,6 @@ def run(
                 -------
                 tuple of Figure
                     The figures that the plotter returns.
-
-                Notes
-                -----
-                Both plotters read the executed options, so the sensitivity figures show
-                only the effects of settings that ran. Component mode uses the raw measures
-                (no box normalization).
                 """
                 if solution_space_type == "component":
                     return plot_batch_component_metrics(

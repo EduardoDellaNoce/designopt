@@ -1,10 +1,12 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check declared build inputs and useful documentation diagnostics.
+"""Check the declared build inputs, source licenses, and Markdown documentation.
 
-The checks discover current workspace projects. Publication checks also inspect source
-licenses. Repository rules stay separate from numerical and other product behavior tests.
+These checks enforce repository rules, not product behavior, so they stay separate from the
+behavior tests. They discover the current workspace projects, so a new project needs no
+inventory update. ``python -m tooling.repository_policy`` prints the diagnostics as JSON
+(JavaScript Object Notation); ``--publication`` adds the source license check.
 """
 
 from __future__ import annotations
@@ -22,7 +24,17 @@ from tooling.workspace import discover_workspace
 
 @dataclass(frozen=True)
 class Diagnostic:
-    """Store a rule identifier, input path, and actionable explanation."""
+    """Store one rule violation: the rule, the input path, and an actionable message.
+
+    Parameters
+    ----------
+    rule : str
+        Rule identifier, such as ``"license-file"`` or ``"documentation"``.
+    path : str
+        File or folder that violates the rule.
+    message : str
+        What is wrong.
+    """
 
     rule: str
     path: str
@@ -30,23 +42,23 @@ class Diagnostic:
 
 
 def source_license_errors(root: Path, identifier: str) -> list[Diagnostic]:
-    """Return source files missing the owning project's declared license identifier.
+    """Return the Python source files that lack the declared license identifier.
 
-    Publication uses Software Package Data Exchange (SPDX) headers to identify licenses.
-    This check compares each Python source header with its declared project license.
-    It does not establish copyright ownership or replace legal review.
+    Publication identifies licenses with Software Package Data Exchange (SPDX) headers. The
+    check does not establish copyright ownership or replace legal review.
 
     Parameters
     ----------
-    root : Path
-        Source directory recursively scanned for Python files.
+    root : pathlib.Path
+        Folder searched recursively for ``*.py`` files.
     identifier : str
-        Expected SPDX license expression, compared as literal header text.
+        Expected SPDX license expression. A file passes when it contains
+        ``SPDX-License-Identifier: <identifier>`` as literal text.
 
     Returns
     -------
-    list[Diagnostic]
-        One diagnostic for each source file missing the expected SPDX declaration.
+    list of Diagnostic
+        One diagnostic per file without that text, in path order.
     """
     return [
         Diagnostic("source-license", str(path), f"Missing SPDX identifier {identifier}")
@@ -56,21 +68,21 @@ def source_license_errors(root: Path, identifier: str) -> list[Diagnostic]:
 
 
 def metadata_errors(root: Path) -> list[Diagnostic]:
-    """Return missing declared license files and package build inputs.
+    """Return the declared license files and build inputs of a project that do not exist.
 
-    The function resolves patterns in project metadata against the selected project
-    directory.
-    A missing input can produce an incomplete distribution archive.
+    A missing input can produce an incomplete distribution archive. The function matches each
+    ``license-files`` pattern and each Hatch build-target ``packages`` and ``include`` entry
+    against the project folder.
 
     Parameters
     ----------
-    root : Path
-        Project directory containing pyproject.toml and its declared license/build inputs.
+    root : pathlib.Path
+        Project folder that holds ``pyproject.toml``.
 
     Returns
     -------
-    list[Diagnostic]
-        Diagnostics for unmatched license-file patterns and missing declared build inputs.
+    list of Diagnostic
+        One diagnostic per pattern or entry that matches no file.
     """
     errors: list[Diagnostic] = []
     document = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
@@ -86,26 +98,23 @@ def metadata_errors(root: Path) -> list[Diagnostic]:
 
 
 def check_repository(root: Path, *, publication: bool = False) -> list[Diagnostic]:
-    """Return build and documentation errors for the selected workspace.
+    """Return the build, documentation, and optional license diagnostics of a workspace.
 
-    If publication is selected, also check licenses in buildable source projects.
-    The function reads current metadata and authored documentation instead of stored
-    inventories.
-    Runtime and installation lanes validate each project's declared Python support.
+    The function checks the declared build inputs of every project and the Markdown
+    documentation (see :mod:`tooling.documentation_policy`). It does not check the declared
+    Python support; the runtime checks do that.
 
     Parameters
     ----------
-    root : Path
-        Workspace root used to discover current projects and documentation.
-    publication : bool, optional
-        True also checks declared source licenses in buildable projects. False checks
-        metadata and documentation.
+    root : pathlib.Path
+        Workspace root.
+    publication : bool, default=False
+        True also checks the source licenses of the buildable projects.
 
     Returns
     -------
-    list[Diagnostic]
-        Collected build, documentation, and optional publication-license diagnostics. Empty
-        means these rules passed.
+    list of Diagnostic
+        All diagnostics. An empty list means that every rule passed.
     """
     root = root.resolve()
     errors: list[Diagnostic] = []
@@ -128,18 +137,19 @@ def check_repository(root: Path, *, publication: bool = False) -> list[Diagnosti
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Print JavaScript Object Notation (JSON) diagnostics and fail when errors exist.
+    """Print the diagnostics as a JSON list and return a status.
 
     Parameters
     ----------
-    argv : Sequence[str] | None, optional
-        Command-line tokens without the executable name. None reads process arguments.
-        --root selects the workspace.
+    argv : sequence of str or None, default=None
+        Command-line arguments without the executable name. ``--root`` selects the workspace;
+        its default is the folder that contains ``tooling``. ``--publication`` adds the
+        license check. None reads the process arguments.
 
     Returns
     -------
     int
-        Zero when no diagnostics exist; one after printing a nonempty JSON diagnostic list.
+        0 when no diagnostic exists, otherwise 1.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])

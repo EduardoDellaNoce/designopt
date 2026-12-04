@@ -48,8 +48,7 @@ folder: ``genetic_algorithm_progress.png``, ``differential_evolution_progress.pn
 the views are shown or kept with ``animate=True``, each view has a slider that steps through the
 saved iterations; such a view is saved at its displayed frame, the last one, and the slider is
 part of the image. ``results_folder=None``, or the script option ``--no-save``, writes no file.
-``show_figures=False``, or ``--no-show``, shows no window. The lesson writes no other result
-file.
+``show_figures=False``, or ``--no-show``, shows no window.
 
 Interactive path, from a Python session started in ``designoptpy``::
 
@@ -98,39 +97,15 @@ SPHERE_CENTER: Final[tuple[float, float, float]] = (1.0, -1.0, 0.5)
 
 
 def sphere(points: FloatArray) -> FloatArray:
-    """Return the squared distance of each design row to :data:`SPHERE_CENTER`.
-
-    Parameters
-    ----------
-    points : FloatArray
-        Finite design matrix of shape (n_samples, 3).
-
-    Returns
-    -------
-    FloatArray
-        ``sum((x - [1, -1, 0.5])^2)``, shape (n_samples,), zero at the center.
-    """
+    """Return the squared distance of each design row of shape (n, 3) to :data:`SPHERE_CENTER`."""
     return np.sum((points - np.array(SPHERE_CENTER)) ** 2, axis=1)
 
 
 def _never_converged(state: PopulationState) -> bool:
     """Return False for every population, so a search always runs its iteration limit.
 
-    Parameters
-    ----------
-    state : PopulationState
-        Read-only state of the current population; not read.
-
-    Returns
-    -------
-    bool
-        Always False.
-
-    Notes
-    -----
-    The population searches call their convergence function after each iteration. This one
-    disables the test, so every search records ``max_iterations`` iterations and every view
-    has the same number of slider positions. A real study keeps the default test.
+    Every view then has the same number of slider positions. A real study keeps the default
+    convergence test.
     """
     del state
     return False
@@ -163,22 +138,7 @@ class PopulationProgressViews(ImmutableArrayRecord):
 
 
 def _print_search(name: str, result: PopulationOptimizationResult, references: FloatArray) -> None:
-    """Print the status, iterations, best design, objective, and nearest reference of a search.
-
-    Parameters
-    ----------
-    name : str
-        Display name of the search.
-    result : PopulationOptimizationResult
-        Search result.
-    references : FloatArray
-        Known minima, one per row.
-
-    Returns
-    -------
-    None
-        The function prints one line with ``flush=True``.
-    """
+    """Print the status, iterations, best design, objective, and nearest reference of a search."""
     point = np.asarray(result.point, dtype=np.float64)
     distances = np.linalg.norm(references - point, axis=1)
     nearest = references[int(np.argmin(distances))]
@@ -211,8 +171,8 @@ def run(
         Nonnegative integer seed. Each search creates its own generator from it, so its result
         does not depend on the order of the searches.
     animate : bool, default=True
-        Give the views a slider when they are shown or kept. Saved files show the displayed
-        frame, the last. Without ``show_figures`` and ``keep_figures``, the views are static.
+        Give the views a slider when they are shown or kept. A slider needs a window, so
+        without ``show_figures`` and ``keep_figures`` the views are static.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/population_progress_views/<timestamp>`` run folder.
         A relative path starts at the current folder. The run folder receives

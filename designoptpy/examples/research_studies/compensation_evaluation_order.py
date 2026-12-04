@@ -24,23 +24,27 @@ the unit box of the sample range. From the start row, it moves to the nearest un
 (Euclidean distance) until it has visited every row; a tie takes the lower row. A rule that
 takes the best choice at each step, without planning later steps, is a greedy rule. With
 several starts, the function keeps the path whose longest segment is shortest (the bottleneck
-criterion). One start, the default of the evaluator, gives the single greedy path.
+criterion). One start gives the single greedy path.
 
 The warm-start rule. The evaluator keeps a store of evaluated designs. By default, the store
 holds only valid designs, so the next design links to the nearest valid evaluated design.
 ``include_invalid_in_closest=True`` also admits bad or physically infeasible designs, so the
 next design links to the nearest evaluated design of any label.
 
-The figure illustrates these options of
-:class:`designoptpy.sso.CompensationEvaluator`: ``a_space_order_starts`` (number of path
-starts, default 1), ``a_space_normalize_dimensions`` (unit coordinates, default true),
-``use_closest_evaluated`` (warm starts from the store, default true), and
-``include_invalid_in_closest`` (default false).
+The study follows the defaults of three options of
+:class:`designoptpy.sso.CompensationEvaluator`: one path start (``a_space_order_starts``),
+unit coordinates (``a_space_normalize_dimensions``), and warm starts from the store
+(``use_closest_evaluated``). Its input ``include_invalid_in_closest`` mirrors the evaluator
+option of the same name.
 
 Theory. A short segment means that the next A-space design is close to an evaluated one. When
 the compensation varies smoothly with the A-space design, the B-space values of that design
 are then a useful start. Proximity does not prove that the start meets the requirements: the
 evaluator evaluates every start again at the new A-space design.
+
+Reading the figure. Each design carries its one-based visit position. The dashed line joins
+the evaluated designs in visit order. The solid line links the next design to its warm start;
+it is absent when no evaluated design is eligible.
 
 What a run prints, saves, and shows. A call of :func:`run`, and also direct execution, prints
 one line for each visit position (position, row, segment length, and status), the next
@@ -86,9 +90,8 @@ if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
 
-#: Validity of the evaluated designs in visit order: true is valid (good and physically
-#: feasible), false is bad or physically infeasible. Its length is the number of evaluated
-#: designs.
+#: Validity of the evaluated designs in visit order: true is valid, false is bad or physically
+#: infeasible. Its length is the number of evaluated designs.
 DEFAULT_EVALUATED_VALIDITY: Final[tuple[bool, ...]] = (
     True,
     False,
@@ -145,28 +148,7 @@ class EvaluationOrderIllustration(ImmutableArrayRecord):
 
 
 def _checked_validity(evaluated_validity: Sequence[bool], n_samples: int) -> tuple[bool, ...]:
-    """Return the validity labels after the input checks.
-
-    Parameters
-    ----------
-    evaluated_validity : Sequence[bool]
-        Candidate validity labels of the evaluated designs, in visit order.
-    n_samples : int
-        Validated number of designs, at least 2.
-
-    Returns
-    -------
-    tuple of bool
-        The labels as a tuple.
-
-    Raises
-    ------
-    TypeError
-        If ``evaluated_validity`` is not a sequence, or an entry is not a ``bool``.
-    ValueError
-        If ``evaluated_validity`` has fewer than 1 or more than ``n_samples - 1`` entries. At
-        least one design must remain to be the next design.
-    """
+    """Return the labels as a tuple; raise the ``evaluated_validity`` errors of :func:`run`."""
     if isinstance(evaluated_validity, (str, bytes)) or not isinstance(evaluated_validity, Sequence):
         raise TypeError(
             "evaluated_validity must be a sequence of Booleans; "
@@ -198,11 +180,10 @@ def run(
 ) -> EvaluationOrderIllustration:
     """Draw random A-space designs, order them, label them, and find the warm start.
 
-    The function draws ``n_samples`` uniform designs in ``[0, 1]^2``, orders them with
-    ``sort_min_distance(samples, 1)``, and marks the first ``len(evaluated_validity)`` visited
-    designs as evaluated, with the given validity. The design at the next visit position is
-    the next design. The function then finds the eligible evaluated design that is nearest to
-    it and prints the order, the next design, and that warm start.
+    The function draws ``n_samples`` uniform designs in ``[0, 1]^2`` and orders them along
+    one greedy path. It labels the first ``len(evaluated_validity)`` visited designs as
+    evaluated. The design at the next visit position is the next design. The function then
+    finds its nearest eligible evaluated design, the warm start.
 
     Parameters
     ----------
@@ -210,7 +191,7 @@ def run(
         Number of A-space designs; an integer of at least 2.
     evaluated_validity : Sequence[bool], default=DEFAULT_EVALUATED_VALIDITY
         Validity of the evaluated designs in visit order, with 1 to ``n_samples - 1``
-        entries. True is valid (good and physically feasible); false is bad or physically
+        entries, so that a next design remains. True is valid; false is bad or physically
         infeasible.
     include_invalid_in_closest : bool, default=False
         False makes only valid evaluated designs eligible as warm starts, as the default store
@@ -254,9 +235,9 @@ def run(
     -----
     The A-space bounds are ``[0, 1]^2``, so the unit coordinates of the warm-start ranking
     equal the raw coordinates. A tie between two eligible designs takes the earlier visit
-    position. Without an eligible design, the next design has no warm start, and the run
-    prints ``no evaluated design can start the next design``. A figure that fails to draw or
-    save is closed before the error propagates.
+    position. Without an eligible design, the run prints
+    ``no evaluated design can start the next design``. A figure that fails to draw or save is
+    closed before the error propagates.
     """
     n_samples = validate_integer(n_samples, "n_samples", minimum=2)
     validity = _checked_validity(evaluated_validity, n_samples)
@@ -381,11 +362,6 @@ def _print_illustration(
         Result of one run.
     include_invalid_in_closest : bool
         Warm-start rule of the run; it names the eligible designs in the printed text.
-
-    Returns
-    -------
-    None
-        No return value. The function prints to standard output with ``flush=True``.
     """
     print("position  row  segment length  status", flush=True)
     for position, row in enumerate(illustration.order):
@@ -432,20 +408,11 @@ def _draw_order(
     include_invalid_in_closest : bool
         Warm-start rule of the run; it names the link in the legend.
 
-    Returns
-    -------
-    None
-        The function adds the artists, the axis labels, the grid, and one legend below the
-        axes.
-
     Notes
     -----
-    The dashed path joins the evaluated designs in visit order. The solid link joins the next
-    design to its warm start; it is absent without a warm start. Valid designs are green filled
-    circles, invalid designs red crosses, and unevaluated designs blue open circles, so the
-    classes differ by marker shape as well as by color. Each design carries its one-based visit
-    position with a white halo. The markers are not clipped at the axes edges, so a design
-    on the boundary of ``[0, 1]^2`` stays whole.
+    The three design classes differ by marker shape as well as by color, so they stay apart
+    without color. The markers are not clipped at the axes edges, so a design on the
+    boundary of ``[0, 1]^2`` stays whole.
     """
     from matplotlib import patheffects
 

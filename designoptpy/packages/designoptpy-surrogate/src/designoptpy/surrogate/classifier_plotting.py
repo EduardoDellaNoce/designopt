@@ -1,15 +1,41 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Plot classifier boundaries and labeled training data without requiring a training implementation.
+"""Plots of the decision boundary and the labeled training data of a classifier.
 
-Query the public decision-score interface on two-dimensional or three-dimensional grids.
-Extract contours or surfaces where scores equal the selected boundary level.
+The functions need only a classifier with a ``decision_function`` method
+(:class:`DecisionClassifier`), not a particular training implementation. The classifiers of
+:mod:`designoptpy.surrogate.classification` and of scikit-learn qualify.
 
-A decision score indicates the predicted boundary side. Its magnitude need not be a
-distance in coordinate units.
-The plotting interface needs scores without requiring any particular training
-implementation.
+A decision score is a signed number per design. A score above the boundary level predicts
+the positive class, an accepted design, as in scikit-learn. The magnitude of a score need
+not be a distance in coordinate units. The decision boundary is the set of designs where the
+score equals the level.
+
+The functions score a uniform grid that spans the training range (the extrema of the
+training designs) and extract the boundary from the grid scores. In two dimensions it is a
+contour line. In three dimensions it is a surface from marching tetrahedra: each grid cell
+is split into tetrahedra, and the edges that cross the level are interpolated. This needs
+only NumPy and Matplotlib. A finer grid places the boundary more accurately, at a higher
+scoring cost. Outside the training range no score is computed, so the plots mark that
+region as not predicted.
+
+Colors follow one rule. The boundary is a prediction, so it is blue, the color of computed
+results. Green and red mark only accepted and rejected designs. Rejected designs and the
+predicted rejected side also have a different marker or a hatch, so the plots stay readable
+in grayscale.
+
+A three-dimensional surface shows the shape of the boundary, but a marker drawn over it
+does not show on which side the design lies. Two tools help. Markers behind a shaded
+decision surface recede: they are drawn dimmed toward the surface tone.
+:func:`plot_classifier_slices` shows sections at fixed values of the third coordinate,
+where the boundary and the designs lie in the same plane.
+
+A Matplotlib artist is a plot object, such as a line or a contour set. A legend cannot show
+a contour set, so the functions add proxy artists: empty lines or rectangles that carry a
+legend label, draw nothing, and do not change the axes limits. ``axes.legend()`` finds
+them. The caller owns the axes and the figures and closes them. Support vectors are the
+training points that define the boundary of a fitted support vector machine (SVM).
 """
 
 from __future__ import annotations
@@ -69,29 +95,21 @@ _DENSE_HATCH_COLOR = (*to_rgba(BAD_COLOR)[:3], 0.22)
 
 
 class DecisionClassifier(Protocol):
-    """Minimal protocol implemented by classifiers with signed scores.
-
-    A Python Protocol specifies the required method without requiring inheritance from
-    this class. Matching that method by its interface is structural typing.
-    """
+    """Classifier protocol: any object with a signed ``decision_function``."""
 
     def decision_function(self, design_samples: FloatArray) -> ArrayLike:
-        """Return one signed score, or a score matrix, per design sample.
+        """Return the signed scores of the designs.
 
         Parameters
         ----------
-        design_samples : numpy.ndarray
-            Finite sample-major query matrix.
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Finite query designs.
 
         Returns
         -------
         array_like
-            Finite vector with one score per row or a sample-major matrix of
-            score columns.
-
-        Notes
-        -----
-        Each score column is one output column. Sample-major means one row per design.
+            Finite scores: a vector with one score per design, or a matrix with one row per
+            design and one column per score output.
         """
 
 
@@ -107,92 +125,68 @@ def plot_classifier_decision_boundary_2d(
     show_predicted_sides: bool = False,
     **artist_options: object,
 ) -> tuple[Artist, ...]:
-    """Plot a classifier's zero-score contours over its 2-D training domain.
+    """Plot the decision boundary of a classifier over its two-dimensional training range.
+
+    When the scores cross ``level``, the axes limits become the training range widened by 3 %
+    on each side, so that the markers of extreme training points stay whole. Without the
+    predicted sides, a thin grey outline, labeled "prediction range (training extrema)", marks
+    where the scores end. The function changes no font or axis label.
 
     Parameters
     ----------
     axes : matplotlib.axes.Axes
-        Two-dimensional axes modified by the contour and training-domain limits.
+        Two-dimensional axes, changed in place.
     classifier : DecisionClassifier
-        Fitted classifier providing finite signed decision scores.
+        Fitted classifier.
     training_samples : array_like
-        Nonempty finite matrix with two nonconstant columns; its extrema define
-        the rectangular query grid.
+        Finite matrix with at least one row and two nonconstant columns. Its extrema bound the
+        query grid.
     resolution : int, default=201
-        Number of grid coordinates per dimension; must be at least two. The
-        classifier scores ``resolution**2`` designs.
+        Grid coordinates per axis, at least 2. The classifier scores ``resolution**2`` designs.
     level : float, default=0.0
-        Finite decision-score level to contour.
+        Finite decision-score level of the boundary.
     score_index : int, default=0
-        Nonnegative score column selected from a matrix-valued decision function.
+        Zero-based score column of a matrix-valued decision function, at least 0.
     prediction_batch_size : int or None, default=10000
-        Largest number of grid designs per ``decision_function`` call, a positive integer.
-        The grid is scored in consecutive batches of at most this many rows, in grid
-        order, and each batch is checked before the next call. None scores the whole grid
-        in one call. The option bounds the working memory of each call, not the grid
-        arrays. The scores agree with one call up to floating-point rounding, because a
-        classifier can group the arithmetic of different row counts differently. The
-        default grid (201**2 = 40,401 designs) makes 5 calls.
+        Largest number of grid designs per ``decision_function`` call, at least 1. The grid is
+        scored in order, and each batch is checked before the next call. None scores the grid
+        in one call. The option bounds the working memory of each call, not of the grid arrays.
+        The scores can differ from a single call by rounding, because a classifier can group
+        its arithmetic differently for another row count. The default grid makes 5 calls.
     show_predicted_sides : bool, default=False
-        True shades the two predicted sides of the boundary: a light green fill where
-        the score exceeds ``level`` (predicted accepted) and a light red fill with a red
-        hatch where it lies below (predicted rejected). Two legend entries name them.
+        True shades the two predicted sides: light green where the score exceeds ``level``
+        (predicted accepted), light red with a red hatch below it (predicted rejected). The
+        hatch is fainter above 40 training designs, so that red crosses on it stay readable.
+        The axes outside the training range become grey ("not predicted (outside
+        training)"), as in the progress maps of :mod:`designoptpy.surrogate.plotting`.
     **artist_options : object
-        Keyword properties forwarded to :meth:`Axes.contour`. They replace the default
-        blue line of 1.8 points; a caller ``colors`` or ``cmap`` replaces the default
-        color. ``label`` replaces the default legend label
-        ``"decision boundary (score <level>; accepted above <level>)"``, which is
-        ``"decision boundary (score <level>)"`` with ``show_predicted_sides``, because
-        the keys of the sides then state the score rule.
+        Properties for :meth:`Axes.contour`. They replace the default blue 1.8-point line; a
+        ``colors`` or ``cmap`` replaces the default color. ``label`` replaces the default
+        legend label ``"decision boundary (score <level>; accepted above <level>)"``. With
+        ``show_predicted_sides``, the default is ``"decision boundary (score <level>)"``,
+        because the legend keys of the sides state the score rule.
 
     Returns
     -------
     tuple of matplotlib.artist.Artist
-        The contour set, or an empty tuple when the sampled scores do not cross
-        ``level``. With ``show_predicted_sides``, the tuple continues with the accepted
-        fill, the rejected fill, and the rejected hatch (filled contour sets), and the
-        legend keys of the two sides and of the grey region outside the training box.
+        The contour set, or an empty tuple when the grid scores do not cross ``level``. With
+        ``show_predicted_sides``, the tuple continues with the accepted fill, the rejected
+        fill, and the rejected hatch (filled contour sets), and the legend keys of the two
+        sides and of the region outside the training range.
 
     Raises
     ------
     ValueError
-        If training_samples, resolution, level, score_index, or classifier scores are
-        invalid, or if ``prediction_batch_size`` is below one.
+        If ``training_samples``, ``resolution``, ``level``, ``score_index``, or the classifier
+        scores are invalid, or ``prediction_batch_size`` is below 1.
     TypeError
-        If ``prediction_batch_size`` is not None and not an integer.
+        If ``prediction_batch_size`` is neither None nor an integer.
 
     Notes
     -----
-    The function queries signed scores on a uniform rectangular grid. It draws a contour
-    only when the sampled score range reaches the selected level.
-
-    A contour joins points at the selected decision-score level. The first score-column
-    index is zero.
-    A Matplotlib artist is a plot object, such as a line or contour, whose properties
-    control its appearance.
-    The caller owns the supplied axes and remains responsible for closing its figure.
-
-    When the level is crossed, the axes limits become the training range widened by 3 %
-    on each side, so that markers of extreme training points stay whole. The scores
-    cover only the training range, so the contour ends at its edges; a thin grey
-    outline with the legend entry "prediction range (training extrema)" marks them, or,
-    with ``show_predicted_sides``, the grey "not predicted" region. The boundary is a
-    prediction, so it is blue, the color of computed results: green and red mark only
-    accepted and rejected designs. The function changes no font or axis label. A
-    Matplotlib legend cannot show a contour set, so the function adds an empty line with
-    the label and the look of the contour to the axes (a proxy artist), which
-    ``axes.legend()`` finds; it draws nothing and does not change the limits.
-
-    A positive score predicts the true label (an accepted design), as in scikit-learn
-    and in :mod:`designoptpy.surrogate.classification`. The predicted sides use the
-    accepted and rejected colors at a low opacity, so the training markers on top stay
-    readable; the hatch keeps the rejected side recognizable in grayscale. A Matplotlib
-    legend cannot show a filled contour set, so each side gets a legend key: an empty
-    rectangle with the label and the look of the fill, added to the axes. It draws
-    nothing and does not change the axes limits. Outside the training box, where no
-    score is computed, the axes are grey ("not predicted (outside training)"), as in the
-    progress maps of :mod:`designoptpy.surrogate.plotting`. Above 40 training designs,
-    the hatch is fainter, so the red crosses on it stay readable.
+    The predicted sides use a low opacity so that the training markers on top stay readable.
+    The hatch is a separate layer without that opacity, because an artist opacity also fades
+    its hatch, which would then vanish in grayscale.
     """
 
     batch_size = _prediction_batch_size(prediction_batch_size)
@@ -336,78 +330,56 @@ def plot_classifier_decision_boundary_3d(
     prediction_batch_size: int | None = 10_000,
     **artist_options: object,
 ) -> Poly3DCollection:
-    """Plot a classifier's implicit decision surface over a 3-D domain.
+    """Plot the decision surface of a classifier over its three-dimensional training range.
+
+    The function sets the axes limits to the training range, the camera angles (elevation 24
+    degrees, azimuth -55 degrees), and at most four round ticks per axis, so that the tick
+    labels of neighboring axes do not collide. It keeps the vertical axis and the roll of the
+    caller's camera. The shaded side of the surface faces the camera. It changes no font or
+    axis label.
 
     Parameters
     ----------
     axes : mpl_toolkits.mplot3d.axes3d.Axes3D
-        Three-dimensional axes receiving the generated surface collection and
-        training-domain limits.
+        Three-dimensional axes, changed in place.
     classifier : DecisionClassifier
-        Fitted classifier providing finite signed decision scores.
+        Fitted classifier.
     training_samples : array_like
-        Nonempty finite matrix with three nonconstant columns; its extrema
-        define the cuboid query grid.
+        Finite matrix with at least one row and three nonconstant columns. Its extrema bound
+        the query grid.
     resolution : int, default=41
-        Number of grid coordinates per dimension; must be at least two. The
-        classifier scores ``resolution**3`` designs, so the work grows with the cube
-        of the resolution. The default 41 gives 40 cells per axis and 68,921 scored
-        designs. A smaller value is cheaper and places the surface less accurately.
+        Grid coordinates per axis, at least 2. The classifier scores ``resolution**3``
+        designs, so the work grows with the cube of the resolution. The default gives 40 cells
+        per axis and 68,921 designs. Tradeoff: a smaller value is cheaper and places the
+        surface less accurately.
     level : float, default=0.0
-        Finite decision-score level extracted from the grid.
+        Finite decision-score level of the surface.
     score_index : int, default=0
-        Nonnegative score column selected from a matrix-valued decision function.
+        Zero-based score column of a matrix-valued decision function, at least 0.
     prediction_batch_size : int or None, default=10000
-        Largest number of grid designs per ``decision_function`` call, a positive integer.
-        The grid is scored in consecutive batches of at most this many rows, in grid
-        order, and each batch is checked before the next call. None scores the whole grid
-        in one call. The option bounds the working memory of each call, not the grid
-        arrays. The scores agree with one call up to floating-point rounding, because a
-        classifier can group the arithmetic of different row counts differently. The
-        default grid (41**3 = 68,921 designs) makes 7 calls.
+        Largest number of grid designs per ``decision_function`` call, as in
+        :func:`plot_classifier_decision_boundary_2d`. The default grid makes 7 calls.
     **artist_options : object
-        Keyword properties used to construct the surface collection. They replace the
-        default blue face, 35 % opaque, shaded by a light from the upper left, without
-        edges, and the default legend label
-        ``"decision boundary (score <level>; accepted above <level>)"`` (a
-        positive score predicts an accepted design). A caller face color is drawn as
-        given, without the default shading. The legend key keeps one color, the lit
-        mid-tone (the face color at 75 % brightness, at least 62 % opaque), so it does
-        not change with the shading or the camera.
+        Properties of the surface collection. They replace the defaults: a blue face, 35 %
+        opaque, shaded by a light from the upper left, without edges, and the legend label
+        ``"decision boundary (score <level>; accepted above <level>)"``. A caller face color
+        is drawn as given, without the default shading. The legend key keeps one color, the
+        face color at 75 % brightness and at least 62 % opacity, so it does not change with
+        the shading or the camera.
 
     Returns
     -------
     mpl_toolkits.mplot3d.art3d.Poly3DCollection
-        Collection added to ``axes``. It contains no polygons if the sampled
-        score field does not cross ``level``.
+        Surface added to ``axes``. It has no polygons if the grid scores do not cross
+        ``level``.
 
     Raises
     ------
     ValueError
-        If training_samples, resolution, level, score_index, or classifier scores are
-        invalid, or if ``prediction_batch_size`` is below one.
+        If ``training_samples``, ``resolution``, ``level``, ``score_index``, or the classifier
+        scores are invalid, or ``prediction_batch_size`` is below 1.
     TypeError
-        If ``prediction_batch_size`` is not None and not an integer.
-
-    Notes
-    -----
-    Query signed scores on a cuboid grid. Subdivide cells into tetrahedra and
-    interpolate edges that cross the selected score level. A compact
-    marching-tetrahedra implementation keeps this visualization within NumPy and
-    Matplotlib; scikit-image is not required.
-
-    The first score-column index is zero. An implicit surface is specified by a score
-    equation rather than explicit coordinates.
-    Marching tetrahedra splits each grid cell into four-corner solids and interpolates
-    edges crossing the selected level.
-    A surface collection is the Matplotlib object containing the resulting polygon
-    faces.
-    The caller owns the supplied axes and remains responsible for closing its figure.
-    The function sets the axes limits to the training range, the camera angles
-    (elevation 24 degrees, azimuth -55 degrees), and at most four round ticks per axis,
-    so that the tick labels of neighbouring axes do not collide. It keeps the vertical
-    axis and the roll of the caller's camera. The shaded side of the surface faces the
-    camera. It changes no font or axis label.
+        If ``prediction_batch_size`` is neither None nor an integer.
     """
 
     batch_size = _prediction_batch_size(prediction_batch_size)
@@ -456,20 +428,14 @@ def plot_classifier_decision_boundary_3d(
 
 
 def _label_text(value: bool | int | float | str) -> str:
-    """Return the legend text of one class label.
-
-    Parameters
-    ----------
-    value : bool, int, float, or str
-        Class label as a Python value (a NumPy scalar converted with ``.item()``).
+    """Return the legend text of one class label (a Python value, not a NumPy scalar).
 
     Returns
     -------
     str
-        ``"true"`` or ``"false"`` for a Boolean; the integer digits for an integer, or for
-        an integral float of magnitude below 1e15 (``-1``, ``2``); the shortest text that
-        reads back to the same float for any other float (``repr``, such as ``0.5``); the
-        text itself for a string.
+        ``"true"`` or ``"false"`` for a Boolean. The digits for an integer, or for an integral
+        float of magnitude below 1e15 (``-1``, ``2``). The shortest text that reads back to the
+        same value for any other float (``0.5``). The text itself for a string.
     """
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -481,18 +447,7 @@ def _label_text(value: bool | int | float | str) -> str:
 
 
 def _python_value(value: object) -> object:
-    """Return a NumPy scalar as the equal Python value; other values unchanged.
-
-    Parameters
-    ----------
-    value : object
-        Any value, for example ``numpy.int64(1)``, ``numpy.True_``, or ``"good"``.
-
-    Returns
-    -------
-    object
-        ``value.item()`` for a NumPy scalar, else ``value``.
-    """
+    """Return ``value.item()`` for a NumPy scalar, else ``value`` unchanged."""
     return value.item() if isinstance(value, np.generic) else value
 
 
@@ -507,41 +462,36 @@ def _training_groups(
     Parameters
     ----------
     training_samples : array_like
-        Finite training designs, one row per sample (sample-major).
+        Finite training designs.
     labels : array_like
-        One class label per training row: Boolean, numeric (integer, unsigned, or float),
-        or text (a ``str`` array, or an object array whose elements are all ``str``).
+        One class label per training row: Boolean, numeric (integer, unsigned, or float), or
+        text (a ``str`` array, or an object array of ``str`` only).
     dimension : int
         Required number of design columns.
     positive_class : bool, int, float, str, or None
-        Label of the accepted group, of the kind of ``labels``; a NumPy scalar is
-        converted with ``.item()``. None selects True for Boolean labels, the largest
-        label for numeric labels, and the last distinct label in code-point order for
-        text labels.
+        Label of the accepted group, of the kind of ``labels``. A NumPy scalar is converted
+        with ``.item()``. None selects True for Boolean labels, the largest numeric label, or
+        the last distinct text label in code-point order.
 
     Returns
     -------
     samples : ndarray of shape (n_samples, dimension)
         Validated designs.
     accepted : ndarray of bool, shape (n_samples,)
-        True for a row whose label equals the positive class (``==``).
+        True where the label equals the positive class.
     texts : tuple of two str
-        Legend texts of the accepted and the rejected group: ``"accepted (label: <p>)"``,
-        and ``"rejected (label: <o>)"`` with exactly one other label (Boolean labels
-        always name the complementary value), ``"rejected (other labels)"`` with two or
-        more, or ``"rejected (no other label)"`` with none. Numeric or text labels without
-        rows select no class and give ``"accepted (no label)"`` and
-        ``"rejected (no other label)"``.
+        Legend texts of the accepted and the rejected group, as stated in
+        :func:`plot_classifier_training_data_2d`.
 
     Raises
     ------
     ValueError
-        If the designs are invalid or have another width, if the label count differs
-        from the row count, if a numeric label is NaN, or if a numeric or text
-        ``positive_class`` equals no label.
+        If the designs are invalid or have another width, the label count differs from the
+        row count, a numeric label is NaN, or a numeric or text ``positive_class`` equals no
+        label.
     TypeError
-        If the labels are not Boolean, numeric, or text, or if ``positive_class`` has
-        another kind than the labels (a ``bool`` is not numeric).
+        If the labels are not Boolean, numeric, or text, or ``positive_class`` has another
+        kind than the labels (a ``bool`` is not numeric).
     """
     samples = as_samples(training_samples, name="training_samples")
     if samples.shape[1] != dimension:
@@ -605,7 +555,7 @@ def _support_vectors(
     support_vectors: ArrayLike | None,
     dimension: int,
 ) -> FloatArray:
-    """Extract optional support vectors and validate their design dimension.
+    """Return the support vectors as a validated matrix.
 
     Parameters
     ----------
@@ -613,25 +563,20 @@ def _support_vectors(
         Fitted classifier. Its ``support_vectors_`` attribute is read when
         ``support_vectors`` is None; a missing attribute means no support vectors.
     support_vectors : array_like or None
-        Explicit support vectors. They take precedence over the classifier attribute.
+        Explicit support vectors. They take precedence over the attribute.
     dimension : int
         Required number of design columns.
 
     Returns
     -------
     ndarray of shape (n_support, dimension)
-        Finite support vectors. An empty input gives a ``(0, dimension)`` matrix.
+        Finite support vectors. An empty input gives shape ``(0, dimension)``.
 
     Raises
     ------
     ValueError
-        If the values are not real, cannot form rows of ``dimension`` columns, or are
-        not finite.
-
-    Notes
-    -----
-    Support vectors are selected training points that define a fitted support-vector
-    machine boundary.
+        If the values are not real, cannot form rows of ``dimension`` columns, or are not
+        finite.
     """
     raw = (
         support_vectors
@@ -655,20 +600,20 @@ def _training_styles(
     support_options: Mapping[str, Any] | None,
     texts: tuple[str, str] = ("accepted (label: true)", "rejected (label: false)"),
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """Return the line properties of the true, false, and support-vector groups.
+    """Return the line properties of the accepted, rejected, and support-vector groups.
 
     Parameters
     ----------
     count : int
-        Number of training samples; more than 40 samples get smaller markers.
+        Number of training samples. Above 40, the markers are smaller and slightly transparent,
+        so that dense regions stay readable.
     overall_options : mapping or None
-        Caller properties of all groups. They replace every default except the colors,
-        the support-vector marker, and its open face.
+        Caller properties of all groups. They replace every default except the colors, the
+        support-vector marker, and its open face.
     true_options, false_options, support_options : mapping or None
         Caller properties of one group. They replace every default of that group.
     texts : tuple of two str, default=("accepted (label: true)", "rejected (label: false)")
-        Default legend labels of the accepted (true) and the rejected (false) group, as
-        :func:`_training_groups` returns them.
+        Default legend labels of the accepted and the rejected group.
 
     Returns
     -------
@@ -677,11 +622,9 @@ def _training_styles(
 
     Notes
     -----
-    The accepted group (true) is green filled circles and the rejected group (false) is
-    red crosses, so the two groups differ by color and by marker shape, also in
-    grayscale. Support vectors are larger dark grey rings around their training points.
-    Each group has a legend label, so ``axes.legend()`` names the groups.
-    Above 40 samples, smaller and slightly transparent markers keep dense regions readable.
+    Accepted designs are green filled circles and rejected designs red crosses, so the groups
+    differ by marker shape also in grayscale. Support vectors are larger grey rings, with a
+    gap around the class marker inside.
     """
     dense = count > 40
     base = {
@@ -741,78 +684,63 @@ def plot_classifier_training_data_2d(
     false_options: Mapping[str, Any] | None = None,
     support_options: Mapping[str, Any] | None = None,
 ) -> tuple[Artist, Artist, Artist]:
-    """Plot classifier training labels as two groups and highlighted support vectors in 2-D.
+    """Plot two-dimensional classifier training data as two labeled groups and support vectors.
+
+    The plot does not evaluate the accuracy of the classifier.
 
     Parameters
     ----------
     axes : matplotlib.axes.Axes
-        Two-dimensional axes modified in place.
+        Two-dimensional axes, changed in place.
     classifier : object
         Fitted classifier. Its ``support_vectors_`` attribute is used when
-        ``support_vectors`` is omitted.
+        ``support_vectors`` is None.
     training_samples : array_like
-        Finite sample-major (one row per sample) matrix with two columns.
+        Finite matrix with two columns.
     labels : array_like
-        One class label per training row: Boolean, numeric (integer, unsigned, or
-        float, without NaN), or text (``str``). The rows whose label equals
-        ``positive_class`` form the accepted group; all other rows form the rejected
-        group.
+        One class label per training row: Boolean, numeric (integer, unsigned, or float,
+        without NaN), or text (``str``). Rows whose label equals ``positive_class`` form the
+        accepted group; all other rows form the rejected group.
     positive_class : bool, int, float, str, or None, default=None
-        Class drawn as the accepted group, of the kind of ``labels`` (a NumPy scalar is
-        converted with ``.item()``). None selects True for Boolean labels, the largest
-        label for numeric labels, and the last distinct label in code-point order for
-        text labels. True or False is valid also when absent from Boolean labels; a
-        numeric or text class must equal one of the labels.
-    support_vectors : array_like, optional
-        Explicit finite two-column support-vector matrix. An absent classifier
-        attribute is treated as an empty matrix.
-    overall_options : mapping, optional
-        Base :meth:`Axes.plot` properties shared by all three groups.
-    true_options, false_options, support_options : mapping, optional
-        Group-specific properties overriding the base style. By default, the accepted
-        group is green circles, the rejected group red crosses, and support vectors are
-        dark grey rings; each group carries a legend label (see the notes). A ``label``
-        here replaces the default text.
+        Class of the accepted group, of the kind of ``labels``; a NumPy scalar is converted
+        with ``.item()``. True and False are valid also when absent from Boolean labels; a
+        numeric or text class must equal one of the labels. None selects True for Boolean
+        labels, the largest numeric label, or the last distinct text label in code-point
+        order. This matches scikit-learn, where a positive score predicts the larger of the
+        two sorted classes.
+    support_vectors : array_like or None, default=None
+        Finite two-column support-vector matrix. None reads the classifier attribute; a
+        missing attribute means no support vectors.
+    overall_options : mapping or None, default=None
+        :meth:`Axes.plot` properties of all three groups.
+    true_options, false_options, support_options : mapping or None, default=None
+        Properties of one group; they override ``overall_options``. By default, the accepted
+        group is green circles, the rejected group red crosses, and the support vectors grey
+        rings. A ``label`` here replaces the default legend text.
 
     Returns
     -------
     true_artist, false_artist, support_artist : matplotlib.artist.Artist
-        Line artists for the accepted group, the rejected group, and the support
-        vectors, respectively. Empty groups still produce an artist.
+        Line artists of the accepted group, the rejected group, and the support vectors. An
+        empty group still gives an artist. The default legend texts are
+        ``"accepted (label: <p>)"`` for the positive class ``p``, and for the rejected group
+        ``"rejected (label: <o>)"`` with exactly one other label ``o`` (Boolean labels always
+        name the complementary value), ``"rejected (other labels)"`` with two or more, and
+        ``"rejected (no other label)"`` with none. Numeric or text labels without rows give
+        ``"accepted (no label)"``. A label reads ``true`` or ``false``, an integral number as
+        an integer (``-1``), another float as its shortest exact text (``0.5``), and text as
+        itself.
 
     Raises
     ------
     ValueError
-        If ``training_samples`` is not a finite real matrix with two columns. If the
-        label count differs from the row count. If a numeric label is NaN
-        (``"labels must not contain NaN"``) or a numeric or text ``positive_class``
-        equals no label (``"positive_class must equal one of the training labels"``). If
-        the support vectors are not real, are not finite, or cannot form rows of two
-        columns.
+        If ``training_samples`` is not a finite real matrix with two columns, the label count
+        differs from the row count, a numeric label is NaN, a numeric or text
+        ``positive_class`` equals no label, or the support vectors are not real, not finite,
+        or cannot form rows of two columns.
     TypeError
-        If the labels are not Boolean, numeric, or text, or if ``positive_class`` has
-        another kind than the labels (``"positive_class must have the type of the
-        labels"``; a ``bool`` is not numeric).
-
-    Notes
-    -----
-    The legend labels name the classes: ``"accepted (label: <p>)"`` for the positive
-    class ``p``, and for the rejected group ``"rejected (label: <o>)"`` when exactly one
-    other label ``o`` exists (Boolean labels always name the complementary value),
-    ``"rejected (other labels)"`` for two or more, and ``"rejected (no other label)"``
-    for none. A label reads ``true`` or ``false``, an integer or an integral float as an
-    integer (``-1``), another float as its shortest exact text (``0.5``), and text as
-    itself. Numeric or text labels without rows select no class: ``"accepted (no
-    label)"`` and ``"rejected (no other label)"``.
-
-    A positive decision score of :func:`plot_classifier_decision_boundary_2d` predicts
-    the accepted group, as in scikit-learn, where the positive class is the larger of
-    the two sorted classes; the default positive class follows the same rule. The
-    display does not evaluate the accuracy of the classifier.
-    Support vectors are selected observations that define the fitted support-vector
-    machine boundary.
-    An artist is a Matplotlib plot object. Each option mapping stores property names and
-    values.
+        If the labels are not Boolean, numeric, or text, or ``positive_class`` has another
+        kind than the labels (a ``bool`` is not numeric).
     """
 
     samples, binary, texts = _training_groups(training_samples, labels, 2, positive_class)
@@ -840,67 +768,45 @@ def plot_classifier_training_data_3d(
     false_options: Mapping[str, Any] | None = None,
     support_options: Mapping[str, Any] | None = None,
 ) -> tuple[Artist, Artist, Artist]:
-    """Plot classifier training labels as two groups and highlighted support vectors in 3-D.
+    """Plot three-dimensional classifier training data as two labeled groups and support vectors.
+
+    The parameters, the default styles, the legend texts, and the errors are those of
+    :func:`plot_classifier_training_data_2d`, with three columns instead of two.
+
+    If :func:`plot_classifier_decision_boundary_3d` drew a shaded surface on the same axes
+    before, the markers behind it recede (see the module docstring). Draw the surface and set
+    the camera first, because the test uses the camera and the limits at the time of the call.
+    The axes then also get a legend entry "behind the decision surface", whose key shows a
+    dimmed accepted and a dimmed rejected marker side by side.
 
     Parameters
     ----------
     axes : mpl_toolkits.mplot3d.axes3d.Axes3D
-        Three-dimensional axes modified in place.
+        Three-dimensional axes, changed in place.
     classifier : object
-        Fitted classifier. Its ``support_vectors_`` attribute is used when
-        ``support_vectors`` is omitted.
+        Fitted classifier.
     training_samples : array_like
-        Finite sample-major (one row per sample) matrix with three columns.
+        Finite matrix with three columns.
     labels : array_like
-        One class label per training row: Boolean, numeric (integer, unsigned, or
-        float, without NaN), or text (``str``). The rows whose label equals
-        ``positive_class`` form the accepted group; all other rows form the rejected
-        group.
+        One class label per training row.
     positive_class : bool, int, float, str, or None, default=None
-        Class drawn as the accepted group, with the rules of
-        :func:`plot_classifier_training_data_2d`: None selects True, the largest
-        numeric label, or the last distinct text label in code-point order.
-    support_vectors : array_like, optional
-        Explicit finite three-column support-vector matrix. An absent classifier
-        attribute is treated as an empty matrix.
-    overall_options : mapping, optional
-        Base three-dimensional plot properties shared by all groups.
-    true_options, false_options, support_options : mapping, optional
-        Group-specific properties overriding the base style. By default, the accepted
-        group is green circles, the rejected group red crosses, and support vectors are
-        dark grey rings; each group carries a legend label, named as in
-        :func:`plot_classifier_training_data_2d`. A ``label`` here replaces the default
-        text.
+        Class of the accepted group.
+    support_vectors : array_like or None, default=None
+        Finite three-column support-vector matrix.
+    overall_options : mapping or None, default=None
+        Plot properties of all three groups.
+    true_options, false_options, support_options : mapping or None, default=None
+        Properties of one group.
 
     Returns
     -------
     true_artist, false_artist, support_artist : matplotlib.artist.Artist
-        Line artists for the accepted group, the rejected group, and the support
-        vectors, respectively. Empty groups still produce an artist.
+        Line artists of the accepted group, the rejected group, and the support vectors.
 
     Raises
     ------
-    ValueError
-        If ``training_samples`` is not a finite real matrix with three columns. If the
-        label count differs from the row count. If a numeric label is NaN or a numeric
-        or text ``positive_class`` equals no label. If the support vectors are not real,
-        are not finite, or cannot form rows of three columns.
-    TypeError
-        If the labels are not Boolean, numeric, or text, or if ``positive_class`` has
-        another kind than the labels.
-
-    Notes
-    -----
-    A positive decision score of :func:`plot_classifier_decision_boundary_3d` predicts
-    the accepted group. The display does not evaluate the accuracy of the classifier.
-    Support vectors are selected observations that define the fitted support-vector
-    machine boundary.
-    An artist is a Matplotlib plot object. Each option mapping stores property names and
-    values.
-    Markers behind a shaded decision surface that :func:`plot_classifier_decision_boundary_3d`
-    drew before on the same axes recede (see :func:`_recede_hidden_markers`). Then the axes
-    also get an empty line with the legend label ``"behind the decision surface"``; its
-    legend key shows a dimmed accepted and a dimmed rejected marker side by side.
+    ValueError, TypeError
+        As stated in :func:`plot_classifier_training_data_2d`.
     """
 
     samples, binary, texts = _training_groups(training_samples, labels, 3, positive_class)
@@ -928,21 +834,20 @@ def plot_classifier_training_data_3d(
 
 
 def _receded(color: object, surface_color: np.ndarray) -> tuple[float, float, float, float] | str:
-    """Return a color blended 50 % toward a dark tone of a surface.
+    """Return ``color`` blended 50 % toward a dark tone of the surface (40 % of its color).
 
     Parameters
     ----------
     color : object
         Matplotlib color, or ``"none"``.
     surface_color : ndarray of shape (3,)
-        Flat RGB color of the surface, each channel in [0, 1]; its dark tone is 40 % of it.
+        Flat RGB color of the surface, each channel in [0, 1].
 
     Returns
     -------
     tuple of float or str
-        The blended RGBA color with the input opacity; an invisible color gives
-        ``"none"``, because a line ``alpha`` would otherwise make a transparent black
-        visible.
+        The blended RGBA color with the input opacity. An invisible color gives ``"none"``,
+        because a line ``alpha`` would otherwise make a transparent black visible.
     """
     rgba = np.asarray(to_rgba(cast(Any, color)))
     if rgba[3] == 0.0:
@@ -952,18 +857,9 @@ def _receded(color: object, surface_color: np.ndarray) -> tuple[float, float, fl
 
 
 def _surface_halo(surface_color: np.ndarray) -> list[withStroke]:
-    """Return the thin light halo of a receding marker.
+    """Return a 1.6-point halo in a light tone of the surface (30 % of its color, 70 % white).
 
-    Parameters
-    ----------
-    surface_color : ndarray of shape (3,)
-        Flat RGB color of the surface, each channel in [0, 1].
-
-    Returns
-    -------
-    list of matplotlib.patheffects.withStroke
-        One 1.6-point stroke in a light tone of the surface (30 % of its color, 70 %
-        white), drawn under the marker.
+    ``surface_color`` is a flat RGB color, each channel in [0, 1].
     """
     return [withStroke(linewidth=1.6, foreground=tuple(0.3 * surface_color + 0.7))]
 
@@ -971,34 +867,20 @@ def _surface_halo(surface_color: np.ndarray) -> list[withStroke]:
 class _DepthKey(Line3D):  # type: ignore[misc]  # untyped base class
     """Empty line whose legend key shows the receding look of hidden markers.
 
+    The line has no data, so it draws nothing in the axes. The legend handler
+    :class:`_SideBySideMarkers`, registered for this class only, draws its key.
+
     Parameters
     ----------
     accepted, rejected : matplotlib.lines.Line2D
-        Marker lines of the accepted and rejected designs; the key copies their markers.
+        Marker lines of the accepted and rejected designs; the key shows their markers,
+        dimmed.
     surface_color : ndarray of shape (3,)
         Flat RGB color of the decision surface, each channel in [0, 1].
-
-    Notes
-    -----
-    The line has no data, so it draws nothing in the axes. The legend handler
-    :class:`_SideBySideMarkers`, registered for this class only, draws its key.
     """
 
     def __init__(self, accepted: Line2D, rejected: Line2D, surface_color: np.ndarray) -> None:
-        """Create the key line.
-
-        Parameters
-        ----------
-        accepted, rejected : matplotlib.lines.Line2D
-            Marker lines whose markers the key shows, dimmed.
-        surface_color : ndarray of shape (3,)
-            Flat RGB color of the surface.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Create the key line and its two dimmed glyphs."""
         super().__init__([], [], [], linestyle="none", label="behind the decision surface")
         halo = _surface_halo(surface_color)
         self.glyphs: list[dict[str, Any]] = [
@@ -1028,25 +910,9 @@ class _SideBySideMarkers(HandlerBase):
         fontsize: float,
         trans: Transform,
     ) -> list[Artist]:
-        """Return one marker per glyph of the key, spread over the key width.
+        """Return one marker line per glyph of the key, spread over the key width.
 
-        Parameters
-        ----------
-        legend : matplotlib.legend.Legend
-            Legend that draws the key.
-        orig_handle : Artist
-            The key line (a :class:`_DepthKey`).
-        xdescent, ydescent, width, height : float
-            Key box in display units, as Matplotlib passes it.
-        fontsize : float
-            Legend font size in points (unused by this key).
-        trans : matplotlib.transforms.Transform
-            Transform of the key box.
-
-        Returns
-        -------
-        list of Artist
-            One marker line per glyph.
+        The parameters are those of :meth:`matplotlib.legend_handler.HandlerBase.create_artists`.
         """
         glyphs = cast(_DepthKey, orig_handle).glyphs
         return [
@@ -1070,10 +936,16 @@ def _recede_hidden_markers(
 ) -> np.ndarray | None:
     """Draw the markers behind a shaded decision surface as receding markers.
 
+    A marker is behind a surface when a surface triangle covers its projected position nearer
+    to the camera (:func:`~designoptpy.surrogate.boundary_plotting._hidden_behind`). Only
+    surfaces of at least 20 % opacity hide markers. ``artist`` keeps every position, and its
+    ``markevery`` draws only the markers in front. A second line without a legend entry draws
+    the hidden markers in :func:`_receded` colors.
+
     Parameters
     ----------
     axes : mpl_toolkits.mplot3d.axes3d.Axes3D
-        Axes that may hold surfaces of :func:`plot_classifier_decision_boundary_3d`.
+        Axes that can hold surfaces of :func:`plot_classifier_decision_boundary_3d`.
     artist : matplotlib.lines.Line2D
         Marker line of one training group, with one marker per row of ``positions``.
     positions : ndarray of shape (n_markers, 3)
@@ -1084,24 +956,15 @@ def _recede_hidden_markers(
     Returns
     -------
     ndarray of shape (3,) or None
-        Flat color of the hiding surface when at least one marker is hidden; otherwise
-        None.
+        Flat color of the hiding surface if at least one marker is hidden, else None.
 
     Notes
     -----
-    The test uses the camera and the limits of the axes at the time of the call, so the
-    decision surface and the camera come first. A marker is behind a surface when a
-    surface triangle covers its projected position nearer to the camera (see
-    :func:`~designoptpy.surrogate.boundary_plotting._hidden_behind`). Only surfaces of at
-    least 20 % opacity hide markers. The artist keeps every position; its ``markevery``
-    draws only the markers in front. A second line without legend entry draws the hidden
-    markers with their colors blended 50 % toward a dark tone of the surface (40 % of
-    its color). A filled or line marker also gets a thin halo in a light tone of the
-    surface (30 % of its color, 70 % white): the dark core contrasts with the lit part of
-    the surface and the light halo with its shaded part, so the marker stays visible
-    everywhere and keeps its hue. An open ring (a support vector) gets no halo, so one
-    design carries one halo and a hidden ring never has more contrast than a ring in
-    front.
+    A filled or line marker also gets a :func:`_surface_halo`. The dark core contrasts with the
+    lit part of the surface and the light halo with its shaded part, so the marker stays
+    visible everywhere and keeps its hue. An open ring (a support vector) gets no halo: it
+    surrounds a class marker that has its own halo, and a second halo would give a hidden ring
+    more contrast than a ring in front.
     """
     if positions.shape[0] == 0:
         return None
@@ -1149,35 +1012,15 @@ class _SliceClassifier:
     """
 
     def __init__(self, classifier: DecisionClassifier, height: float) -> None:
-        """Store the classifier and the slice height.
-
-        Parameters
-        ----------
-        classifier : DecisionClassifier
-            Classifier of three design coordinates.
-        height : float
-            Fixed value of the third coordinate.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Store the classifier and the slice height."""
         self.classifier = classifier
         self.height = height
 
     def decision_function(self, design_samples: FloatArray) -> ArrayLike:
-        """Return the scores of the designs completed with the slice height.
+        """Return the classifier scores of the designs completed with the slice height.
 
-        Parameters
-        ----------
-        design_samples : ndarray of shape (n_samples, 2)
-            First two coordinates of the queried designs.
-
-        Returns
-        -------
-        array_like
-            Scores of the three-coordinate designs, as the classifier returns them.
+        ``design_samples`` has shape (n_samples, 2). The scores are returned as the classifier
+        gives them.
         """
         full = np.column_stack((design_samples, np.full(design_samples.shape[0], self.height)))
         return self.classifier.decision_function(full)
@@ -1196,79 +1039,67 @@ def plot_classifier_slices(
     design_variable_names: Sequence[str] | None = None,
     max_columns: int = 3,
 ) -> Figure:
-    """Plot a three-dimensional classifier as two-dimensional slices at fixed third coordinate.
+    """Plot a three-dimensional classifier as two-dimensional slices at fixed third coordinates.
+
+    The training range of the third coordinate is split into equal slabs, and each slice lies
+    at the center of its slab. Each panel shows the predicted sides and the boundary (with
+    :func:`plot_classifier_decision_boundary_2d` and ``show_predicted_sides=True``), and the
+    training designs and support vectors of its slab. A slice whose scores do not cross
+    ``level`` is filled with its one predicted side.
 
     Parameters
     ----------
     classifier : DecisionClassifier
-        Fitted classifier of three design coordinates with signed decision scores.
+        Fitted classifier of three design coordinates.
     training_samples : array_like
-        Nonempty finite matrix with three nonconstant columns; its extrema define the
-        plotted box.
+        Finite matrix with at least one row and three nonconstant columns. Its extrema bound
+        the plotted box.
     labels : array_like
-        One class label per training row: Boolean, numeric, or text, as in
-        :func:`plot_classifier_training_data_2d`. The accepted group is the default
-        positive class of the whole data set (True, the largest numeric label, or the
-        last distinct text label in code-point order); every slice uses these groups
-        and the legend texts of the whole data set, so a slab without the positive class
-        does not select another one.
+        One class label per training row, as in :func:`plot_classifier_training_data_2d`. The
+        accepted group is the default positive class of the whole data set. Every slice uses
+        these groups and legend texts, so a slab without the positive class does not select
+        another one.
     slices : int, default=3
-        Number of slices, at least one. The slices lie at the centers of equal slabs of
-        the training range of the third coordinate.
+        Number of slices, at least 1.
     resolution : int, default=101
-        Grid coordinates per axis of each slice; at least two. Each slice scores
-        ``resolution**2`` designs. The slices use the default ``prediction_batch_size``
-        of :func:`plot_classifier_decision_boundary_2d` (10000), so the default grid makes
-        two grid calls per slice (10,201 designs) instead of one; a slice without a
-        crossing keeps its one-row side check. The figure does not change beyond
-        floating-point rounding.
+        Grid coordinates per axis of each slice, at least 2. Each slice scores
+        ``resolution**2`` designs in batches of 10000, so the default makes two calls per
+        slice. A slice without a crossing makes one more one-row call to find its side.
     level : float, default=0.0
         Decision-score level of the boundary.
     score_index : int, default=0
-        Nonnegative score column of a matrix-valued decision function.
-    support_vectors : array_like, optional
-        Three-column support-vector matrix. None reads the classifier's
-        ``support_vectors_`` attribute; a missing attribute means no support vectors.
-    design_variable_names : sequence of str, optional
-        Three display names. The defaults are ``$x_{1}$``, ``$x_{2}$``, ``$x_{3}$``.
+        Zero-based score column of a matrix-valued decision function, at least 0.
+    support_vectors : array_like or None, default=None
+        Three-column support-vector matrix. None reads the classifier's ``support_vectors_``
+        attribute; a missing attribute means no support vectors.
+    design_variable_names : sequence of str or None, default=None
+        Three display names. None gives ``$x_{1}$``, ``$x_{2}$``, ``$x_{3}$``.
     max_columns : int, default=3
-        Largest number of slice panels per row, at least one. The figure keeps its
-        6.4-inch width, so fewer columns give larger panels in a taller figure, for
-        example 2 to inspect individual designs.
+        Largest number of panels per row, at least 1. The figure keeps its 6.4-inch width, so
+        fewer columns give larger panels in a taller figure, for example 2 to inspect
+        individual designs.
 
     Returns
     -------
     matplotlib.figure.Figure
-        Newly created figure with one axes per slice, at most three per row, and a
-        legend above them. Each axes shows the predicted accepted side (green), the
-        predicted rejected side (red hatch), the boundary (blue), and the training
-        designs and support vectors of its slab.
+        New figure with one axes per slice, at most ``max_columns`` per row, and a legend
+        above them. Each panel title states its slab, and a footer states the approximation
+        of the projection. The caller closes the figure.
 
     Raises
     ------
     ValueError
-        If the training samples, labels, resolution, level, score index, support
-        vectors, or names are invalid, or if ``slices`` or ``max_columns`` is below one.
+        If the training samples, labels, resolution, level, score index, support vectors, or
+        names are invalid, or ``slices`` or ``max_columns`` is below 1.
     TypeError
-        If ``slices`` or ``max_columns`` is not an integer, or if the labels are not
-        Boolean, numeric, or text.
+        If ``slices`` or ``max_columns`` is not an integer, or the labels are not Boolean,
+        numeric, or text.
 
     Notes
     -----
-    A slice is a section of the decision score at one value of the third coordinate.
-    The three-dimensional surface of :func:`plot_classifier_decision_boundary_3d` shows
-    the boundary shape, but a marker drawn over it does not show whether the design
-    lies inside or outside. A slice shows the boundary and the designs in the same
-    plane, so the classification of each design reads directly. The designs of a slab
-    are projected onto its slice; their label holds at their own third coordinate, so
-    their distance from the boundary in a slice is approximate. Each panel title states
-    its slab, and a footer states the approximation.
-
-    Each panel uses :func:`plot_classifier_decision_boundary_2d` with
-    ``show_predicted_sides=True`` and :func:`plot_classifier_training_data_2d` on a
-    two-coordinate view of the classifier at the slice height. A slice whose scores do
-    not cross ``level`` is filled with the one predicted side. The caller owns the
-    returned figure and closes it.
+    The designs of a slab are projected onto its slice, but their labels hold at their own
+    third coordinate. Their distance from the boundary in a slice is therefore approximate,
+    and a label can differ from the predicted region around it.
     """
     from designoptpy.core.validation import validate_integer
     from designoptpy.surrogate.plotting import (
@@ -1482,26 +1313,28 @@ def _grid_intervals(
     dimension: int,
     resolution: int,
 ) -> tuple[FloatArray, tuple[FloatArray, ...]]:
-    """Validate training bounds and resolution, then create the grid intervals.
+    """Validate the training designs and the resolution, and return the grid coordinates.
 
     Parameters
     ----------
     training_samples : array_like
-        Nonempty finite sample-major training matrix.
+        Finite training matrix with at least one row.
     dimension : int
-        Required coordinate count, two or three for the public plotting routes.
+        Required number of columns, 2 or 3.
     resolution : int
-        At least two nodes along each coordinate.
+        Grid coordinates per axis, at least 2.
 
     Returns
     -------
-    samples, intervals : tuple
-        Validated designs and one evenly spaced interval per coordinate.
+    samples : ndarray of shape (n_samples, dimension)
+        Validated designs.
+    intervals : tuple of ndarray
+        Evenly spaced coordinates from the minimum to the maximum of each column.
 
     Raises
     ------
     ValueError
-        If samples have invalid dimensions or constant coordinates, or resolution is invalid.
+        If the samples have another shape or a constant column, or ``resolution`` is invalid.
     """
     samples = as_samples(training_samples, name="training_samples")
     if samples.shape[0] == 0 or samples.shape[1] != dimension:
@@ -1523,27 +1356,26 @@ def _signed_score(
     samples: FloatArray,
     score_index: int,
 ) -> FloatArray:
-    """Normalize decision-function output to one finite signed score per design.
+    """Return one finite signed score per design from the selected score column.
 
     Parameters
     ----------
     classifier : DecisionClassifier
-        Fitted classifier with a ``decision_function`` method.
+        Fitted classifier.
     samples : ndarray of shape (n_samples, n_dimensions)
-        Grid query designs.
+        Query designs.
     score_index : int
-        Nonnegative score column. It must be 0 for a one-dimensional score vector.
+        Score column, at least 0. It must be 0 for a score vector.
 
     Returns
     -------
     ndarray of float64, shape (n_samples,)
-        Finite signed scores of the selected column.
 
     Raises
     ------
     ValueError
-        If ``score_index`` is invalid, the scores are not one value or one row per
-        design, or a score is not finite.
+        If ``score_index`` is invalid, the scores do not have one value or one row per design,
+        or a score is not finite.
     """
     if not isinstance(score_index, int) or isinstance(score_index, bool) or score_index < 0:
         raise ValueError("score_index must be a nonnegative integer")

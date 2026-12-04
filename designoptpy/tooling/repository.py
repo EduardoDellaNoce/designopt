@@ -1,10 +1,17 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Select current workspace source files without version control.
+"""Select the current workspace source files without version-control metadata.
 
-Exclude local state and generated output. The documentation check reads the selected
-Markdown files, and the package checks copy the selected files into a private candidate.
+The selection reads the folder tree, so it works without Git. It leaves out caches,
+version-control folders, environments, local settings, and generated output. Inside the
+``src`` and ``tests`` folders of a project, only cache, bytecode, installed-metadata, and
+version-control names are left out, so that a source subpackage named, for example,
+``build`` stays selected. The documentation checks read the selected Markdown files, and the
+package checks copy the selected files into a private candidate.
+
+A folder link is rejected, not followed, because it can alias source or form a cycle. A
+file link that stays inside the workspace is selected as its current bytes.
 """
 
 from __future__ import annotations
@@ -64,22 +71,21 @@ GENERATED_PROJECT_DIRECTORY_NAMES = frozenset(
 
 
 def excluded_source_name(name: str) -> bool:
-    """Return whether a name denotes a cache or version-control metadata.
+    """Return whether a file or folder name is a cache, bytecode, or version-control name.
 
-    Authored hidden files and archive resources are included.
-    The function excludes bytecode and installed package metadata at every depth.
-    Project-level output names are handled separately to preserve source namespaces.
+    These names are left out at every depth, also inside ``src`` and ``tests``. Authored hidden
+    files are kept.
 
     Parameters
     ----------
     name : str
-        One file or directory basename, compared case-sensitively with the exclusion policy.
+        One base name. The comparison is case-sensitive.
 
     Returns
     -------
     bool
-        True for cache, bytecode, installed metadata, or version-control names; False for
-        other names.
+        True for a name in ``EXCLUDED_SOURCE_NAMES`` or a name that ends in ``.pyc``,
+        ``.pyo``, ``.egg-info``, or ``.dist-info``.
     """
     return name in EXCLUDED_SOURCE_NAMES or name.endswith(
         (".pyc", ".pyo", ".egg-info", ".dist-info")
@@ -87,32 +93,31 @@ def excluded_source_name(name: str) -> bool:
 
 
 def workspace_source_files(workspace: Path) -> tuple[Path, ...]:
-    """Return selected current files beneath a complete workspace directory.
+    """Return the selected source files below a workspace root.
+
+    Outside the ``src`` and ``tests`` folders of a project, the function also leaves out the
+    names in ``GENERATED_PROJECT_DIRECTORY_NAMES``, names that start with ``.env.``,
+    ``.coverage.``, ``.nox-``, ``.pytest-``, or ``.venv-``, and each folder that holds a
+    ``pyvenv.cfg`` file (a virtual environment).
 
     Parameters
     ----------
     workspace : pathlib.Path
-        Existing source root. Version-control metadata is unnecessary.
+        Existing workspace root.
 
     Returns
     -------
     tuple of pathlib.Path
-        Source files in relative-path order.
+        Absolute file paths, sorted by their relative path with forward slashes.
 
     Raises
     ------
     ValueError
-        If selected links leave the root or directory links can alias source.
-
-    Notes
-    -----
-    The function excludes names selected by excluded_source_name.
-    Outside project src and tests trees, it excludes named output directories and local
-    settings. It also excludes names starting .env., .coverage., .nox-, .pytest-, or .venv-.
-    Outside src and tests trees, a directory with pyvenv.cfg is an environment.
-    Ordinary source subpackages named build, env, or site remain included.
-    The function rejects directory links instead of following aliases or possible cycles.
-    Contained file links are copied and hashed as their current file bytes.
+        If the root is not a folder, a selected entry resolves outside the root, a selected
+        folder is a symbolic link or a junction, or a selected entry is neither a file nor a
+        folder.
+    FileNotFoundError
+        If the root or the target of a selected link does not exist.
     """
     root = workspace.resolve(strict=True)
     if not root.is_dir():
@@ -120,22 +125,7 @@ def workspace_source_files(workspace: Path) -> tuple[Path, ...]:
     selected: list[Path] = []
 
     def visit(directory: Path, *, owned_source: bool = False) -> None:
-        """Walk one contained directory after applying local-state exclusions.
-
-        Parameters
-        ----------
-        directory : Path
-            Contained directory to scan. Selected paths accumulate in the enclosing selected
-            list.
-        owned_source : bool, optional
-            Whether this directory is inside project src or tests. False applies
-            output/environment exclusions.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Select the files below ``directory``; ``owned_source`` marks a src or tests tree."""
         project_root = directory == root or (directory / "pyproject.toml").is_file()
         for entry in sorted(directory.iterdir()):
             relative = entry.relative_to(root)
@@ -165,42 +155,37 @@ def workspace_source_files(workspace: Path) -> tuple[Path, ...]:
     visit(root)
 
     def relative_source_path(path: Path) -> str:
-        """Return a forward-slash relative source path for stable inventory ordering.
-
-        Parameters
-        ----------
-        path : Path
-            Selected source file contained in the enclosing resolved workspace root.
-
-        Returns
-        -------
-        str
-            a forward-slash relative source path for stable inventory ordering.
-        """
+        """Return the path relative to the root, with forward slashes, as the sort key."""
         return path.relative_to(root).as_posix()
 
     return tuple(sorted(selected, key=relative_source_path))
 
 
 def copy_workspace_source(workspace: Path, destination: Path) -> Path:
-    """Copy selected current bytes into a new source candidate outside the workspace.
+    """Copy the selected source files into a new candidate folder outside the workspace.
 
-    The function uses the selection of ``workspace_source_files`` and preserves relative paths
-    and file metadata. It requires a fresh destination, so existing files cannot become
-    untested candidate inputs.
+    The destination must not exist, so that no earlier file can become an untested part of the
+    candidate. The copy keeps relative paths and file metadata.
 
     Parameters
     ----------
-    workspace : Path
-        Existing authored workspace root. Source selection does not require Git metadata.
-    destination : Path
-        Fresh destination outside workspace. Existing destinations are rejected.
+    workspace : pathlib.Path
+        Existing workspace root.
+    destination : pathlib.Path
+        New folder outside the workspace.
 
     Returns
     -------
-    Path
-        The supplied destination path after all selected files and their metadata are
-        copied.
+    pathlib.Path
+        ``destination``, after every selected file is copied.
+
+    Raises
+    ------
+    ValueError
+        If ``destination`` is inside the workspace, or for a selection error (see
+        :func:`workspace_source_files`).
+    FileExistsError
+        If ``destination`` already exists.
     """
     root = workspace.resolve(strict=True)
     sources = workspace_source_files(root)

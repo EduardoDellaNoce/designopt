@@ -5,15 +5,24 @@
 
 The example reads an ``.xlsx`` or ``.ods`` X-Ray workbook, by default
 examples/application_examples/data/XRayInputCarCrash.xlsx, for variables, quantities of
-interest, and constant impact speed.
-It binds those settings to engineering_applications.car_crash_5d. The model is fixed, so the
-workbook must declare five design variables, one impact-speed parameter, and three quantities
-of interest; the run checks these counts before it creates a run folder.
+interest, and constant impact speed. It binds those settings to
+engineering_applications.car_crash_5d. The model is fixed, so the workbook must declare five
+design variables, one impact-speed parameter, and three quantities of interest; the run checks
+these counts before it creates a run folder.
+
+X-Ray shows a solution space through two-variable projections. Each projection samples one
+pair of design variables over the design space, holds the other variables inside the current
+solution box, and colors each bad sample by a requirement that it violates. A good design meets
+every performance requirement. The crash model has no physical feasibility requirement, so a
+good design is valid. A projection is a sampled display: it does not prove that every design
+inside the box is good. A seed sets the initial random-generator state, so a seeded run draws
+the same samples again.
 
 A default run records a new ``RESULTS/xray_session/<timestamp>`` run folder below the
-current folder. The folder holds the console output, a copy of the workbook, and one
-X-Ray export folder. The export holds the combined figure, one Portable Network Graphics
-(PNG) image per projection at 300 dots per inch, a results table, and a numeric archive.
+current folder. The folder holds the console output in ``Console Output.txt``, a copy of the
+workbook, and one X-Ray export folder. The export holds the combined figure, one Portable
+Network Graphics (PNG) image per projection at 300 dots per inch, a results table, and a
+numeric archive.
 Last, the run writes ``Results.json``, the settings and the projection count in one strict
 JSON file that names the export folder, and prints its path. After the run folder closes, the
 run opens the interactive X-Ray window and waits until the user closes it.
@@ -21,11 +30,9 @@ run opens the interactive X-Ray window and waits until the user closes it.
 ``run(results_folder=None, show_figures=False)`` writes no file and opens no window.
 It evaluates the two-variable projections directly through XRaySession and does not
 import the X-Ray application or its Qt toolkit. The session also provides export_npz and
-export_results_table for numeric exports without the application window.
-The script accepts ``--no-save`` (no file) and ``--no-show`` (no window).
-
-A seed sets the initial random-generator state for reproducible samples.
-NPZ is NumPy's archive format for several numeric arrays.
+export_results_table for numeric exports without the application window. NPZ is NumPy's
+archive format for several numeric arrays. The script accepts ``--no-save`` (no file) and
+``--no-show`` (no window).
 """
 
 from __future__ import annotations
@@ -58,10 +65,7 @@ WORKBOOK = Path(__file__).parent / "data" / "XRayInputCarCrash.xlsx"
 
 
 def _car_crash_5d_evaluator(samples: np.ndarray, parameters: np.ndarray) -> np.ndarray:
-    """Return car-crash outputs using the domain's shared parameter vector.
-
-    The function reads the first parameter as scalar impact speed, then evaluates every
-    five-variable design.
+    """Return the car-crash outputs, with the first shared parameter as the impact speed.
 
     Parameters
     ----------
@@ -84,9 +88,8 @@ def _car_crash_5d_evaluator(samples: np.ndarray, parameters: np.ndarray) -> np.n
 
     Notes
     -----
-    XRayDomain calls plain mappings with a parameter vector.
-    The car_crash_5d model accepts scalar speed.
-    This adapter converts that interface without changing the crash equations or output meanings.
+    XRayDomain calls a plain mapping with a parameter vector, but car_crash_5d takes a scalar
+    speed. This adapter converts the interface and keeps the crash equations and outputs.
     """
 
     return car_crash_5d(samples, float(np.asarray(parameters)[0]))
@@ -96,9 +99,7 @@ def _car_crash_5d_evaluator(samples: np.ndarray, parameters: np.ndarray) -> np.n
 class XRaySessionResult:
     """Parsed domain, evaluated session, export folder, and kept window of one run.
 
-    A dataclass generates initialization for these named fields.
-    Slots reserve declared attribute storage, but the fields and session remain mutable.
-    Mutable state can change after construction.
+    The record is mutable, and so are the domain and the session that it holds.
 
     Attributes
     ----------
@@ -139,20 +140,15 @@ def _child_generator(generator: np.random.Generator) -> np.random.Generator:
 
     Notes
     -----
-    The X-Ray controller derives one such child generator for each computation
-    (``XRayController._child_rng``). The direct session path uses the same rule, so a run
-    draws the same samples whether it saves, shows, or keeps a window or does none of these.
+    The X-Ray controller derives one such child generator for each computation. The direct
+    session path uses the same rule, so a run draws the same samples whether it saves, shows,
+    or keeps a window or does none of these.
     """
     return np.random.default_rng(int(generator.integers(0, np.iinfo(np.int64).max)))
 
 
 def _check_crash_declarations(domain: XRayDomain) -> None:
     """Check that a workbook domain declares the inputs and outputs of the crash model.
-
-    Parameters
-    ----------
-    domain : XRayDomain
-        Domain parsed from the workbook.
 
     Raises
     ------
@@ -162,7 +158,7 @@ def _check_crash_declarations(domain: XRayDomain) -> None:
 
     Notes
     -----
-    The model :func:`car_crash_5d` is fixed: it reads ``[F1, F2, m, d1, d2]``, the impact
+    The model :func:`car_crash_5d` is fixed: it reads five design variables and the impact
     speed, and returns three responses. The check turns a late model error inside a run
     folder into an input error before the folder exists.
     """
@@ -190,10 +186,9 @@ def run(
 ) -> XRaySessionResult:
     """Evaluate car-crash projections, record them, and display them in the X-Ray window.
 
-    The default generator seed is 7; an ``rng`` argument replaces it. The workbook sets
-    variables, active requirements, and initial bounds. The function reads the workbook,
-    checks its crash declarations, and applies ``number_samples_per_plot`` and ``monitor``
-    before it creates a run folder, so invalid input creates no folder.
+    The workbook sets variables, active requirements, and initial bounds. The function reads
+    the workbook, checks its crash declarations, and applies ``number_samples_per_plot`` and
+    ``monitor`` before it creates a run folder, so invalid input creates no folder.
 
     A run that saves, shows, or keeps the window builds an X-Ray controller. The controller
     evaluates the projections, draws them, and exports them into the run folder. The window
@@ -204,23 +199,21 @@ def run(
     Parameters
     ----------
     optimize : bool, default=False
-        Run box Solution Space Optimization (SSO) against
-        the active quantities of interest before export.
-        Remaining energy and deformation order have upper bounds of zero;
-        their unavailable lower limits remove only those bounds. Peak acceleration
-        ``max(F1, F2) / mass`` is constrained to ``[0, 320]``. Under the intended collapse
-        order ``F1 <= F2``, which the separate order requirement enforces, it is
-        ``F2 / mass``.
+        Run box Solution Space Optimization (SSO) against the active quantities of interest
+        before export. In the default workbook, remaining energy and deformation order have
+        the upper limit zero and no lower limit. Peak acceleration ``max(F1, F2) / mass`` has
+        the limits ``[0, 320]`` m/s^2. Under the intended collapse order ``F1 <= F2``, which
+        the separate order requirement enforces, it is ``F2 / mass``.
     rng : numpy.random.Generator | int | None, default=7
         Generator for sampling and optimization: a Generator, an integer seed, or None for
-        fresh operating-system entropy. The fixed default seed keeps this example's
-        documented output reproducible.
+        fresh operating-system entropy. The fixed default seed keeps the output of this
+        example reproducible.
     workbook_file : str | pathlib.Path, default=WORKBOOK
         An ``.xlsx`` or ``.ods`` X-Ray workbook, by default the packaged
-        ``XRayInputCarCrash.xlsx``. It must declare the five crash design variables
-        ``[F1, F2, m, d1, d2]``, one impact-speed parameter, and the three crash quantities
-        of interest, in the model's column order. The run copies it into the run folder
-        under its own name.
+        ``XRayInputCarCrash.xlsx``. It must declare the five crash design variables (the two
+        stage forces, the mass, and the two crush distances), one impact-speed parameter, and
+        the three crash quantities of interest, in the model's column order. The run copies
+        it into the run folder under its own name.
     number_samples_per_plot : int | None, default=None
         Positive number of samples of each projection. None keeps the workbook value (1000
         in the car-crash workbook). More samples show smaller bad regions and cost more
@@ -233,12 +226,10 @@ def run(
         connected monitor; the domain still records the requested number.
     results_folder : str | pathlib.Path | None, default="RESULTS"
         Parent of a new ``<results_folder>/xray_session/<timestamp>`` run folder. A relative
-        path starts at the current folder. The run folder records the console output in
-        ``Console Output.txt``, a copy of the workbook, one ``XRay-<timestamp>`` export
-        folder, and last ``Results.json`` with the settings, the projection count, and the
-        name of the export folder (the export keeps the samples). The window's Save command
-        later writes into the same run folder. The console prints the run folder first. None
-        writes no file.
+        path starts at the current folder. The module docstring lists the files. The export
+        folder is named ``XRay-<timestamp>`` and keeps the samples. The Save command of the
+        window later writes into the same run folder. The console prints the run folder
+        first. None writes no file.
     show_figures : bool, default=True
         Open the interactive X-Ray window after the run folder closes. The window is a Qt
         window that draws the projections on a Matplotlib canvas. Without ``keep_figures``,
@@ -273,7 +264,6 @@ def run(
 
     Notes
     -----
-    A seed sets the initial random-generator state for reproducible samples.
     The window opens after the run folder closes, because an open run folder holds a
     process-wide lock on the console streams. A waiting window keeps the call active until
     the user closes it. A kept window responds to the user only while a Qt event loop runs,

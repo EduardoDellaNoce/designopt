@@ -1,20 +1,31 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Candidate-region geometry, construction, update, growth, and sampling algorithms.
+"""Candidate regions of solution space optimization (SSO).
 
-Component solution space optimization (SSO) represents each component by an independent region
-embedded in the full design domain. This package provides bounding-box, convex-hull,
-planar-cut, and corner-removal implementations, a test-only analytical region,
-and uniform and hit-and-run samplers behind the shared
-:class:`~designoptpy.sso.regions.base.CandidateRegion` required interface.  Point arrays
-are arranged with one sample per row with shape ``(n_samples, dimension)``. Built-in geometric
-regions include their boundaries and use zero-based indices. Classification returns authoritative
-membership labels and a score whose nonpositive values indicate inside points. Analytical regions
-use the caller's score and optional box intersection. Geometry and distances inherit
-design-variable units unless a region explicitly normalizes coordinates.
+A candidate region is the set of designs that the search currently accepts for one component,
+inside the design domain of that component. Component SSO keeps one region per component.
+A :class:`ComponentLayout` maps the local coordinates of each component to the columns of the
+full design. Every region provides the :class:`~designoptpy.sso.regions.base.CandidateRegion`
+interface: classification, sampling box, measure, evidence, and growth. The built-in regions are:
 
-Every public name stays importable from ``designoptpy.sso.regions``.
+- :class:`BoundingBoxRegion`: an axis-aligned box.
+- :class:`ConvexHullRegion`: the convex hull of the inside evidence.
+- :class:`PlanarRegion`: a box intersected with planar half-spaces.
+- :class:`CornerRemovalRegion`: a box with open corners removed.
+- :class:`AnalyticalRegion`: a caller-supplied score function, for tests and demonstrations
+  only.
+
+The package also holds the trimming proposal settings (:mod:`designoptpy.sso.regions.trimming`),
+the geometry comparisons (:mod:`designoptpy.sso.regions.geometry`), and the samplers
+(:mod:`designoptpy.sso.regions.sampling`). Every public name is importable from
+``designoptpy.sso.regions``.
+
+Point arrays have one sample per row, shape ``(n_samples, dimension)``, and indices are
+zero-based. Classification gives each row a membership label and a score. The label is
+authoritative; a nonpositive score marks an inside point. Built-in geometric regions include
+their boundaries. Coordinates, distances, and measures are in design-variable units unless a
+region normalizes them.
 
 Supported numeric domain
 ------------------------
@@ -24,8 +35,9 @@ volumes that leave the float64 range. Outside this domain, a local check raises 
 never changes a membership label:
 
 - Planar membership, reconstruction, and redundancy checks raise ``GeometryUnavailableError``
-  with ``arithmetic-unavailable`` status when a projection or a unit-box coefficient is not
-  finite. ``convex_hull_evidence`` and geometry comparisons report this status instead.
+  with status ``arithmetic-unavailable`` when a projection or a unit-box coefficient is not
+  finite. ``PlanarRegion.convex_hull_evidence`` and geometry comparisons report this status
+  instead.
 - ``PlanarCut`` raises ``ValueError`` when ``inward_normal / normalization`` is not finite or
   is zero in every entry.
 - ``planar_trimming_candidates`` and ``corner_removal_candidates`` raise
@@ -35,7 +47,7 @@ never changes a membership label:
 - A normalized ``ConvexHullRegion.fit`` raises ``GeometryUnavailableError``
   (``arithmetic-unavailable``) when a physical facet coefficient is not finite or underflows to
   zero. A fit whose physical volume underflows or overflows keeps its facets and membership,
-  and its ``volume`` and ``measure`` are ``None``: unavailable, not zero.
+  and its ``volume`` and ``measure`` are None: unavailable, not zero.
 - Geometry changes and containment checks raise ``GeometryUnavailableError``
   (``arithmetic-unavailable``) when Qhull cannot build the hull of nearly flat vertices.
 - ``sample_set_hit_and_run`` with the default chord locator raises ``ValueError`` when a

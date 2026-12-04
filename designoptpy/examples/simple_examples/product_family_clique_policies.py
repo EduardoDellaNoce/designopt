@@ -5,14 +5,23 @@
 
 Problem: clique grouping covers the products of a family with groups that share one verified
 component design. Its four policies (``"auto"``, ``"repeat-search"``, ``"depth-level"``, and
-``"pure-backtracking"``) test different subsets. This lesson shows how many searches each policy
-needs and whether it reaches the smallest possible number of groups.
+``"pure-backtracking"``) test different subsets. A thorough policy tests more subsets; a
+restricted one saves searches but can commit a group that blocks a smaller cover. Every policy
+commits each group before it groups the rest, so no policy proves a minimum group count. This
+lesson shows how many searches each policy needs and whether it reaches the smallest possible
+number of groups.
 
 Assumptions: each product has a one-dimensional region on ``[0, 1]`` that accepts only a few known
 points, the sites. The regions retain these sites as inside samples. The common-design search
 checks only the retained samples and runs no numerical solver, so every witness is a site. This
 finite witness pool makes every count deterministic and gives an exact reference: the smallest
-number of sites that cover every product (:func:`exact_minimum_groups`).
+number of sites that cover every product (:func:`exact_minimum_groups`). This is a minimum set
+cover. Each group shares one site, so one chosen site per group covers every product, and the
+products of one site form a valid group. The set-cover minimum is therefore the exact minimum
+group count of these families.
+
+A pair of products without a common site is a search miss, not a certified infeasibility: their
+common bounds are ``[0, 1]``, and the linear-program test does not apply to analytical regions.
 
 Steps for each of five constructed families (:data:`CLIQUE_POLICY_CASES`) and each policy:
 
@@ -24,11 +33,15 @@ Steps for each of five constructed families (:data:`CLIQUE_POLICY_CASES`) and ea
 4. Keep one :class:`CliquePolicyRecord` with the group count, the counters, and the time.
 
 A call of :func:`run`, and also direct execution, prints one table row per record, one summary
-line per family, and the limits of the comparison. It records the console output in a new
-``RESULTS/product_family_clique_policies/<timestamp>`` folder below the current folder, with the
-records in ``clique-policy-evidence.csv``. ``results_folder=None``, or the script option
-``--no-save``, writes no file. The lesson draws no figure. A default run takes a few seconds; most
-of it is the 31-product family.
+line per family, and the limits of the comparison. With the defaults, every policy reaches the
+exact minimum, except pure backtracking on ``"overlap-medium"`` (4 groups instead of 3) and on
+``"pairwise-without-joint"`` (3 instead of 2). On ``"separated-medium"`` the policies need 463
+(repeat search), 66 (depth-level), and 48 (pure backtracking) searches.
+
+The run records the console output in a new ``RESULTS/product_family_clique_policies/<timestamp>``
+folder below the current folder, with the records in ``clique-policy-evidence.csv``.
+``results_folder=None``, or the script option ``--no-save``, writes no file. The lesson draws no
+figure. A default run takes a few seconds; most of it is the 31-product family.
 
 Arrays, site columns, and assignment group labels are zero-based, as the library returns them.
 """
@@ -79,39 +92,14 @@ _BUDGET_MESSAGE: Final = "evaluation_budget must be a nonnegative integer or Non
 
 
 def _read_only(rows: list[list[bool]]) -> BoolArray:
-    """Return ``rows`` as a read-only Boolean matrix.
-
-    Parameters
-    ----------
-    rows : list[list[bool]]
-        One row per product and one column per site.
-
-    Returns
-    -------
-    BoolArray
-        Matrix of shape ``(n_products, n_sites)`` that rejects writes, so a module constant
-        cannot change.
-    """
+    """Return ``rows`` as a read-only Boolean matrix, so that a module constant cannot change."""
     matrix = np.array(rows, dtype=bool)
     matrix.setflags(write=False)
     return matrix
 
 
 def _mask_rows(masks: Sequence[int], number_sites: int) -> list[list[bool]]:
-    """Return the Boolean rows of bit masks: bit ``j`` (value ``2**j``) selects site ``j``.
-
-    Parameters
-    ----------
-    masks : Sequence[int]
-        Nonnegative integer masks, one per product.
-    number_sites : int
-        Number of sites (columns).
-
-    Returns
-    -------
-    list[list[bool]]
-        One row per mask.
-    """
+    """Return the Boolean rows of bit masks: bit ``j`` (value ``2**j``) selects site ``j``."""
     return [[bool(mask >> site & 1) for site in range(number_sites)] for mask in masks]
 
 
@@ -193,17 +181,7 @@ class CliquePolicyRecord:
 
 
 def _checked_allowed(allowed: BoolArray) -> BoolArray:
-    """Return ``allowed`` as a Boolean matrix after the input rule of the site families.
-
-    Parameters
-    ----------
-    allowed : BoolArray
-        Boolean matrix with one row per product and one column per site.
-
-    Returns
-    -------
-    BoolArray
-        The same values as a NumPy Boolean array of shape ``(n_products, n_sites)``.
+    """Return ``allowed`` as a Boolean matrix after the input rule of :func:`site_regions`.
 
     Raises
     ------
@@ -211,8 +189,7 @@ def _checked_allowed(allowed: BoolArray) -> BoolArray:
         If ``allowed`` is not a Boolean array.
     ValueError
         If ``allowed`` is not two-dimensional, or has no row, no column, or a row without a site.
-        Each case has the one message of the input rule, ``"every product must accept at least
-        one site"``, so both helpers and DesignOptRs report the same text.
+        Every case has the message ``"every product must accept at least one site"``.
     """
     matrix = np.asarray(allowed)
     if matrix.dtype != np.bool_:
@@ -297,7 +274,7 @@ def exact_minimum_groups(allowed: BoolArray) -> int:
 
     The function tests the site subsets by increasing size, ``2**m - 1`` subsets at most for ``m``
     sites, and returns the size of the first subset ``S`` with ``any(allowed[v, S])`` for every
-    product ``v``.
+    product ``v``. The module docstring explains why this count is the exact minimum group count.
 
     Parameters
     ----------
@@ -312,18 +289,8 @@ def exact_minimum_groups(allowed: BoolArray) -> int:
 
     Raises
     ------
-    TypeError
-        If ``allowed`` is not a Boolean array.
-    ValueError
-        If ``allowed`` is not two-dimensional, or a product accepts no site (also for an empty
-        matrix). Each case has the message ``"every product must accept at least one site"``.
-
-    Notes
-    -----
-    This is the minimum set cover of the products by sites. Every group of a site family shares
-    one site, because the witnesses are sites. One chosen site per group therefore covers every
-    product, and the products of one site form a valid group. So the set-cover minimum is the
-    exact minimum group count of these families.
+    TypeError, ValueError
+        If ``allowed`` breaks the rule of :func:`site_regions`.
     """
     matrix = _checked_allowed(allowed)
     number_sites = int(matrix.shape[1])
@@ -357,7 +324,8 @@ def compare_clique_policies(
         ``"pure-backtracking"``.
     evaluation_budget : int | None, default=10000, keyword-only
         Maximum number of new common-design searches of each grouping call, or ``None`` for no
-        limit. A budget stop happens only before a new search.
+        limit. A budget stop happens only before a new search. A partial result after a budget
+        stop makes no claim about its unassigned products.
 
     Returns
     -------
@@ -372,12 +340,6 @@ def compare_clique_policies(
     RuntimeError
         If an assigned product does not contain its group witness, or the result reports another
         requested method. A correct library never raises it.
-
-    Notes
-    -----
-    A pair of products without a common site is a search miss, not a certified infeasibility:
-    their common bounds are ``[0, 1]``, and the linear-program test does not apply to analytical
-    regions. A partial result after a budget stop makes no claim about its unassigned products.
     """
     common_design = CommonDesignOptions(
         check_score_optimization=False, stop_when_existing_feasible=True
@@ -433,7 +395,7 @@ def compare_clique_policies(
 
 
 def write_clique_policy_csv(records: Sequence[CliquePolicyRecord], path: Path) -> None:
-    """Write the records as the shared clique-policy evidence file.
+    """Write the records as the clique-policy evidence file.
 
     The file has a header line with the field names of :class:`CliquePolicyRecord`, in field
     order, and one row per record, in record order. Integers are decimal, Booleans are ``true``
@@ -446,16 +408,6 @@ def write_clique_policy_csv(records: Sequence[CliquePolicyRecord], path: Path) -
         Records to write; an empty sequence writes the header only.
     path : Path
         File to create or replace. Its folder must exist.
-
-    Returns
-    -------
-    None
-        No return value; the function writes ``path``.
-
-    Notes
-    -----
-    DesignOptRs writes the same text, so a file of either implementation reads the same way.
-    ``str(True)`` would give ``True``, so the Booleans are spelled explicitly.
     """
     lines = [_CSV_HEADER]
     for record in records:
@@ -529,10 +481,9 @@ def run(
 ) -> tuple[CliquePolicyRecord, ...]:
     """Compare the four clique policies on the five site families, print, and save the records.
 
-    The call runs :func:`compare_clique_policies` with the default cases and methods. It prints
-    one table row per record, one summary line per family, and the limits of the comparison.
-    A saved run also writes ``clique-policy-evidence.csv`` (:func:`write_clique_policy_csv`) and
-    prints its path.
+    The call runs :func:`compare_clique_policies` with the default cases and methods. The module
+    docstring explains the printed output and the expected result. A saved run also writes
+    ``clique-policy-evidence.csv`` (:func:`write_clique_policy_csv`) and prints its path.
 
     Parameters
     ----------
@@ -560,14 +511,6 @@ def run(
         If ``evaluation_budget`` is negative, before the run folder exists.
     RuntimeError
         If a reference check of :func:`compare_clique_policies` fails.
-
-    Notes
-    -----
-    Expected default result: every policy reaches the exact minimum, except pure backtracking on
-    ``"overlap-medium"`` (4 groups instead of 3) and on ``"pairwise-without-joint"`` (3 instead
-    of 2). On ``"separated-medium"`` the policies need 463 (repeat search), 66 (depth-level), and
-    48 (pure backtracking) searches. A thorough policy tests more subsets; a restricted one saves
-    searches but can commit a group that blocks a smaller cover.
     """
     if evaluation_budget is not None:
         try:

@@ -1,14 +1,52 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Compare candidate geometry in normalized coordinates.
+"""Compare candidate regions and prove containment in normalized coordinates.
 
-Coordinates are normalized to their declared design domains. Convex comparisons use boundary
-vertices and bounded optimization.
-Corner comparisons use exposed rectangular faces or partition cells.
-Work limits prevent unbounded geometry enumeration. Unsupported comparisons raise an error instead
-of certifying a result. :func:`describe_geometry` returns the normalized description that the
-comparisons use, so a caller can inspect and keep it.
+Component solution space optimization (SSO) measures how much a region changed
+(:func:`geometry_change`) and proves that a region lies in another
+(:func:`geometry_is_subset`). A comparison completes or raises
+:class:`GeometryUnavailableError`. It never reports an unproved change or containment.
+
+Each region first becomes a description in the normalized coordinates ``(x - lower) / width``
+of its declared domain. :func:`describe_geometry` returns it as a
+:class:`GeometryDescription`. There are three kinds:
+
+- Box: a bounding-box region, an unfitted hull, and a planar region without cuts classify by
+  one box alone. The description is the box endpoints.
+- Convex: a fitted hull and a planar region with cuts are convex sets. A convex set is the
+  convex hull of its vertices, so the description is the vertex set without redundant
+  points. A box compared with convex geometry enters as its corners.
+- Corner: the anchors of a corner-removal region partition each coordinate into intervals
+  and knots, and membership is constant on each piece. The description is the exposed faces
+  of the occupied pieces, merged where they touch. It includes isolated retained faces,
+  edges, and points, which no cell interior represents.
+
+Every description is rounded to ``GeometryWorkPolicy.precision_digits`` decimal places. Rows
+that differ only by floating-point error then become one row, so equal sets compare as zero,
+also in different representations.
+
+The L-infinity distance is the largest absolute coordinate difference. Two boxes compare
+their endpoints. Two convex sets use the symmetric L-infinity Hausdorff distance: the largest
+distance from a point of either set to the nearest point of the other. The distance from a
+point to a convex set is a convex function, so its largest value over a convex set occurs at
+a vertex. One linear program (LP) per vertex therefore gives the directed distance. The LP
+minimizes the residual over the convex weights of the target vertices. Two corner regions
+compare their face rows one to one. This rule is a surrogate of the representation, not a
+Hausdorff distance or a connectivity test. Corner geometry is not compared with convex
+geometry.
+
+A box lies in a box when its rounded endpoints lie inside. A convex set lies in a convex
+container when every vertex lies within the LP tolerance of the container; the allowance
+absorbs the solver error at a boundary vertex. Two corner regions are tested at every cell and
+face of their common partition.
+
+Limits: a positive configured membership tolerance of a fitted hull or of a planar region with
+cuts makes a comparison unavailable, because the nominal boundary does not describe the
+accepted set. The work limits of :class:`GeometryWorkPolicy` bound the enumeration; a reached
+limit gives an unavailable result, not a cheaper proof. A custom region takes part through the
+:class:`~designoptpy.sso.regions.base.GeometryComparable` hooks. Analytical regions are not
+supported.
 """
 
 from __future__ import annotations
@@ -34,27 +72,14 @@ _DEFAULT_GEOMETRY_WORK = GeometryWorkPolicy()
 
 
 def validate_geometry_comparable(region: CandidateRegion) -> None:
-    """Require built-in geometry or the complete bounded comparison capability.
+    """Require a built-in region or a region with both :class:`GeometryComparable` hooks.
 
-    Parameters
-    ----------
-    region : CandidateRegion
-        Candidate produced by a component factory.
-
-    Returns
-    -------
-    None
-        No return value.
+    The check covers the interface only. Each comparison validates the result of a hook.
 
     Raises
     ------
     TypeError
-        A custom region lacks a change or containment hook.
-
-    Notes
-    -----
-    This check verifies the callable interface. Each subsequent comparison validates its result.
-    The interface check alone does not prove a custom region's mathematical claims.
+        A custom region lacks the change or the containment hook.
     """
     if not isinstance(
         region, (BoundingBoxRegion, ConvexHullRegion, CornerRemovalRegion, PlanarRegion)
@@ -63,19 +88,7 @@ def validate_geometry_comparable(region: CandidateRegion) -> None:
 
 
 def _work_policy(policy: GeometryWorkPolicy, maximum_cells: int | None) -> GeometryWorkPolicy:
-    """Resolve the shared geometry policy or an explicit single-operation cap.
-
-    Parameters
-    ----------
-    policy : GeometryWorkPolicy
-        Shared geometry work policy.
-    maximum_cells : int | None
-        Positive cell cap of this one operation, or ``None`` to keep the policy cap.
-
-    Returns
-    -------
-    GeometryWorkPolicy
-        ``policy``, or a copy with ``maximum_cells`` replaced.
+    """Return ``policy``, or a copy with a positive ``maximum_cells`` when one is given.
 
     Raises
     ------
@@ -96,52 +109,19 @@ def _work_policy(policy: GeometryWorkPolicy, maximum_cells: int | None) -> Geome
 
 
 def _sorted_rows(values: FloatArray, precision_digits: int) -> FloatArray:
-    """Return unique rows in canonical lexicographic coordinate order.
+    """Return the rows rounded to ``precision_digits`` decimals, unique, in lexicographic order.
 
-    Each coordinate is first rounded to ``precision_digits`` decimal places, so rows that differ
-    only by rounding error usually become one row. Two values on opposite sides of a rounding
-    boundary still differ after rounding.
-
-    Parameters
-    ----------
-    values : FloatArray, shape (n_rows, n_columns)
-        Finite rows.
-    precision_digits : int
-        Decimal places of the rounding, ``GeometryWorkPolicy.precision_digits``.
-
-    Returns
-    -------
-    FloatArray, shape (n_unique, n_columns)
-        Rounded unique rows in increasing lexicographic order.
+    Two values on opposite sides of a rounding boundary still differ after rounding.
     """
     return np.unique(np.round(values, precision_digits), axis=0)
 
 
 def _box_description(region: CandidateRegion) -> Box | None:
-    """Return the box that a box-kind region is exactly, or ``None`` for other geometry.
+    """Return the box that a box-kind region is, in physical coordinates, or ``None``.
 
-    Three built-in regions classify by one box alone:
-
-    - a bounding-box region (its box, or the domain without one);
-    - an unfitted convex hull (its pending box, or the domain when it is uninitialized);
-    - a planar region without cuts (its envelope).
-
-    Parameters
-    ----------
-    region : CandidateRegion
-        Candidate whose comparison description is requested.
-
-    Returns
-    -------
-    Box | None
-        The membership box in physical coordinates, or ``None`` when the region is not
-        box-kind.
-
-    Notes
-    -----
-    A box comparison needs no vertex enumeration and no linear program. Box-kind regions
-    therefore compare and prove containment by their endpoints, whatever their class, and a
-    box enters a comparison with convex geometry as its corners.
+    The box is the fitted box of a bounding-box region (the domain without one), the pending
+    box of an unfitted hull (the domain when uninitialized), or the envelope of a planar
+    region without cuts.
     """
     if isinstance(region, BoundingBoxRegion):
         return region.box or region.bounds
@@ -153,51 +133,39 @@ def _box_description(region: CandidateRegion) -> Box | None:
 
 
 def _grid_rows(axes: tuple[np.ndarray, ...]) -> np.ndarray:
-    """Return every combination of one value per axis, one combination per row.
+    """Return every combination of one value per axis, one per row, in ``itertools.product`` order.
 
-    Rows follow ``itertools.product`` order: the last axis changes fastest.
     The result has shape ``(prod(axis sizes), len(axes))`` and the dtype of the axis values.
-
-    Parameters
-    ----------
-    axes : tuple[numpy.ndarray, ...]
-        One vector of values per axis.
-
-    Returns
-    -------
-    numpy.ndarray, shape (prod(axis sizes), len(axes))
-        Every combination, one per row.
     """
     grids = np.meshgrid(*axes, indexing="ij")
     return np.stack([grid.ravel() for grid in grids], axis=1)
 
 
 def _merge_touching_faces(rows: FloatArray, coordinate: int) -> FloatArray:
-    """Merge face rows that touch end to end along one in-face coordinate.
+    """Merge face rows that touch end to end along one in-plane coordinate (sort-and-sweep).
 
-    Two rows are on the same line when every column except this coordinate's lower and
-    upper limits is equal. The rows are sorted by line and then by lower and upper limit.
-    One sweep joins each run of consecutive same-line rows where the upper limit of a row
-    equals the lower limit of the next row. A merged row keeps the first lower limit and
-    the largest upper limit of its run. This is a sort-and-sweep merge.
+    Two rows lie on the same line when every column except the limits of ``coordinate`` is
+    equal. The rows are sorted by line and then by limits. One sweep joins each run of
+    same-line rows where the upper limit of a row equals the lower limit of the next. A merged
+    row keeps the first lower limit and the largest upper limit of its run.
 
     Parameters
     ----------
-    rows : FloatArray
-        Unique face rows as returned by :func:`_sorted_rows`, with ``2 * dimension`` columns.
+    rows : FloatArray, shape (n_rows, 2 * dimension)
+        Unique face rows from :func:`_sorted_rows`.
     coordinate : int
-        Zero-based position of the merged coordinate among the face's in-plane coordinates.
+        Zero-based position of the merged coordinate among the in-plane coordinates.
 
     Returns
     -------
     FloatArray
-        Merged rows in line order. The caller restores canonical row order.
+        Merged rows in line order, not in canonical order.
 
     Notes
     -----
-    The sweep sees only consecutive rows. This is complete when the limits of one line do not
-    overlap: a sorted line then satisfies ``upper[k] <= lower[k + 1]``, so only neighbors
-    can touch. :func:`_corner_faces` supplies such lines (see its Notes).
+    The sweep sees only consecutive rows. It is complete when the limits of one line do not
+    overlap, because a sorted line then has ``upper[k] <= lower[k + 1]``. :func:`_corner_faces`
+    supplies such lines.
     """
     if rows.shape[0] < 2:
         return rows
@@ -218,48 +186,39 @@ def _merge_touching_faces(rows: FloatArray, coordinate: int) -> FloatArray:
 
 
 def _corner_faces(region: CandidateRegion, policy: GeometryWorkPolicy) -> FloatArray:
-    """Represent a rectilinear region by merged, exposed coordinate faces.
+    """Return the corner description: the merged exposed faces of a corner-removal region.
 
-    A face row contains its axis, normalized plane coordinate, and normalized
-    lower/upper coordinates in the other axes. Grid work is checked before
-    allocation. Coplanar neighboring rectangles are merged in axis order.
+    The module docstring describes the partition. The function tests the center of each piece,
+    checks the grid size before it allocates the grid, and merges coplanar touching faces in
+    coordinate order.
 
     Parameters
     ----------
     region : CandidateRegion
-        Corner-removal region with an axis-aligned proposal box.
+        Corner-removal region.
     policy : GeometryWorkPolicy
-        ``maximum_cells`` caps cell interiors plus boundary partition points;
-        ``precision_digits`` sets the rounding of the face rows.
+        ``maximum_cells`` caps the cells plus the boundary pieces; ``precision_digits`` sets
+        the rounding.
 
     Returns
     -------
-    FloatArray
-        Canonical rows with ``2 * dimension`` columns. Each row contains the face axis,
-        its plane coordinate, and other-axis lower and upper limits.
-        Empty rows describe completed empty geometry.
+    FloatArray, shape (n_faces, 2 * dimension)
+        Canonical rows: face axis, plane coordinate, then the lower and the upper limits of
+        the other coordinates, in normalized coordinates. Zero rows describe empty geometry.
 
     Raises
     ------
     GeometryUnavailableError
-        Partition work exceeds ``maximum_cells``.
+        Status ``work-limit``: the partition exceeds ``maximum_cells``.
 
     Notes
     -----
-    Corner anchors partition coordinates into intervals and fixed-coordinate faces.
-    Membership is constant within each piece. Representatives identify exposed boundaries,
-    including isolated retained faces, edges, and points. Merged rows use ``precision_digits``
-    decimal places.
-
-    The merge joins faces along the in-plane coordinates in order, with one sort-and-sweep
-    pass per coordinate (:func:`_merge_touching_faces`). Before its pass, each limit of a
-    coordinate is one partition interval or one partition knot, so the limits on one line
-    do not overlap. A pass forms unions of rows with equal limits in every earlier coordinate.
-    Suppose two unions touched in an earlier coordinate. Their source rows at the start of
-    the merged interval would also touch there, and the earlier pass would have joined them.
-    One pass per coordinate therefore gives the same rows as repeated pairwise merging that
-    always joins the first touching pair in the lowest coordinate. Each pass costs one sort,
-    ``O(F log F)`` for ``F`` face rows. Limits are compared after ``precision_digits`` rounding.
+    One sort-and-sweep pass per in-plane coordinate (:func:`_merge_touching_faces`) gives the
+    same rows as repeated pairwise merging that always joins the first touching pair in the
+    lowest coordinate. Before its pass, each limit of a coordinate is one partition interval
+    or one knot, so the limits on one line do not overlap. If two unions of a pass touched in
+    an earlier coordinate, their source rows would touch there too, and the earlier pass would
+    have joined them. Each pass costs one sort, ``O(F log F)`` for ``F`` face rows.
     """
     maximum_cells = policy.maximum_cells
     box = region.membership_box if isinstance(region, CornerRemovalRegion) else region.sampling_box
@@ -368,44 +327,39 @@ def _corner_faces(region: CandidateRegion, policy: GeometryWorkPolicy) -> FloatA
 
 
 def _convex_vertices(region: CandidateRegion, policy: GeometryWorkPolicy) -> FloatArray:
-    """Return canonical normalized boundary vertices for convex candidates.
+    """Return the convex description: canonical normalized vertices of a convex region.
+
+    A box-kind region enters as its corners: ``2**k`` corners for ``k`` positive-width
+    coordinates. A planar region with cuts and without evidence is its envelope cut by its
+    cuts.
 
     Parameters
     ----------
     region : CandidateRegion
-        Box, fitted or pending hull, or planar candidate.
+        Box-kind region, fitted hull, or planar region.
     policy : GeometryWorkPolicy
-        ``maximum_cells`` caps box corners, ``maximum_combinations`` caps planar intersection
-        candidates, and ``precision_digits`` sets the rounding. Stored fitted-hull vertices do
-        not require enumeration.
+        ``maximum_cells`` caps the box corners, ``maximum_combinations`` caps the planar
+        intersection candidates, and ``precision_digits`` sets the rounding.
 
     Returns
     -------
-    FloatArray
-        Distinct boundary rows in domain unit coordinates, rounded to ``precision_digits``
-        decimal places. Empty rows describe completed empty geometry.
+    FloatArray, shape (n_vertices, dimension)
+        Rounded unique vertices in normalized coordinates. Zero rows describe empty geometry.
 
     Raises
     ------
     GeometryUnavailableError
-        Work or arithmetic limits prevent reconstruction, or positive configured membership
-        tolerance cannot be certified from nominal geometry. A Qhull failure on the reduced
-        vertices gives status ``arithmetic-unavailable``.
+        Status ``work-limit``, ``arithmetic-unavailable`` (for example a Qhull failure on the
+        vertices), or ``membership-tolerance`` (a positive configured tolerance).
     ValueError
-        The region representation is unsupported.
+        The region type is not supported.
 
     Notes
     -----
-    Convex sets are determined by their vertices. Redundant points can be removed without
-    changing the represented set. A box-kind region (see :func:`_box_description`), such as an
-    unfitted hull or a planar region without cuts, enters as the corners of its box. A box with
-    ``k`` positive-width coordinates has ``2**k`` distinct corners, and ``maximum_cells``
-    limits that count. A planar region with cuts and without evidence reconstructs its
-    envelope with its cuts.
-    The rank check uses NumPy's singular-value tolerance. Qhull, the convex-hull library that
-    SciPy calls, uses its own roundoff estimate. A nearly flat vertex set can pass the rank
-    check and still make Qhull report a flat initial simplex. The canonical vertex set is then
-    not established, so the comparison reports unavailable geometry instead of a key or a change.
+    The rank check uses the NumPy singular-value tolerance. Qhull, the convex-hull library
+    that SciPy calls, uses its own roundoff estimate. A nearly flat vertex set can pass the
+    rank check and still make Qhull fail. The vertex set is then not established, so the
+    function reports unavailable geometry.
     """
     box = _box_description(region)
     if box is not None:
@@ -472,17 +426,16 @@ def _convex_vertices(region: CandidateRegion, policy: GeometryWorkPolicy) -> Flo
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class GeometryDescription(ImmutableArrayRecord):
-    """Store the normalized description of one region that the geometry comparisons use.
+    """Normalized description of one region, as the geometry comparisons use it.
 
-    Coordinates are normalized to the declared domain, ``(x - lower) / width``, and rounded to
-    ``GeometryWorkPolicy.precision_digits`` decimal places. Row sets are unique and sorted in
-    increasing lexicographic order. Arrays are read-only.
+    The module docstring defines the kinds. Coordinates are normalized and rounded. Vertex and
+    face rows are unique and sorted in increasing lexicographic order. Arrays are read-only.
 
     Attributes
     ----------
     kind : str
-        ``"box"``, ``"convex"``, or ``"corner"``: the description that the region enters the
-        comparisons with, also when the description is incomplete.
+        ``"box"``, ``"convex"``, or ``"corner"``. An incomplete record keeps the kind of the
+        attempted description.
     bounds : FloatArray | None
         Shape ``(2, d)``: the lower and upper limits of the description in normalized
         coordinates. ``"box"``: equal to ``boundary``. ``"convex"``: the columnwise minimum
@@ -514,56 +467,32 @@ class GeometryDescription(ImmutableArrayRecord):
 def describe_geometry(
     region: CandidateRegion, *, policy: GeometryWorkPolicy = _DEFAULT_GEOMETRY_WORK
 ) -> GeometryDescription:
-    """Return the canonical normalized description that the geometry comparisons use.
+    """Return the normalized description that the geometry comparisons use for ``region``.
 
-    The function builds the description of :func:`geometry_change` and
-    :func:`geometry_is_subset` with the same private steps, so the record is exactly what the
-    comparisons compare:
-
-    - a bounding-box region, an unfitted hull, and a planar region without cuts are boxes
-      (kind ``"box"``): the fitted box, the pending box, or the envelope, or the domain when
-      the region is uninitialized;
-    - a fitted hull and a planar region with cuts are convex sets (kind ``"convex"``),
-      described by their vertices; a positive configured membership tolerance gives an
-      incomplete record with status ``"membership-tolerance"``, the planar reconstruction is
-      limited by ``maximum_combinations`` (``"work-limit"``) and by its arithmetic
-      (``"arithmetic-unavailable"``);
-    - a corner-removal region is described by its merged exposed faces (kind ``"corner"``),
-      limited by ``maximum_cells`` (``"work-limit"``).
+    The function uses the steps of :func:`geometry_change` and :func:`geometry_is_subset`, so
+    the record is exactly what they compare. A caller can inspect and keep it.
 
     Parameters
     ----------
     region : CandidateRegion
         Bounding-box, convex-hull, planar, or corner-removal region.
     policy : GeometryWorkPolicy, default=GeometryWorkPolicy()
-        Work limits and ``precision_digits``, the rounding of the description.
+        Work limits and rounding of the description.
 
     Returns
     -------
     GeometryDescription
-        Kind, bounds, boundary, completion flag, and status. Every unavailable-geometry error
-        of the description path gives an incomplete record: ``complete=False``,
-        ``bounds=None``, ``boundary=None``, the kind of the attempted description, and the
-        status of the error.
+        The description. An unavailable-geometry error gives an incomplete record with the
+        status of the error, for example a reached work limit or normalized coordinates that
+        are not finite.
 
     Raises
     ------
     TypeError
         ``policy`` is not a ``GeometryWorkPolicy``.
     ValueError
-        The region is analytical or custom (``"unsupported candidate geometry
-        description"``), or the region itself is invalid, for example a planar region with
-        evidence but without an envelope.
-
-    Notes
-    -----
-    One normalized format lets one metric compare different representations: a box enters a
-    comparison with convex geometry as its corners, and a convex set is the convex hull of its
-    vertices, so redundant points can be dropped without changing the set. Rounding gives
-    every path one resolution, so rows that differ only by floating-point error become one row
-    and equal sets compare as zero. The supported numeric domain is finite normalized
-    coordinates; a description whose normalized coordinates are not finite is incomplete with
-    status ``"arithmetic-unavailable"``.
+        The region is analytical or custom, or the region itself is invalid, for example a
+        planar region with evidence but without an envelope.
     """
     policy = _work_policy(policy, None)
     box = _box_description(region)
@@ -598,22 +527,9 @@ def describe_geometry(
 
 
 def _description_bounds(boundary: FloatArray, *, corner: bool) -> FloatArray | None:
-    """Return the normalized lower and upper limits of a vertex or face description.
+    """Return the ``(2, d)`` limits of vertex rows, or of face rows when ``corner`` is True.
 
-    Parameters
-    ----------
-    boundary : FloatArray
-        Rounded vertex rows ``(n, d)``, or corner face rows ``(n, 2 d)`` as
-        :func:`_corner_faces` returns them.
-    corner : bool
-        True for face rows.
-
-    Returns
-    -------
-    FloatArray | None
-        Shape ``(2, d)``: the columnwise limits. For face rows, the plane coordinate of each
-        row updates the column of its face axis, and its other-axis lower and upper limits
-        update the other columns. ``None`` for a description without rows.
+    :attr:`GeometryDescription.bounds` states the rule. ``None`` for a description without rows.
     """
     if not boundary.shape[0]:
         return None
@@ -635,40 +551,29 @@ def _description_bounds(boundary: FloatArray, *, corner: bool) -> FloatArray | N
 
 
 def _directed_convex_distance(source: FloatArray, target: FloatArray, tolerance: float) -> float:
-    """Compute the largest source-vertex distance to a target convex set.
+    """Return the directed L-infinity distance from the source vertices to the target hull.
+
+    One linear program per source vertex gives its distance (see the module docstring). A
+    source vertex equal to a target vertex has distance exactly zero, so it gets no program.
 
     Parameters
     ----------
     source, target : FloatArray
-        Finite normalized vertex matrices with equal coordinate counts.
+        Finite normalized vertex rows from :func:`_sorted_rows`, with equal column counts.
     tolerance : float
-        Primal and dual feasibility tolerance of every linear program, in normalized domain
-        units: ``GeometryWorkPolicy.linear_program_tolerance``, in ``[1e-10, 1e-3]``.
+        Primal and dual feasibility tolerance of every program,
+        ``GeometryWorkPolicy.linear_program_tolerance``.
 
     Returns
     -------
     float
-        Directed L-infinity distance. Empty inputs use zero for matching shapes and one otherwise.
-        Public containment handles empty sets before calling this helper.
+        The largest vertex distance. For an empty input: zero when the shapes match, otherwise
+        one.
 
     Raises
     ------
     GeometryUnavailableError
-        A linear program cannot establish its minimum distance.
-
-    Notes
-    -----
-    L-infinity distance is the largest absolute coordinate difference.
-    Nonnegative vertex weights that sum to one describe the target's convex combinations.
-    One linear program minimizes the coordinate residual for each source vertex.
-    A source vertex that equals a target vertex has distance exactly zero: the weight one on
-    that target vertex gives a zero residual. Such a vertex therefore gets no program. Both
-    matrices come from :func:`_sorted_rows`, so equal vertices have equal rounded values.
-    A solver failure on a skipped vertex cannot occur, so it cannot report unavailable
-    arithmetic.
-    The caller checks the optional solve budget before this helper starts. That budget counts
-    every planned vertex, also the skipped ones, so work-limit statuses do not depend on the
-    skip.
+        Status ``arithmetic-unavailable``: a linear program fails.
     """
     if not source.size or not target.size:
         return 0.0 if source.shape == target.shape else 1.0
@@ -716,31 +621,16 @@ def _preflight_convex_distance(
     *,
     symmetric: bool,
 ) -> None:
-    """Require the convex proof's solve count to fit the caller's optional budget.
+    """Require the planned linear programs to fit ``policy.maximum_linear_programs``.
 
-    Parameters
-    ----------
-    source, target : FloatArray
-        Normalized boundary matrices with one vertex per row.
-    policy : GeometryWorkPolicy
-        Optional linear-program count budget.
-    symmetric : bool
-        Count both directions when calculating a symmetric set change.
-
-    Returns
-    -------
-    None
-        No return value.
+    Each source vertex plans one program, and with ``symmetric`` each target vertex too. The
+    count includes the vertices that :func:`_directed_convex_distance` skips, so the work-limit
+    status does not depend on the skip.
 
     Raises
     ------
     GeometryUnavailableError
-        The planned solves exceed ``maximum_linear_programs``.
-
-    Each source vertex plans one linear program. A symmetric comparison also
-    plans one linear program for each target vertex. The count includes the vertices that
-    :func:`_directed_convex_distance` skips because they equal a target vertex, so the
-    work-limit status does not depend on that skip.
+        Status ``work-limit``: the planned programs exceed the cap.
     """
     if not source.shape[0] or not target.shape[0]:
         return
@@ -758,69 +648,45 @@ def geometry_change(
     policy: GeometryWorkPolicy = _DEFAULT_GEOMETRY_WORK,
     maximum_cells: int | None = None,
 ) -> float:
-    """Compare bounded sets in normalized domain coordinates.
+    """Return the normalized change between two regions of the same domain.
 
-    Two boxes use the largest corresponding endpoint difference. A box is a bounding-box
-    region, an unfitted hull, or a planar region without cuts.
-    Other convex sets use symmetric L-infinity Hausdorff distance. Two corner-removal regions
-    compare canonical exposed-face arrays. The function returns one if their array shapes or
-    face-axis columns differ. Otherwise it returns the largest difference between
-    corresponding face coordinates. Empty matching arrays return zero.
-    Unsupported analytical/custom geometry raises rather than certifying
-    convergence.
-
-    L-infinity distance uses the largest absolute coordinate difference.
-    Hausdorff distance takes the largest distance from either set to its nearest
-    point in the other set. The corner face rule is a representation-based
-    surrogate, not an explicit connectivity test or a Hausdorff calculation.
-    Matching row counts and axes do not establish matching face connections.
-
-    Every description path, box endpoints, convex vertices, and corner faces, rounds to
-    ``policy.precision_digits`` decimal places, default twelve, in normalized domain
-    coordinates. Equal sets therefore compare as zero in every path, and a movement below
-    about half a unit of that last digit can round to zero. The paths differ in metric only.
-    A box compared with a hull or a planar region uses the convex distance, so equal sets in
-    different representations also compare as zero.
-
-    Positive configured membership tolerance on cut or fitted-hull geometry is
-    unavailable. The nominal boundary does not represent that accepted set.
-    The optional linear-program budget applies to the whole comparison. It counts one program
-    per vertex of both descriptions. Each convex-distance program solves with the feasibility
-    and optimality tolerances ``policy.linear_program_tolerance``, default 1e-9 in normalized
-    domain units.
-
-    Two equal convex descriptions return exactly zero without a linear program, for example
-    a region compared with itself. A vertex that both descriptions share also needs no
-    program, because its distance is exactly zero. The budget test runs before these skips,
-    so work-limit statuses stay the same. A skipped program cannot fail, so it cannot make
-    the comparison report unavailable arithmetic.
+    The module docstring defines the metrics. Two box-kind regions return the largest endpoint
+    difference, two corner regions the largest difference of corresponding face coordinates,
+    and other convex pairs the symmetric L-infinity Hausdorff distance. Two corner
+    descriptions with different shapes or face axes return 1.0. A movement below about half a
+    unit of the last rounded digit can give zero. Two equal convex descriptions, such as a
+    region compared with itself, return exactly zero without a linear program; the
+    linear-program cap still counts their vertices.
 
     Parameters
     ----------
     prior, current : CandidateRegion
-        Candidates with identical declared domains. Custom prior geometry can provide
-        a ``geometry_change`` hook receiving the current region and policy.
-    policy : GeometryWorkPolicy
-        Reconstruction-cell, planar-combination, and linear-program count budgets, the
-        rounding precision, and the linear-program tolerance. The optional linear-program
-        budget defaults to unrestricted.
-    maximum_cells : int or None
-        Optional positive override of ``policy.maximum_cells``, the cap on corner cells and
-        on the corners of a box compared with convex geometry. Two boxes need no corners.
-        Planar reconstructions keep ``policy.maximum_combinations``.
+        Regions with identical declared domains. A custom ``prior`` can provide a
+        ``geometry_change(current, policy=policy)`` hook (see
+        :class:`~designoptpy.sso.regions.base.GeometryComparable`).
+    policy : GeometryWorkPolicy, default=GeometryWorkPolicy()
+        Work limits, rounding, and linear-program tolerance. The linear-program cap applies to
+        the whole comparison: one program per vertex of both descriptions.
+    maximum_cells : int or None, default=None
+        Positive override of ``policy.maximum_cells``: the cap on the corner partition and on
+        the corners of a box compared with convex geometry. ``None`` keeps the policy value.
 
     Returns
     -------
     float
-        Nonnegative normalized change. Identical completed empty geometry has zero change.
+        Finite nonnegative change. Two empty descriptions of the same kind give zero.
 
     Raises
     ------
     GeometryUnavailableError
-        Work, arithmetic, or configured membership prevents completion of the
-        selected geometry comparison.
+        A work limit, the arithmetic, or a positive configured membership tolerance prevents
+        the comparison.
+    TypeError
+        ``policy`` is not a ``GeometryWorkPolicy``, or ``maximum_cells`` is not an integer.
     ValueError
-        Domains differ, custom output is invalid, or a representation combination is unsupported.
+        ``maximum_cells`` is below one, the domains differ, a custom hook returns no finite
+        nonnegative real scalar, or the pair mixes corner and other geometry or holds an
+        unsupported region.
     """
     policy = _work_policy(policy, maximum_cells)
     if not np.array_equal(prior.bounds.as_array(), current.bounds.as_array()):
@@ -872,29 +738,23 @@ def geometry_change_evidence(
     *,
     policy: GeometryWorkPolicy = _DEFAULT_GEOMETRY_WORK,
 ) -> GeometryEvidence:
-    """Return a complete change or an explicit unavailable comparison.
+    """Return :func:`geometry_change` as evidence that records an unavailable comparison.
 
-    Work limits and unsupported numerical calculations produce ``None`` change.
-    They cannot certify convergence. Invalid inputs and unsupported custom
-    geometry still raise their validation errors. Candidate regions stay usable
-    for membership and subsequent sampling.
+    A :class:`GeometryUnavailableError` becomes a record with ``change=None`` and the status
+    of the error; it cannot support convergence. The regions stay usable for membership and
+    sampling. Validation errors still raise, as in :func:`geometry_change`.
 
     Parameters
     ----------
     prior, current : CandidateRegion
-        Candidates with identical declared domains.
-    policy : GeometryWorkPolicy
-        Limits used by :func:`geometry_change`.
+        Regions with identical declared domains.
+    policy : GeometryWorkPolicy, default=GeometryWorkPolicy()
+        Limits of :func:`geometry_change`.
 
     Returns
     -------
     GeometryEvidence
-        Change, completion flag, and status. Unavailable change remains ``None``.
-
-    Notes
-    -----
-    This reporting boundary preserves the candidate when a comparison cannot certify convergence.
-    It catches geometry unavailability only; validation errors still reach the caller.
+        Change, completion flag, and status.
     """
     try:
         change = geometry_change(prior, current, policy=policy)
@@ -910,53 +770,45 @@ def geometry_is_subset(
     policy: GeometryWorkPolicy = _DEFAULT_GEOMETRY_WORK,
     maximum_cells: int | None = None,
 ) -> bool:
-    """Prove containment for convex or same-kind corner candidates.
+    """Return whether a proof shows that every member of ``proposed`` lies in ``container``.
 
-    Two boxes (see :func:`geometry_change`) compare their endpoints after rounding to
-    ``policy.precision_digits``, without a tolerance. Other convex comparisons solve linear
-    programming (LP) distance problems with the normalized tolerance
-    ``policy.linear_program_tolerance``, default 1e-9. A proposed vertex is contained when its
-    infinity-norm distance to the container is at most that tolerance; the allowance absorbs
-    the solver error of a boundary vertex.
-    Corner comparisons check every cell and face in the common axis partition,
-    within the explicit point-work cap. Mixed corner/convex containment raises an error instead of
-    making an unproved containment claim.
-
-    Positive configured membership tolerance on cut or fitted-hull geometry
-    raises GeometryUnavailableError. Default and explicit zero tolerance use
-    nominal geometry. Empty proposed convex geometry is contained in any
-    matching-domain convex container. The same region object as the container is contained
-    without a proof, because it describes the same set. A proposed vertex that is also a
-    container vertex needs no linear program; the budget still counts it.
+    The module docstring states the proofs. Two box-kind regions compare their rounded
+    endpoints without a tolerance. Convex geometry allows ``policy.linear_program_tolerance``
+    per vertex. The same object as ``container`` is contained without a proof. Empty proposed
+    convex geometry is contained in any convex container, and a nonempty one is not contained
+    in an empty container.
 
     Parameters
     ----------
     proposed, container : CandidateRegion
-        Proposed geometry and its containing candidate. Different declared domains return false.
-        A custom proposal can supply ``is_geometry_subset_of(container, policy=policy)``.
-    policy : GeometryWorkPolicy
-        Reconstruction-cell, planar-combination, and linear-program count budgets, the
-        rounding precision of the convex vertices, and the linear-program tolerance and
-        containment allowance.
-    maximum_cells : int or None
-        Optional positive override of ``policy.maximum_cells``, the cap on partition cells and
-        on the corners of a box tested against convex geometry. Planar reconstructions keep
-        ``policy.maximum_combinations``.
+        Proposed region and its container. Different declared domains return False. A custom
+        ``proposed`` can provide an ``is_geometry_subset_of(container, policy=policy)`` hook
+        (see :class:`~designoptpy.sso.regions.base.GeometryComparable`).
+    policy : GeometryWorkPolicy, default=GeometryWorkPolicy()
+        Work limits, rounding, and linear-program tolerance. The linear-program cap counts one
+        program per proposed vertex, also a vertex that the container shares.
+    maximum_cells : int or None, default=None
+        Positive override of ``policy.maximum_cells``: the cap on the corner partition points
+        and on the corners of a box tested against convex geometry. ``None`` keeps the policy
+        value.
 
     Returns
     -------
     bool
-        Whether every proposed point lies in the container under the supported proof policy.
-        A nonempty convex proposal is not contained in an empty convex container.
+        True when the containment is proved. False when the domains differ or the check finds
+        a member of ``proposed`` outside ``container``.
 
     Raises
     ------
     GeometryUnavailableError
-        Work, arithmetic, or configured membership prevents certification.
+        A work limit, the arithmetic, or a positive configured membership tolerance prevents
+        the proof.
     TypeError
-        A custom containment hook does not return a Boolean.
+        ``policy`` is not a ``GeometryWorkPolicy``, ``maximum_cells`` is not an integer, or a
+        custom hook does not return a Boolean.
     ValueError
-        Inputs or the representation combination are unsupported.
+        ``maximum_cells`` is below one, or the pair mixes corner and other geometry or holds
+        an unsupported region.
     """
     policy = _work_policy(policy, maximum_cells)
     if not np.array_equal(proposed.bounds.as_array(), container.bounds.as_array()):

@@ -1,20 +1,12 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Hold the validated Box X-Ray configuration and plan its projection work.
+"""Validated Box X-Ray configuration and the planning of its projection work.
 
-``XRayDomain`` stores the model inputs as read-only records: design variables, quantities of
-interest, constant parameters, and projection pairs. It also stores the computation and
-display options. Every edit validates a complete replacement before it stores anything.
-
-Notes
------
-Results stay bound to the inputs that produced them. The domain declares those inputs in
-``configuration_snapshot``: its identity, the records, the collaborators, and the computation
-options. A session compares two such declarations to decide whether a result is current, so
-inputs that return to their earlier values make the result current again. ``plan_workload``
-checks the total projection sample count of a model projection request, the admission rule of
-model work, before any array is allocated. The configuration itself accepts any size.
+:class:`XRayDomain` holds the inputs of a Box X-Ray inspection: design variables, quantities of
+interest, constant parameters, projection pairs, and the computation and display options. The
+:mod:`designoptpy.sso.xray` module docstring explains the raw measures and deficits, the
+activation, the freshness of results, and the admission of projection work.
 """
 
 from __future__ import annotations
@@ -145,171 +137,145 @@ _DEFAULT_SAMPLES_PER_PLOT = 3_000
 
 @dataclass(slots=True)
 class XRayDomain:
-    """Store the validated Box X-Ray model inputs and display settings.
+    """Validated Box X-Ray model inputs and display settings.
 
-    Read the records directly: ``variables``, ``quantities_of_interest``, ``parameters``,
-    and ``desired_pairs``. Change them with ``configure`` and the ``set_*`` methods. To
-    change one field of one record, build the replacement with ``dataclasses.replace`` and
-    pass the complete tuple, for example
-    ``domain.set_quantities_of_interest([replace(q, active=False), ...])``.
-    Zero-based indices start at 0; the workbook monitor number starts at 1.
+    Change the records with the ``set_*`` methods and the options with :meth:`configure`. Each
+    validates a complete replacement before it stores it, so a rejected edit changes nothing. To
+    change one field of one record, build it with ``dataclasses.replace`` and pass the complete
+    tuple, for example ``domain.set_quantities_of_interest([replace(q, active=False), ...])``. A
+    direct assignment to an option field, such as ``domain.patch_alpha = 0.5``, applies the
+    per-value checks of :meth:`configure`. Count options accept an integer or a whole-number real
+    such as ``2.0``. Mapping options also accept a sequence of name-value pairs. Pair indices start
+    at 0.
 
     Attributes
     ----------
-    evaluator : Evaluator | None
-        Model with one design per row. A callable or a ``response`` method returns raw
-        measures; an ``evaluate`` method returns normalized deficits.
-    sample_data : XRaySampleData | None
-        Stored design coordinates and direct measures instead of a model. A domain
-        accepts one source. Stored column names bind to variable and quantity records,
-        so reordering records preserves their numeric meaning.
-    variables : tuple[DesignVariable, ...]
+    evaluator : Evaluator | None, default=None
+        Model with one design per row. A callable or a ``response`` method returns raw measures; an
+        ``evaluate`` method returns deficits. A domain accepts a model or ``sample_data``, not both.
+    sample_data : XRaySampleData | None, default=None
+        Stored design coordinates and direct measures, used instead of a model. Its column names
+        bind to the variable and quantity records, so a reordering of the records keeps their
+        numeric meaning.
+    variables : tuple[DesignVariable, ...], default=()
         Design variables in model column order.
-    quantities_of_interest : tuple[QuantityOfInterest, ...]
+    quantities_of_interest : tuple[QuantityOfInterest, ...], default=()
         Performance quantities in evaluator output column order.
-    parameters : tuple[DesignParameter, ...]
+    parameters : tuple[DesignParameter, ...], default=()
         Constant parameters that a function evaluator receives as a vector.
-    desired_pairs : tuple[tuple[int, int], ...]
-        Zero-based variable pairs of the projection plots. The first index is the
-        horizontal axis.
-    monitor : int
+    desired_pairs : tuple[tuple[int, int], ...], default=()
+        Zero-based variable pairs of the projections. The first index is the horizontal axis. An
+        empty value selects every pair ``(i, j)`` with ``i < j``.
+    monitor : int, default=1
         One-based monitor number of the application window.
-    optimization_options : BoxSsoOptions | Mapping[str, object] | None
-        Box solution space optimization options, or a mapping that converts to them.
-    maximum_number_of_plots_per_row : int
-        Largest number of projection columns of the application layouts: the automatic
-        layouts and the fixed per-row choices. The matrix view, with one row per variable, is
-        the one exception.
-    initial_view : {"normal", "matrix"}
-        View that the application shows first. ``"normal"`` shows one projection per
-        selected pair. ``"matrix"`` shows every ordered pair: row ``i`` holds variable ``i``
-        on the vertical axis against every other variable. A display setting: it changes
-        no computation input.
-    reuse_transposed_pair_samples : bool
-        True gives a pair ``(b, a)`` the samples of an earlier pair ``(a, b)`` with the
-        axes swapped, so each unordered pair is evaluated once. False evaluates every
-        ordered pair with its own samples. Both sample the same distribution; True saves
-        model evaluations.
-    reuse_unchanged_projections : bool
-        False, the default, draws and evaluates the samples of every pair at each model
-        computation. True lets :meth:`XRaySession.compute_projections` copy a retained model
-        projection whose sampling box did not change after a bound edit, instead of drawing
-        and evaluating it again. Turning it on declares that the model responses do not
-        depend on the design-space and solution-box bounds. The evaluator receives the whole
-        configuration, so a model could read them, and the computation cannot check this. A
-        copied pair keeps its earlier draws, so a seeded result differs from a full
-        recomputation, and a stateful custom sampler gets fewer calls. The result records the
-        copied pairs and the runs that drew them. A computation choice, not an input: a
-        change of this option leaves every retained result current.
-    batch_across_pairs : bool
-        False, the default, samples, evaluates, and labels one model pair at a time, so each
-        evaluated pair needs at least one evaluator call. True draws the samples of every
-        evaluated pair first, in pair order, evaluates them in batches of the domain's
-        ``maximum_evaluation_batch_size`` rows that span pairs, splits the rows by pair,
+    optimization_options : BoxSsoOptions | Mapping[str, object] | None, default=None
+        Options of the box optimization. A mapping uses the box batch-table names and cell rules of
+        :mod:`designoptpy.sso.batch`. None selects the ``BoxSsoOptions`` defaults for a model. For
+        stored data, None and a mapping start from reduced trimming passes with at most 200 passes,
+        because each pass evaluates every stored row again.
+    maximum_number_of_plots_per_row : int, default=3
+        Largest number of projection columns of the application layouts. The matrix view, with one
+        row per variable, is the one exception.
+    initial_view : {"normal", "matrix"}, default="normal"
+        View that the application shows first. ``"normal"`` shows one projection per selected pair.
+        ``"matrix"`` shows every ordered pair: row ``i`` holds variable ``i`` on the vertical axis
+        against every other variable. None or blank text selects ``"normal"``.
+    reuse_transposed_pair_samples : bool, default=True
+        True gives a pair ``(b, a)`` after a pair ``(a, b)`` the samples of ``(a, b)`` with the axes
+        swapped, so each unordered pair is evaluated once. False evaluates every ordered pair with
+        its own samples. Both sample the same distribution; True saves model evaluations.
+    reuse_unchanged_projections : bool, default=False
+        True lets :meth:`XRaySession.compute_projections` copy a retained model projection whose
+        sampling box did not change after a bound edit, instead of drawing and evaluating it again.
+        It copies only from a run with the same evaluation options (sample count, batch size,
+        requirement space, marker criterion, and ``batch_across_pairs``). True declares that the
+        model responses do not depend on the design-space and solution-box bounds; the computation
+        cannot check this. Tradeoff: fewer model evaluations, but a seeded result differs from a
+        full recomputation, and a stateful custom sampler gets fewer calls.
+    batch_across_pairs : bool, default=False
+        False samples, evaluates, and labels one model pair at a time, so each evaluated pair needs
+        at least one evaluator call. True draws the samples of every evaluated pair first, in pair
+        order, evaluates them in batches of ``maximum_evaluation_batch_size`` rows that span pairs,
         and then labels each pair by itself. The evaluator calls drop to
-        ``ceil(evaluated pairs * samples per pair / batch size)``, which helps an evaluator
-        with a notable fixed cost per call. The option requires a row-independent
-        evaluator: the deficits of a row must not depend on the other rows of its batch.
-        With a sampler that only draws from the generator, the samples and the markers stay
-        the same for both marker criteria. Tradeoffs: the samples of all evaluated pairs are
-        in memory at once. The pairs complete together after the last batch, so progress
-        reports them then. Threads over pairs are not offered: Python
-        threads share the interpreter lock, and an evaluator without
-        ``clone_configuration`` would be shared between threads. A computation choice, not
-        an input: a change of this option leaves every retained result current. A model
-        result records the option in ``evaluation_options``, and
-        ``reuse_unchanged_projections`` copies only the pairs of a run with the same value.
+        ``ceil(evaluated pairs * samples per pair / batch size)``, which helps an evaluator with a
+        large fixed cost per call. True requires a row-independent evaluator: the deficits of a row
+        must not depend on the other rows of its batch. With a sampler that only draws from the
+        generator, the samples and the markers do not change. Tradeoff: the samples of all evaluated
+        pairs are in memory at once, and progress reports the pairs only after the last batch.
     maximum_evaluation_batch_size : int, default=10000
-        Largest number of rows of one evaluator call of a model projection. A projection
-        evaluates its samples in batches of at most this many rows. An explicit
-        ``maximum_evaluation_batch_size`` of :meth:`XRaySession.evaluate_projections` or
-        :meth:`XRaySession.compute_projections` replaces it for that call. The value is a
-        positive integer: a Boolean raises ``TypeError``, a whole-number real such as ``2.0``
-        becomes ``2``, and a fractional or nonfinite real or a value below 1 raises
-        ``ValueError``. Stored sessions check the value and run no evaluator batch. A work
-        setting, not a computation input: the deficits of a row-independent evaluator do not
-        depend on the batch size, so a change leaves every retained result current. A model
-        result records the effective value in ``evaluation_options``, and
-        ``reuse_unchanged_projections`` copies only the pairs of a run with equal evaluation
-        options, so after a change the next computation draws every pair again. Tradeoff:
-        fewer, larger calls need more memory per call.
+        Largest number of rows of one evaluator call of a model projection, at least 1. An explicit
+        ``maximum_evaluation_batch_size`` of :meth:`XRaySession.compute_projections` replaces it for
+        that call. Stored sessions check the value and run no batch. Tradeoff: fewer, larger calls
+        need more memory per call.
     source_workbook : SourceWorkbook | None, default=None
-        Path, size, modification time, and SHA-256 digest of the workbook file that
-        :func:`~designoptpy.sso.xray.parse_xray_workbook` read into this domain. ``None``
-        for a domain that no workbook created. Provenance, not a computation input: it never
-        makes a result stale, a later edit of the records keeps it, and reading another
-        workbook into the domain replaces it.
-    sampling_method : Sampler | None
-        Projection sampler, called as ``sampling_method(box, count, rng, **options)`` as
-        in :func:`designoptpy.sso.plotting.evaluate_selective_projection`. ``None`` samples
-        uniformly.
-    sampling_options : Mapping[str, object]
-        Keyword arguments of the sampler. The keys are its exact keyword names. Nonempty
-        options without ``sampling_method`` raise ``ValueError`` when samples are drawn: the
-        uniform default draw takes no keywords. The domain accepts the options before the
-        sampler, so a caller can set the two fields in any order; a model projection checks
-        them before it draws a sample.
-    number_samples_per_plot : int | None
-        Samples of each model projection. ``None`` uses 3,000. Stored projections use every
-        eligible observation and ignore this configuration value.
-    marker_colors_criterion : object | None
-        Rule that selects the violated requirement whose color marks a bad projection
-        sample. ``"worst"`` selects the largest active deficit. ``"random"`` draws one
-        violated active requirement from a marker stream that derives from the sampling
-        generator without advancing it, so the samples do not depend on the criterion
-        (:func:`designoptpy.sso._projection.marker_generator`). ``None`` computes with
-        ``"worst"``, and the application draws every bad sample in one common color.
-        The session applies the rule when it evaluates projections, so a later change
-        takes effect at the next evaluation.
-    plot_options_valid, plot_options_bad, plot_options_physically_infeasible : PlotOptions
-        Matplotlib ``Axes.scatter`` keywords of the sample classes, such as ``s``,
-        ``facecolors``, ``edgecolors``, ``linewidths``, and ``marker``. ``s`` is the marker
-        area in points squared (one point is 1/72 inch), so a marker of diameter ``d`` points
-        has ``s = d**2``. Model-rejected samples use ``plot_options_bad``.
-    plot_options_intervals, plot_options_box : PlotOptions
+        File identity of the workbook that :func:`~designoptpy.sso.xray.parse_xray_workbook` read
+        into this domain. None for a domain that no workbook created. A later record edit keeps it;
+        reading another workbook replaces it. It is provenance, not a computation input.
+    sampling_method : Sampler | None, default=None
+        Projection sampler, called as ``sampling_method(box, count, rng, **options)`` as in
+        :func:`designoptpy.sso.plotting.evaluate_selective_projection`. None samples uniformly.
+    sampling_options : Mapping[str, object], default={}
+        Keyword arguments of the sampler, with its exact keyword names. Nonempty options without
+        ``sampling_method`` raise ``ValueError`` when samples are drawn, because the uniform draw
+        takes no keywords. The domain accepts the two fields in either order.
+    number_samples_per_plot : int | None, default=None
+        Samples of each model projection, at least 1. None or empty text selects 3,000. Stored
+        projections use every eligible observation and ignore this value.
+    marker_colors_criterion : {"worst", "random"} | None, default="worst"
+        Rule that selects the violated requirement whose color marks a bad sample. ``"worst"``
+        selects the largest active deficit. ``"random"`` draws one violated active requirement from
+        a marker stream that derives from the sampling generator without advancing it
+        (:func:`designoptpy.sso._projection.marker_generator`), so the samples do not depend on the
+        criterion. None computes with ``"worst"``, and the application draws every bad sample in one
+        common color. A change takes effect at the next evaluation.
+    plot_options_valid : PlotOptions, default={}
+        Matplotlib ``Axes.scatter`` keywords of the valid samples, such as ``s``, ``facecolors``,
+        ``edgecolors``, ``linewidths``, and ``marker``. The keys of every ``PlotOptions`` field
+        reach Matplotlib unchanged. ``s`` is the marker area in points squared (one point is 1/72
+        inch), so a marker of diameter ``d`` points has ``s = d**2``.
+    plot_options_bad, plot_options_physically_infeasible : PlotOptions, default={}
+        The same keywords for the bad and the physically infeasible samples. Model-rejected samples
+        use ``plot_options_bad``.
+    plot_options_intervals, plot_options_box : PlotOptions, default={}
         Matplotlib ``Line2D`` keywords of the solution interval and box lines, such as
-        ``linewidth``, ``linestyle``, ``color``, and ``markersize``. ``markersize`` is the
-        marker diameter in points.
-    axis_labels_options, legend_options : PlotOptions
-        Matplotlib ``Text`` keywords of the axis labels, such as ``fontsize``, and
-        ``Axes.legend`` keywords of the legends.
-    draggable_lines_color : object
-        Matplotlib color of the draggable bound lines. The default is the blue of a computed
-        result (#4477AA).
-    draggable_line_options : PlotOptions
-        Matplotlib ``Line2D`` keywords of the draggable bound lines. A ``color`` key here
-        replaces ``draggable_lines_color``.
-    patch_relative_width : float
-        Half-width of the selection patch around a bound line, as a fraction of the axis
+        ``linewidth``, ``linestyle``, ``color``, and ``markersize`` (the marker diameter in points).
+    axis_labels_options, legend_options : PlotOptions, default={}
+        Matplotlib ``Text`` keywords of the axis labels, such as ``fontsize``, and ``Axes.legend``
+        keywords of the legends.
+    draggable_lines_color : object, default="#4477AA"
+        Matplotlib color of the draggable bound lines. The default is the blue of a computed result.
+    draggable_line_options : PlotOptions, default={}
+        Matplotlib ``Line2D`` keywords of the draggable bound lines. A ``color`` key replaces
+        ``draggable_lines_color``.
+    patch_relative_width : float, default=0.01
+        Half-width of the selection patch around a bound line, as a positive fraction of the axis
         span. It is also the hit tolerance of a bound drag.
-    patch_alpha : float
+    patch_alpha : float, default=0.01
         Opacity of the selection patches, in ``[0, 1]``.
-    patch_options : PlotOptions
-        Additional Matplotlib ``Patch`` keywords of the selection patches, such as
-        ``facecolor``, ``edgecolor``, and ``linewidth``.
-    resource_limits : XRayResourceLimits
-        Background-job deadline and workbook-structure limits. Projection work has one
-        fixed admission rule instead: a model projection request admits at most 2,000,000
-        total samples. Stored observations bypass that sampling-work cap.
-    performance_deficit_options, physical_deficit_options : MeasureDeficitOptions
-        Conversion of raw measures into normalized deficits. An ``evaluate`` method owns
-        its own conversion and ignores these options.
-    physical_lower, physical_upper : scalar or vector
-        Inclusive physical measure limits of raw mappings, default ``(-inf, 0]``.
-        Configure both together so that both endpoints validate before the interval changes.
+    patch_options : PlotOptions, default={}
+        Additional Matplotlib ``Patch`` keywords of the selection patches, such as ``facecolor``,
+        ``edgecolor``, and ``linewidth``.
+    resource_limits : XRayResourceLimits, default=XRayResourceLimits()
+        Background-job deadline and workbook-structure limits. Projection work has a separate fixed
+        cap (see :meth:`XRayWorkPlan.validate`).
+    performance_deficit_options : MeasureDeficitOptions, default=MeasureDeficitOptions()
+        Conversion of raw performance measures into deficits. An ``evaluate`` method owns its
+        conversion and ignores this option.
+    physical_deficit_options : MeasureDeficitOptions, default=MeasureDeficitOptions()
+        The same conversion for the raw physical measures.
+    physical_lower : float or array_like, default=-inf
+        Inclusive lower limit of the raw physical measures: a real scalar, or one entry per physical
+        measure, without NaN.
+    physical_upper : float or array_like, default=0.0
+        Inclusive upper limit of the raw physical measures. Set both limits in one :meth:`configure`
+        call: it checks that no lower limit exceeds its upper limit before it stores either.
 
-    Notes
-    -----
-    The identity distinguishes separately constructed domains. The revision counts the
-    assignments to computation inputs; a background computation records it, so the session
-    can discard a result whose domain changed while it ran. ``configuration_snapshot`` holds
-    the identity and the input values, which a session compares to decide whether a result is
-    current. It holds no revision, because an edit followed by its reverse changes no input.
-    A collaborator can declare its own inputs with ``configuration_snapshot``. Undeclared
-    state inside a callable stays unverifiable.
-
-    A direct assignment to an option field, such as ``domain.patch_alpha = 0.5``, applies
-    the same value checks as ``configure``. A rejected value raises and changes nothing.
+    Raises
+    ------
+    TypeError
+        If a field has an unsupported type, or a count option is a Boolean.
+    ValueError
+        If a field value lies outside its domain, or both ``evaluator`` and ``sample_data`` are set.
     """
 
     evaluator: Evaluator | None = None
@@ -355,22 +321,7 @@ class XRayDomain:
     _identity: str = field(default_factory=lambda: uuid.uuid4().hex, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Validate and normalize the initial configuration.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        Each assignment below passes through ``__setattr__``, so construction counts as
-        revisions of the new domain. Assigning each option its own value runs the option
-        check of ``__setattr__``. Construction does not check the total sample count; the
-        projection request checks it.
-        """
+        """Validate and normalize every field of a new domain."""
         if not isinstance(self.resource_limits, XRayResourceLimits):
             raise TypeError("resource_limits must be XRayResourceLimits")
         self.variables = _records(
@@ -393,37 +344,20 @@ class XRayDomain:
         _validate_physical_limits(self.physical_lower, self.physical_upper)
 
     def __setattr__(self, name: str, value: object) -> None:
-        """Validate an option value, store the field, and count computation-input revisions.
-
-        Parameters
-        ----------
-        name : str
-            Field name.
-        value : object
-            Proposed field value.
-
-        Returns
-        -------
-        None
-            No return value.
+        """Validate an option value, store the field, and count a computation-input revision.
 
         Raises
         ------
         TypeError, ValueError
-            If ``name`` is an option field and ``_validated_option`` rejects ``value``.
-            The field then keeps its previous value.
+            If ``name`` is an option field and the value is invalid. The field keeps its value.
 
         Notes
         -----
-        After construction, every option in ``_VALIDATED_OPTIONS`` passes through
-        ``_validated_option``, the check that ``configure`` uses. A direct assignment therefore
-        cannot store a value that ``configure`` rejects. During the generated ``__init__``,
-        the check waits until every field exists, and ``__post_init__`` then checks every
-        option. ``_identity`` is the last field that ``__init__`` assigns, so its presence
-        marks a constructed domain.
-
-        A quantity replacement that changes only display metadata (labels, colors, texts)
-        keeps the revision, because it does not change any deficit.
+        During the generated ``__init__``, the check waits until every field exists; then
+        ``__post_init__`` checks every option. ``_identity`` is the last field that ``__init__``
+        assigns, so its presence marks a constructed domain. A quantity replacement that changes
+        only display metadata (labels, colors, texts) keeps the revision, because no deficit
+        changes.
         """
         if name in _VALIDATED_OPTIONS and hasattr(self, "_identity"):
             value = self._validated_option(name, value)
@@ -455,20 +389,47 @@ class XRayDomain:
     ) -> XRayDomain:
         """Build a stored-data domain from observations and optional requirement limits.
 
-        ``data`` supplies direct numeric matrices. Missing names become ``x1``, ``x2``,
-        and ``q1``, ``q2``. Scalar or per-quantity lower and upper limits default to no
-        requirement. ``quantity_colors`` supplies one RGB triple per quantity. Without it,
-        the quantities cycle through the red of bad designs, purple, and darker shades of both.
-        ``design_space`` and ``solution_box`` accept finite ``Box`` values or two-row
-        bound matrices. Further keywords set ordinary domain options.
+        Missing names become ``x1``, ``x2``, ... and ``q1``, ``q2``, .... The default bounds make
+        the observed extremes visible; they do not describe the behavior between observed designs.
 
-        The method returns a validated ``XRayDomain`` with no model. The default design space
-        extends each observed range by 2 percent at each end. A constant column gets the half-width
-        ``max(abs(value), 1) / 2``, because a design space needs a nonzero width. Each end is
-        scaled before the subtraction and the bounds stay finite, so a range wider than the
-        largest float does not overflow. The default solution box equals that space. These
-        bounds make endpoint markers visible; they do not establish behavior between
-        observed designs.
+        Parameters
+        ----------
+        data : XRaySampleData
+            Stored design coordinates and direct measures.
+        quantity_lower : float or array_like, default=-inf
+            Lower limit of each quantity: a scalar, or one entry per quantity. The default sets no
+            requirement.
+        quantity_upper : float or array_like, default=inf
+            Upper limit of each quantity, in the same forms.
+        quantity_colors : Sequence[array_like] | None, default=None
+            One RGB triple per quantity. None cycles through the red of bad designs, purple, and
+            darker shades of both.
+        design_space : Box | array_like | None, default=None
+            Finite ``Box``, or a two-row bound array with the lower bounds first. None extends each
+            observed range by 2 percent at each end, and gives a constant column the half-width
+            ``max(abs(value), 1) / 2``. These bounds stay finite, also for a range wider than the
+            largest float.
+        solution_box : Box | array_like | None, default=None
+            Solution box in the same forms. None selects the design space.
+        desired_pairs : Sequence[tuple[int | str, int | str]], default=()
+            Projection pairs by zero-based index or by name. Empty selects every two-variable
+            combination.
+        **options : object
+            Further domain options, as in :meth:`configure`.
+
+        Returns
+        -------
+        XRayDomain
+            Validated domain with no model.
+
+        Raises
+        ------
+        TypeError
+            If ``data`` is not ``XRaySampleData``, or an option has a wrong type.
+        ValueError
+            If ``options`` names ``evaluator``, ``sample_data``, ``variables``, or
+            ``quantities_of_interest``; a bound has another dimension than the variables;
+            ``quantity_colors`` has another length than the quantities; or a value is invalid.
         """
         if not isinstance(data, XRaySampleData):
             raise TypeError("data must be XRaySampleData")
@@ -547,15 +508,11 @@ class XRayDomain:
 
     @property
     def identity(self) -> str:
-        """Return the identifier of this domain; a snapshot keeps it, a new domain differs.
-
-        No call-time inputs.
+        """Return the identifier of this domain; a snapshot keeps it, a new domain gets its own.
 
         Returns
         -------
         str
-            Domain identifier. A computation snapshot retains this identifier; a newly
-            constructed domain receives its own identifier.
         """
         return self._identity
 
@@ -563,38 +520,28 @@ class XRayDomain:
     def revision(self) -> int:
         """Return the number of accepted assignments to computation inputs.
 
-        No call-time inputs.
-
         Returns
         -------
         int
-            Nonnegative revision count incremented by accepted assignments to computation
-            inputs. A background result records it, so a result whose domain changed during
-            its computation can be discarded. Result freshness compares input values instead;
-            see ``configuration_snapshot``.
+            Nonnegative count. The freshness section of :mod:`designoptpy.sso.xray` gives its
+            role.
         """
         return self._revision
 
     def configuration_snapshot(self) -> tuple[Mapping[str, object], bool]:
         """Declare the computation inputs for result freshness checks.
 
-        No call-time inputs.
+        The declaration holds the identity, the record values that change deficits, the
+        collaborators, and the computation options. It holds no display setting, no work option, and
+        no revision (see :mod:`designoptpy.sso.xray`).
+        :func:`designoptpy.core.configuration.capture_configuration` copies it. Nested collaborator
+        declarations detect coefficient edits that bypass the domain.
 
         Returns
         -------
         tuple[Mapping[str, object], bool]
-            ``(inputs, complete)``. ``inputs`` holds the identity, the record values, the
-            collaborators, and the computation options. ``complete`` is True for
-            this exact class; a subclass must declare its added inputs to claim completeness.
-
-        Notes
-        -----
-        :func:`designoptpy.core.configuration.capture_configuration` copies this
-        declaration. Display settings are excluded, so a color edit keeps results current.
-        Nested collaborator declarations detect coefficient edits that bypass the domain.
-        Every assignment that increments the revision also changes a value of this
-        declaration, so the revision itself is not part of it: an edit and its reverse leave
-        a result current.
+            ``(inputs, complete)``. ``complete`` is True only for this exact class; a subclass must
+            declare its added inputs to claim completeness.
         """
         return {
             "identity": self.identity,
@@ -619,25 +566,17 @@ class XRayDomain:
         }, type(self) is XRayDomain
 
     def snapshot(self) -> XRayDomain:
-        """Return a copy with the same identity and revision for isolated computation.
+        """Return a copy with the same identity and revision for an isolated computation.
 
-        No call-time inputs.
-
-        A projection or optimization computes on the copy, for example in a GUI worker thread,
-        so later edits of this domain do not change a running computation. The shared identity
-        and revision let the caller check whether the result still describes the current
-        domain (freshness).
+        A projection or an optimization computes on the copy, for example in a worker thread, so
+        later edits of this domain do not change a running computation.
 
         Returns
         -------
         XRayDomain
-            Copy of this domain with the same ``identity`` and ``revision``.
-
-        Notes
-        -----
-        Records and option values are copied through construction. An evaluator or sampler
-        with ``clone_configuration`` is cloned; other collaborators stay shared, so their
-        hidden state cannot be certified read-only.
+            Copy with the same ``identity`` and ``revision``. An evaluator or a sampler with
+            ``clone_configuration`` is cloned. Other collaborators stay shared, so their hidden
+            state is not isolated.
         """
         snapshot = replace(
             self,
@@ -652,13 +591,15 @@ class XRayDomain:
     def design_space(self) -> Box:
         """Return the outer design-space box in variable order.
 
-        No call-time inputs.
-
         Returns
         -------
         Box
-            Outer finite bounds, one coordinate per variable in declaration order.
-            The property raises RuntimeError if the domain has no variables.
+            Finite bounds, one coordinate per variable.
+
+        Raises
+        ------
+        RuntimeError
+            If the domain has no variables.
         """
         self._require_variables()
         return Box(
@@ -670,13 +611,15 @@ class XRayDomain:
     def solution_box(self) -> Box:
         """Return the current solution box in variable order.
 
-        No call-time inputs.
-
         Returns
         -------
         Box
-            Current finite solution bounds in variable order, contained in the design
-            space. The property raises RuntimeError if the domain has no variables.
+            Finite bounds inside the design space, one coordinate per variable.
+
+        Raises
+        ------
+        RuntimeError
+            If the domain has no variables.
         """
         self._require_variables()
         return Box(
@@ -687,13 +630,10 @@ class XRayDomain:
     def _active_mask(self) -> np.ndarray:
         """Return the activation of each quantity of interest as a Boolean vector.
 
-        No call-time inputs.
-
         Returns
         -------
         numpy.ndarray of bool, shape (n_quantities,)
-            True for a quantity that takes part in the requirement classification, in
-            evaluator column order.
+            True for an active quantity, in evaluator column order.
         """
         return np.asarray([item.active for item in self.quantities_of_interest], dtype=bool)
 
@@ -703,35 +643,29 @@ class XRayDomain:
         /,
         **kwargs: object,
     ) -> None:
-        """Validate and store options given by their field names.
+        """Validate and store options given by their exact field names.
+
+        Every value and the physical interval are validated before the first assignment, so a
+        rejected call changes nothing. The records and the pairs are not options; use the ``set_*``
+        methods. The total sample count is checked by the projection request, not here (see
+        :mod:`designoptpy.sso.xray`).
 
         Parameters
         ----------
-        options : Mapping[str, object] | None
-            Option values keyed by option field names, such as ``number_samples_per_plot``.
+        options : Mapping[str, object] | None, default=None
+            Option values keyed by field name, such as ``number_samples_per_plot``. Another
+            spelling, such as ``NumberOfSamplesPerPlot``, raises ``ValueError``.
         **kwargs : object
-            Further option values. They replace entries of ``options`` with the same field.
-
-        Returns
-        -------
-        None
-            No return value.
+            Further option values. They replace entries of ``options`` with the same name.
 
         Raises
         ------
         ValueError
-            If a name is not a settable option field, or a value is out of its range.
+            If a name is not a settable option field, a value lies outside its domain, a physical
+            lower limit exceeds its upper limit, or both ``evaluator`` and ``sample_data`` would be
+            set.
         TypeError
             If a value has the wrong type.
-
-        Notes
-        -----
-        Every value and the physical interval are validated before the first assignment, so
-        a rejected call changes nothing. The total sample count is not checked here: the
-        projection request checks it, so that the samples and the pairs can change in any
-        order. Names are exact field names; another spelling, such as
-        ``NumberOfSamplesPerPlot``, raises ``ValueError``. Plotting option keys are exact
-        Matplotlib keyword names and reach Matplotlib unchanged.
         """
         proposed: dict[str, object] = {}
         for source in (() if options is None else options.items(), kwargs.items()):
@@ -761,21 +695,19 @@ class XRayDomain:
     ) -> None:
         """Replace all design variables and keep the projection pairs valid.
 
+        Pairs follow their variable names through a reordering. If a pair names a removed variable,
+        the pairs become every two-variable combination. Stored data follows the new variable order.
+
         Parameters
         ----------
         variables : Sequence[DesignVariable | Mapping[str, object]]
             Variables in model column order. A mapping accepts field or workbook names.
 
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        Pairs follow their variable names through reordering. If their variables disappear,
-        every two-variable combination is selected. The records and pairs validate before
-        storage. The projection request checks the total-sample rule.
+        Raises
+        ------
+        ValueError
+            If two variables share a name, a mapping is invalid, or the names do not match the
+            stored-data columns.
         """
         normalized = _records(variables, DesignVariable, _variable_from_mapping, "design-variable")
         try:
@@ -805,17 +737,18 @@ class XRayDomain:
         self,
         quantities: Sequence[QuantityOfInterest | Mapping[str, object]],
     ) -> None:
-        """Replace all quantities of interest after validating their records.
+        """Replace all quantities of interest.
 
         Parameters
         ----------
         quantities : Sequence[QuantityOfInterest | Mapping[str, object]]
-            Quantities in evaluator output column order.
+            Quantities in evaluator output column order. A mapping accepts field or workbook names.
 
-        Returns
-        -------
-        None
-            No return value.
+        Raises
+        ------
+        TypeError, ValueError
+            If two quantities share a name, a mapping is invalid, or the names do not match the
+            stored-data columns.
         """
         normalized = _records(
             quantities, QuantityOfInterest, _quantity_from_mapping, "quantity-of-interest"
@@ -845,34 +778,30 @@ class XRayDomain:
         parameters : Sequence[DesignParameter | Mapping[str, object]]
             Parameters in the order of the vector that a function evaluator receives.
 
-        Returns
-        -------
-        None
-            No return value.
+        Raises
+        ------
+        ValueError
+            If two parameters share a name or a mapping is invalid.
         """
         self.parameters = _records(
             parameters, DesignParameter, _parameter_from_mapping, "design-parameter"
         )
 
     def set_plot_desired_pairs(self, pairs: object | None = None) -> None:
-        """Replace the projection pairs, given by zero-based indices or variable names.
+        """Replace the projection pairs, given by zero-based indices or by variable names.
+
+        A reversed pair is a different plot, because it swaps the axes.
 
         Parameters
         ----------
-        pairs : object | None
-            Ordered pairs. ``None`` or an empty sequence selects every two-variable
-            combination.
+        pairs : object | None, default=None
+            Ordered pairs. None or an empty sequence selects every two-variable combination.
 
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A pair needs two distinct valid variables. A repeated ordered pair is rejected.
-        A reversed pair is a different plot, because it swaps the axes. The projection
-        request checks the total-sample rule.
+        Raises
+        ------
+        TypeError, ValueError
+            If an entry has an unsupported type, a pair does not name two distinct valid variables,
+            or an ordered pair repeats.
         """
         self.desired_pairs = _normalize_pairs(pairs, self.variables)
 
@@ -882,51 +811,44 @@ class XRayDomain:
         Parameters
         ----------
         box : Box | array_like
-            A ``Box`` or a two-row array with the lower bounds first.
+            A ``Box``, or a two-row array with the lower bounds first.
 
-        Returns
-        -------
-        None
-            No return value.
+        Raises
+        ------
+        ValueError
+            If the box dimension differs from the domain or a bound lies outside the design space.
         """
         self.variables = self._solution_variables(box)
 
     def with_solution_box(self, box: Box | ArrayLike) -> XRayDomain:
         """Return a new domain with the requested solution box; this domain is unchanged.
 
-        The new domain has its own identity.
-
         Parameters
         ----------
         box : Box | array_like
-            A ``Box`` or a two-row array with the lower bounds first. Its dimension equals the
-            number of variables, and its bounds lie inside the design space.
+            A ``Box``, or a two-row array with the lower bounds first.
 
         Returns
         -------
         XRayDomain
-            New domain whose variables carry the requested solution-box bounds.
+            New domain with its own identity.
 
         Raises
         ------
         ValueError
-            If the box dimension differs from the domain or a bound lies outside the design
-            space.
+            If the box dimension differs from the domain or a bound lies outside the design space.
         """
         output = replace(self)
         output.set_solution_box(box)
         return output
 
     def _solution_variables(self, box: Box | ArrayLike) -> tuple[DesignVariable, ...]:
-        """Return the variable records of a proposed solution box.
-
-        The method rejects a dimension mismatch or a bound outside the design space. The
-        caller stores the complete tuple, so a rejection changes nothing.
+        """Return the variable records of a proposed solution box, without storing them.
 
         Parameters
         ----------
         box : Box | array_like
-            A ``Box`` or a two-row array with finite ordered bounds, lower bounds first.
+            A ``Box``, or a two-row array with finite ordered bounds, lower bounds first.
 
         Returns
         -------
@@ -936,8 +858,7 @@ class XRayDomain:
         Raises
         ------
         ValueError
-            If the box dimension differs from the domain or a bound lies outside the design
-            space.
+            If the box dimension differs from the domain or a bound lies outside the design space.
         """
         candidate = box if isinstance(box, Box) else _box_from_array(box)
         if candidate.dimension != len(self.variables):
@@ -956,40 +877,13 @@ class XRayDomain:
         )
 
     def effective_evaluator(self) -> Evaluator:
-        """Return the optimizer evaluator: declared limits with inactive quantities disabled.
-
-        No call-time inputs.
+        """Return the optimizer evaluator: the limit evaluator with inactive quantities disabled.
 
         Returns
         -------
         Evaluator
-            A ``QoiMaskEvaluator`` around :meth:`limit_evaluator`. Its normalized performance
-            deficits are negative infinity in the columns of inactive quantities.
-
-        Notes
-        -----
-        The box optimizer sees only deficits, so it needs the disabled columns inside the
-        evaluator. Negative infinity is the neutral deficit: an inactive quantity can never
-        reject a sample. Positive infinity stays, so an inactive quantity never hides a model
-        rejection, and the physical deficits are unchanged, so it never hides a physical
-        violation. Projections use :meth:`limit_evaluator` instead and apply the activation
-        only to their labels, so their records keep the raw margins.
-        """
-        from ._projection import QoiMaskEvaluator
-
-        return QoiMaskEvaluator(cast(Any, self.limit_evaluator()), self._active_mask())
-
-    def limit_evaluator(self) -> Evaluator:
-        """Return the evaluator that applies the declared limits of every quantity.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        Evaluator
-            The configured evaluator unchanged when it has an ``evaluate`` method. Otherwise a
-            ``MappingEvaluator`` that converts raw measures with the declared limits of every
-            quantity, active or not, and with the physical limits.
+            A ``QoiMaskEvaluator``. Its performance deficits are negative infinity in the columns of
+            inactive quantities.
 
         Raises
         ------
@@ -998,13 +892,32 @@ class XRayDomain:
 
         Notes
         -----
-        A raw measure is an original model output; a deficit expresses its violation of a
-        limit. An ``evaluate`` method already returns deficits, so its owner keeps the
-        conversion. A ``response`` method or a plain function returns raw measures, which
-        ``MappingEvaluator`` converts. A function receives the parameter vector as a second
-        argument when parameters exist. Activation is a labeling decision, not a model
-        result, so this evaluator ignores it: the deficit of an inactive quantity keeps its
-        finite margin.
+        Negative infinity is the neutral deficit, so an inactive quantity never rejects a sample.
+        Positive infinity stays, so an inactive quantity never hides a model rejection. The physical
+        deficits do not change, so it never hides a physical violation.
+        """
+        from ._projection import QoiMaskEvaluator
+
+        return QoiMaskEvaluator(cast(Any, self.limit_evaluator()), self._active_mask())
+
+    def limit_evaluator(self) -> Evaluator:
+        """Return the evaluator that applies the declared limits of every quantity.
+
+        The evaluator ignores the activation, so the deficit of an inactive quantity keeps its
+        finite margin (see :mod:`designoptpy.sso.xray`). A function evaluator receives the
+        parameter vector as a second argument when parameters exist.
+
+        Returns
+        -------
+        Evaluator
+            The configured evaluator unchanged when it has an ``evaluate`` method. Otherwise a
+            ``MappingEvaluator`` that converts the raw measures with the quantity limits, the
+            physical limits, and the two deficit options.
+
+        Raises
+        ------
+        RuntimeError
+            If no evaluator is configured.
         """
         if self.evaluator is None:
             raise RuntimeError("Box X-Ray requires a configured system evaluator")
@@ -1044,47 +957,35 @@ class XRayDomain:
     ) -> XRayWorkPlan:
         """Count the work of one projection request and check its total sample count.
 
-        A projection request calls this method before it draws the first sample. A caller
-        can also call it to check a planned request without evaluating it.
+        A projection request calls this method before it draws the first sample. A caller can also
+        call it to check a planned request without evaluating it.
 
         Parameters
         ----------
-        number_samples : int | None
-            Samples per model projection. ``None`` uses ``number_samples_per_plot`` and
-            then 3,000. Stored-data sessions require ``None`` and select every eligible row.
+        number_samples : int | None, default=None
+            Samples per model projection. None uses ``number_samples_per_plot``. Stored-data domains
+            require None and select every eligible row.
         pairs : Sequence[tuple[int, int]] | None, default=None
-            Ordered pairs of the request, validated as ``desired_pairs`` are. ``None`` uses
-            ``desired_pairs``. A request can show other pairs, such as every ordered pair of
-            a matrix view, without changing the configuration.
+            Ordered pairs of the request, validated as ``desired_pairs`` are. None uses
+            ``desired_pairs``. A request can show other pairs, such as every ordered pair of a
+            matrix view, without changing the configuration.
 
         Returns
         -------
         XRayWorkPlan
-            Stored pairs, sample and evaluator rows, and panels.
+            Pairs, sample rows, evaluator rows, and panels. With ``reuse_transposed_pair_samples``,
+            a pair whose transpose comes earlier adds sample rows but no evaluator rows;
+            ``reused_pair_count`` counts these pairs. A stored-data plan counts the rows of each
+            panel (see :func:`stored_panel_masks`), which can differ or be zero, and zero evaluator
+            rows.
 
         Raises
         ------
         TypeError
             If ``number_samples`` is neither an integer nor a real scalar.
         ValueError
-            If ``number_samples`` is not a positive whole number, or the pairs times the
-            samples per pair exceed 2,000,000 (see :meth:`XRayWorkPlan.validate`).
-
-        Notes
-        -----
-        The rows are the pair count times the samples per pair. This total is the one
-        admission rule. The counts of variables, quantities, and pairs have no separate
-        limit. The rule belongs to the request, not to the configuration, so a
-        configuration above it stays editable: for example, raise the samples first and
-        select fewer pairs next. Python integers avoid overflow. With
-        ``reuse_transposed_pair_samples``, a pair whose transpose comes earlier reuses those
-        samples, so it adds sample rows but no evaluator rows; ``reused_pair_count`` counts
-        these pairs.
-
-        Stored projections count the rows inside the design space whose nondisplayed
-        coordinates lie in the solution box. Panel counts can differ or equal zero.
-        Their evaluator-row count is zero because stored responses need no model call.
-        Stored rows bypass the sampling-work cap and remain limited by available memory.
+            If ``number_samples`` is not a positive whole number, is given for stored data, or the
+            pairs times the samples per pair exceed the cap of :meth:`XRayWorkPlan.validate`.
         """
         pairs = (
             self.desired_pairs
@@ -1130,7 +1031,11 @@ class XRayDomain:
         ).validate()
 
     def _validated_option(self, name: str, value: object) -> object:
-        """Return one option value after its type, range, and sample-count checks.
+        """Return one option value after its type and range checks.
+
+        The check is idempotent: a value that it returned passes it again unchanged. A constructed
+        domain can therefore check every assignment, also the assignments of :meth:`configure` after
+        its own check.
 
         Parameters
         ----------
@@ -1142,19 +1047,13 @@ class XRayDomain:
         Returns
         -------
         object
-            The normalized value. Mapping options become read-only copies with unchanged keys
-            and values. Names without a rule return their value unchanged.
+            The normalized value. Mapping options become read-only copies with unchanged keys and
+            values. Names without a rule return their value unchanged.
 
         Raises
         ------
         TypeError, ValueError
-            If the value has the wrong type or lies outside its documented range.
-
-        Notes
-        -----
-        The check is idempotent: a value that it returned passes it again unchanged. A
-        constructed domain therefore checks every option assignment, including the
-        assignments that ``configure`` makes after its own check.
+            If the value has the wrong type or lies outside its domain.
         """
         if name == "evaluator":
             return _validated_evaluator(value)
@@ -1193,7 +1092,7 @@ class XRayDomain:
         if name == "marker_colors_criterion":
             if value is None:
                 return None
-            # A workbook cell can hold surrounding white space, as in DesignOptRs. The trimmed
+            # A workbook cell can hold surrounding white space. The trimmed
             # name follows the choice-name rule of designoptpy.core.choices.
             return parse_choice(
                 value.strip() if isinstance(value, str) else value,
@@ -1233,33 +1132,19 @@ class XRayDomain:
         return value
 
     def _require_variables(self) -> None:
-        """Raise RuntimeError for a domain without design variables.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Raise RuntimeError for a domain without design variables."""
         if not self.variables:
             raise RuntimeError("Box X-Ray domain does not define design variables")
 
     def _copy_from(self, other: XRayDomain) -> None:
         """Assign every constructor field of a validated domain to this domain.
 
-        The workbook reader validates ``other`` first. Ordinary assignments keep this
-        identity and count the changed inputs as revisions.
+        Ordinary assignments keep this identity and count the changed inputs as revisions.
 
         Parameters
         ----------
         other : XRayDomain
             Validated domain whose constructor fields are copied.
-
-        Returns
-        -------
-        None
-            No return value.
         """
         object.__setattr__(self, "evaluator", None)
         object.__setattr__(self, "sample_data", None)
@@ -1276,13 +1161,12 @@ def _requirement_key(
     Parameters
     ----------
     quantities : Sequence[QuantityOfInterest]
-        Ordered quantity definitions whose limits determine deficits.
+        Quantity records.
 
     Returns
     -------
     tuple of tuple[str, float, float, bool]
-        Name, lower limit, upper limit, and activation of each quantity, in input
-        order. Display labels and colors do not affect this requirement key.
+        Name, lower limit, upper limit, and activation of each quantity, in input order.
     """
     return tuple((item.name, item.lower, item.upper, item.active) for item in quantities)
 
@@ -1290,17 +1174,11 @@ def _requirement_key(
 def _validate_physical_limits(lower: object, upper: object) -> None:
     """Require broadcast-compatible physical limits with no lower limit above its upper limit.
 
-    Equal limits define an inclusive interval of zero width.
-
     Parameters
     ----------
     lower, upper : object
-        Scalar or per-quantity physical limits; infinities mean unbounded sides.
-
-    Returns
-    -------
-    None
-        No return value.
+        Scalar or per-measure physical limits; infinities mean unbounded sides. Equal limits define
+        an inclusive interval of zero width.
 
     Raises
     ------
@@ -1325,19 +1203,16 @@ def _records[R: (DesignVariable, QuantityOfInterest, DesignParameter)](
 ) -> tuple[R, ...]:
     """Return records in input order, built from mappings where needed, with unique names.
 
-    Existing records are kept; a mapping becomes a validated record. A repeated name
-    raises ``ValueError``; ``kind`` names the record type in that message.
-
     Parameters
     ----------
     values : Sequence[R | Mapping[str, object]]
-        Records or field mappings.
+        Records, kept unchanged, or field mappings.
     record_type : type[R]
         Record class.
     from_mapping : Callable[[Mapping[str, object]], R]
         Builder of one record from a mapping.
     kind : str
-        Record kind used in the error message.
+        Record kind named in the error message.
 
     Returns
     -------
@@ -1365,30 +1240,28 @@ def _normalize_pairs(
 ) -> tuple[tuple[int, int], ...]:
     """Return validated zero-based projection pairs in their supplied order.
 
-    The function accepts index pairs, name pairs, or mappings with a ``DesignVariableName``
-    pair. ``None`` or an empty input selects every two-variable combination. A pair needs two
-    distinct in-range variables; a repeated ordered pair is rejected.
-
     Parameters
     ----------
     raw_pairs : object | None
-        Sequence or array of pairs, or ``None``.
+        Sequence or array of pairs, or None. A pair holds two indices or two names, or it is a
+        mapping with a ``DesignVariableName`` pair. None or an empty input selects every
+        two-variable combination.
     variables : tuple[DesignVariable, ...]
         Domain variables that names and indices refer to.
 
     Returns
     -------
     tuple[tuple[int, int], ...]
-        Zero-based index pairs. The default is every pair ``(i, j)`` with ``i < j`` in
-        increasing order.
+        Zero-based index pairs. The default is every pair ``(i, j)`` with ``i < j``, in increasing
+        order.
 
     Raises
     ------
     TypeError
         If the input or an entry has an unsupported type.
     ValueError
-        If a pair does not hold exactly two entries, names an unknown variable, uses an
-        out-of-range or repeated index, or repeats an ordered pair.
+        If a pair does not hold exactly two entries, names an unknown variable, uses an out-of-range
+        or repeated index, or repeats an ordered pair.
     """
     if raw_pairs is None:
         return tuple(combinations(range(len(variables)), 2))
@@ -1439,23 +1312,21 @@ def _normalize_pairs(
 def _mapping_value(mapping: Mapping[str, object], *names: str, default: object = "") -> object:
     """Return the value of the first matching field name, compared without case or punctuation.
 
-    The function returns ``default`` when no name matches.
-
     Parameters
     ----------
     mapping : Mapping[str, object]
         Record fields with text keys.
     *names : str
-        Candidate names in precedence order. Match after case folding and removal
-        of characters other than lowercase ASCII letters and digits.
+        Candidate names in precedence order. Names match after case folding and removal of every
+        character other than lowercase ASCII letters and digits.
     default : object, default=""
-        Value returned when no normalized candidate name matches.
+        Value returned when no candidate name matches.
 
     Returns
     -------
     object
-        Value of the first matching requested name, or default. If source keys
-        normalize equally, the last source entry wins.
+        Value of the first matching name, or ``default``. If source keys normalize equally, the last
+        source entry wins.
     """
     normalized = {re.sub(r"[^a-z0-9]", "", key.casefold()): value for key, value in mapping.items()}
     for name in names:
@@ -1471,8 +1342,8 @@ def _variable_from_mapping(value: Mapping[str, object]) -> DesignVariable:
     Parameters
     ----------
     value : Mapping[str, object]
-        Fields such as ``lower`` or ``DesignSpaceLowerBound``; names are compared without
-        case or punctuation.
+        Fields such as ``lower`` or ``DesignSpaceLowerBound``, compared as in
+        :func:`_mapping_value`.
 
     Returns
     -------
@@ -1482,7 +1353,7 @@ def _variable_from_mapping(value: Mapping[str, object]) -> DesignVariable:
     Raises
     ------
     ValueError
-        If a bound is missing, not finite, or not real, or the record rejects the bounds.
+        If a bound is missing, not real, or not finite, or the record rejects the bounds.
     """
     return DesignVariable(
         _text(_mapping_value(value, "name", "VariableName")),
@@ -1499,14 +1370,13 @@ def _variable_from_mapping(value: Mapping[str, object]) -> DesignVariable:
 def _quantity_from_mapping(value: Mapping[str, object]) -> QuantityOfInterest:
     """Build a quantity of interest from Python or workbook field names.
 
-    Omitted limits are unbounded, an omitted flag is active, and the omitted color and text
-    take the record defaults. The active flag must be Boolean.
+    Omitted limits are unbounded, an omitted flag is active, and the omitted color and text take the
+    record defaults.
 
     Parameters
     ----------
     value : Mapping[str, object]
-        Fields such as ``lower`` or ``LowerLimit``; names are compared without case or
-        punctuation.
+        Fields such as ``lower`` or ``LowerLimit``, compared as in :func:`_mapping_value`.
 
     Returns
     -------
@@ -1516,7 +1386,7 @@ def _quantity_from_mapping(value: Mapping[str, object]) -> QuantityOfInterest:
     Raises
     ------
     TypeError
-        If the active flag is not Boolean.
+        If the active flag is not a Boolean.
     ValueError
         If a limit is NaN or not real, or the record rejects a field.
     """
@@ -1546,8 +1416,7 @@ def _parameter_from_mapping(value: Mapping[str, object]) -> DesignParameter:
     Parameters
     ----------
     value : Mapping[str, object]
-        Fields such as ``value`` and ``VariableName``; names are compared without case or
-        punctuation.
+        Fields such as ``value`` and ``VariableName``, compared as in :func:`_mapping_value`.
 
     Returns
     -------
@@ -1571,20 +1440,10 @@ def _parameter_from_mapping(value: Mapping[str, object]) -> DesignParameter:
 def _box_from_array(value: ArrayLike) -> Box:
     """Build a Box from a 2-by-dimension array with the lower bounds in row 0.
 
-    Parameters
-    ----------
-    value : ArrayLike
-        Two-row bound array.
-
-    Returns
-    -------
-    Box
-        Box with finite ordered bounds.
-
     Raises
     ------
     ValueError
-        If the array is not two-row or ``Box`` rejects the bounds.
+        If the array does not have two rows, or ``Box`` rejects the bounds.
     """
     array = np.asarray(value, dtype=float)
     if array.ndim != 2 or array.shape[0] != 2:
@@ -1600,37 +1459,34 @@ def stored_panel_masks(
 ) -> tuple[BoolArray, ...]:
     """Mark the stored rows of each projection panel, for every pair from one pass.
 
+    A row belongs to the panel of pair ``(i, j)`` when it lies inside the design space and every
+    coordinate other than ``i`` and ``j`` lies inside the solution box. This is the bound rule of a
+    sampled projection.
+
     Parameters
     ----------
     samples : FloatArray, shape (n_rows, n_variables)
         Finite stored design rows in variable order.
     design_space, solution_box : Box
-        Outer bounds and solution-box bounds in variable order. The solution box lies inside
-        the design space, as :class:`XRayDomain` requires.
+        Outer bounds and solution-box bounds in variable order. The solution box lies inside the
+        design space.
     pairs : Sequence[tuple[int, int]]
         Ordered pairs of two distinct zero-based variables.
 
     Returns
     -------
     tuple[BoolArray, ...]
-        One read-only Boolean vector of length ``n_rows`` per pair, in pair order. True marks
-        a row of the panel. When every panel has the same rows, all pairs share one vector.
+        One read-only Boolean vector of length ``n_rows`` per pair, in pair order. True marks a row
+        of the panel. When every panel has the same rows, all pairs share one vector, so a caller
+        can select their evidence once.
 
     Notes
     -----
-    A row belongs to the panel of pair ``(i, j)`` when it lies inside the design space and every
-    coordinate other than ``i`` and ``j`` lies inside the solution box. This is the bound rule
-    of a sampled panel, which samples ``i`` and ``j`` over the design space and the others in
-    the solution box. A coordinate inside the box also lies inside the space, because the box
-    lies inside the space.
-
-    One pass marks, for each row, the coordinates outside the solution box and counts them.
-    A row belongs to panel ``(i, j)`` exactly when its only outside coordinates are among ``i``
-    and ``j``: when its count equals the number of its outside flags at ``i`` and ``j``. The test
-    of one pair is then one comparison per row, instead of a test of every other coordinate.
-    A row with three or more outside coordinates belongs to no panel. A row inside the box
-    belongs to every panel, so without rows that have one or two outside coordinates every pair
-    shares the vector of the rows inside the box. A caller can then select their evidence once.
+    One pass counts, for each row, the coordinates outside the solution box. A row belongs to panel
+    ``(i, j)`` exactly when this count equals the number of its outside flags at ``i`` and ``j``.
+    The test of one pair is then one comparison per row, instead of a test of every other
+    coordinate. Without rows that have one or two outside coordinates, every panel holds exactly the
+    rows inside the box.
     """
     inside_space = np.all((samples >= design_space.lower) & (samples <= design_space.upper), axis=1)
     outside = (samples < solution_box.lower) | (samples > solution_box.upper)
@@ -1657,8 +1513,8 @@ def transposed_earlier(pairs: Sequence[tuple[int, int]]) -> tuple[bool, ...]:
     Returns
     -------
     tuple of bool
-        True for a pair ``(b, a)`` after a pair ``(a, b)``. Such a pair can reuse the
-        samples of its transpose with the axes swapped.
+        True for a pair ``(b, a)`` after a pair ``(a, b)``. Such a pair can reuse the samples of its
+        transpose with the axes swapped.
     """
     seen: set[tuple[int, int]] = set()
     flags: list[bool] = []
@@ -1674,22 +1530,20 @@ def _boolean(value: object, name: str) -> bool:
     Parameters
     ----------
     value : object
-        Option value, for example from a workbook cell. Text is ``true`` or ``false`` in any
-        ASCII letter case, with optional surrounding white space.
+        Option value, for example from a workbook cell. Text is ``true`` or ``false`` in any ASCII
+        letter case, with optional surrounding white space.
     name : str
         Option name used in the error message.
 
     Returns
     -------
     bool
-        The Boolean value.
 
     Raises
     ------
     ValueError
-        If the value is not a recognized Boolean. Other words, such as ``yes`` or ``on``, are
-        not Booleans. Text that matches only under Unicode case folding is not a Boolean,
-        as in DesignOptRs.
+        If the value is not a recognized Boolean. Other words, such as ``yes`` or ``on``, and text
+        that matches only under Unicode case folding are not Booleans.
     """
     if isinstance(value, (bool, np.bool_)):
         return bool(value)
@@ -1718,8 +1572,7 @@ def _ascii_lower(value: object) -> str | None:
     Notes
     -----
     Unicode case folding maps some non-ASCII letters to ASCII letters, for example the long s
-    (U+017F) to ``s``. DesignOptRs compares ASCII letter case only. The ASCII test keeps one
-    text from naming a keyword in one reader and failing in the other.
+    (U+017F) to ``s``. The ASCII test keeps such text from matching a keyword.
     """
     if not isinstance(value, str):
         return None
@@ -1730,9 +1583,9 @@ def _ascii_lower(value: object) -> str | None:
 def _positive_integer(value: object, name: str) -> int:
     """Return a positive integer from an integer or an integer-valued real scalar.
 
-    The spreadsheet literal parser reads every workbook number as a float, so ``5000.0`` is a
-    valid count here. A whole-number real becomes the equal ``int``; every other value goes
-    to :func:`designoptpy.core.validation.validate_integer` with a minimum of one.
+    The spreadsheet literal parser reads every workbook number as a float, so ``5000.0`` is a valid
+    count. A whole-number real becomes the equal ``int``; every other value goes to
+    :func:`designoptpy.core.validation.validate_integer` with a minimum of one.
 
     Parameters
     ----------
@@ -1744,19 +1597,14 @@ def _positive_integer(value: object, name: str) -> int:
     Returns
     -------
     int
-        Positive count, at least one.
+        Count, at least one.
 
     Raises
     ------
     TypeError
-        If ``value`` is a Boolean or is neither an integer nor a real scalar.
+        If ``value`` is a Boolean, or neither an integer nor a real scalar.
     ValueError
         If ``value`` is a fractional or nonfinite real, or a count below one.
-
-    Notes
-    -----
-    The float test comes first so a fractional count such as ``2.5`` is a wrong value of an
-    accepted kind, not a wrong type. The core rule then decides every integer.
     """
     if not isinstance(value, (bool, int, np.integer)) and isinstance(value, Real):
         number = float(value)
@@ -1767,85 +1615,26 @@ def _positive_integer(value: object, name: str) -> int:
 
 
 def _finite_float(value: object, name: str) -> float:
-    """Return a finite real scalar as a float; Booleans, NaN, and infinity are rejected.
-
-    Parameters
-    ----------
-    value : object
-        Real scalar candidate.
-    name : str
-        Field name used in the error message.
-
-    Returns
-    -------
-    float
-        The finite value.
-
-    Raises
-    ------
-    ValueError
-        If ``value`` is not a finite real scalar.
-    """
+    """Return a finite real scalar as a float; Booleans, NaN, and infinity raise ValueError."""
     if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(float(value)):
         raise ValueError(f"{name} must be a finite real scalar")
     return float(value)
 
 
 def _real_float(value: object, name: str) -> float:
-    """Return a real scalar as a float; infinity is accepted as an unbounded limit, NaN is not.
-
-    Parameters
-    ----------
-    value : object
-        Real scalar candidate.
-    name : str
-        Field name used in the error message.
-
-    Returns
-    -------
-    float
-        The value in ``[-inf, inf]``.
-
-    Raises
-    ------
-    ValueError
-        If ``value`` is a Boolean, not real, or NaN.
-    """
+    """Return a real scalar in ``[-inf, inf]`` as a float; Booleans and NaN raise ValueError."""
     if isinstance(value, bool) or not isinstance(value, Real) or np.isnan(float(value)):
         raise ValueError(f"{name} must be a non-NaN real scalar")
     return float(value)
 
 
 def _text(value: object) -> str:
-    """Return ``str(value)``, or empty text for None; the text is not trimmed.
-
-    Parameters
-    ----------
-    value : object
-        Cell or record value. None represents absent text.
-
-    Returns
-    -------
-    str
-        Untrimmed string representation, or the empty string for None.
-    """
+    """Return ``str(value)``, or empty text for None; the text is not trimmed."""
     return "" if value is None else str(value)
 
 
 def _optional_text(value: object) -> str | None:
-    """Return the text, or None for empty text so that a record applies its default label.
-
-    Parameters
-    ----------
-    value : object
-        Optional cell or record text value.
-
-    Returns
-    -------
-    str or None
-        Untrimmed text, or None when conversion produces an empty string. Whitespace
-        remains text, so only absent or empty values request the record's default label.
-    """
+    """Return the untrimmed text, or None for empty text, so that a record applies its default."""
     text = _text(value)
     return text if text else None
 
@@ -1853,11 +1642,11 @@ def _optional_text(value: object) -> str | None:
 def _name_value_mapping(value: object, name: str) -> Mapping[str, object]:
     """Return options as a read-only mapping copy with text keys.
 
-    The function accepts a mapping, a sequence of two-element name-value rows, an
-    alternating name-value sequence, or a sequence with one alternating name-value row. A
-    workbook cell ``{'color','red';'linewidth',2}`` gives the row form, and
-    ``{'color','red','linewidth',2}`` gives the one-row form. A later duplicate name replaces
-    an earlier one. Keys and values are not changed.
+    The function accepts a mapping, a sequence of two-element name-value rows, an alternating
+    name-value sequence, or a sequence with one alternating name-value row. A workbook cell
+    ``{'color','red';'linewidth',2}`` gives the row form, and ``{'color','red','linewidth',2}``
+    gives the one-row form. A later duplicate name replaces an earlier one. Keys and values are not
+    changed.
 
     Parameters
     ----------
@@ -1869,7 +1658,7 @@ def _name_value_mapping(value: object, name: str) -> Mapping[str, object]:
     Returns
     -------
     Mapping[str, object]
-        Read-only snapshot of the options with text keys.
+        Read-only snapshot of the options.
 
     Raises
     ------

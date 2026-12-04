@@ -1,12 +1,16 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Select Python runtime checks from each distribution's declared compatibility.
+"""Select the Python versions for the runtime checks from the declared project support.
 
-Projects can declare different Python ranges. A selected runtime includes only projects
-that accept it. Their dependency installations still check incompatible declarations.
-Open ranges select through the running interpreter and the declared boundary versions.
-This selection cannot establish support for future interpreter releases.
+Each buildable project declares its supported Python versions in ``requires-python``, and
+projects can declare different ranges. A runtime check includes only the projects whose
+range accepts that runtime. The dependency installation still checks the declarations that
+a runtime does not accept.
+
+An open range, such as ``">=3.12"``, has no upper end. The selection then stops at the
+running interpreter, because no test can qualify an interpreter release that does not exist
+yet. Thus the selection cannot establish support for future releases.
 """
 
 from __future__ import annotations
@@ -23,17 +27,18 @@ from tooling.workspace import discover_workspace
 
 
 def declared_python_support(workspace: Path) -> dict[str, str]:
-    """Return the Python requirement declared by each buildable workspace project.
+    """Return the ``requires-python`` value of each buildable workspace project.
 
     Parameters
     ----------
     workspace : pathlib.Path
-        Workspace containing distribution metadata.
+        Workspace root.
 
     Returns
     -------
     dict of str to str
-        Distribution names and their independent requires-python specifications.
+        Specification per canonical distribution name. A project without
+        ``requires-python`` maps to ``""``, which accepts every version.
     """
     return {
         project.name: str(
@@ -47,19 +52,20 @@ def declared_python_support(workspace: Path) -> dict[str, str]:
 
 
 def compatible_projects(specifications: Mapping[str, str], runtime: str) -> tuple[str, ...]:
-    """Return projects whose declared Python range includes the selected runtime.
+    """Return the projects whose declared Python range accepts ``runtime``.
 
     Parameters
     ----------
     specifications : mapping of str to str
-        Distribution names and requires-python specifications.
+        ``requires-python`` specification per distribution name.
     runtime : str
-        Selected Python version such as 3.13.
+        Python version, such as ``"3.13"``.
 
     Returns
     -------
     tuple of str
-        Eligible distribution names. Eligibility does not prove dependency compatibility.
+        Accepted distribution names, in mapping order. Acceptance does not prove that the
+        dependencies of a project install on that runtime.
     """
     return tuple(
         name
@@ -73,34 +79,32 @@ def selected_python_versions(
     *,
     current: tuple[int, int] | None = None,
 ) -> tuple[str, ...]:
-    """Return the Python minor versions that the declared ranges accept, up to known bounds.
+    """Return the Python minor versions that at least one declared range accepts.
 
     Parameters
     ----------
     specifications : mapping of str to str
-        Distribution names and their requires-python specifications, such as
+        ``requires-python`` specification per distribution name, such as
         ``">=3.12,<3.15"``.
-    current : tuple of int and int or None, optional
-        Major and minor version of the running interpreter. None reads it from
+    current : tuple of (int, int) or None, default=None
+        Major and minor version of the running interpreter. None reads
         :data:`sys.version_info`.
 
     Returns
     -------
     tuple of str
-        Minor versions such as ``"3.12"``, in numeric order, that at least one specification
-        accepts.
+        Minor versions, such as ``"3.12"``, in numeric order.
 
     Notes
     -----
     The candidates are ``major.0`` through ``major.N`` of the current major version. ``N`` is
-    the largest minor version that a specification names or the current minor version,
-    whichever is larger. A SpecifierSet (the parsed form of a requires-python value) then
-    filters the candidates. A bounded range, such as ``">=3.12,<3.15"``, gives 3.12, 3.13,
-    and 3.14. An open range, such as ``">=3.12"``, stops at the running interpreter, because
-    no test can qualify an interpreter release that does not exist yet.
+    the largest minor version that a specification names, or the current minor version if
+    that is larger. Each specification then filters the candidates. Thus a bounded range,
+    such as ``">=3.12,<3.15"``, gives 3.12, 3.13, and 3.14, and an open range stops at the
+    running interpreter (see the module docstring).
 
-    Limitations: only ``major.minor`` candidates are tested, so a patch-level lower bound,
-    such as ``">=3.12.1"``, excludes its own minor version. Every workspace project declares
+    Only ``major.minor`` candidates are tested, so a patch-level lower bound, such as
+    ``">=3.12.1"``, excludes its own minor version. Every workspace project declares
     minor-level bounds.
     """
     major, current_minor = sys.version_info[:2] if current is None else current

@@ -3,25 +3,65 @@
 
 """Tutorial 08: compare labels and box searches under all four Omega requirement-space rules.
 
-Each rule combines performance satisfaction and physical feasibility into acceptable and
-useful labels. Acceptance controls trimming and sampled purity. Usefulness supports the
-retained geometry and its useful measure.
+Requirements fall into two groups. A design is good when it meets every performance
+requirement, and physically feasible when it meets every physical feasibility requirement.
+A valid design is both. The two groups have separate measures and limits: a beam, for
+example, can meet its weight target and still exceed its stress limit. The evaluator turns
+each measure into a deficit with its own limits, and the limits give a raw value its meaning.
+A Boolean channel uses the limits 1 and 1, and a signed constraint ``g(x) <= 0`` uses the
+limits ``-inf`` and 0.
 
-Part 1 applies the four rules to four controlled designs. Part 2 searches a box under each
-rule for a problem with two requirement groups: a design is good when its distance from
-``[-1, -1, -1]`` is at most 2, and physically feasible when its distance from ``[1, 1, 1]``
-is at most 3. A valid design is good and physically feasible. The lesson validates each box
-with new uniform designs, prints the sampled purity and the useful fraction, and draws the
-boxes beside both spheres.
+A requirement-space rule combines the two groups into two labels per design. Acceptable
+designs count toward purity and survive acceptance trimming. Useful designs support the
+retained geometry during leanness, which removes geometry without useful sampled designs.
+The four rules return these labels, where ``true`` includes every design:
 
-The default call runs four searches with 300 samples and 20 iterations per phase.
-:data:`FAST_FIRST_RUN` holds smaller settings for a first run::
+- Omega0: ``(good, true)``. It ignores physical feasibility in both labels.
+- Omega1: ``(good & feasible, true)``. It requires both conditions for acceptance.
+- Omega2: ``(good, feasible)``. It keeps the two conditions separate.
+- Omega3: ``(good | ~feasible, feasible)``. It requires good performance only for
+  physically feasible designs.
+
+Omega3 accepts physically infeasible designs, so their poor performance does not trigger
+trimming. They remain not useful, so they do not support useful geometry or its measure.
+A rule changes labels; it does not change responses or prove physical feasibility.
+
+The lesson has two parts:
+
+1. The four rules label four controlled designs: good and feasible, good and infeasible, bad
+   and feasible, and bad and infeasible. The shared inputs make the label combination of
+   each rule directly visible.
+2. A box search under each rule, from ``[0, 0, 0]`` in ``[-4, 4] ** 3``. A design is good
+   when its distance from ``[-1, -1, -1]`` is at most 2, and physically feasible when its
+   distance from ``[1, 1, 1]`` is at most 3. The initial design is valid: both distances are
+   ``sqrt(3)``, about 1.732. The lesson options apply leanness only at the end.
+
+All rules start from the same generator state. This is the common random numbers technique:
+the differences between the boxes come from the rule, not from different random draws. No
+closed-form box exists for this problem, so new uniform validation designs give the checks:
+the sampled purity (the fraction of acceptable validation designs) and the useful fraction
+(the fraction of useful validation designs). Both are Monte Carlo estimates; a purity of one
+does not prove that every design of a box is acceptable.
+
+The output. Part 1 prints the label table, one rule per line. Part 2 prints one summary line
+per rule, a table with the volume and the sampled purity of each box, and the useful
+fraction of each box. The figure ``requirement_space_boxes.png`` shows, per rule, the box
+beside the ball of good designs and the ball of physically feasible designs. A saved run also
+saves the convergence views of each search in ``metrics/<rule>``; they are closed at once and
+never shown.
+
+Run ``uv run python examples/tutorials/tutorial_08_requirement_spaces.py`` from
+``designoptpy``. The script prints one progress record per search iteration, records the run
+in a new ``RESULTS/tutorial_08_requirement_spaces/<timestamp>`` folder below the current
+folder, writes ``Results.json`` (the settings and the numbers of the run), and shows the
+figure. ``--no-save`` writes no file, and ``--no-show`` opens no window.
+:data:`FAST_FIRST_RUN` holds smaller settings for a first run; the script option
+``--fast-first-run`` runs them::
 
     from examples.tutorials.tutorial_08_requirement_spaces import FAST_FIRST_RUN, run
 
     run(**FAST_FIRST_RUN)
-
-``python tutorial_08_requirement_spaces.py --fast-first-run`` runs them from the command line.
+    run(requirement_spaces=("Omega1", "Omega0"))
 """
 
 from __future__ import annotations
@@ -103,12 +143,6 @@ def two_sphere_mapping(designs: FloatArray) -> MappingResult:
     MappingResult
         ``performance``: the distance from ``[-1, -1, -1]``, shape (n_samples, 1).
         ``physical_feasibility``: the distance from ``[1, 1, 1]``, shape (n_samples, 1).
-
-    Notes
-    -----
-    The two groups have separate measures and limits. A beam, for example, can meet its
-    weight target and still exceed its stress limit. The raw distance becomes meaningful only
-    with its limit: here the upper limits 2 and 3.
     """
     return MappingResult(
         performance=np.linalg.norm(designs - PERFORMANCE_CENTER, axis=1, keepdims=True),
@@ -152,13 +186,7 @@ def lesson_options(*, number_samples: int = 300, maximum_iterations: int = 20) -
 
 
 class _FastFirstRun(TypedDict, total=False):
-    """Keywords of :func:`run` for a fast first run.
-
-    Attributes
-    ----------
-    options : BoxSsoOptions
-        Search settings of every rule.
-    """
+    """Keywords of :func:`run` for a fast first run: ``options``, the settings of every rule."""
 
     options: BoxSsoOptions
 
@@ -240,55 +268,36 @@ def run(
 ) -> RequirementSpaceLesson:
     """Compare the four Omega rules on fixed labels, then search a box under each rule.
 
-    Part 1 applies each Omega rule to the same four controlled designs and prints the label
-    table, one rule per line. The shared inputs make the label-combination policy directly
-    visible.
-
-    Part 2 searches a box from ``[0, 0, 0]`` in ``[-4, 4] ** 3`` under each requested rule.
-    The initial design is valid: both distances are ``sqrt(3)``, about 1.732. The lesson
-    prints one summary line per rule. It validates each box with new uniform designs from one
-    separate generator and prints a table with the volume and the sampled purity of each box,
-    then the useful fraction of each box. The figure ``requirement_space_boxes.png`` shows,
-    per rule, the box beside the ball of good designs and the ball of physically feasible
-    designs. A saved run also saves the convergence views of each search in
-    ``metrics/<rule>``; they are closed at once and never shown. Last, the function prints
-    the elapsed time and, with a run folder, writes ``Results.json``.
+    The module docstring explains the rules, the two parts, and the output. A figure that fails
+    to draw or save is closed before the error propagates.
 
     Parameters
     ----------
     options : BoxSsoOptions, optional
         Search settings of every rule; the lesson replaces ``requirement_space`` per search.
-        Omitted uses :func:`lesson_options`: 300 samples, 20 iterations per phase, and
-        end-only leanness.
+        Omitted uses :func:`lesson_options`.
     requirement_spaces : Sequence[RequirementSpace or str], default=all four rules
         Rules of the box searches, in order. Names follow the choice-name rule. Compare
         ``("Omega1", "Omega0")`` to see the effect of physical feasibility on acceptance.
     rng : numpy.random.Generator, int, or None, default=6
         Start of the search generators: a Generator, an integer seed, or None for fresh
-        entropy. The function converts it once with ``numpy.random.default_rng`` and gives each
-        search a full copy of that start (``designoptpy.core.sampling.copy_generator``). All
-        rules therefore start from the same state, and a supplied generator does not advance.
-        A generator whose seed source is a user-defined ``ISeedSequence`` cannot be copied and
-        raises ``TypeError``. NumPy's global random state stays unchanged.
+        entropy. The function converts it once with ``numpy.random.default_rng``, and each
+        search draws from a full copy (``designoptpy.core.sampling.copy_generator``). A supplied
+        generator does not advance, and NumPy's global random state does not change.
     validation_samples : int, default=10000
         Positive number of uniform validation designs in each box.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped run folder,
-        ``<results_folder>/tutorial_08_requirement_spaces/<timestamp>``. A relative path
-        starts at the current folder. The run folder holds ``Console Output.txt``, a copy of
-        the console output, the figure ``requirement_space_boxes.png``, a Portable Network
-        Graphics (PNG) file, the convergence views in ``metrics/<rule>``, and
-        ``Results.json``, the settings and numbers of the run. None writes no file. Source
-        files are never copied.
+        Parent of a new run folder ``<results_folder>/tutorial_08_requirement_spaces/<timestamp>``,
+        which holds ``Console Output.txt``, the figure ``requirement_space_boxes.png``, the
+        convergence views in ``metrics/<rule>``, and ``Results.json``. A relative path starts at
+        the current folder. None writes no file.
     show_figures : bool, default=True
-        Show the box figure in a window after the run folder closes. Without
-        ``keep_figures``, the call waits until the user closes the window, and then closes the
-        figure.
+        Show the box figure in a window after the run folder closes. Without ``keep_figures``,
+        the call waits until the window closes, and then closes the figure.
     keep_figures : bool, default=False
-        Leave the box figure open in pyplot after the call returns, for further interaction,
-        for example to rotate the 3-D views. With ``show_figures``, the window opens and the
-        call returns without waiting. Without ``show_figures``, nothing is displayed until the
-        caller calls ``matplotlib.pyplot.show()``.
+        Leave the box figure open after the call returns, for example to rotate the 3-D views.
+        With ``show_figures``, the call does not wait; without it, call
+        ``matplotlib.pyplot.show()`` to display the figure.
 
     Returns
     -------
@@ -300,46 +309,11 @@ def run(
     ------
     TypeError
         If ``requirement_spaces`` is one text value or holds an entry that is neither a rule
-        nor text, or ``validation_samples`` is not an integer.
+        nor text, ``validation_samples`` is not an integer, or ``rng`` is a generator that
+        ``copy_generator`` cannot copy.
     ValueError
         If ``requirement_spaces`` is empty, names an unknown rule, or repeats a rule, or
-        ``validation_samples`` is below one. These checks run before the run folder is
-        created.
-
-    Notes
-    -----
-    Good means every performance requirement is satisfied. Physically feasible means every
-    physical feasibility requirement is satisfied. A valid design is both. The two groups have
-    separate measures and limits, and the evaluator turns each measure into a deficit with
-    its own limits. The limits give a raw value its meaning: a Boolean channel uses the limits
-    1 and 1, and a signed constraint ``g(x) <= 0`` uses the limits ``-inf`` and 0.
-
-    Acceptable rows count toward purity and survive acceptance trimming. Useful rows support
-    the retained geometry during leanness, which removes geometry without useful sampled
-    designs; this lesson applies it only at the end of the search. The rules return these
-    Boolean expressions, where ``true`` includes every row:
-
-    - Omega-0: ``(good, true)``. It ignores physical feasibility in both labels.
-    - Omega-1: ``(good & feasible, true)``. It requires both conditions for acceptance.
-    - Omega-2: ``(good, feasible)``. It keeps the two conditions separate.
-    - Omega-3: ``(good | ~feasible, feasible)``. It requires good performance only for
-      physically feasible rows.
-
-    Omega-3 accepts infeasible rows so their poor performance does not trigger trimming.
-    They remain not useful, so they do not support useful geometry or its measure.
-    The rule changes labels; it does not change responses or prove physical feasibility.
-
-    All rules start from the same generator state. This is the common random numbers
-    technique: the differences between the boxes come from the rule, not from different
-    random draws. No closed-form box exists for this problem, so the sampled purity (the
-    fraction of acceptable validation designs) and the useful fraction (the fraction of useful
-    validation designs) are the checks. Both are Monte Carlo estimates; a purity of one does
-    not prove that every design of a box is acceptable.
-
-    The fast first run uses 100 samples and 5 iterations per phase; the smaller search can
-    return smaller or less pure boxes. With ``results_folder=None`` and both figure options
-    false, no figure is drawn. A figure that fails to draw or save is closed before the error
-    propagates.
+        ``validation_samples`` is below one.
     """
     started = time.perf_counter()
     rules = _parsed_rules(requirement_spaces)

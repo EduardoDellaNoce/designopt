@@ -57,15 +57,12 @@ of the four minima.
 
 What a run prints, saves, and shows: a call of :func:`run`, and also direct execution, prints
 the lesson, the swarm stability line, one table row per method, the objective rows of each
-search, and the elapsed time. It records the console output in ``Console Output.txt`` and saves
-two figures as Portable Network Graphics (PNG) files in a new
-``RESULTS/point_population_search/<timestamp>`` folder below the current folder:
-``search_paths.png`` (the best design of each generation on the objective contours) and
-``objective_error.png``. As its last file, it writes ``Results.json``: the settings, the four
-analytical minima, and the checked runs in one strict JSON file. Then it shows the figures and
+search, and the elapsed time. It records the console output, two figures, and ``Results.json``
+in a new ``RESULTS/point_population_search/<timestamp>`` folder below the current folder.
+``search_paths.png`` shows the best design of each generation on the objective contours;
+``objective_error.png`` shows ``|f - f*|`` over the iterations. Then it shows the figures and
 waits until their windows close. ``results_folder=None``, or the script option ``--no-save``,
-writes no file.
-``show_figures=False``, or ``--no-show``, shows no window.
+writes no file. ``show_figures=False``, or ``--no-show``, shows no window.
 
 Limits: a finite iteration limit can stop a search before the minimum; one seed shows one
 outcome and does not rank the methods in general. "Feasible" in this lesson refers to the
@@ -146,37 +143,16 @@ Newton iteration on the gradient gives the three irrational minima to full float
 
 
 def himmelblau(points: FloatArray) -> FloatArray:
-    """Return the Himmelblau function for each two-variable design row.
+    """Return ``(x1^2 + x2 - 11)^2 + (x1 + x2^2 - 7)^2`` for each design row of shape (n, 2).
 
-    Parameters
-    ----------
-    points : FloatArray
-        Finite design matrix of shape (n_samples, 2).
-
-    Returns
-    -------
-    FloatArray
-        ``(x1^2 + x2 - 11)^2 + (x1 + x2^2 - 7)^2``, shape (n_samples,), nonnegative; zero at the
-        four minima of :data:`HIMMELBLAU_MINIMA`.
+    The values are nonnegative and zero at the four minima of :data:`HIMMELBLAU_MINIMA`.
     """
     x1, x2 = points[:, 0], points[:, 1]
     return (x1**2 + x2 - 11.0) ** 2 + (x1 + x2**2 - 7.0) ** 2
 
 
 def _fraction(value: float, name: str) -> float:
-    """Return a finite rate in ``[0, 1]``.
-
-    Parameters
-    ----------
-    value : float
-        Candidate rate.
-    name : str
-        Keyword name used in the error message.
-
-    Returns
-    -------
-    float
-        ``value`` as a built-in float.
+    """Return a finite rate in ``[0, 1]`` as a built-in float.
 
     Raises
     ------
@@ -221,8 +197,8 @@ def run(
         ``[-4, 4]^2``.
     seed : int, default=4
         Nonnegative integer seed. Each search creates its own generator from it, so the three
-        streams are equal and independent of the call order. A Generator is not accepted,
-        because the three searches need equal streams.
+        streams are equal and independent of the call order. A shared Generator would break
+        this, so it is not accepted.
     max_iterations : int, default=30
         Positive iteration (generation) limit of every search.
     feasibility_tolerance : float, default=1e-6

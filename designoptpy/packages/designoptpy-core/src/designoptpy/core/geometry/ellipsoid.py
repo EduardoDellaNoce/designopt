@@ -3,16 +3,23 @@
 
 """Construct rotated ellipses and ellipsoids and test point membership.
 
-The functions rotate each centered point into the principal-axis frame and divide each
-coordinate by its semi-axis length. The sum of squared normalized coordinates is at most one
-for points inside the ellipsoid.
+An ellipsoid in any finite dimension has a center, principal axes, and semi-axis lengths. The
+principal axes are perpendicular directions aligned with the ellipsoid. A semi-axis length is
+the distance from the center to the boundary along one principal axis. An orthonormal rotation
+matrix, whose columns are perpendicular unit vectors, maps the local principal axes to global
+coordinates. Reflections are orthonormal too, so they are accepted.
 
-Supported numeric domain: ordinary engineering magnitudes in double precision.
-The radius uses the plain formula sum(((x - center) @ rotation / semi_axes)**2).
-It does not rescale coordinates, offsets, or squares that leave the float64 range.
-Outside the domain, a local check raises ValueError that names the quantity. The quantity is
-a squared normalized radius or a quadratic_form matrix that is not finite, or an inverse
-squared semi-axis that underflows to zero.
+Membership uses the normalized radius. The code centers each point, rotates it into the
+principal-axis frame, and divides each coordinate by its semi-axis length. This affine map
+takes the boundary to the unit sphere, so the squared normalized radius
+``sum(((x - center) @ rotation / semi_axes)**2)`` is below one inside, one on the boundary, and
+above one outside. It needs no matrix inverse.
+
+Supported numeric domain: ordinary engineering magnitudes in double precision. The code uses
+the plain formula. It does not rescale coordinates, offsets, or squares that leave the float64
+range. Outside the domain, a local check raises ValueError that names the quantity: a squared
+normalized radius or a ``quadratic_form`` matrix that is not finite, or an inverse squared
+semi-axis that underflows to zero.
 """
 
 from __future__ import annotations
@@ -34,31 +41,26 @@ from designoptpy.core.arrays import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Ellipsoid(ImmutableArrayRecord):
-    """Store an ellipsoid with a center, positive semi-axes, and an orthonormal rotation.
+    """Ellipsoid with a center, positive semi-axes, and an orthonormal rotation.
 
-    Principal axes are perpendicular directions aligned with the ellipsoid. Their semi-axis
-    lengths measure the distance from the center to the boundary. Principal-axis coordinates
-    determine membership in any finite dimension.
-
-    The rotation columns are perpendicular unit vectors; this makes the matrix orthonormal.
-    Scaling principal-axis coordinates, rotating them, and adding the center forms an affine
-    transformation: a linear map followed by translation.
+    The module docstring defines the terms. The fields are independent, read-only copies, so later
+    writes to the inputs do not change the geometry.
 
     Parameters
     ----------
     center : array_like
         Finite center vector.
     semi_axes : array_like
-        One positive semi-axis length per dimension, in the local frame.
+        One positive, finite semi-axis length per dimension, in the local frame.
     rotation : array_like
-        Finite square matrix with perpendicular unit-length columns, mapping local principal
-        axes to the global coordinate frame. The column inner products must agree with the
-        identity matrix within an absolute tolerance of ``1e-12``; no relative tolerance applies.
+        Finite square matrix that maps the local principal axes to global coordinates. Its columns
+        must be orthonormal: ``rotation.T @ rotation`` must equal the identity within an absolute
+        tolerance of ``1e-12``, with no relative tolerance.
 
     Raises
     ------
     ValueError
-        If the rotation contains material scaling or shear, or another geometry input is invalid.
+        The rotation scales or shears, or another field is invalid.
     """
 
     center: FloatArray
@@ -66,25 +68,7 @@ class Ellipsoid(ImmutableArrayRecord):
     rotation: FloatArray
 
     def __post_init__(self) -> None:
-        """Validate ellipsoid geometry and store independent, read-only array copies.
-
-        No input arguments. The method reads ``center``, ``semi_axes``, and ``rotation`` from
-        this record.
-
-        Returns
-        -------
-        None
-            The method stores finite real center and semi-axis vectors of length
-            ``dimension``, plus a finite ``(dimension, dimension)`` rotation matrix. Invalid
-            geometry raises ``ValueError``.
-
-        Notes
-        -----
-        Every semi-axis must be positive. The check ``rotation.T @ rotation == I`` uses
-        absolute tolerance ``1e-12`` and zero relative tolerance. Orthonormal columns preserve
-        lengths before axis scaling; rotations and reflections both satisfy this condition.
-        Copies prevent later input writes from changing the geometry.
-        """
+        """Validate the fields and store read-only copies; the class states the domains."""
         center = as_vector(self.center, name="center")
         axes = as_vector(self.semi_axes, name="semi_axes", size=center.size)
         rotation = as_float_array(self.rotation, name="rotation")
@@ -101,38 +85,21 @@ class Ellipsoid(ImmutableArrayRecord):
 
     @property
     def dimension(self) -> int:
-        """Count the coordinates in the ellipsoid center.
-
-        No input arguments.
-
-        Returns
-        -------
-        int
-            Number of entries in the ellipsoid center vector.
-        """
+        """Number of coordinates of the center."""
 
         return int(self.center.size)
 
     @property
     def quadratic_form(self) -> FloatArray:
-        """Return the matrix ``Q`` for the normalized squared radius ``offset.T @ Q @ offset``.
+        """Matrix ``Q`` of the squared normalized radius ``offset.T @ Q @ offset``.
 
-        No input arguments.
-
-        It is positive definite: every nonzero offset gives a positive squared radius.
-        Membership does not use this matrix; it uses local coordinates instead.
-
-        Returns
-        -------
-        numpy.ndarray
-            Matrix ``rotation @ diag(1 / semi_axes**2) @ rotation.T`` with shape
-            ``(dimension, dimension)``.
+        ``Q = rotation @ diag(1 / semi_axes**2) @ rotation.T``, with shape
+        ``(dimension, dimension)``. It is positive definite. Membership does not use it.
 
         Raises
         ------
         ValueError
-            If an inverse squared semi-axis underflows to zero or the matrix is not finite.
-            The module docstring states the supported numeric domain.
+            An inverse squared semi-axis underflows to zero, or the matrix is not finite.
         """
 
         with np.errstate(over="ignore", under="ignore", invalid="ignore"):
@@ -147,32 +114,22 @@ class Ellipsoid(ImmutableArrayRecord):
         return result
 
     def normalized_radius_squared(self, samples: ArrayLike) -> FloatArray:
-        """Return the squared normalized radius for each sample.
-
-        The method computes in the principal-axis frame, so it does not need the
-        quadratic-form matrix.
-
-        The principal axes are perpendicular directions aligned with the ellipsoid. Centering,
-        rotating, and scaling each point is an affine transformation that maps its boundary to
-        the unit sphere. Summing squared transformed coordinates gives the squared normalized
-        radius.
+        """Return the squared normalized radius of each sample.
 
         Parameters
         ----------
         samples : array_like
-            Finite points stored with one sample per row with ``dimension`` columns.
+            Finite points with one sample per row and ``dimension`` columns.
 
         Returns
         -------
         numpy.ndarray
-            One squared normalized radius per sample. Values below one are inside the
-            ellipsoid, one lies on its boundary, and values above one are outside.
+            One value per sample: below one inside, one on the boundary, above one outside.
 
         Raises
         ------
         ValueError
-            If the sample width does not match, or if a squared normalized radius is not
-            finite. The module docstring states the supported numeric domain.
+            The sample width does not match, or a squared normalized radius is not finite.
         """
 
         points = as_samples(samples)
@@ -200,24 +157,23 @@ class Ellipsoid(ImmutableArrayRecord):
         Parameters
         ----------
         samples : array_like
-            Points stored with one sample per row with one column per dimension.
+            Finite points with one sample per row and ``dimension`` columns.
         tolerance : float, default=0.0
-            Nonnegative finite allowance applied to the boundary comparison, in units of the
-            squared normalized radius.
+            Nonnegative, finite allowance of the boundary test, in units of the squared normalized
+            radius.
 
         Returns
         -------
         inside : numpy.ndarray
             True where ``normalized_radius_squared - 1 <= tolerance``.
         score : numpy.ndarray
-            Signed normalized-radius deficit, negative inside and positive outside,
-            independent of ``tolerance``.
+            ``normalized_radius_squared - 1``: negative inside, positive outside. It does not
+            depend on ``tolerance``.
 
         Raises
         ------
         ValueError
-            If ``tolerance`` is negative or not finite, or as for
-            :meth:`normalized_radius_squared`.
+            ``tolerance`` is negative or not finite, or as for :meth:`normalized_radius_squared`.
         """
 
         if tolerance < 0.0 or not np.isfinite(tolerance):
@@ -229,28 +185,24 @@ class Ellipsoid(ImmutableArrayRecord):
 def ellipse_2d(center: ArrayLike, semi_axes: ArrayLike, theta: float = 0.0) -> Ellipsoid:
     """Construct an ellipse from its center, semi-axes, and rotation angle.
 
-    A planar rotation maps principal-axis coordinates into world coordinates.
-
     Parameters
     ----------
     center : array_like
         Two finite center coordinates.
     semi_axes : array_like
-        Two positive semi-axis lengths.
+        Two positive, finite semi-axis lengths.
     theta : float, default=0.0
-        Counterclockwise rotation in radians.
+        Counterclockwise rotation of the local axes, in radians.
 
     Returns
     -------
     Ellipsoid
-        Two-dimensional ellipse geometry. Use :meth:`Ellipsoid.normalized_radius_squared`
-        to evaluate sample points.
+        Two-dimensional ellipse.
 
     Raises
     ------
     ValueError
-        If ``theta`` is not a finite real scalar, the center is not two finite values, or
-        the semi-axes are not two positive finite values.
+        ``theta`` is not a finite real scalar, or the center or semi-axes are invalid.
     """
 
     angle = as_float_array(theta, name="theta", ndim=0)
@@ -271,29 +223,27 @@ def ellipsoid_3d(
 ) -> Ellipsoid:
     """Construct a three-dimensional ellipsoid with rotation ``Rz @ Ry @ Rx``.
 
-    The rotation applies the x, y, and z rotations in that order to map local coordinates
-    into world coordinates.
+    The rotation applies the x, y, and z rotations in that order to map local coordinates to
+    global coordinates.
 
     Parameters
     ----------
     center : array_like
         Three finite center coordinates.
     semi_axes : array_like
-        Three positive semi-axis lengths.
+        Three positive, finite semi-axis lengths.
     alpha, beta, gamma : float, default=0.0
-        Rotation angles about x, y, and z respectively, in radians.
+        Rotation angles about x, y, and z, in radians.
 
     Returns
     -------
     Ellipsoid
-        Three-dimensional ellipsoid geometry. Use :meth:`Ellipsoid.normalized_radius_squared`
-        to evaluate sample points.
+        Three-dimensional ellipsoid.
 
     Raises
     ------
     ValueError
-        If an angle is not finite, the center is not three finite values, or the semi-axes
-        are not three positive finite values.
+        An angle is not finite, or the center or semi-axes are invalid.
     """
 
     angles = as_float_array([alpha, beta, gamma], name="rotation angles")
@@ -312,27 +262,24 @@ def ellipsoid_3d(
 
 
 def circle_2d(center: ArrayLike, radius: object) -> Ellipsoid:
-    """Construct a circle as an ellipse with two equal semi-axes.
-
-    Equal semi-axes make the boundary independent of rotation.
+    """Construct a circle: an ellipse with two equal semi-axes and no rotation.
 
     Parameters
     ----------
     center : array_like
         Two finite center coordinates.
     radius : float
-        Positive finite radius.
+        Positive, finite radius.
 
     Returns
     -------
     Ellipsoid
-        Circle geometry.
+        Circle.
 
     Raises
     ------
     ValueError
-        If the center is not two finite values or the radius is not a positive finite
-        scalar.
+        The center is not two finite values, or the radius is not a positive, finite scalar.
     """
 
     radius_value = float(as_float_array(radius, name="radius", ndim=0))
@@ -340,27 +287,24 @@ def circle_2d(center: ArrayLike, radius: object) -> Ellipsoid:
 
 
 def sphere_3d(center: ArrayLike, radius: object) -> Ellipsoid:
-    """Construct a sphere as an ellipsoid with three equal semi-axes.
-
-    Equal semi-axes make the boundary independent of rotation.
+    """Construct a sphere: an ellipsoid with three equal semi-axes and no rotation.
 
     Parameters
     ----------
     center : array_like
         Three finite center coordinates.
     radius : float
-        Positive finite radius.
+        Positive, finite radius.
 
     Returns
     -------
     Ellipsoid
-        Sphere geometry.
+        Sphere.
 
     Raises
     ------
     ValueError
-        If the center is not three finite values or the radius is not a positive finite
-        scalar.
+        The center is not three finite values, or the radius is not a positive, finite scalar.
     """
 
     radius_value = float(as_float_array(radius, name="radius", ndim=0))

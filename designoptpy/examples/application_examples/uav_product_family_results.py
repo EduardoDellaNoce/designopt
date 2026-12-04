@@ -5,32 +5,24 @@
 
 A run of :func:`uav_product_family.run` with a run folder writes these files:
 
-- ``Results.json`` (the run-results envelope of :mod:`designoptpy.core.io`): the preview writes it
-  at its end; a complete run writes it before the figures and, when it draws figures, again
+- ``Results.json``, the run-results envelope of :mod:`designoptpy.core.io`. A preview writes it
+  at its end. A complete run writes it before the figures and, when it draws figures, again
   after them, so a figure failure cannot lose the data that a redraw needs.
-- ``checkpoint-product-<p>.json`` (``<p>`` one-based): one file per product, written when the
-  box and the component searches of that product finished. Each file holds its own product, so
-  the files together hold every finished product, and a failed later product leaves the written
-  files in place.
+- ``checkpoint-product-<p>.json``, with ``<p>`` one-based: one file per product, written when
+  the box and the component searches of that product finished. Each file holds its own
+  product, so the files together hold every finished product, and a failed later product
+  leaves the written files in place.
 
-The live objects of a run (regions, evaluators, solver records, random streams, figures) have no
-file form, so the files keep their numerical outcomes. :class:`UavFigureData` is the plain record
-of every value that a figure draws: polytopes as vertices and faces, family assignments with
-their costs, designs, and group bounds, metaheuristic summaries, and the run histories of the SSO
-searches as plain series. A live run builds it from its result (:func:`uav_figure_data`), saves
-it in ``Results.json``, and draws from it; a redraw reads it from the file
-(:func:`read_uav_figure_data`) and draws the same figures. A file written by DesignOptRs uses the
-same keys, so it redraws too.
+The live objects of a run (regions, evaluators, solver records, random streams, figures) have
+no file form, so the files keep their numerical outcomes. :class:`UavFigureData` is the plain
+record of every value that a figure draws: polytopes as vertices and faces, family assignments
+with their costs, designs, and group bounds, metaheuristic summaries, and the run histories of
+the SSO searches as plain series. A live run builds it from its result
+(:func:`uav_figure_data`), saves it in ``Results.json``, and draws from it. A redraw reads it
+from the file (:func:`read_uav_figure_data`) and draws the same figures. A file written by
+DesignOptRs uses the same keys, so it redraws too. The run histories dominate the file size.
 
-The run histories dominate the file size. A tiny run with step 4 (one iteration per phase) wrote
-0.8 MB, of which the run histories were about 72 kB; scaled to the 600 iterations of a default
-search, this gives about 21 MiB, below the 50 MiB limit of the reader. :func:`read_uav_figure_data`
-and ``redraw_figures`` take ``input_limits`` for a larger file. Tradeoff: building and writing
-these records made a saved fast first run about 10 percent longer in one measurement;
-``results_folder=None`` writes no file and skips this work.
-
-This module imports no Matplotlib. It imports the study types of ``uav_product_family.py`` only
-for annotations, because that module imports this one.
+This module imports no Matplotlib.
 """
 
 from __future__ import annotations
@@ -62,6 +54,7 @@ if TYPE_CHECKING or __package__:
 else:
     from quadrotor_uav import QUADROTOR_COMPONENTS, ComponentName, component_hull_facets
 
+# uav_product_family imports this module, so its study types are imported for annotations only.
 if TYPE_CHECKING:
     from designoptpy.sso import BoxOptimizationResult, CommonSsoOptions, ComponentOptimizationResult
 
@@ -91,7 +84,7 @@ NO_FIGURE_DATA: Final = (
 #: study itself always has five products.
 MAXIMUM_PRODUCTS: Final = 5
 
-#: Run-history fields of both kinds of search, written field by field (P20 run-history contract).
+#: Run-history fields of both kinds of search, written field by field.
 _COMMON_METRIC_FIELDS: Final[tuple[str, ...]] = (
     "phase",
     "evaluations",
@@ -216,13 +209,11 @@ class Polytope(ImmutableArrayRecord):
     def outlines(self) -> tuple[FloatArray, ...]:
         """Return the drawn polygons: a closed 2-D outline, or one polygon per 3-D facet.
 
-        No call-time inputs.
-
         Returns
         -------
         tuple of ndarray
-            In two coordinates, one polygon of shape ``(n + 1, 2)`` whose first vertex repeats.
-            In three coordinates, one polygon of shape ``(k, 3)`` per face.
+            In two coordinates, one polygon of shape ``(n + 1, 2)`` whose first vertex repeats. In
+            three coordinates, one polygon of shape ``(k, 3)`` per face.
         """
         if self.vertices.shape[1] == 2:
             face = list(self.faces[0])
@@ -239,8 +230,8 @@ class GroupBounds(ImmutableArrayRecord):
     lower, upper : ndarray of shape (width,)
         Group bounds in component coordinates.
     start : ndarray of shape (width,) or None
-        Start of the group (the bound midpoint of a box group, the common design of a component
-        group); ``None`` when unavailable.
+        Start of the group: the bound midpoint of a box group, or the common design of a
+        component group. ``None`` when unavailable.
     """
 
     lower: FloatArray
@@ -447,7 +438,7 @@ class UavFigureData(ImmutableArrayRecord):
         Economies-of-scale exponent of the family cost.
     components : tuple of ComponentFigureData
         One record per component, in design-column order.
-    search_metrics : tuple of ProductSearchMetrics or None
+    search_metrics : tuple of ProductSearchMetrics or None, default=None
         Run histories of each product; ``None`` when not kept.
     """
 
@@ -476,9 +467,9 @@ def _polytope(points: FloatArray) -> Polytope | None:
     Notes
     -----
     One Qhull run gives both forms. In two dimensions, the hull lists its vertices in boundary
-    order, so the one face is ``[0, ..., n - 1]``. In three dimensions, the hull triangulates
-    every facet: triangles with the same plane equation form one facet, so the faces hold the
-    facet edges without the inner triangulation edges, each in angular order.
+    order, so the one face is ``[0, ..., n - 1]``. In three dimensions, the hull triangulates every
+    facet. Triangles with the same plane equation form one facet, so the faces hold the facet
+    edges without the inner triangulation edges, each in angular order.
     """
     try:
         hull = ConvexHull(points)
@@ -524,8 +515,8 @@ def catalogue_polytope(name: ComponentName, data_folder: Path | None) -> Polytop
 
     Notes
     -----
-    The facet half-spaces ``-n @ x + n @ p <= 0`` intersect in the hull. A linear program finds
-    its Chebyshev center, a strictly interior point, which the half-space intersection needs.
+    The facet half-spaces ``-n @ x + n @ p <= 0`` intersect in the hull. The half-space
+    intersection needs a strictly interior point, so a linear program finds the Chebyshev center.
     """
     points, normals = component_hull_facets(name, data_folder=data_folder)
     offsets = np.sum(normals * points, axis=1)
@@ -553,16 +544,16 @@ def _region_polytope(region: object, cache: dict[int, Polytope | None]) -> Polyt
     Parameters
     ----------
     region : object
-        Candidate region; only a :class:`~designoptpy.sso.PlanarRegion` is reconstructed.
+        Candidate region; only a :class:`~designoptpy.sso.PlanarRegion` is reconstructed, from
+        the vertices that its planes enumerate.
     cache : dict of int to Polytope or None
-        Polytopes of the call, keyed by region identity; the result holds the regions during
-        the call, so no identity is reused.
+        Polytopes of the call, keyed by region identity. The caller holds the regions during the
+        call, so no identity is reused.
 
     Returns
     -------
     Polytope or None
-        Region polytope from the vertices that its planes enumerate; ``None`` for another
-        region type or a degenerate region.
+        Region polytope; ``None`` for another region type or a degenerate region.
     """
     key = id(region)
     if key not in cache:
@@ -581,7 +572,11 @@ def _region_polytope(region: object, cache: dict[int, Polytope | None]) -> Polyt
 def _group_bounds(
     component: ComponentFamily, groups: Sequence[int]
 ) -> tuple[GroupBounds | None, ...]:
-    """Return the bounds and the start of each group of one assignment.
+    """Return the bounds and the start of each group of one assignment, in label order.
+
+    Box groups use the exact box intersection and its midpoint. Component groups use the pattern
+    row of the commonality check whose members are the group members. An entry is ``None`` when no
+    pattern row matches, so a later group keeps its index.
 
     Parameters
     ----------
@@ -589,14 +584,6 @@ def _group_bounds(
         Family search of one component.
     groups : sequence of int
         Zero-based group label of each product.
-
-    Returns
-    -------
-    tuple of GroupBounds or None
-        One entry per group label, in label order. Box groups use the exact box intersection and
-        its midpoint; component groups use the pattern row of the commonality check whose
-        members are the group members. An entry is ``None`` when no pattern row matches, so a
-        later group keeps its index.
     """
     labels = np.asarray(groups)
     bounds: list[GroupBounds | None] = []
@@ -626,17 +613,7 @@ def _group_bounds(
 def _family_geometry(kind: FamilyKind, component: ComponentFamily) -> FamilyGeometry:
     """Return the drawn assignments of one component of one family search.
 
-    Parameters
-    ----------
-    kind : {"box", "component", "compensation"}
-        Family search.
-    component : ComponentFamily
-        Family search of one component.
-
-    Returns
-    -------
-    FamilyGeometry
-        One record per candidate assignment, in candidate-list order.
+    The assignments keep the order of the candidate list.
     """
     assignments: list[AssignmentGeometry] = []
     for candidate in component.result.candidates:
@@ -655,57 +632,29 @@ def _family_geometry(kind: FamilyKind, component: ComponentFamily) -> FamilyGeom
 
 
 def _target(options: CommonSsoOptions) -> float | None:
-    """Return the target purity of a search whose growth rate adapted, else ``None``.
-
-    Parameters
-    ----------
-    options : CommonSsoOptions
-        Options of the search with ``adaptive_growth`` and ``target_accepted_fraction``.
-
-    Returns
-    -------
-    float or None
-        The target, or ``None`` without adaptation.
-    """
+    """Return the target purity of a search whose growth rate adapted, else ``None``."""
     if not options.adaptive_growth:
         return None
     return float(options.target_accepted_fraction)
 
 
 def _box_run(result: BoxOptimizationResult) -> SearchRunMetrics:
-    """Return the plain run history of a box search.
-
-    Parameters
-    ----------
-    result : BoxOptimizationResult
-        Box search of step 2.
-
-    Returns
-    -------
-    SearchRunMetrics
-        Kind ``"box"``, its target, and its run history.
-    """
+    """Return the plain run history of a box search."""
     return SearchRunMetrics("box", _target(result.options), postprocess_box(result))
 
 
 def _component_run(result: ComponentOptimizationResult) -> SearchRunMetrics:
-    """Return the plain run history of a component search.
-
-    Parameters
-    ----------
-    result : ComponentOptimizationResult
-        Component search of step 2 or the A-space search of step 4.
-
-    Returns
-    -------
-    SearchRunMetrics
-        Kind ``"component"``, its target, and its run history.
-    """
+    """Return the plain run history of a component search (step 2) or an A-space search (step 4)."""
     return SearchRunMetrics("component", _target(result.options), postprocess_components(result))
 
 
 def uav_figure_data(result: UavFamilyResult) -> UavFigureData:
     """Build the figure data of a complete study result.
+
+    The function reconstructs the geometry of each region and of each catalogue once: planar
+    regions from the vertices that their planes enumerate, the catalogue by half-space
+    intersection. The cost of this work is an option tradeoff of
+    :func:`uav_product_family.run` (see its ``results_folder`` entry).
 
     Parameters
     ----------
@@ -715,9 +664,7 @@ def uav_figure_data(result: UavFamilyResult) -> UavFigureData:
     Returns
     -------
     UavFigureData
-        Every value that the figures draw. The geometry of each region and of each catalogue is
-        reconstructed once (planar regions from the vertices that their planes enumerate, the
-        catalogue by half-space intersection); a region without area or volume is ``None``.
+        Every value that the figures draw. A region without area or volume is ``None``.
 
     Raises
     ------
@@ -801,18 +748,7 @@ def uav_figure_data(result: UavFamilyResult) -> UavFigureData:
 
 
 def _polytope_value(polytope: Polytope | None) -> RunResultsValue:
-    """Return the JSON form of a polytope, or ``None`` (unavailable).
-
-    Parameters
-    ----------
-    polytope : Polytope or None
-        Drawn polytope.
-
-    Returns
-    -------
-    RunResultsValue
-        ``{"vertices": [...], "faces": [...]}`` or ``None``.
-    """
+    """Return ``{"vertices": [...], "faces": [...]}`` for a polytope, or ``None`` (unavailable)."""
     if polytope is None:
         return None
     return {
@@ -822,20 +758,10 @@ def _polytope_value(polytope: Polytope | None) -> RunResultsValue:
 
 
 def _metric_value(name: str, value: object) -> RunResultsValue:
-    """Return the JSON form of one run-history field; an unrecorded series is unavailable.
+    """Return the JSON form of one run-history field of :data:`METRIC_FIELDS`.
 
-    Parameters
-    ----------
-    name : str
-        Field name of :data:`METRIC_FIELDS`.
-    value : object
-        Field value of a run-history record.
-
-    Returns
-    -------
-    RunResultsValue
-        Texts for ``phase``, integers for counts, numbers otherwise; ``None`` for an empty
-        series or ``None``.
+    ``phase`` becomes texts, counts become integers, and other series become numbers. An empty
+    (unrecorded) series or ``None`` becomes ``None`` (unavailable).
     """
     if name == "phase":
         return [str(item) for item in cast(Sequence[object], value)]
@@ -851,18 +777,7 @@ def _metric_value(name: str, value: object) -> RunResultsValue:
 
 
 def _run_value(run: SearchRunMetrics | None) -> RunResultsValue:
-    """Return the JSON form of the run history of one search, or ``None``.
-
-    Parameters
-    ----------
-    run : SearchRunMetrics or None
-        Run history.
-
-    Returns
-    -------
-    RunResultsValue
-        ``{"kind", "target_accepted_fraction", "metrics"}`` or ``None``.
-    """
+    """Return ``{"kind", "target_accepted_fraction", "metrics"}`` for a run history, or ``None``."""
     if run is None:
         return None
     return {
@@ -876,18 +791,7 @@ def _run_value(run: SearchRunMetrics | None) -> RunResultsValue:
 
 
 def _metaheuristic_value(study: MetaheuristicSummary | None) -> RunResultsValue:
-    """Return the JSON form of a metaheuristic summary, or ``None``.
-
-    Parameters
-    ----------
-    study : MetaheuristicSummary or None
-        Metaheuristic runs of one component.
-
-    Returns
-    -------
-    RunResultsValue
-        The summary keys of the shared contract, or ``None``.
-    """
+    """Return the JSON form of a metaheuristic summary, keyed by its field names, or ``None``."""
     if study is None:
         return None
     return {
@@ -902,18 +806,7 @@ def _metaheuristic_value(study: MetaheuristicSummary | None) -> RunResultsValue:
 
 
 def _series_value(series: EvaluationSeries | None) -> RunResultsValue:
-    """Return the JSON form of the evaluation counts of an A-space search, or ``None``.
-
-    Parameters
-    ----------
-    series : EvaluationSeries or None
-        Evaluation counts.
-
-    Returns
-    -------
-    RunResultsValue
-        ``{"iteration_evaluations", "observed_subtotal", "exploration_end"}`` or ``None``.
-    """
+    """Return the JSON form of the evaluation counts of an A-space search, or ``None``."""
     if series is None:
         return None
     return {
@@ -924,7 +817,7 @@ def _series_value(series: EvaluationSeries | None) -> RunResultsValue:
 
 
 def figure_data_mapping(data: UavFigureData) -> dict[str, RunResultsValue]:
-    """Return the JSON form of figure data, with the keys of the shared contract.
+    """Return the JSON form of figure data, which :func:`figure_data_from_mapping` reads back.
 
     Parameters
     ----------
@@ -935,8 +828,10 @@ def figure_data_mapping(data: UavFigureData) -> dict[str, RunResultsValue]:
     -------
     dict of str to RunResultsValue
         ``products``, ``economies_of_scale_factor``, ``components``, and ``search_metrics``.
-        ``None`` marks an unavailable value; :func:`~designoptpy.core.io.write_run_results`
-        writes it and every nonfinite number as a tag.
+        Nested keys are the field names of the records, except that a product space holds its
+        box as ``box.lower`` and ``box.upper``. ``None`` marks an unavailable value;
+        :func:`~designoptpy.core.io.write_run_results` writes it and every nonfinite number as a
+        tag.
     """
     components: list[RunResultsValue] = []
     for component in data.components:
@@ -1013,47 +908,16 @@ class _Reader:
     """Read one decoded JSON value of the figure data and name the key path of an error."""
 
     def __init__(self, value: object, path: str) -> None:
-        """Keep the value and its key path.
-
-        Parameters
-        ----------
-        value : object
-            Decoded JSON value: a mapping, a list, a number, text, a Boolean, or ``None``.
-        path : str
-            Key path of the value, for example ``figure_data.components[0].name``.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Keep the decoded JSON value and its key path, such as ``figure_data.products``."""
         self.value = value
         self.path = path
 
     def error(self) -> ValueError:
-        """Return the error of a malformed value at this key path.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        ValueError
-            ``the figure data of the results file is malformed at <key path>``.
-        """
+        """Return the ValueError of a malformed value; its message names the key path."""
         return ValueError(f"the figure data of the results file is malformed at {self.path}")
 
     def key(self, name: str) -> _Reader:
-        """Return the reader of one key of a mapping value.
-
-        Parameters
-        ----------
-        name : str
-            Required key.
-
-        Returns
-        -------
-        _Reader
-            Reader of the value at ``<path>.<name>``.
+        """Return the reader at ``<path>.<name>``.
 
         Raises
         ------
@@ -1065,18 +929,12 @@ class _Reader:
         return _Reader(self.value[name], f"{self.path}.{name}")
 
     def items(self, length: int | None = None) -> list[_Reader]:
-        """Return the readers of the entries of a list value.
+        """Return the readers at ``<path>[i]`` of a list value.
 
         Parameters
         ----------
         length : int or None, default=None
-            Required number of entries, such as one entry per product; ``None`` accepts any
-            number.
-
-        Returns
-        -------
-        list of _Reader
-            Readers at ``<path>[i]``.
+            Required number of entries, such as one entry per product; ``None`` accepts any number.
 
         Raises
         ------
@@ -1088,112 +946,38 @@ class _Reader:
         return [_Reader(item, f"{self.path}[{index}]") for index, item in enumerate(self.value)]
 
     def optional(self) -> _Reader | None:
-        """Return ``None`` for an unavailable value, else this reader.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        _Reader or None
-            This reader, or ``None``.
-        """
+        """Return ``None`` for an unavailable value, else this reader."""
         return None if self.value is None else self
 
     def text(self) -> str:
-        """Return a text value.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        str
-            The text.
-
-        Raises
-        ------
-        ValueError
-            If the value is not text.
-        """
+        """Return a text value; raise ValueError for another value."""
         if not isinstance(self.value, str):
             raise self.error()
         return self.value
 
     def number(self) -> float:
-        """Return a real number, also a decoded nonfinite tag.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        float
-            The number.
-
-        Raises
-        ------
-        ValueError
-            If the value is not a real number.
-        """
+        """Return a real number or a decoded nonfinite tag; raise ValueError for another value."""
         if isinstance(self.value, bool) or not isinstance(self.value, int | float):
             raise self.error()
         return float(self.value)
 
     def integer(self) -> int:
-        """Return an integer value.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        int
-            The integer.
-
-        Raises
-        ------
-        ValueError
-            If the value is not an integer.
-        """
+        """Return an integer value; raise ValueError for another value."""
         if isinstance(self.value, bool) or not isinstance(self.value, int):
             raise self.error()
         return self.value
 
     def boolean(self) -> bool:
-        """Return a Boolean value.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        bool
-            The Boolean.
-
-        Raises
-        ------
-        ValueError
-            If the value is not a Boolean.
-        """
+        """Return a Boolean value; raise ValueError for another value."""
         if not isinstance(self.value, bool):
             raise self.error()
         return self.value
 
     def _numbers(self, ndim: int, kinds: str) -> NDArray[np.generic]:
-        """Return a numeric array of the given axis count and NumPy kinds.
+        """Return a regular numeric array with ``ndim`` axes and a NumPy kind letter in ``kinds``.
 
-        Parameters
-        ----------
-        ndim : int
-            Required number of axes.
-        kinds : str
-            Accepted NumPy kind letters, ``"iu"`` for integers or ``"iuf"`` for numbers.
-
-        Returns
-        -------
-        numpy.ndarray
-            The array; an empty list has the shape ``(0,) * ndim``.
-
-        Raises
-        ------
-        ValueError
-            If the value is not a regular numeric array of ``ndim`` axes and an accepted kind.
+        ``kinds`` is ``"iu"`` for integers or ``"iuf"`` for numbers. An empty list has the shape
+        ``(0,) * ndim``. Another value raises ValueError.
         """
         try:
             array = np.asarray(self.value)
@@ -1206,17 +990,7 @@ class _Reader:
         return array
 
     def floats(self, ndim: int) -> FloatArray:
-        """Return a float64 array of the given axis count.
-
-        Parameters
-        ----------
-        ndim : int
-            Required number of axes.
-
-        Returns
-        -------
-        FloatArray
-            The numbers, also decoded nonfinite tags.
+        """Return a float64 array with ``ndim`` axes, also of decoded nonfinite tags.
 
         Raises
         ------
@@ -1226,17 +1000,7 @@ class _Reader:
         return self._numbers(ndim, "iuf").astype(np.float64)
 
     def vector(self, length: int) -> FloatArray:
-        """Return a float64 vector with a required number of entries.
-
-        Parameters
-        ----------
-        length : int
-            Required number of entries, such as the component width.
-
-        Returns
-        -------
-        FloatArray
-            The numbers, also decoded nonfinite tags, of shape ``(length,)``.
+        """Return a float64 vector of ``length`` entries, such as the component width.
 
         Raises
         ------
@@ -1249,17 +1013,7 @@ class _Reader:
         return values
 
     def integers(self, ndim: int) -> IntArray:
-        """Return an int64 array of the given axis count.
-
-        Parameters
-        ----------
-        ndim : int
-            Required number of axes.
-
-        Returns
-        -------
-        IntArray
-            The integers.
+        """Return an int64 array with ``ndim`` axes.
 
         Raises
         ------
@@ -1278,11 +1032,6 @@ def _read_polytope(reader: _Reader, width: int) -> Polytope | None:
         Reader of the value.
     width : int
         Component width, 2 or 3: the number of coordinates of each vertex.
-
-    Returns
-    -------
-    Polytope or None
-        The polytope.
 
     Raises
     ------
@@ -1308,25 +1057,22 @@ def _read_polytope(reader: _Reader, width: int) -> Polytope | None:
 def _read_run(reader: _Reader, kind: RunKind) -> SearchRunMetrics | None:
     """Read the run history of one search, or ``None`` for an unavailable value.
 
+    Fields outside :data:`METRIC_FIELDS` keep their defaults.
+
     Parameters
     ----------
     reader : _Reader
         Reader of the value.
     kind : {"box", "component"}
-        Kind that the search must have: the box search of a product is ``"box"``, its
-        component search and its A-space search are ``"component"``.
-
-    Returns
-    -------
-    SearchRunMetrics or None
-        The run history; fields outside :data:`METRIC_FIELDS` keep their defaults.
+        Kind that the search must have: the box search of a product is ``"box"``, its component
+        search and its A-space search are ``"component"``.
 
     Raises
     ------
     ValueError
-        If the kind differs from ``kind``, or if a recorded series has another number of
-        rows than ``phase``, which holds one entry per iteration. An unrecorded (empty) series
-        is accepted.
+        If the kind differs from ``kind``, or if a recorded series has another number of rows
+        than ``phase``, which holds one entry per iteration. An unrecorded (empty) series is
+        accepted.
     """
     if reader.optional() is None:
         return None
@@ -1395,19 +1141,18 @@ def figure_data_from_mapping(mapping: Mapping[str, object]) -> UavFigureData:
 
     Notes
     -----
-    The decoder checks every length and width that a figure relies on, so a malformed file
-    raises here, before a redraw creates its run folder. With ``n`` products and the width
-    ``w`` of a component (the number of its design columns):
+    The decoder checks every length and width that a figure relies on, so a malformed file raises
+    here, before a redraw creates its run folder. With ``n`` products and the width ``w`` of a
+    component (the number of its design columns):
 
-    - ``products`` holds one to :data:`MAXIMUM_PRODUCTS` (five) names, one per product color.
-      ``columns`` are the design columns of the named component in the quadrotor model, so
-      ``w`` is 2 or 3 and matches the axis labels.
+    - ``products`` holds one to :data:`MAXIMUM_PRODUCTS` names, one per product color.
+      ``columns`` are the design columns of the named component in the quadrotor model, so ``w``
+      is 2 or 3 and matches the axis labels.
     - ``spaces`` holds ``n`` entries. Each box bound and each group bound or start has ``w``
       entries, and each polytope vertex has ``w`` coordinates. A 2-D polytope has one face (its
       outline), and a 3-D polytope at least one.
-    - ``groups`` holds ``n`` labels from ``0`` to ``n - 1``. ``group_bounds`` holds one entry
-      per group label, ``max(groups) + 1``, and ``design`` holds ``(max(groups) + 1) * w``
-      numbers.
+    - ``groups`` holds ``n`` labels from ``0`` to ``n - 1``. ``group_bounds`` holds one entry per
+      group label, ``max(groups) + 1``, and ``design`` holds ``(max(groups) + 1) * w`` numbers.
     - The three metaheuristic series have one entry per run.
     - ``search_metrics`` holds ``n`` entries. The box search has the kind ``"box"``, the
       component and the A-space search the kind ``"component"``, and every recorded series has
@@ -1552,9 +1297,9 @@ def settings_mapping(options: UavFamilyOptions) -> dict[str, RunResultsValue]:
     Returns
     -------
     dict of str to RunResultsValue
-        One entry per option field; the figure options are a nested object. The catalogue
-        folder is never written as a path: the key ``catalogue`` holds ``"bundled"`` or
-        ``"custom"``. Readers do not interpret the settings.
+        One entry per option field; the figure options are a nested object. The catalogue folder
+        is never written as a path: the key ``catalogue`` holds ``"bundled"`` or ``"custom"``.
+        Readers do not interpret the settings.
     """
     values: dict[str, RunResultsValue] = {}
     for item in fields(options):
@@ -1572,18 +1317,7 @@ def settings_mapping(options: UavFamilyOptions) -> dict[str, RunResultsValue]:
 
 
 def _run_metrics_value(space: ProductSolutionSpaces) -> RunResultsValue:
-    """Return the run histories of the box and the component search of one product.
-
-    Parameters
-    ----------
-    space : ProductSolutionSpaces
-        Searches of one product.
-
-    Returns
-    -------
-    RunResultsValue
-        ``{"box": RUN_METRICS, "component": RUN_METRICS}``.
-    """
+    """Return ``{"box": ..., "component": ...}``: the run histories of the searches of a product."""
     return {
         "box": _run_value(_box_run(space.box)),
         "component": _run_value(_component_run(space.component)),
@@ -1607,8 +1341,8 @@ def results_mapping(
     Returns
     -------
     dict of str to RunResultsValue
-        ``status``, ``products``, and the stored-design responses; a complete run adds
-        ``seeds``, ``step_seconds``, ``cost_summary``, and ``figure_data``.
+        ``status``, ``products``, and the stored-design responses; a complete run adds ``seeds``,
+        ``step_seconds``, ``cost_summary``, and ``figure_data``.
     """
     values: dict[str, RunResultsValue] = {
         "status": result.status,
@@ -1686,6 +1420,10 @@ def write_product_checkpoint(
 ) -> Path:
     """Write the checkpoint of one finished product, ``checkpoint-product-<p>.json``.
 
+    The checkpoint holds its own product only: status ``"checkpoint"``, the product number and
+    name, the seeds, the box space, the component regions as polytopes (``None`` for a region
+    without area or volume), the two run times, and the two run histories.
+
     Parameters
     ----------
     folder : str or pathlib.Path
@@ -1707,12 +1445,6 @@ def write_product_checkpoint(
     -------
     pathlib.Path
         Path of the checkpoint.
-
-    Notes
-    -----
-    The checkpoint holds its own product only: status ``"checkpoint"``, the product number and
-    name, the seeds, the box space, the five component regions as polytopes (``None`` for a
-    region without area or volume), the two run times, and the two run histories.
     """
     box = space.box.candidate_box.as_array()
     cache: dict[int, Polytope | None] = {}
@@ -1749,8 +1481,9 @@ def read_uav_figure_data(
     path : str or pathlib.Path
         Results file.
     input_limits : InputLimits or None, default=None
-        Limits of the reader; ``None`` uses ``InputLimits()`` (50 MiB). Pass a larger limit
-        for the file of a very long run.
+        Limits of the reader; ``None`` uses ``InputLimits()`` (50 MiB). A run with the default
+        search lengths writes about 21 MiB, an estimate scaled from a small run. Pass a larger
+        limit for the file of a longer run.
 
     Returns
     -------
@@ -1760,10 +1493,9 @@ def read_uav_figure_data(
     Raises
     ------
     ValueError
-        If the file is not a valid results file, holds no figure data (a preview or an
-        unfinished run), or holds malformed figure data: a missing key, a value of the wrong
-        kind or shape, or a length or width that disagrees with the products or the component
-        (:func:`figure_data_from_mapping`). The message names the key path.
+        If the file is not a valid results file, holds no figure data (a preview or an unfinished
+        run), or holds malformed figure data (see :func:`figure_data_from_mapping`). The message
+        names the key path.
     """
     document = read_run_results(path, input_limits=input_limits)
     results = document["results"]

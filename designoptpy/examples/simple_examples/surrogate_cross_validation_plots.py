@@ -27,7 +27,9 @@ Expected magnitudes. The share of the response variance that the model can expla
 R-squared value. For ``f_1`` the signal variance is ``(1 + 4 + 9) * 100 / 12 = 116.7`` and the
 noise variance is ``100 / 12 = 8.3``, so R-squared is about 0.93. For ``f_2`` the values are
 ``641.7`` and ``33.3``, so R-squared is about 0.95. The slope standard error is about 0.1 for
-``f_1`` and 0.2 for ``f_2``. The intercept is poorly determined: the designs lie far from the
+``f_1`` and 0.2 for ``f_2``, so every fitted slope lies within about 1 of its true value. The
+designs, the noise, and the fold assignment come from one random generator, so the printed
+values change with the seed. The intercept is poorly determined: the designs lie far from the
 origin, so a small slope change moves the intercept a lot. The lesson prints the fitted
 intercepts but does not compare them with the true values.
 
@@ -119,12 +121,11 @@ def run(
 ) -> CrossValidationPlotsResult:
     """Generate the noisy affine data, cross-validate a linear model, print and draw the results.
 
-    The function draws the designs with
-    :func:`designoptpy.core.sampling.latin_hypercube_sample` and then the noise with
-    ``generator.random((number_samples, 2))``. It runs five-fold cross-validation of
-    :class:`designoptpy.surrogate.LinearSurrogate` with shuffled folds from the same generator.
-    It prints the fold table, the out-of-fold metrics, and the coefficient table, and draws the
-    three figures of the module description.
+    One generator draws the designs first, with
+    :func:`designoptpy.core.sampling.latin_hypercube_sample`, then the noise, with
+    ``generator.random((number_samples, 2))``, and then the shuffled fold assignment. With
+    ``results_folder=None`` and both figure options false, the function draws no figure. A
+    figure that fails to draw or save is closed before the error propagates.
 
     Parameters
     ----------
@@ -170,14 +171,6 @@ def run(
     RuntimeError
         If the cross-validation record holds no all-rows linear model. This cannot occur with
         the default all-rows refit of :func:`designoptpy.surrogate.cross_validate`.
-
-    Notes
-    -----
-    Every fitted slope lies within about 1 of its true value: the slope standard errors are
-    about 0.1 (``f_1``) and 0.2 (``f_2``). The fold assignment, the designs, and the noise
-    depend on the generator, so the printed values change with ``rng``.
-    With ``results_folder=None`` and both figure options false, no figure is drawn.
-    A figure that fails to draw or save is closed before the error propagates.
     """
     number_samples = validate_integer(number_samples, "number_samples", minimum=10)
     interpolation_points = validate_integer(interpolation_points, "interpolation_points", minimum=2)

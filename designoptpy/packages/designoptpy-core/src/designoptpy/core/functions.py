@@ -3,9 +3,19 @@
 
 """Evaluate user functions with one design sample per array row.
 
-The module calls a function with the complete sample matrix or separately with each row. It
-validates returned row counts and finite values, so outputs remain paired with their input
-samples.
+The user function is a callback: the evaluator calls it on behalf of the caller. Vectorized
+evaluation calls it once with the complete sample matrix. Per-row evaluation calls it once per
+row, optionally through an executor. The evaluator checks the row count and the finite values of
+the output, so that each output row stays paired with its input sample.
+
+The rows of a batch are independent, so an executor can evaluate them at the same time. The gain
+depends on where the function spends its time. Python threads share one global interpreter lock
+(GIL), so a thread pool helps only a function that waits for an external program or runs library
+code that releases the lock, such as large NumPy operations. A process pool also runs pure Python
+code in parallel. It must send each row and result between processes, so the function must be
+picklable and expensive enough to repay that transfer. An executor gives the same values as the
+serial loop only for a deterministic function that keeps no state between calls and is safe to
+call from several threads or processes.
 """
 
 from __future__ import annotations
@@ -27,72 +37,46 @@ def evaluate_samples(
     output_shape: tuple[int, ...] | None = None,
     executor: Executor | None = None,
 ) -> FloatArray:
-    """Evaluate a function with the full design matrix or separately with each sample.
+    """Evaluate a function with the full sample matrix or separately with each sample.
 
-    The function adjusts output shapes, so each result row remains paired with its input
-    design. Calling the function once with all rows is vectorized evaluation; per-row
-    evaluation calls it separately. This interface does not require any particular
-    implementation inside the supplied function.
-
-    The supplied function is a callback: this evaluator invokes it on the caller's behalf.
-    Promoting a response vector to a column adds an axis of length one, called a singleton
-    dimension. That axis keeps the output shape consistent with matrix-valued responses.
+    The module docstring explains when an executor helps.
 
     Parameters
     ----------
     function : callable
-        Function or object callable with parentheses. It accepts the complete sample matrix
-        when ``vectorized`` is true or one one-dimensional sample at a time.
+        Accepts the complete sample matrix when ``vectorized`` is True, or one one-dimensional
+        sample at a time.
     samples : array_like
-        Design points with shape ``(n_samples, n_dimensions)``. A one-dimensional value is
-        interpreted as one sample.
+        Design points with shape ``(n_samples, n_dimensions)``. A one-dimensional value is one
+        sample.
     vectorized : bool, default=True
-        Whether to call ``function`` once with all samples. If false, the function is called
-        once per row.
+        True calls ``function`` once with all samples. False calls it once per row.
     output_shape : tuple of int, optional
-        Declared trailing output dimensions. An empty tuple declares a scalar output, stored
-        as one column. Required for an empty per-row batch. Without evaluations, the
-        function cannot discover the output dimensions.
+        Declared trailing output dimensions. An empty tuple declares a scalar output, stored as one
+        column. Required for an empty per-row batch, because no call reveals the output dimensions.
     executor : concurrent.futures.Executor, optional
-        Pool that runs the per-row calls when ``vectorized`` is false. ``None`` (the default)
-        calls the function once per row, in row order, on the calling thread. With an
-        executor, ``executor.map(function, rows)`` runs the calls concurrently and returns
-        the results in row order. The caller creates, sizes, and shuts down the pool.
-        Vectorized evaluation ignores this argument, because it makes only one call.
+        Pool that runs the per-row calls when ``vectorized`` is False. None calls the function
+        once per row, in row order, on the calling thread. The caller creates, sizes, and shuts
+        down the pool. Vectorized evaluation ignores it.
 
     Returns
     -------
     numpy.ndarray
-        Finite floating-point values with shape ``(n_samples, n_outputs)`` (or additional
-        trailing output dimensions returned by the function). For multiple samples, a
-        one-dimensional result becomes one column. For one sample, it becomes one row.
+        Finite float64 values with shape ``(n_samples, n_outputs)``, or with the further trailing
+        dimensions that the function returns. The rows follow the sample order. A
+        one-dimensional result becomes one column for several samples and one row for one sample.
+        A scalar result is valid only for one sample.
 
     Raises
     ------
     ValueError
-        If the samples are invalid, or the function returns a mismatched number of rows. Also
-        if any returned value is nonfinite (NaN or infinite). Also if an empty per-row batch
-        has no declared output dimensions.
+        The samples are invalid, the function returns another number of rows, a returned value is
+        NaN or infinite, the output does not match ``output_shape``, or an empty per-row batch has
+        no ``output_shape``. With an executor, other rows can already have run when a call fails.
+        The error of the first failing row, in row order, is raised.
     TypeError
-        If the function is not callable, vectorized is not Boolean, or executor is not an
+        ``function`` is not callable, ``vectorized`` is not a bool, or ``executor`` is not an
         executor.
-
-    Notes
-    -----
-    A scalar result is accepted only when exactly one sample is evaluated.
-    Output reshaping preserves the sample axis. For one sample, a response vector contains
-    that sample's outputs; for multiple samples, each vector entry belongs to one sample.
-
-    The rows of a batch are independent, so an executor can evaluate them at the same time.
-    The gain depends on where the function spends its time. Python threads share one global
-    interpreter lock (GIL), so a thread pool helps only a function that waits for an external
-    program or runs library code that releases the lock, such as large NumPy operations. A
-    process pool also runs pure Python code in parallel, but it must send each row and result
-    between processes, so the function must be picklable and expensive enough to repay that
-    transfer. An executor gives the same values as the serial loop only for a deterministic
-    function that keeps no state between calls and is safe to call from several threads or
-    processes. When a call raises an error, other rows can already have run, and the error
-    of the first failing row in row order is raised.
 
     Examples
     --------

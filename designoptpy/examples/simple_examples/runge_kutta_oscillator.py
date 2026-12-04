@@ -14,27 +14,37 @@ analytic solution is the position ``cos(omega * t)`` and the velocity
 ``k = 0, 1, ..., K`` with ``K = floor(end_time / time_step + 1e-9)``; the last time can be
 smaller than ``end_time``.
 
-A call of :func:`run`, and also direct execution, prints for each method the largest
-position error on the grid, the final state, and the energy ratio ``E(t_K) / E(0)``. For
-Forward Euler, it also prints the analytic energy ratio. It records this console output in a
-new ``RESULTS/runge_kutta_oscillator/<timestamp>`` folder below the current folder and saves
-one figure, ``oscillator_position.png``: the position of every method and the analytic
-position over time. Then it shows the figure and waits until its window closes.
-``results_folder=None``, or the script option ``--no-save``, writes no file.
-``show_figures=False``, or ``--no-show``, shows no window. ``keep_figures=True`` keeps the
-figure open after the call for interactive inspection.
-
 Theory: the difference between a numerical and the analytic trajectory is the accumulated
 integration error. Truncation error comes from the terms of the exact solution that a
 method formula omits. The classical fourth-order method (``"4thOrder"``) combines four
 coupled derivative evaluations (stages) per interval. On this smooth trajectory its error
-falls much faster with the step than the error of Forward Euler, which uses one stage. The
-oscillator energy is ``E = (mass * v^2 + spring_stiffness * x^2) / 2``. The exact motion
+falls much faster with the step than the error of Forward Euler, which uses one stage.
+
+The oscillator energy is ``E = (mass * v^2 + spring_stiffness * x^2) / 2``. The exact motion
 keeps it constant. One Forward Euler step of length ``h`` multiplies ``E`` exactly by
 ``1 + (omega * h)^2``: the cross terms cancel because ``spring_stiffness = mass * omega^2``.
-Forward Euler therefore adds energy at every step. A long run such as
-``run(end_time=10.0, time_step=0.01)`` shows the growth (``E / E0 = 1.0001^1000``, about
-1.105).
+Forward Euler therefore adds energy at every step. The lesson divides the energy by
+``spring_stiffness / 2`` and uses the scaled energy ``x^2 + (v / omega)^2``. The initial state
+gives exactly 1, so the scaled energy of a later state is its energy ratio ``E / E(0)``. The
+scaled form uses the two constants only through ``omega``, as the motion does, so a common
+factor on ``mass`` and ``spring_stiffness`` changes the trajectories and the ratios at most
+through the rounding of ``omega``. The direct products ``mass * v^2`` and
+``spring_stiffness * x^2`` could overflow or underflow for valid constants near the float64
+limits.
+
+A call of :func:`run`, and also direct execution, prints for each method the largest
+position error on the grid, the final state, and the energy ratio ``E(t_K) / E(0)``. For
+Forward Euler, it also prints the analytic energy ratio. With the defaults, the grid holds 21
+times, and the largest position error is about ``4.26e-08`` for ``"4thOrder"`` and
+``1.47e-02`` for ``"ForwardEuler"``. A long run such as ``run(end_time=10.0, time_step=0.01)``
+shows the energy growth of Forward Euler (``E / E0 = 1.0001^1000``, about 1.105).
+
+The run records the console output in a new ``RESULTS/runge_kutta_oscillator/<timestamp>``
+folder below the current folder and saves one figure, ``oscillator_position.png``: the position
+of every method and the analytic position over time. Then it shows the figure and waits until
+its window closes. ``results_folder=None``, or the script option ``--no-save``, writes no file.
+``show_figures=False``, or ``--no-show``, shows no window. ``keep_figures=True`` keeps the
+figure open after the call for interactive inspection.
 """
 
 from __future__ import annotations
@@ -130,7 +140,8 @@ def run(
         Keep the figure open as a pyplot figure after the call. With ``show_figures``, the
         window opens without waiting. Without ``show_figures``, nothing is displayed until
         the caller calls ``pyplot.show()``. With ``results_folder=None`` and both options
-        False, the call draws no figure.
+        False, the call draws no figure. A figure that fails to draw or save is closed before
+        the error propagates.
 
     Returns
     -------
@@ -152,14 +163,6 @@ def run(
 
     Notes
     -----
-    With the defaults, the grid holds 21 times. The largest position error is about
-    ``4.26e-08`` for ``"4thOrder"`` and ``1.47e-02`` for ``"ForwardEuler"``.
-    The energy ratio uses the scaled energy ``x^2 + (v / omega)^2``, the energy divided by
-    ``spring_stiffness / 2``. The trajectories and the ratios therefore depend on ``mass``
-    and ``spring_stiffness`` only through ``omega``, which a common factor on both constants
-    leaves unchanged up to rounding. A figure that fails to draw or save is closed before
-    the error propagates.
-
     Supported magnitudes: ``omega = sqrt(spring_stiffness) / sqrt(mass)`` avoids the
     quotient ``spring_stiffness / mass``, which can underflow or overflow although ``omega``
     is representable. The derivative evaluates the acceleration ``-omega^2 * x`` in float64,
@@ -206,19 +209,9 @@ def run(
         )
 
         def derivative(state: FloatArray, time: float) -> FloatArray:
-            """Return the oscillator derivative ``[velocity, -omega^2 * position]``.
+            """Return the derivative ``[velocity, -omega^2 * position]`` of a ``(2,)`` state.
 
-            Parameters
-            ----------
-            state : numpy.ndarray of shape (2,)
-                Finite position and velocity.
-            time : float
-                Time; the autonomous oscillator does not use it.
-
-            Returns
-            -------
-            numpy.ndarray of shape (2,)
-                Velocity and acceleration.
+            ``time`` is part of the integrator interface; the autonomous oscillator ignores it.
             """
             del time
             # omega * omega gives infinity when omega^2 overflows, and the integrator then
@@ -299,19 +292,7 @@ def run(
 
 
 def _positive_finite(value: object, name: str) -> float:
-    """Return a positive finite real number as a built-in float.
-
-    Parameters
-    ----------
-    value : object
-        Candidate value. A Boolean is not a number here.
-    name : str
-        Keyword name for the error message.
-
-    Returns
-    -------
-    float
-        ``float(value)``, in ``(0, +inf)``.
+    """Return a positive finite real number as a built-in float; a Boolean is not a number here.
 
     Raises
     ------
@@ -332,16 +313,6 @@ def _positive_finite(value: object, name: str) -> float:
 
 def _time_grid(time_step: float, end_time: float) -> FloatArray:
     """Return the grid ``k * time_step`` for ``k = 0, ..., floor(end_time / time_step + 1e-9)``.
-
-    Parameters
-    ----------
-    time_step, end_time : float
-        Positive finite grid spacing and grid end.
-
-    Returns
-    -------
-    numpy.ndarray of shape (n_times,)
-        Grid times; the last time is at most ``end_time`` up to the ``1e-9`` allowance.
 
     Raises
     ------
@@ -366,53 +337,17 @@ def _time_grid(time_step: float, end_time: float) -> FloatArray:
 
 
 def _scaled_energy(state: FloatArray, omega: float) -> float:
-    """Return the oscillator energy divided by ``spring_stiffness / 2``: ``x^2 + (v / omega)^2``.
+    """Return the scaled energy ``x^2 + (v / omega)^2`` of a ``[x, v]`` state.
 
-    Parameters
-    ----------
-    state : numpy.ndarray of shape (2,)
-        Position ``x`` and velocity ``v``.
-    omega : float
-        Angular frequency ``sqrt(spring_stiffness / mass)``; a positive finite number.
-
-    Returns
-    -------
-    float
-        Nonnegative scaled energy. The initial state ``[1, 0]`` gives exactly 1, so the value
-        of a later state is also its energy ratio ``E / E(0)``. A value above about
-        ``1.8e308`` is infinity.
-
-    Notes
-    -----
-    The energy is ``E = (mass * v^2 + spring_stiffness * x^2) / 2``. With
-    ``spring_stiffness = mass * omega^2``, the division by ``spring_stiffness / 2`` gives
-    ``x^2 + (v / omega)^2``. This scaled form uses the two constants only through their
-    ratio in ``omega``, as the motion does. A common factor on ``mass`` and
-    ``spring_stiffness`` therefore changes the motion and the energy ratio at most through
-    the rounding of ``omega``. The direct products ``mass * v^2`` and
-    ``spring_stiffness * x^2`` can instead overflow to infinity or underflow to zero for
-    valid constants near the float64 limits, such as ``1e308`` or ``5e-324``.
+    The module docstring explains the scaling. The initial state ``[1, 0]`` gives exactly 1. A
+    value above about ``1.8e308`` is infinity.
     """
     return float(state[0] ** 2 + (state[1] / omega) ** 2)
 
 
 def _draw_positions(axes: Axes, comparison: OscillatorComparison) -> None:
-    """Draw the position of every method and the analytic position over time.
+    """Draw the position of every method and the analytic position over time on empty ``axes``.
 
-    Parameters
-    ----------
-    axes : matplotlib.axes.Axes
-        Empty destination axes, created inside the figure style.
-    comparison : OscillatorComparison
-        Result whose trajectories are drawn.
-
-    Returns
-    -------
-    None
-        The function adds one line per method, the analytic line, labels, legend, and title.
-
-    Notes
-    -----
     Method ``i`` takes ``item_color(i)`` and the marker circle, square, diamond, or triangle
     (``i mod 4``) on a few grid times, so the methods stay apart also without color. A light
     item color gets a darker marker edge. The analytic position is a grey dashed reference.

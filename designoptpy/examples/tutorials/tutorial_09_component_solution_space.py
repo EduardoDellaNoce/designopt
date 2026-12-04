@@ -3,28 +3,60 @@
 
 """Tutorial 09: search coupled component regions inside a sphere of good designs.
 
-A design ``[x1, x2, x3]`` is good when its distance from the origin is at most 5. The lesson
-groups the variables into two components: ``[x1, x3]`` and ``x2``. Solution Space
-Optimization (SSO) searches one candidate region per component: a two-variable region for
-``[x1, x3]`` and an interval for ``x2``. The combined designs are all combinations of one
-design from each component region: their Cartesian product. Every combined design should be
-good, so each component can then be designed on its own.
+A design ``[x1, x2, x3]`` is good when its distance from the origin is at most 5. A component
+is a group of design variables that one team or one part owns. The lesson groups the
+variables into two components: ``[x1, x3]`` and ``x2``. Solution Space Optimization (SSO)
+searches one candidate region per component: a two-variable region for ``[x1, x3]`` and an
+interval for ``x2``. The combined designs are all combinations of one design from each
+component region: their Cartesian product. The product condition asks that every combined
+design is good. Then each team can choose any design of its region without checking the
+others. The distance couples ``x1``, ``x2``, and ``x3``, so the component regions depend on
+each other: a larger interval for ``x2`` leaves a smaller disk for ``[x1, x3]``.
 
-The analytic reference is the best product of a disk in ``[x1, x3]`` and an interval in
-``x2`` inside the ball: disk radius ``5 * sqrt(2/3)``, interval half-width ``5 / sqrt(3)``,
-and volume ``2 * pi * r**2 * h``, about 302.2999. The lesson compares the returned product with
-it, draws both components, the convergence views, and the evolution of the first component,
-and saves the settings and numbers of the run in ``Results.json``.
+Analytic product. A disk of radius ``r`` in ``[x1, x3]`` times the interval ``[-h, h]`` in
+``x2`` stays in the ball when ``r**2 + h**2 = 25``. Maximizing the volume
+``2 * pi * r**2 * h = 2 * pi * (25 - h**2) * h`` gives ``25 - 3 * h**2 = 0``, so
+``h = 5 / sqrt(3)`` (about 2.8868) and ``r = 5 * sqrt(2/3)`` (about 4.0825). The disk area is
+about 52.3599 and the interval length about 5.7735; the volume is about 302.2999. No product
+of a disk and an interval inside the ball is larger. The planar region of ``[x1, x3]`` is a
+polygon, not a disk, so its best possible area differs slightly.
 
-The default call runs 20 + 20 iterations of 300 samples. :data:`FAST_FIRST_RUN` holds
-smaller settings for a first run::
+Ratio and purity. Tutorial 02 explains the reference comparison. Without physical
+feasibility requirements the acceptable designs are the good designs. The product volume
+multiplies the component measures. The run estimates the Monte Carlo measure of component
+``i`` with the seed ``measure_options.seed + i``, so the two estimates are independent, and
+their product has no bias from a shared random stream (``E[X Y] = E[X] E[Y]`` for independent
+estimates). The product volume is therefore an estimate with sampling error, not an exact
+volume, and a ratio above one is no proof of bad designs here. Each component estimate, with
+its standard error and its Wilson score interval, is in ``result.final_measure_estimates``.
+Sampled purity draws each component uniformly inside its region, with its own generator. It
+is a Monte Carlo estimate; a purity of one does not prove that every combined design is good.
+
+Geometry. Planar trimming keeps the side of a plane supported by kept samples. Its slack of
+0.5 places the cut halfway through the displacement that the evidence allows. Corner removal
+excludes an axis-aligned corner beyond its anchor in every coordinate. In one dimension, both
+trim interval ends. The evolution view shows how growth expands a region and trimming removes
+the parts with bad samples.
+
+The output. The run prints the stopping reason and the component measures beside the
+analytic disk area and interval length. It then prints the reference comparison table of the
+product and the analytic product. The figures:
+
+- ``components.png``: both component regions, their definition samples, and the analytic
+  disk and interval.
+- ``metrics``: the SSO convergence views of the component search.
+- ``evolution``: the evolution of the first component region, with ``plot_evolution``.
+
+Run ``uv run python examples/tutorials/tutorial_09_component_solution_space.py`` from
+``designoptpy``. The script prints one progress record per iteration, records the run in a new
+``RESULTS/tutorial_09_component_solution_space/<timestamp>`` folder below the current folder,
+writes ``Results.json`` (the settings and the numbers of the run), and shows the figures.
+``--no-save`` writes no file, and ``--no-show`` opens no window. :data:`FAST_FIRST_RUN`
+holds smaller settings for a first run; the script option ``--fast-first-run`` runs them::
 
     from examples.tutorials.tutorial_09_component_solution_space import FAST_FIRST_RUN, run
 
     run(**FAST_FIRST_RUN)
-
-``python tutorial_09_component_solution_space.py --fast-first-run`` runs them from the
-command line.
 """
 
 from __future__ import annotations
@@ -99,23 +131,9 @@ VALIDATION_SEED: Final = 31
 
 
 def distance_from_origin(designs: FloatArray) -> FloatArray:
-    """Return the Euclidean distance of each design from the origin.
+    """Return the Euclidean distance of each design row from the origin, shape (n_samples, 1).
 
-    Parameters
-    ----------
-    designs : FloatArray
-        Finite real design matrix of shape (n_samples, 3), one design per row.
-
-    Returns
-    -------
-    FloatArray
-        Distances as an (n_samples, 1) raw-performance matrix.
-
-    Notes
-    -----
-    With the upper limit 5, ``MappingEvaluator`` divides by the limit magnitude, so the
-    deficit is ``(distance - 5) / 5``. The distance couples all three variables, so no
-    component can be judged alone.
+    The distance couples all three variables, so no component can be judged alone.
     """
     return np.linalg.norm(designs, axis=1, keepdims=True)
 
@@ -158,13 +176,7 @@ def lesson_options(
 
 
 class _FastFirstRun(TypedDict, total=False):
-    """Keywords of :func:`run` for a fast first run.
-
-    Attributes
-    ----------
-    options : ComponentSsoOptions
-        Search settings.
-    """
+    """Keywords of :func:`run` for a fast first run: ``options``, the search settings."""
 
     options: ComponentSsoOptions
 
@@ -211,24 +223,17 @@ def run(
 ) -> ComponentLesson:
     """Search the coupled components ``{[x1, x3], x2}`` in the sphere and compare the product.
 
-    The lesson searches one candidate region per component from ``[0, 0, 0]`` in
-    ``[-6, 6] ** 3``. It prints the stopping reason and the component measures beside the
-    analytic disk area 52.3599 and interval length 5.7735. It validates the product with new
-    designs drawn uniformly in each component region and prints the reference comparison
-    table and the analytic product. Figures, when drawn: ``components.png`` with both
-    components, their definition samples, and the analytic disk and interval; the convergence
-    views in ``metrics``; and, with ``plot_evolution``, the evolution of the first component
-    in ``evolution``. Last, the function prints the elapsed time and, with a run folder,
-    writes ``Results.json``.
+    The search starts from ``[0, 0, 0]`` in ``[-6, 6] ** 3``. The validation draws new designs
+    uniformly in each component region. The module docstring explains the theory and the
+    output. A figure that fails to draw or save is closed before the error propagates.
 
     Parameters
     ----------
     options : ComponentSsoOptions, optional
         Component factories, search limits, sampling policy, and saved diagnostics. Omitted
-        uses :func:`lesson_options`: planar trimming (slack 0.5) for ``[x1, x3]``, corner
-        removal for ``x2``, 300 samples, and 20 iterations per phase. Change a few settings
-        with ``dataclasses.replace(lesson_options(), ...)``. A supplied factory list must
-        match the two components.
+        uses :func:`lesson_options`. Change a few settings with
+        ``dataclasses.replace(lesson_options(), ...)``. A supplied factory list must match the
+        two components.
     plot_evolution : bool, default=True
         Draw the evolution of the first component region: up to six evenly spaced
         iterations with their initial, grown, and trimmed regions. When figures are drawn, it
@@ -236,29 +241,23 @@ def run(
         of every iteration. Saving does not change the search.
     rng : numpy.random.Generator, int, or None, default=19
         Source of the search generator: a Generator, an integer seed, or None for fresh
-        entropy. The search receives a full copy (``designoptpy.core.sampling.copy_generator``)
-        of ``numpy.random.default_rng(rng)``, so an integer seed gives the same draws as
-        before and a supplied generator does not advance. A generator whose seed source is a
-        user-defined ``ISeedSequence`` cannot be copied and raises ``TypeError``. NumPy's
-        global random state stays unchanged.
+        entropy. The search draws from a full copy (``designoptpy.core.sampling.copy_generator``)
+        of ``numpy.random.default_rng(rng)``. A supplied generator does not advance, and NumPy's
+        global random state does not change.
     validation_samples : int, default=10000
         Positive number of uniform validation designs of the product.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped run folder,
-        ``<results_folder>/tutorial_09_component_solution_space/<timestamp>``. A relative
-        path starts at the current folder. The run folder holds ``Console Output.txt``, a
-        copy of the console output, the figures as Portable Network Graphics (PNG) files
-        (``components.png`` and the subfolders ``metrics`` and ``evolution``), and
-        ``Results.json``, the settings and numbers of the run. None writes no file. Source
-        files are never copied.
+        Parent of a new run folder
+        ``<results_folder>/tutorial_09_component_solution_space/<timestamp>``, which holds
+        ``Console Output.txt``, ``components.png``, the subfolders ``metrics`` and
+        ``evolution``, and ``Results.json``. A relative path starts at the current folder. None
+        writes no file.
     show_figures : bool, default=True
-        Show the figures in windows after the run folder closes. Without ``keep_figures``,
-        the call waits until the user closes the windows, and then closes the figures.
+        Show the figures in windows after the run folder closes. Without ``keep_figures``, the
+        call waits until the windows close, and then closes the figures.
     keep_figures : bool, default=False
-        Leave the figures open in pyplot after the call returns, for further interaction.
-        With ``show_figures``, the windows open and the call returns without waiting.
-        Without ``show_figures``, nothing is displayed until the caller calls
-        ``matplotlib.pyplot.show()``.
+        Leave the figures open after the call returns. With ``show_figures``, the call does not
+        wait; without it, call ``matplotlib.pyplot.show()`` to display the figures.
 
     Returns
     -------
@@ -269,54 +268,12 @@ def run(
     ------
     TypeError
         If ``plot_evolution`` is not a Boolean, ``validation_samples`` is not an integer, or
-        ``rng`` is a generator that cannot be copied.
+        ``rng`` is a generator that ``copy_generator`` cannot copy.
     ValueError
-        If ``validation_samples`` is below one. These checks run before the run folder is
-        created.
+        If ``validation_samples`` is below one.
     RuntimeError
         If the validation returns no estimate. A positive ``validation_samples`` always
         gives one, so this signals a library defect.
-
-    Notes
-    -----
-    A component is a group of design variables that one team or one part owns. Each
-    component region holds the values of its own variables. The product condition asks that
-    every combination of one design from each region is good. Then each team can choose any
-    design of its region without checking the others; this supports separate component
-    design. The distance couples ``x1``, ``x2``, and ``x3``, so the component regions depend
-    on each other: a larger interval for ``x2`` leaves a smaller disk for ``[x1, x3]``.
-
-    Analytic product: a disk of radius ``r`` in ``[x1, x3]`` times the interval ``[-h, h]``
-    in ``x2`` stays in the ball when ``r**2 + h**2 = 25``. Maximizing the volume
-    ``2 * pi * r**2 * h = 2 * pi * (25 - h**2) * h`` gives ``25 - 3 * h**2 = 0``, so
-    ``h = 5 / sqrt(3)`` (about 2.8868) and ``r = 5 * sqrt(2/3)`` (about 4.0825). The disk area
-    is about 52.3599 and the interval length about 5.7735; the volume is about 302.2999. No
-    product of a disk and an interval inside the ball is larger. The planar region of
-    ``[x1, x3]`` is a polygon, not a disk, so its best possible area differs slightly.
-
-    Ratio and purity: without physical feasibility requirements the acceptable designs are the
-    good designs. The product volume multiplies the component measures. The run estimates the
-    Monte Carlo measure of component ``i`` with the seed ``measure_options.seed + i``, so the
-    two estimates are independent, and their product has no bias from a shared random stream
-    (``E[X Y] = E[X] E[Y]`` for independent estimates). The product volume is therefore an
-    estimate with sampling error, not an exact volume. An exact volume above the reference
-    would prove that the product holds bad designs. The estimate can exceed the reference
-    although the product holds only good designs, so a ratio above one is no proof here. Each
-    component estimate, with its standard error and its Wilson score interval, is in
-    ``result.final_measure_estimates``. Sampled purity draws each component
-    uniformly inside its region, with its own generator (seed 31). It is a Monte Carlo
-    estimate; a purity of one does not prove that every combined design is good.
-
-    Geometry: planar trimming keeps the side of a plane supported by kept samples. Its slack
-    of 0.5 places the cut halfway through the displacement that the evidence allows. Corner
-    removal excludes an axis-aligned corner beyond its anchor in every coordinate. In one
-    dimension, both trim interval ends. The evolution view shows how growth expands a region
-    and trimming removes the parts with bad samples.
-
-    The fast first run uses 100 samples and 5 iterations per phase; the smaller search can
-    return smaller or less pure regions. With ``results_folder=None`` and both figure options
-    false, no figure is drawn. A figure that fails to draw or save is closed before the error
-    propagates.
 
     Examples
     --------
@@ -625,18 +582,7 @@ def run(
 
 
 def _text(value: float | None) -> str:
-    """Return a measure with four decimals, or ``unavailable``.
-
-    Parameters
-    ----------
-    value : float or None
-        Measure.
-
-    Returns
-    -------
-    str
-        The formatted measure.
-    """
+    """Return a measure with four decimals, or ``"unavailable"`` for None."""
     return "unavailable" if value is None else f"{value:.4f}"
 
 

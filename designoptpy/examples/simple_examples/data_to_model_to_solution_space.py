@@ -3,6 +3,8 @@
 
 """Learn a model from workbook data and find a box solution space or explore it in X-Ray.
 
+Run from designoptpy with ``python examples/simple_examples/data_to_model_to_solution_space.py``.
+
 Problem. The packaged workbook ``data/noisy_linear_data/NoisyLinearData.xlsx`` holds 100 data
 rows of three design variables ``x1`` in [10, 20], ``x2`` in [20, 30], ``x3`` in [30, 40], and
 two measured quantities of interest ``y1`` and ``y2``. The packaged X-Ray workbook
@@ -22,8 +24,9 @@ Steps of :func:`run`:
    of these held-out predictions estimates the prediction quality.
 3. Use the fitted model as a system: a bottom-up mapping gives its predictions to the solution
    space tools.
-4. Write two records that hold numbers and text only: the model record (coefficients and
-   training data) and the problem record (variables, quantities, pairs, and limits).
+4. Build two records that hold numbers and text only: the model record (coefficients and
+   training data) and the problem record (variables, quantities, pairs, and limits). A saved
+   run writes them after step 5 or 6.
 5. X-Ray branch (``use_xray=True``): evaluate the workbook projections of the fitted model and
    open the X-Ray window on them.
 6. Box branch (``use_xray=False``, the default): search a seed design with the
@@ -48,16 +51,15 @@ Theory.
   from the seed.
 
 Reference check. The packaged data follow the reference relation
-``y1_ref = 100 + x1 + 2 x2 + 3 x3`` and ``y2_ref = 200 + 4 x1 + 5 x2 + 6 x3`` (see
-:func:`reference_relation`) within noise of at most 5 and 10. The box branch therefore checks
-the box with new uniform designs evaluated by this relation, not by the fitted model. The check
-runs only for the packaged data file with its packaged column split: other data have no known
-system, and a check against an unrelated relation would be a false signal.
+``y1_ref = 100 + x1 + 2 x2 + 3 x3`` and ``y2_ref = 200 + 4 x1 + 5 x2 + 6 x3`` plus bounded
+noise (see :func:`reference_relation`). The box branch therefore checks the box with new
+uniform designs evaluated by this relation, not by the fitted model. The check runs only for
+the packaged data file with its packaged column split: other data have no known system, and a
+check against an unrelated relation would be a false signal.
 
-Records. ``model_record.json`` holds the coefficient array (intercept row first, then one row
-per design variable; one column per measure), the intercept flag, the training arrays, and the
-retained and excluded data rows. :meth:`LinearModelRecord.predict` rebuilds the predictions
-``[1, x] @ coefficients`` (or ``x @ coefficients``) without the model class.
+Records. ``model_record.json`` holds the fitted coefficients, the intercept flag, the training
+arrays, and the retained and excluded data rows (see :class:`LinearModelRecord`).
+:meth:`LinearModelRecord.predict` rebuilds the predictions without the model class.
 ``problem_record.json`` holds the design variables, the quantities of interest, the parameters,
 the plot pairs, the design space, and the performance limits. Finite numbers are JSON numbers;
 an infinite or NaN number is ``{"state": "nonfinite", "value": "positive_infinity" |
@@ -181,8 +183,8 @@ def reference_relation(designs: ArrayLike) -> FloatArray:
     Notes
     -----
     Every row of the packaged data lies within 4.90 of ``y1_ref`` and within 9.85 of
-    ``y2_ref``, so the data behave as this relation plus bounded noise. The relation is
-    known only for the packaged data.
+    ``y2_ref``, so the data behave as this relation plus noise of at most 5 and 10. The
+    relation is known only for the packaged data.
     """
     samples = as_samples(designs, name="designs")
     if samples.shape[1] != 3:
@@ -199,16 +201,7 @@ def reference_relation(designs: ArrayLike) -> FloatArray:
 def _json_number(value: float) -> JsonValue:
     """Return a finite number as a JSON float, or a nonfinite number as its tag.
 
-    Parameters
-    ----------
-    value : float
-        Real number.
-
-    Returns
-    -------
-    JsonValue
-        ``float(value)`` when finite, else ``{"state": "nonfinite", "value": <name>}`` with the
-        name ``"positive_infinity"``, ``"negative_infinity"``, or ``"nan"``.
+    The module docstring ("Records") defines the nonfinite tag.
     """
     number = float(value)
     if np.isfinite(number):
@@ -218,37 +211,14 @@ def _json_number(value: float) -> JsonValue:
 
 
 def _json_matrix(values: FloatArray) -> JsonValue:
-    """Return a matrix as nested JSON lists of numbers, one list per row.
-
-    Parameters
-    ----------
-    values : FloatArray, shape (rows, columns)
-        Real matrix.
-
-    Returns
-    -------
-    JsonValue
-        A list of rows; each row is a list of numbers or nonfinite tags.
-    """
+    """Return a matrix as nested JSON lists, one list of numbers or tags per row."""
     return [[_json_number(value) for value in row] for row in values]
 
 
 def _read_keys(data: Mapping[str, JsonValue], keys: tuple[str, ...], record: str) -> None:
-    """Check that a JSON object has exactly the expected keys.
+    """Raise ``ValueError`` unless a JSON object has exactly the expected keys.
 
-    Parameters
-    ----------
-    data : Mapping[str, JsonValue]
-        JSON object.
-    keys : tuple of str
-        Expected keys.
-    record : str
-        Record or entry name for the error message.
-
-    Raises
-    ------
-    ValueError
-        If a key is missing or an unknown key is present.
+    The message names ``record`` and the first missing or unknown key.
     """
     if not isinstance(data, Mapping):
         raise ValueError(f"{record} must be a JSON object")
@@ -261,124 +231,40 @@ def _read_keys(data: Mapping[str, JsonValue], keys: tuple[str, ...], record: str
 
 
 def _read_object(value: JsonValue, key: str) -> dict[str, JsonValue]:
-    """Return a JSON object value, or raise ``ValueError`` that names the key.
-
-    Parameters
-    ----------
-    value : JsonValue
-        Candidate JSON object.
-    key : str
-        Key of the value.
-
-    Returns
-    -------
-    dict[str, JsonValue]
-        The object.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a JSON object.
-    """
+    """Return a JSON object value, or raise ``ValueError`` that names the key."""
     if not isinstance(value, dict):
         raise ValueError(f"{key} must be a JSON object")
     return value
 
 
 def _read_list(value: JsonValue, key: str) -> list[JsonValue]:
-    """Return a JSON list value, or raise ``ValueError`` that names the key.
-
-    Parameters
-    ----------
-    value : JsonValue
-        Candidate JSON list.
-    key : str
-        Key of the value.
-
-    Returns
-    -------
-    list[JsonValue]
-        The list.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a JSON list.
-    """
+    """Return a JSON list value, or raise ``ValueError`` that names the key."""
     if not isinstance(value, list):
         raise ValueError(f"{key} must be a JSON list")
     return value
 
 
 def _read_text(value: JsonValue, key: str) -> str:
-    """Return a JSON text value, or raise ``ValueError`` that names the key.
-
-    Parameters
-    ----------
-    value : JsonValue
-        Candidate text.
-    key : str
-        Key of the value.
-
-    Returns
-    -------
-    str
-        The text.
-
-    Raises
-    ------
-    ValueError
-        If the value is not text.
-    """
+    """Return a JSON text value, or raise ``ValueError`` that names the key."""
     if not isinstance(value, str):
         raise ValueError(f"{key} must be text")
     return value
 
 
 def _read_flag(value: JsonValue, key: str) -> bool:
-    """Return a JSON Boolean value, or raise ``ValueError`` that names the key.
-
-    Parameters
-    ----------
-    value : JsonValue
-        Candidate Boolean.
-    key : str
-        Key of the value.
-
-    Returns
-    -------
-    bool
-        The Boolean.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a JSON Boolean.
-    """
+    """Return a JSON Boolean value, or raise ``ValueError`` that names the key."""
     if not isinstance(value, bool):
         raise ValueError(f"{key} must be true or false")
     return value
 
 
 def _read_number(value: JsonValue, key: str) -> float:
-    """Return a JSON number or a nonfinite tag as a float.
-
-    Parameters
-    ----------
-    value : JsonValue
-        A JSON number (not a Boolean) or ``{"state": "nonfinite", "value": <name>}``.
-    key : str
-        Key of the value.
-
-    Returns
-    -------
-    float
-        The number. A tag gives positive infinity, negative infinity, or NaN.
+    """Return a JSON number (not a Boolean) or a nonfinite tag as a float.
 
     Raises
     ------
     ValueError
-        If the value is neither a number nor a valid nonfinite tag.
+        If the value is neither a number nor a valid nonfinite tag. The message names the key.
     """
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
@@ -394,51 +280,19 @@ def _read_number(value: JsonValue, key: str) -> float:
 
 
 def _read_index(value: JsonValue, key: str) -> int:
-    """Return a nonnegative JSON integer, or raise ``ValueError`` that names the key.
-
-    Parameters
-    ----------
-    value : JsonValue
-        Candidate integer.
-    key : str
-        Key of the value.
-
-    Returns
-    -------
-    int
-        The integer.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a nonnegative JSON integer.
-    """
+    """Return a nonnegative JSON integer, or raise ``ValueError`` that names the key."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{key} must hold nonnegative integers")
     return value
 
 
 def _read_vector(value: JsonValue, key: str, size: int) -> FloatArray:
-    """Return a JSON list of numbers as a vector of a given length.
-
-    Parameters
-    ----------
-    value : JsonValue
-        JSON list of numbers or nonfinite tags.
-    key : str
-        Key of the value.
-    size : int
-        Required length.
-
-    Returns
-    -------
-    FloatArray, shape (size,)
-        The numbers.
+    """Return a JSON list of ``size`` numbers or tags as a vector.
 
     Raises
     ------
     ValueError
-        If the value is not a list of ``size`` numbers.
+        If the value is not a list of ``size`` numbers. The message names the key.
     """
     items = _read_list(value, key)
     if len(items) != size:
@@ -447,69 +301,24 @@ def _read_vector(value: JsonValue, key: str, size: int) -> FloatArray:
 
 
 def _read_matrix(value: JsonValue, key: str, columns: int) -> FloatArray:
-    """Return a JSON list of rows as a matrix with a given column count.
-
-    Parameters
-    ----------
-    value : JsonValue
-        JSON list of rows; each row is a list of numbers or nonfinite tags.
-    key : str
-        Key of the value.
-    columns : int
-        Required number of entries in each row.
-
-    Returns
-    -------
-    FloatArray, shape (rows, columns)
-        The numbers. An empty list gives a matrix with zero rows.
+    """Return a JSON list of rows as a matrix with ``columns`` columns; ``[]`` gives zero rows.
 
     Raises
     ------
     ValueError
-        If a row is not a list of ``columns`` numbers.
+        If a row is not a list of ``columns`` numbers. The message names the key.
     """
     rows = [_read_vector(row, key, columns) for row in _read_list(value, key)]
     return np.array(rows, dtype=np.float64).reshape(len(rows), columns)
 
 
 def _read_names(value: JsonValue, key: str) -> tuple[str, ...]:
-    """Return a JSON list of texts as a tuple.
-
-    Parameters
-    ----------
-    value : JsonValue
-        JSON list of texts.
-    key : str
-        Key of the value.
-
-    Returns
-    -------
-    tuple of str
-        The texts.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a list of texts.
-    """
+    """Return a JSON list of texts as a tuple, or raise ``ValueError`` that names the key."""
     return tuple(_read_text(item, key) for item in _read_list(value, key))
 
 
 def _read_header(data: Mapping[str, JsonValue], record: str) -> None:
-    """Check the ``record`` and ``version`` keys of a record file.
-
-    Parameters
-    ----------
-    data : Mapping[str, JsonValue]
-        JSON object of the record.
-    record : str
-        Expected ``record`` text, for example ``"linear-model"``.
-
-    Raises
-    ------
-    ValueError
-        If ``record`` or ``version`` has another value.
-    """
+    """Raise ``ValueError`` unless the ``record`` key equals ``record`` and ``version`` is 1."""
     if data.get("record") != record:
         raise ValueError(f"record must be {record!r}")
     version = data.get("version")
@@ -518,40 +327,17 @@ def _read_header(data: Mapping[str, JsonValue], record: str) -> None:
 
 
 def _color_text(color: tuple[float, float, float]) -> str:
-    """Return a red-green-blue color as lowercase ``#rrggbb`` text.
-
-    Parameters
-    ----------
-    color : tuple of float
-        Channels in ``[0, 1]``.
-
-    Returns
-    -------
-    str
-        Each channel as ``round(255 * channel)`` in two hexadecimal digits.
-    """
+    """Return a red-green-blue color with channels in ``[0, 1]`` as lowercase ``#rrggbb`` text."""
     return "#" + "".join(f"{round(255 * channel):02x}" for channel in color)
 
 
 def _read_color(value: JsonValue, key: str) -> tuple[float, float, float]:
-    """Return ``#rrggbb`` text as a red-green-blue color with channels in ``[0, 1]``.
-
-    Parameters
-    ----------
-    value : JsonValue
-        Text ``#rrggbb`` with hexadecimal digits in either letter case.
-    key : str
-        Key of the value.
-
-    Returns
-    -------
-    tuple of float
-        Each channel as ``digits / 255``.
+    """Return ``#rrggbb`` text (either letter case) as a color with channels in ``[0, 1]``.
 
     Raises
     ------
     ValueError
-        If the value is not ``#`` followed by six hexadecimal digits.
+        If the value is not ``#`` followed by six hexadecimal digits. The message names the key.
     """
     text = _read_text(value, key)
     try:
@@ -673,8 +459,6 @@ class LinearModelRecord(ImmutableArrayRecord):
 
     def to_json(self) -> dict[str, JsonValue]:
         """Return the record in the shared ``model_record.json`` layout.
-
-        No explicit inputs.
 
         Returns
         -------
@@ -838,8 +622,6 @@ class XRayProblemRecord(ImmutableArrayRecord):
 
     def to_json(self) -> dict[str, JsonValue]:
         """Return the record in the shared ``problem_record.json`` layout.
-
-        No explicit inputs.
 
         Returns
         -------
@@ -1126,43 +908,14 @@ def _child_generator(generator: np.random.Generator) -> np.random.Generator:
 
 
 def _flag(value: object, name: str) -> bool:
-    """Return a Boolean keyword, or raise ``TypeError`` that names it.
-
-    Parameters
-    ----------
-    value : object
-        Candidate truth value.
-    name : str
-        Keyword name for the error message.
-
-    Returns
-    -------
-    bool
-        The value itself.
-
-    Raises
-    ------
-    TypeError
-        If the value is not a Python Boolean.
-    """
+    """Return a Boolean keyword, or raise ``TypeError`` that names it."""
     if not isinstance(value, bool):
         raise TypeError(f"{name} must be a bool")
     return value
 
 
 def _format_numbers(values: ArrayLike) -> str:
-    """Return numbers as ``[a, b, ...]`` text with four significant digits.
-
-    Parameters
-    ----------
-    values : array_like
-        Real numbers.
-
-    Returns
-    -------
-    str
-        The bracketed, comma-separated list.
-    """
+    """Return numbers as ``[a, b, ...]`` text with four significant digits."""
     return "[" + ", ".join(f"{value:.4g}" for value in np.ravel(values)) + "]"
 
 
@@ -1186,7 +939,7 @@ def run(
     """Fit a model to workbook data, record it, and find or explore its solution space.
 
     The function reads both workbooks, cross-validates and fits an affine linear model on the
-    complete rows, writes the model and problem records, and then either explores the model in
+    complete rows, builds the model and problem records, and then either explores the model in
     X-Ray or grows a box solution space from an optimized seed. It prints each result as it
     occurs. The module docstring states the problem, the steps, the theory, and the limits.
 
@@ -1226,12 +979,8 @@ def run(
         reproducible run, a Generator advances, and None draws fresh operating-system entropy.
     results_folder : str | pathlib.Path | None, default="RESULTS"
         Parent of a new ``<results_folder>/data_to_model_to_solution_space/<timestamp>`` run
-        folder. A relative path starts at the current folder. The run folder holds
-        ``Console Output.txt``, copies of both workbooks, ``model_record.json``,
-        ``problem_record.json``, the Portable Network Graphics (PNG) figures, in the X-Ray
-        branch an ``XRay-<timestamp>`` export folder, and last ``Results.json`` with the
-        settings and the numerical outcomes. ``Results.json`` names the records and the export
-        folder and does not repeat the model, the problem, or the samples. None writes no file.
+        folder. A relative path starts at the current folder. The module docstring ("Output")
+        lists the files of the run folder. None writes no file.
     show_figures : bool, default=True
         Show the figures and then the X-Ray window after the run folder closes. Without
         ``keep_figures``, the call waits until the user closes each of them.
@@ -1257,7 +1006,8 @@ def run(
         name, or fewer complete rows than folds remain. The checks run before the run folder
         is created, so an invalid call writes no file.
     RuntimeError
-        If cross-validation returns no refitted linear model (a library defect).
+        If cross-validation returns no refitted linear model (a library defect), or the seed
+        search returns no finite design (increase ``seed_max_evaluations``).
 
     Notes
     -----
@@ -1540,7 +1290,7 @@ def run(
                         flush=True,
                     )
 
-            # Step 7: the records of a saved run.
+            # The records of step 4, written by a saved run.
             if archive is not None:
                 assert archive.path is not None
                 for name, record in (

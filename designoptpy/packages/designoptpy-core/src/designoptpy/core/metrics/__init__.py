@@ -1,10 +1,9 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Calculate binary classification masks, counts, and evaluation metrics.
+"""Binary classification diagnostics: confusion-matrix masks, counts, and ratio metrics.
 
-Masks identify true and false predictions. Count ratios describe classification performance and
-return NaN for undefined denominators.
+:mod:`designoptpy.core.metrics.classification` defines the metrics and their NaN rule.
 """
 
 from designoptpy.core.metrics.classification import (

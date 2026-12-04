@@ -35,11 +35,20 @@ Assumptions. Euler-Bernoulli theory neglects transverse shear deformation and as
 elastic bending. The clamp fixes the displacement and the rotation at the wall. The links do
 not buckle, and their own weight is not a load.
 
+Skipping. The option ``skip_infeasible`` decides what happens to a design that violates a
+physical feasibility requirement. Skipping (the default) saves the solve and marks the row with
+``+inf``, which a solution space search reads as a bad design. ``skip_infeasible=False``
+returns the responses of physically infeasible but possible sections, such as a web wider than
+its flange. Use it to inspect trends beyond the boundary. Impossible dimensions have no
+stiffness, so they always fail: skipped by default, and a ``ValueError`` for the whole call
+otherwise.
+
 Output. :func:`run` evaluates five reference designs of each model with the default
 ``skip_infeasible=True``. It prints the designs, the deficits, the responses, and the
-closed-form displacement of each solved row. Then it evaluates the rows with possible sections
-with ``skip_infeasible=False`` and prints the rows that the default skips. It prints the
-elapsed time last.
+closed-form displacement of each solved row. The assembled solve and the closed form agree to
+rounding; a larger difference would show a wrong assembly or a missing clamp. Then it evaluates
+the rows with possible sections with ``skip_infeasible=False`` and prints the rows that the
+default skips. It prints the elapsed time last.
 
 By default, :func:`run` records a new ``RESULTS/two_link_beams/<timestamp>`` run folder below
 the current folder. It holds ``Console Output.txt`` and ``Results.json``, the settings and the
@@ -155,10 +164,10 @@ def two_link_ibeams(designs: ArrayLike, *, skip_infeasible: bool = True) -> Mapp
     can evaluate it. A zero or negative dimension has no stiffness, so such a row is never
     solved.
 
-    The tip displacement comes from the assembled Euler-Bernoulli beam elements (see the
-    module docstring) and equals ``F*L**3/(3*E) * (7/I0 + 1/I1)``. The mass is
-    ``rho * L * (A0 + A1)``. Supported domain: positive millimetre dimensions of ordinary size;
-    the stiffness matrix is symmetric positive definite for positive second moments.
+    The tip displacement comes from the assembled beam elements (see the module docstring).
+    The mass is ``rho * L * (A0 + A1)``. Supported domain: positive millimetre dimensions of
+    ordinary size; the stiffness matrix is symmetric positive definite for positive second
+    moments.
     """
     samples = _design_matrix(designs, skip_infeasible)
     web_0, flange_0, web_1, flange_1 = samples.T
@@ -225,19 +234,7 @@ def two_link_ibeam_and_tube(designs: ArrayLike, *, skip_infeasible: bool = True)
 
 
 def _design_matrix(designs: ArrayLike, skip_infeasible: bool) -> FloatArray:
-    """Validate the option and the design rows of a two-link model.
-
-    Parameters
-    ----------
-    designs : array_like
-        Candidate design rows.
-    skip_infeasible : bool
-        Candidate option value.
-
-    Returns
-    -------
-    FloatArray
-        Finite ``float64`` matrix of shape (n_samples, 4).
+    """Validate the option and return the design rows as a finite (n_samples, 4) matrix.
 
     Raises
     ------
@@ -255,64 +252,28 @@ def _design_matrix(designs: ArrayLike, skip_infeasible: bool) -> FloatArray:
 
 
 def _ibeam_deficit(web: FloatArray, flange: FloatArray) -> FloatArray:
-    """Return the physical feasibility deficit of I-beam sections.
-
-    Parameters
-    ----------
-    web, flange : FloatArray
-        Web thickness and flange width in millimetres, shape (n_samples,).
-
-    Returns
-    -------
-    FloatArray
-        ``web - flange`` (at or below zero: the web is not wider than the flange), or ``+inf``
-        where a dimension is at or below zero.
-    """
+    """Return the I-beam deficit ``web - flange`` (mm), ``+inf`` where a dimension is <= 0."""
     possible = (web > 0.0) & (flange > 0.0)
     return np.where(possible, web - flange, np.inf)
 
 
 def _tube_deficit(inner: FloatArray, outer: FloatArray) -> FloatArray:
-    """Return the physical feasibility deficit of tube sections.
+    """Return the tube deficit ``inner - outer`` (mm).
 
-    Parameters
-    ----------
-    inner, outer : FloatArray
-        Inner and outer radius in millimetres, shape (n_samples,).
-
-    Returns
-    -------
-    FloatArray
-        ``inner - outer`` (below zero for a tube with wall area), or ``+inf`` where the inner
-        radius is negative or the tube has no wall area (``outer <= inner``).
+    The deficit is ``+inf`` for a negative inner radius or a tube without wall area.
     """
     possible = (inner >= 0.0) & (outer > inner)
     return np.where(possible, inner - outer, np.inf)
 
 
 def _rows_to_solve(deficits: FloatArray, skip_infeasible: bool, message: str) -> BoolArray:
-    """Select the rows to solve and reject impossible sections without skipping.
-
-    Parameters
-    ----------
-    deficits : FloatArray
-        Physical feasibility deficits of shape (n_samples, 2), ``+inf`` for an impossible
-        section.
-    skip_infeasible : bool
-        Whether to solve only the rows whose deficits are at or below zero.
-    message : str
-        Error message for an impossible section when ``skip_infeasible`` is False.
-
-    Returns
-    -------
-    BoolArray
-        Rows to solve, shape (n_samples,).
+    """Return the (n_samples,) mask of rows to solve.
 
     Raises
     ------
     ValueError
-        If ``skip_infeasible`` is False and a row has an impossible section. The check covers
-        the whole batch before any solve.
+        With ``message``, if ``skip_infeasible`` is False and a row has an impossible
+        section (``+inf`` deficit). The check covers the whole batch before any solve.
     """
     if skip_infeasible:
         return np.asarray(np.all(deficits <= 0.0, axis=1), dtype=np.bool_)
@@ -322,19 +283,7 @@ def _rows_to_solve(deficits: FloatArray, skip_infeasible: bool, message: str) ->
 
 
 def _ibeam_section(web: FloatArray, flange: FloatArray) -> tuple[FloatArray, FloatArray]:
-    """Return the area and the second moment of area of I-beam sections.
-
-    Parameters
-    ----------
-    web, flange : FloatArray
-        Positive web thickness and flange width in millimetres, shape (n,).
-
-    Returns
-    -------
-    tuple[FloatArray, FloatArray]
-        Area ``2*W*t + h*w`` in mm^2 and second moment of area
-        ``(H**3 * W - h**3 * (W - w)) / 12`` in mm^4 about the bending axis, each shape (n,).
-    """
+    """Return the area (mm^2) and the second moment of area (mm^4) of I-beam sections."""
     web_height = BEAM_HEIGHT - 2.0 * FLANGE_THICKNESS
     area = 2.0 * flange * FLANGE_THICKNESS + web_height * web
     inertia = (BEAM_HEIGHT**3 * flange - web_height**3 * (flange - web)) / 12.0
@@ -342,44 +291,18 @@ def _ibeam_section(web: FloatArray, flange: FloatArray) -> tuple[FloatArray, Flo
 
 
 def _tube_section(inner: FloatArray, outer: FloatArray) -> tuple[FloatArray, FloatArray]:
-    """Return the area and the second moment of area of tube sections.
-
-    Parameters
-    ----------
-    inner, outer : FloatArray
-        Inner radius at or above zero and larger outer radius in millimetres, shape (n,).
-
-    Returns
-    -------
-    tuple[FloatArray, FloatArray]
-        Area ``pi * (R**2 - r**2)`` in mm^2 and second moment of area
-        ``pi/4 * (R**4 - r**4)`` in mm^4, each shape (n,).
-    """
+    """Return the area (mm^2) and the second moment of area (mm^4) of tube sections."""
     area = np.pi * (outer**2 - inner**2)
     inertia = np.pi / 4.0 * (outer**4 - inner**4)
     return area, inertia
 
 
 def _element_stiffness(inertia: FloatArray) -> FloatArray:
-    """Return the Euler-Bernoulli stiffness matrices of beam elements of one link length.
+    """Return the (n, 4, 4) Euler-Bernoulli stiffness matrices of elements of one link length.
 
-    Parameters
-    ----------
-    inertia : FloatArray
-        Positive second moments of area in mm^4, shape (n,).
-
-    Returns
-    -------
-    FloatArray
-        Element matrices of shape (n, 4, 4) in N/mm, N, and N*mm on the coordinates
-        (displacement, rotation) of the two element ends:
-        ``E*I/L**3 * [[12, 6L, -12, 6L], [6L, 4L**2, -6L, 2L**2], [-12, -6L, 12, -6L],
-        [6L, 2L**2, -6L, 4L**2]]``.
-
-    Notes
-    -----
-    The matrix follows from cubic (Hermite) shape functions of the deflection, which are the
-    exact deflection shapes of a beam element loaded only at its ends.
+    The coordinates are (displacement, rotation) at the two element ends. The matrix follows
+    from cubic (Hermite) shape functions, the exact deflection shapes of a beam element loaded
+    only at its ends.
     """
     length = LINK_LENGTH
     pattern = np.array(
@@ -406,18 +329,15 @@ def _tip_displacement(inertia_0: FloatArray, inertia_1: FloatArray) -> FloatArra
     Returns
     -------
     FloatArray
-        Tip displacement in millimetres, positive downward, shape (n,). An empty input gives
-        an empty result without a solve.
+        Tip displacement in millimetres, positive downward, shape (n,).
 
     Notes
     -----
     The global coordinates are (displacement, rotation) at the clamp (0, 1), at the interface
-    (2, 3), and at the tip (4, 5). Link 0 adds its element matrix on coordinates 0 to 3, and
-    link 1 on coordinates 2 to 5, so the two links share the interface. The clamp fixes
-    coordinates 0 and 1; removing their rows and columns leaves a 4 x 4 system on the free
-    coordinates with the load ``[0, 0, -F, 0]``. The systems of all rows are solved in one
-    stacked call. The right-hand side is an (n, 4, 1) stack of column vectors, because NumPy
-    reads a two-dimensional right-hand side as one matrix, not as a stack of vectors.
+    (2, 3), and at the tip (4, 5). The links overlap on the interface coordinates. The clamp
+    removes coordinates 0 and 1, which leaves a 4 x 4 system per row. The right-hand side is an
+    (n, 4, 1) stack of column vectors, because NumPy reads a two-dimensional right-hand side as
+    one matrix, not as a stack of vectors.
     """
     count = inertia_0.shape[0]
     if count == 0:
@@ -441,22 +361,8 @@ def _two_link_result(
 ) -> MappingResult:
     """Solve the selected rows and return the mapping result of a two-link model.
 
-    Parameters
-    ----------
-    deficits : FloatArray
-        Physical feasibility deficits of shape (n_samples, 2).
-    solved : BoolArray
-        Rows to solve, shape (n_samples,).
-    area : FloatArray
-        Sum of the two link areas in mm^2 of the solved rows, shape (n_solved,).
-    inertia_0, inertia_1 : FloatArray
-        Second moments of area in mm^4 of the solved rows, shape (n_solved,).
-
-    Returns
-    -------
-    MappingResult
-        Performance ``[tip displacement, mass]`` with ``+inf`` in the rows that were not
-        solved, the deficits, and :data:`TWO_LINK_PERFORMANCE_NAMES` as metadata.
+    ``area``, ``inertia_0``, and ``inertia_1`` hold only the solved rows. The rows that are
+    not solved get ``+inf`` performance.
     """
     performance = np.full((deficits.shape[0], 2), np.inf)
     performance[solved, 0] = _tip_displacement(inertia_0, inertia_1)
@@ -469,20 +375,8 @@ def _two_link_result(
 
 
 def _closed_form_tip_displacement(inertia_0: FloatArray, inertia_1: FloatArray) -> FloatArray:
-    """Return the tip displacement of the two-segment cantilever from the unit-load method.
+    """Return the tip displacement (mm) of the two-segment cantilever from the unit-load method.
 
-    Parameters
-    ----------
-    inertia_0, inertia_1 : FloatArray
-        Positive second moments of area of link 0 and link 1 in mm^4, shape (n,).
-
-    Returns
-    -------
-    FloatArray
-        ``F*L**3/(3*E) * (7/I0 + 1/I1)`` in millimetres, shape (n,).
-
-    Notes
-    -----
     The bending moment at the distance ``x`` from the clamp is ``M(x) = F*(2L - x)``, and a
     unit tip load gives ``m(x) = 2L - x``. The unit-load method integrates ``M*m/(E*I)`` over
     the beam. Over link 0 the integral of ``(2L - x)**2`` is ``7*L**3/3``; over link 1 it is
@@ -501,23 +395,7 @@ def _print_reference_rows(
 ) -> None:
     """Print the reference rows of one model with their closed-form displacements.
 
-    Parameters
-    ----------
-    title : str
-        Model title for the console.
-    column_names : str
-        Names of the four design columns, for the console.
-    designs : FloatArray
-        Reference designs in millimetres, shape (n_samples, 4).
-    result : MappingResult
-        Model result of ``designs`` with the default option.
-    closed_form : list[float | None]
-        Closed-form tip displacement of each row in millimetres, ``None`` for a skipped row.
-
-    Returns
-    -------
-    None
-        No return value.
+    ``closed_form`` holds ``None`` for a skipped row.
     """
     assert result.performance is not None and result.physical_feasibility is not None
     print(f"{title}, designs {column_names} in mm, skip_infeasible=True:", flush=True)
@@ -541,13 +419,9 @@ def _print_reference_rows(
 def run(*, results_folder: str | Path | None = "RESULTS") -> tuple[MappingResult, MappingResult]:
     """Evaluate the reference designs of both two-link models and check the closed form.
 
-    The function evaluates :data:`REFERENCE_IBEAM_DESIGNS` with :func:`two_link_ibeams` and
-    :data:`REFERENCE_IBEAM_AND_TUBE_DESIGNS` with :func:`two_link_ibeam_and_tube`, both with
-    the default ``skip_infeasible=True``. For each row it prints the design, the two deficits,
-    the tip displacement, the mass, and the closed-form tip displacement of a solved row.
-    Then it evaluates the rows with possible sections (finite deficits) with
-    ``skip_infeasible=False`` and prints each row whose response changes: a web wider than its
-    flange. Last, it prints the elapsed time.
+    The function evaluates :data:`REFERENCE_IBEAM_DESIGNS` and
+    :data:`REFERENCE_IBEAM_AND_TUBE_DESIGNS`. The module docstring describes the console
+    output.
 
     Parameters
     ----------
@@ -564,21 +438,6 @@ def run(*, results_folder: str | Path | None = "RESULTS") -> tuple[MappingResult
     tuple[MappingResult, MappingResult]
         Results of the two-I-beam model and of the I-beam-and-tube model for their five
         reference designs, with the default ``skip_infeasible=True``.
-
-    Notes
-    -----
-    The skip option decides what happens to a design that violates a physical feasibility
-    requirement. Skipping (the default) saves the solve for such a design and marks it as
-    rejected with ``+inf``, which a solution-space search reads as a bad design.
-    ``skip_infeasible=False`` returns the responses of physically infeasible but possible
-    sections, such as a web wider than its flange, which is useful to inspect trends beyond
-    the boundary. Impossible dimensions (a zero web, a tube without wall area) have no
-    stiffness, so they always fail: skipped by default, and a ``ValueError`` for the whole
-    call with ``skip_infeasible=False``.
-
-    The assembled solve and the closed form agree to rounding, because cubic beam elements
-    are exact for loads at the nodes. A difference beyond rounding would show a wrong
-    assembly or a missing clamp.
     """
     started = time.perf_counter()
     with (

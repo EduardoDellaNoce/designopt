@@ -30,10 +30,14 @@ The study compares three ways to choose the assignment:
    level. Every assignment whose groups are witnessed patterns is then optimized, and the
    cheapest verified cost wins. A pattern is *certified infeasible* when a proof shows that its
    solution spaces share no point (here: empty common bounds). A *search miss* (an *unresolved*
-   pattern) found neither a witness nor a proof, so it proves nothing. Every enumerated
-   assignment is optimized, but each cost solve is local, so no global optimum is certified.
+   pattern) found neither a witness nor a proof, so it proves nothing, and an assignment with
+   an unresolved group is not optimized. Every enumerated assignment is optimized, but each
+   cost solve is local, so no global optimum is certified.
 3. Metaheuristic: a genetic algorithm searches the assignments, and each proposed assignment gets
-   its own cost solve. Several independent runs show the spread of a random search.
+   its own cost solve. Several independent runs show the spread of a random search; a run can
+   stop before it finds the best assignment.
+
+Every reported cost belongs to a design that passed the exact verification.
 
 What the study shows with the defaults: the assignment with the fewest component variants is not
 the cheapest one (the heuristic finds 2 variants at about 2.034; the cheapest enumerated
@@ -46,13 +50,12 @@ check, without an allowance. The cheapest design of a group lies on an ellipse b
 the solver stops there with a tiny violation, so the check would reject it and keep the verified
 start design. :func:`backoff_slsqp_optimizer` therefore asks the solver for ``c(x) + d <= 0``
 instead of ``c(x) <= 0``, with ``d = constraint_backoff`` (constraint tightening). The workflow
-still verifies the original problem, so the result signals stay truthful. Tradeoff: an accepted
-design lies inside the boundary by about the back-off, so it costs slightly more than a boundary
-design (to first order, the back-off times the constraint multiplier).
+still verifies the original problem, so the result signals stay truthful.
 
 The sampling box of each ellipse (:func:`ellipse_sampling_box`) is its tight axis-aligned
 bounding box, clipped to the design space. The tight half-width along a coordinate axis is the
-support function of the ellipse in that axis direction.
+*support function* of the ellipse in that axis direction: the largest extent of the ellipse
+along that direction.
 
 A call of :func:`run`, and also direct execution, prints the problem, the progress and result of
 each method, and a summary. It records the console output in a new
@@ -123,18 +126,7 @@ if TYPE_CHECKING:
 
 
 def _read_only(values: list[list[float]]) -> FloatArray:
-    """Return ``values`` as a read-only float array, so a module constant cannot change.
-
-    Parameters
-    ----------
-    values : list[list[float]]
-        Nested numbers of one rectangular shape.
-
-    Returns
-    -------
-    FloatArray
-        Read-only float64 copy of ``values``.
-    """
+    """Return ``values`` as a read-only float64 array, so a module constant cannot change."""
     array = np.array(values, dtype=np.float64)
     array.setflags(write=False)
     return array
@@ -170,16 +162,10 @@ _NO_SINGLETON_WITNESS: Final = "common_design search could not establish a feasi
 def ellipse_sampling_box(ellipse: Ellipsoid, design_space: Box) -> Box:
     """Return the tight axis-aligned bounding box of an ellipse, clipped to a design space.
 
-    The box first spans ``center - h`` to ``center + h`` in each coordinate, where ``h_i`` is the
-    largest extent of the ellipse along coordinate axis ``i``. Each face of this box touches the
-    ellipse at one point, so the box is tight. Clipping then replaces every limit outside the
-    design space by the design-space limit, so sampling inside the box stays inside the design
-    space.
-
-    The half-width of coordinate ``i`` is ``h_i = sqrt(sum_j (R_ij a_j)^2)``, the Euclidean norm of
-    row ``i`` of ``R diag(a)``, with the rotation ``R`` and the semi-axes ``a``. In two dimensions,
-    with the angle ``theta``, this is ``h_1 = sqrt((a_1 cos(theta))^2 + (a_2 sin(theta))^2)`` and
-    ``h_2 = sqrt((a_1 sin(theta))^2 + (a_2 cos(theta))^2)``. The formula holds in any dimension, so
+    The box spans ``center - h`` to ``center + h``, where ``h_i`` is the support function of the
+    ellipse along coordinate axis ``i``. Each face of this box touches the ellipse at one point.
+    Clipping then replaces every limit outside the design space by the design-space limit, so
+    sampling inside the box stays inside the design space. The formula holds in any dimension, so
     the function accepts records of :func:`~designoptpy.core.geometry.ellipse_2d` and
     :func:`~designoptpy.core.geometry.ellipsoid_3d` alike.
 
@@ -204,18 +190,17 @@ def ellipse_sampling_box(ellipse: Ellipsoid, design_space: Box) -> Box:
 
     Notes
     -----
-    Theory: the ellipse is the set ``{c + R diag(a) u : ||u|| <= 1}``. Its largest extent along
-    the unit axis ``e_i`` is ``max over ||u|| <= 1 of e_i^T R diag(a) u = ||diag(a) R^T e_i||``,
-    by the Cauchy-Schwarz inequality. This largest extent in a direction is the *support
-    function* of the ellipse in that direction. The maximizing ``u`` gives the one point where
-    the face touches the ellipse. Clipping keeps every ellipse point that lies inside the design
-    space, so the clipped box still contains the whole part of the ellipse inside the domain.
+    The ellipse is the set ``{c + R diag(a) u : ||u|| <= 1}``. Its largest extent along the
+    unit axis ``e_i`` is ``max over ||u|| <= 1 of e_i^T R diag(a) u = ||diag(a) R^T e_i||``, by
+    the Cauchy-Schwarz inequality: the Euclidean norm of row ``i`` of ``R diag(a)``. In two
+    dimensions, with the angle ``theta``, ``h_1 = sqrt((a_1 cos(theta))^2 + (a_2 sin(theta))^2)``
+    and ``h_2 = sqrt((a_1 sin(theta))^2 + (a_2 cos(theta))^2)``. Clipping keeps every ellipse
+    point that lies inside the design space.
 
-    Numerical domain: the domain of ``Ellipsoid``, ordinary engineering magnitudes in double
-    precision. Beyond about ``1e154``, the squares inside ``numpy.linalg.norm`` overflow, NumPy
-    warns ("overflow encountered in multiply"), and the half-width is ``+inf``. Clipping then
-    returns the finite design-space limits in that coordinate, which is still the correct
-    clipped box, so no error follows.
+    Numerical domain: ordinary engineering magnitudes in double precision. Beyond about
+    ``1e154``, the squares inside ``numpy.linalg.norm`` overflow, NumPy warns ("overflow
+    encountered in multiply"), and the half-width is ``+inf``. Clipping then returns the finite
+    design-space limits in that coordinate, which is still the correct clipped box.
 
     Examples
     --------
@@ -265,25 +250,7 @@ def ellipse_score(samples: FloatArray, ellipse: Ellipsoid) -> FloatArray:
 
 
 def _checked_ellipses(ellipses: ArrayLike) -> FloatArray:
-    """Return the ellipse rows as a float64 matrix after the shape and value checks.
-
-    Parameters
-    ----------
-    ellipses : array_like
-        Rows ``[center_x, center_y, a, b, angle]``.
-
-    Returns
-    -------
-    FloatArray
-        Float64 matrix of shape ``(n, 5)`` with ``n >= 1``, finite values, and positive
-        semi-axis columns 2 and 3 (zero-based).
-
-    Raises
-    ------
-    ValueError
-        If the rows are not a finite real matrix with five columns and at least one row, or a
-        semi-axis is not positive.
-    """
+    """Return the ellipse rows as a float64 ``(n, 5)`` matrix; see :func:`ellipse_regions`."""
     try:
         rows = np.asarray(ellipses)
     except (TypeError, ValueError) as error:
@@ -359,7 +326,7 @@ def family_cost(design: ArrayLike, assignment: AssignmentScheme) -> float:
     The design holds one block per group, in group-label order:
     ``[x_group_0, y_group_0, x_group_1, y_group_1, ...]``. The block width is ``design.size / k``.
     ``k`` is the number of groups (component variants) and ``n_g`` the number of products in
-    group ``g``.
+    group ``g``. The module docstring explains the tradeoff that the cost models.
 
     Parameters
     ----------
@@ -371,7 +338,9 @@ def family_cost(design: ArrayLike, assignment: AssignmentScheme) -> float:
     Returns
     -------
     float
-        Finite cost of at least ``0.1 k`` for design values of ordinary magnitude.
+        Finite cost of at least ``0.1 k`` for design magnitudes below about ``1e150``. Beyond
+        that, the squares inside ``numpy.linalg.norm`` can overflow, and the cost becomes
+        ``+inf``.
 
     Raises
     ------
@@ -381,14 +350,10 @@ def family_cost(design: ArrayLike, assignment: AssignmentScheme) -> float:
 
     Notes
     -----
-    The overhead :data:`COMPONENT_OVERHEAD` per component variant rewards sharing. The size term
-    counts each product that uses a design (demand weighting). The division by ``sqrt(2)`` puts
-    each product's size term in ``[0, 1]``, because ``||x|| <= sqrt(2)`` in ``[0, 1]^2``. A smaller
-    design is cheaper, so each group prefers the point of its shared region nearest the origin.
-
-    Numerical domain: design magnitudes below about ``1e150``. Beyond that, the squares inside
-    ``numpy.linalg.norm`` can overflow, and the cost becomes ``+inf``. The designs of the study
-    lie in or near ``[0, 1]^2``, far inside this domain.
+    The size term counts each product that uses a design (demand weighting). The division by
+    ``sqrt(2)`` puts each product's size term in ``[0, 1]``, because ``||x|| <= sqrt(2)`` in
+    ``[0, 1]^2``. A smaller design is cheaper, so each group prefers the point of its shared
+    region nearest the origin.
     """
     groups = assignment.number_of_groups
     values = np.asarray(design)
@@ -408,17 +373,7 @@ def family_cost(design: ArrayLike, assignment: AssignmentScheme) -> float:
 
 
 def _checked_backoff(constraint_backoff: object) -> float:
-    """Return the constraint back-off as a float after the kind and domain checks.
-
-    Parameters
-    ----------
-    constraint_backoff : object
-        Candidate back-off value.
-
-    Returns
-    -------
-    float
-        The value as a finite, nonnegative float.
+    """Return the constraint back-off as a finite, nonnegative float.
 
     Raises
     ------
@@ -452,15 +407,11 @@ def backoff_slsqp_optimizer(
 
     The function passes ``constraint(x) + constraint_backoff`` instead of ``constraint(x)`` to
     :func:`~designoptpy.sso.family.scipy_bounded_optimizer`, which runs SciPy Sequential Least
-    Squares Programming (SLSQP). A solver design that satisfies the tightened inequality
-    ``c(x) + d <= 0`` keeps the margin ``d`` from the original boundary ``c(x) = 0``. The
-    objective, the bounds, the start, and the equality constraint reach the solver unchanged.
-    ``constraint_backoff=0.0`` gives plain SLSQP.
-
-    The function has the call shape of ``scipy_bounded_optimizer``: six positional inputs and
-    keyword-only settings. The family functions accept it through ``optimizer=`` and its settings
-    through ``optimizer_options=`` (for example ``{"constraint_backoff": 1e-4, "options":
-    {"maxiter": 100}}``).
+    Squares Programming (SLSQP). The objective, the bounds, the start, and the equality
+    constraint reach the solver unchanged. It has the call shape of ``scipy_bounded_optimizer``,
+    so the family functions accept it through ``optimizer=`` and its settings through
+    ``optimizer_options=`` (for example ``{"constraint_backoff": 1e-4, "options":
+    {"maxiter": 100}}``). The module docstring explains why the back-off is necessary.
 
     Parameters
     ----------
@@ -475,7 +426,10 @@ def backoff_slsqp_optimizer(
     equality_constraint : Callable[[FloatArray], FloatArray] | None, default=None
         Equality residual vector, feasible at zero, or ``None``. It is not tightened.
     constraint_backoff : float, default=0.0
-        Finite, nonnegative margin ``d`` added to every inequality residual.
+        Finite, nonnegative margin ``d`` added to every inequality residual. ``0.0`` gives plain
+        SLSQP. Tradeoff: an accepted design lies inside the boundary by about the back-off, so it
+        costs slightly more than a boundary design (to first order, the back-off times the
+        constraint multiplier).
     options : Mapping[str, object] | None, default=None
         SLSQP controls of ``scipy_bounded_optimizer``: ``maxiter``, ``ftol``, ``eps``, ``disp``,
         and ``finite_diff_rel_step``.
@@ -497,29 +451,18 @@ def backoff_slsqp_optimizer(
 
     Notes
     -----
-    Reason: the family workflows verify every proposal with an exact region-membership check;
-    bounds and membership have no allowance. The cheapest design of a group lies on a region
-    boundary. SLSQP stops there with a tiny positive violation, so the exact check rejects the
-    proposal, and the verified start design (the witness) stays. The back-off moves the solver
-    design inside. Only the solver sees the tightened problem: the workflow verifies the start
-    and the proposal against the original regions and constraints.
-
     The family inequality of each group is the membership-signed cumulative score of its member
     regions (:func:`~designoptpy.sso.family.component_cumulative_score`). Its value is at most
     zero exactly when every member region accepts the block. A residual at most ``-d`` therefore
     means that every member accepts the block and the variant-score aggregate of the member
     margins (default rule: their geometric mean) is at least ``d``. It does not bound each
-    member margin separately. A proposal that still fails the exact check is rejected, and the
-    verified start stays. The workflow passes the solver inequality already with finite
-    placeholders (``-inf`` as ``-1``, ``+inf`` as ``+1``), so every residual that this function
-    shifts is finite.
+    member margin separately, so a proposal can still fail the exact check; the workflow then
+    keeps the verified start. The workflow passes the solver inequality with finite
+    placeholders (``-inf`` as ``-1``, ``+inf`` as ``+1``), so every shifted residual is finite.
 
-    Unlike the back-off of ``designoptpy.point.solve`` and of the drone product-family study, the
-    bounds stay unchanged. SLSQP keeps the bounds, and the verification checks them exactly.
-
-    Tradeoff: an accepted design lies inside the boundary by about the back-off, so it costs
-    slightly more than a boundary design (to first order, the back-off times the constraint
-    multiplier).
+    The bounds stay unchanged, unlike the back-off of ``designoptpy.point.solve`` and of the
+    drone product-family study: SLSQP keeps the bounds, and the verification checks them
+    exactly.
     """
     backoff = _checked_backoff(constraint_backoff)
     tightened: Callable[[FloatArray], FloatArray] | None = None
@@ -527,18 +470,7 @@ def backoff_slsqp_optimizer(
         inequality = constraint
 
         def shifted(design: FloatArray) -> FloatArray:
-            """Return the inequality residuals plus the back-off.
-
-            Parameters
-            ----------
-            design : FloatArray
-                Design vector supplied by the solver.
-
-            Returns
-            -------
-            FloatArray
-                ``constraint(design) + constraint_backoff`` as a float vector.
-            """
+            """Return ``constraint(design) + constraint_backoff`` as a float vector."""
             return np.asarray(inequality(design), dtype=np.float64) + backoff
 
         tightened = shifted
@@ -586,8 +518,7 @@ class EllipseFamilyResult(ImmutableArrayRecord):
         One record per genetic-algorithm run, in run order; ``()`` when the metaheuristic was
         disabled. Each record keeps the genetic output (``metaheuristic_output``), the
         conclusive answers of the run (``assignment_results`` and ``subset_results``), the
-        counters (``diagnostics``), and ``final_status``. ``"certified-infeasible"`` there is a
-        proof; ``"search-miss"`` proves nothing.
+        counters (``diagnostics``), and ``final_status``.
     heuristic_seconds : float | None
         Wall-clock time (``time.perf_counter``) of the grouping plus its cost solve; ``None``
         when the heuristic was disabled.
@@ -633,29 +564,15 @@ class EllipseFamilyResult(ImmutableArrayRecord):
 
     @property
     def sampling_boxes(self) -> tuple[Box, ...]:
-        """Return the sampling box of each region, in product order.
-
-        No call-time inputs.
-
-        Returns
-        -------
-        tuple[Box, ...]
-            The tight bounding box of each ellipse, clipped to the design space.
-        """
+        """Return the sampling box of each region, in product order."""
         return tuple(region.sampling_box for region in self.regions)
 
     @property
     def failed_runs(self) -> tuple[bool, ...]:
-        """Return whether each genetic-algorithm run failed to reach a verified design.
+        """Return, per genetic-algorithm run, whether the selected assignment has no finite cost.
 
-        No call-time inputs.
-
-        Returns
-        -------
-        tuple[bool, ...]
-            One flag per run: true when the cost of the selected assignment is not finite.
-            For a family with at least one product, a flag is true exactly when the run's
-            ``final_status`` is not ``"feasible"``.
+        For a family with at least one product, a flag is true exactly when the run's
+        ``final_status`` is not ``"feasible"``.
         """
         return tuple(
             not math.isfinite(run.candidate.optimization.cost) for run in self.metaheuristic_runs
@@ -663,18 +580,7 @@ class EllipseFamilyResult(ImmutableArrayRecord):
 
 
 def _verified(candidate: FamilyOptimizationCandidate | None) -> bool:
-    """Return whether a candidate has a verified design with a finite cost.
-
-    Parameters
-    ----------
-    candidate : FamilyOptimizationCandidate | None
-        Candidate to test, or ``None``.
-
-    Returns
-    -------
-    bool
-        True when the candidate has a design and a finite cost.
-    """
+    """Return whether a candidate (or ``None``) has a design with a finite cost."""
     return (
         candidate is not None
         and candidate.optimization.design is not None
@@ -683,44 +589,17 @@ def _verified(candidate: FamilyOptimizationCandidate | None) -> bool:
 
 
 def _products(members: Sequence[int]) -> str:
-    """Return zero-based product indices as one-based text such as ``"1, 3, 4"``.
-
-    Parameters
-    ----------
-    members : Sequence[int]
-        Zero-based product indices.
-
-    Returns
-    -------
-    str
-        One-based product numbers separated by commas.
-    """
+    """Return zero-based product indices as one-based text such as ``"1, 3, 4"``."""
     return ", ".join(str(member + 1) for member in members)
 
 
 def _mask_products(pattern: Sequence[bool] | np.ndarray) -> str:
-    """Return the one-based products of a pattern row, for example ``"1, 3, 4"`` for ``1011``.
-
-    Parameters
-    ----------
-    pattern : Sequence[bool] | numpy.ndarray
-        One pattern row; entry ``i`` selects product ``i + 1``.
-
-    Returns
-    -------
-    str
-        One-based numbers of the selected products.
-    """
+    """Return the one-based products of a pattern row, for example ``"1, 3, 4"`` for ``1011``."""
     return _products([index for index, selected in enumerate(pattern) if selected])
 
 
 def _outcome(result: SubproblemResult) -> str:
     """Return the verified cost of one cost solve and which design the workflow kept.
-
-    Parameters
-    ----------
-    result : SubproblemResult
-        Verified result of one assignment.
 
     Returns
     -------
@@ -747,30 +626,12 @@ def _outcome(result: SubproblemResult) -> str:
 
 
 def _blocks(design: FloatArray, assignment: AssignmentScheme) -> FloatArray:
-    """Return a packed family design as one row per group.
-
-    Parameters
-    ----------
-    design : FloatArray
-        Packed design, one block per group in group-label order.
-    assignment : AssignmentScheme
-        Assignment whose groups define the blocks.
-
-    Returns
-    -------
-    FloatArray
-        Matrix of shape ``(k, block_width)``.
-    """
+    """Return a packed family design as one row per group, shape ``(k, block_width)``."""
     return np.reshape(design, (assignment.number_of_groups, -1))
 
 
 def _candidate_record(candidate: FamilyOptimizationCandidate) -> dict[str, object]:
     """Return the plain ``Results.json`` values of one verified cost solve.
-
-    Parameters
-    ----------
-    candidate : FamilyOptimizationCandidate
-        Assignment and its verified cost solve.
 
     Returns
     -------
@@ -805,11 +666,6 @@ def _draw_outlines(axes: Axes, ellipses: FloatArray, *, labeled: bool) -> None:
         True adds the legend label ``product <i>``, the gid ``product-region-<i>``, and the
         product number at the center (gid ``product-label-<i>``); ``i`` is zero-based in the
         gids and one-based in the texts.
-
-    Returns
-    -------
-    None
-        No return value.
     """
     from matplotlib import patheffects
 
@@ -849,18 +705,7 @@ def _draw_outlines(axes: Axes, ellipses: FloatArray, *, labeled: bool) -> None:
 
 
 def _format_design_axes(axes: Axes) -> None:
-    """Apply the shared limits, scale, and labels of a design-space panel.
-
-    Parameters
-    ----------
-    axes : matplotlib.axes.Axes
-        Panel to format.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Apply the shared limits, scale, and labels of a design-space panel."""
     axes.set_xlim(0.0, 1.0)
     axes.set_ylim(0.0, 1.0)
     # Both coordinates are design values of one unit, so the axes use one screen scale.
@@ -883,8 +728,8 @@ def _draw_region_figure(ellipses: FloatArray, boxes: Sequence[Box]) -> Figure:
     Returns
     -------
     Figure
-        Figure of size 6.4 by 5.6 inches. Gids: ``product-region-<i>``, ``product-label-<i>``,
-        and ``sampling-box-<i>`` (zero-based ``i``).
+        Square figure of ``figure_size("square")``. Gids: ``product-region-<i>``,
+        ``product-label-<i>``, and ``sampling-box-<i>`` (zero-based ``i``).
     """
     import matplotlib.pyplot as plt
     from matplotlib.patches import Rectangle
@@ -1000,8 +845,8 @@ def _draw_cost_figure(
     Returns
     -------
     Figure
-        Figure of size 6.4 by 4.4 inches. Gids: ``assignment-costs``, ``minimum-cost-line``,
-        ``heuristic-cost``, and ``metaheuristic-costs``.
+        Landscape figure of ``figure_size("landscape")``. Gids: ``assignment-costs``,
+        ``minimum-cost-line``, ``heuristic-cost``, and ``metaheuristic-costs``.
     """
     import matplotlib.pyplot as plt
     from matplotlib.ticker import MaxNLocator
@@ -1074,44 +919,14 @@ def _draw_cost_figure(
 
 
 def _checked_flag(value: object, name: str) -> bool:
-    """Return a Boolean input unchanged after the kind check.
-
-    Parameters
-    ----------
-    value : object
-        Candidate flag.
-    name : str
-        Input name for the error message.
-
-    Returns
-    -------
-    bool
-        The flag.
-
-    Raises
-    ------
-    TypeError
-        If the value is not a Boolean.
-    """
+    """Return a Python or NumPy Boolean as ``bool``; raise TypeError for any other value."""
     if not isinstance(value, (bool, np.bool_)):
         raise TypeError(f"{name} must be a Boolean")
     return bool(value)
 
 
 def _seed(rng: np.random.Generator | int | None) -> int | None:
-    """Return the integer seed of ``rng`` for ``Results.json``, or ``None``.
-
-    Parameters
-    ----------
-    rng : numpy.random.Generator | int | None
-        The ``rng`` argument of :func:`run`.
-
-    Returns
-    -------
-    int | None
-        ``rng`` as an integer when it is a Python or NumPy integer that is not a Boolean;
-        otherwise ``None``, because a generator or fresh entropy has no seed to record.
-    """
+    """Return ``rng`` as an integer seed for ``Results.json``; ``None`` if it is not one."""
     if isinstance(rng, (int, np.integer)) and not isinstance(rng, (bool, np.bool_)):
         return int(rng)
     return None
@@ -1165,14 +980,20 @@ def run(
         Positive SLSQP iteration limit of every cost solve.
     constraint_backoff : float, default=1e-4
         Finite, nonnegative margin that :func:`backoff_slsqp_optimizer` adds to every solver
-        inequality. ``0.0`` gives plain SLSQP.
+        inequality. ``0.0`` gives plain SLSQP, whose boundary designs the exact check can reject.
+        A larger back-off costs slightly more per accepted design.
     maximum_assignments : int, default=5000
         Positive limit of the exhaustive enumeration: both the number of assignments ``B(n)``
-        and the number of sharing patterns ``2^n - 1`` must not exceed it. Checked only when
+        (the Bell number) and the number of sharing patterns ``2^n - 1`` must not exceed it.
+        ``B(8) = 4140`` is the largest Bell number below the default limit; nine products
+        (``B(9) = 21147``) need a larger limit. Checked before any work, only when
         ``run_exhaustive`` is true.
     rng : numpy.random.Generator | int | None, default=4
         Seed or generator of the genetic algorithm, converted once with
-        ``numpy.random.default_rng``. The default seed makes the default run reproducible.
+        ``numpy.random.default_rng``. Run ``i`` uses child stream ``i`` of
+        ``generator.spawn(number_runs)``, so a run's stream does not depend on the number of
+        runs. The heuristic, the pattern validation, and every cost solve draw no random
+        numbers. The default seed makes the default run reproducible.
     results_folder : str | pathlib.Path | None, default="RESULTS"
         Parent of a new ``<results_folder>/product_family_ellipses/<timestamp>`` run folder. A
         relative path starts at the current folder. The run folder receives ``Console
@@ -1204,31 +1025,11 @@ def run(
 
     Notes
     -----
-    Enumeration guard: ``n`` products have ``B(n)`` assignments (the Bell number) and
-    ``2^n - 1`` sharing patterns. The guard checks both against ``maximum_assignments`` before
-    any work. ``B(8) = 4140`` is the largest Bell number below the default limit; nine products
-    (``B(9) = 21147``) need a larger limit.
-
-    Constraint back-off: the exact membership check of the family workflows rejects the solver
-    designs that stop on an ellipse boundary with a tiny violation, and then keeps the verified
-    start. The back-off moves these designs inside. Tradeoff: an accepted design costs slightly
-    more than a boundary design (to first order, the back-off times the constraint multiplier).
-
-    Random streams: run ``i`` uses child stream ``i`` of ``generator.spawn(number_runs)``, so a
-    run's stream does not depend on the number of runs. The heuristic, the pattern validation,
-    and every cost solve draw no random numbers.
-
-    What each method proves: a witnessed group or pattern proves that its products can share a
-    design. A certified-infeasible pattern proves that they cannot. A search miss proves
-    nothing; an assignment with an unresolved group is not optimized. Every reported cost
-    belongs to a verified design, but each cost solve is local, so no result certifies a global
-    optimum. The genetic algorithm can stop before it finds the best assignment.
-
-    Incomplete heuristic: the clique search raises ``ValueError`` when it finds no witnessed
-    group for a product and the witness search of the product alone also misses. The call does
-    not treat that stop as an error. It searches each product alone again and reports the
-    products without a witness (``heuristic_unresolved``). It runs no heuristic cost solve and
-    continues with the other methods.
+    The clique search raises ``ValueError`` when it finds no witnessed group for a product and
+    the witness search of the product alone also misses. The call does not treat that stop as an
+    error. It searches each product alone again, reports the products without a witness
+    (``heuristic_unresolved``), runs no heuristic cost solve, and continues with the other
+    methods.
     """
     rows = _checked_ellipses(ellipses)
     regions = ellipse_regions(rows)
@@ -1308,15 +1109,7 @@ def run(
         folder = None if archive is None else archive.path
 
         def checkpoint() -> None:
-            """Write ``Results.json`` with the results so far, when a run folder exists.
-
-            No call-time inputs.
-
-            Returns
-            -------
-            None
-                No return value. The file is replaced atomically.
-            """
+            """Replace ``Results.json`` atomically with the results so far, if a folder exists."""
             if folder is not None:
                 write_run_results(
                     folder,
@@ -1546,18 +1339,7 @@ def run(
             )
 
             def run_started(index: int) -> None:
-                """Print that a genetic-algorithm run starts.
-
-                Parameters
-                ----------
-                index : int
-                    Zero-based run index.
-
-                Returns
-                -------
-                None
-                    No return value.
-                """
+                """Print that the genetic-algorithm run of zero-based ``index`` starts."""
                 print(f"  run {index + 1} of {runs_count} started", flush=True)
 
             method_started = time.perf_counter()

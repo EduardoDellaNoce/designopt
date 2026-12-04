@@ -1,12 +1,23 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Provide the Qt widgets that the Qt library does not offer: a range slider and a color swatch.
+"""Qt widgets and icons that the X-Ray window needs and the Qt library does not offer.
+
+The module holds a range slider, a color swatch, a legend strip, focus marks, a row that wraps
+its controls, and small icons of plot marks. It also holds the tick rules that the sliders and
+the projection axes share, so one value has one tick text everywhere.
 
 A range slider has two handles on one track, so it edits a lower and an upper value together.
-The Qt library has only a single-value slider. The color swatch is a button that shows one color
-and opens the color dialog of the operating system. The module also holds the tick formatter that
-the sliders and the projections share, so one value has one tick text everywhere.
+Qt has only a single-value slider.
+
+Keyboard focus marks. Every focusable control shows the same mark: a ring in one focus color.
+The Fusion style marks the focus of a field, a combo box, a check box, or a tab bar only with a
+thin light line, or not at all. A uniform ring shows a keyboard user where the next key press
+goes.
+
+Wrapping. A line of fixed controls sets a minimum width for the whole window. A wrapping row
+moves its trailing group of controls to a second line when the panel is too narrow, so the row
+needs only the width of its wider group.
 """
 
 from __future__ import annotations
@@ -60,8 +71,8 @@ _TICK_LENGTH = 5.0
 # Gap in pixels between a tick mark and its label. It keeps the focus ring around a handle clear of
 # the label below it.
 _TICK_LABEL_GAP = 9.0
-# Keyboard focus color of every control: buttons in the window style sheet, the ring of
-# FocusRing, and the ring around a slider handle. It has a contrast of about 6:1 against white.
+# Keyboard focus color of every control: the ring of FocusRing, the mark of TabFocusMark, and the
+# ring around a slider handle. It has a contrast of about 6:1 against white.
 FOCUS_COLOR = "#1f5fbf"
 # Gap in pixels between a focused control and its focus ring, and the ring width.
 _FOCUS_GAP = 2.0
@@ -89,16 +100,15 @@ def tick_formatter(lower: float, upper: float) -> Formatter | None:
     Returns
     -------
     matplotlib.ticker.Formatter or None
-        An engineering formatter when the larger magnitude is at least 10,000. It writes 250000
+        An engineering formatter when the larger magnitude is at least 10,000: it writes 250000
         as ``250k`` and 1000000 as ``1M``. None keeps the default formatter of the caller.
 
     Notes
     -----
-    Without a prefix, Matplotlib writes large values with one shared power-of-ten factor, such
-    as x10^6, beside the axis. On a small projection, that factor collides with the axis label.
-    An International System of Units (SI) prefix keeps the scale inside every tick label.
-    Small values keep the default format, because the prefix ``m`` (milli) could be read as the
-    unit metre.
+    Without a prefix, Matplotlib writes large values with one shared power-of-ten factor, such as
+    x10^6, beside the axis. On a small projection, that factor collides with the axis label. An
+    International System of Units (SI) prefix keeps the scale inside every tick label. Small values
+    keep the default format, because the prefix ``m`` (milli) could be read as the unit metre.
     """
     if max(abs(lower), abs(upper)) >= _PREFIX_MAGNITUDE:
         return EngFormatter(sep="")
@@ -109,48 +119,30 @@ def tick_formatter(lower: float, upper: float) -> Formatter | None:
 # asks for them again, so the results of the recent inputs are kept.
 @lru_cache(maxsize=1024)
 def tick_values(lower: float, upper: float, count: int) -> tuple[float, ...]:
-    """Return round tick values, and include both limits when a round step allows it.
+    """Return round tick values, with both limits included when a round step allows it.
+
+    The function tries the interval counts from ``count`` down to 1 and keeps the first set of
+    round ticks that starts and ends at the limits, because a tick at each end shows the full range.
+    Limits that no round step reaches keep the ticks of ``count`` intervals. The results of the
+    1,024 most recent inputs are cached.
 
     Parameters
     ----------
     lower, upper : float
         Finite track limits with ``lower < upper``.
     count : int
-        Positive largest number of tick intervals that fit the track.
+        Largest number of tick intervals that fit the track, at least 1.
 
     Returns
     -------
     tuple of float
-        Tick values inside the limits, in increasing order. The tuple is immutable, because
-        later calls with the same inputs return the same cached tuple.
-
-    Notes
-    -----
-    A tick at each end shows the full range of the interval. The function therefore tries the
-    interval counts from ``count`` down to one. It keeps the first set of round ticks that starts
-    and ends at the limits. Limits that no round step reaches keep the ticks of ``count``
-    intervals. The sliders and the projection axes use this function, so one bound shows the same
-    ticks on both.
-
-    The function is pure, so a cache of the 1,024 most recent inputs returns the same values
-    without new Matplotlib locator searches. Equal float inputs share an entry; ``0.0`` and
-    ``-0.0`` give the same ticks.
+        Tick values inside the limits, in increasing order. The tuple is shared by later calls
+        with equal inputs, so it is immutable.
     """
     tolerance = 1e-9 * (upper - lower)
 
     def inside(intervals: int) -> tuple[float, ...]:
-        """Return the round ticks of one interval count that lie inside the limits.
-
-        Parameters
-        ----------
-        intervals : int
-            Positive largest number of tick intervals.
-
-        Returns
-        -------
-        tuple of float
-            Tick values inside the limits. Rounding can place a tick just outside a limit.
-        """
+        """Return the round ticks of one interval count inside the limits, up to rounding."""
         ticks = MaxNLocator(nbins=intervals, steps=list(_TICK_STEPS)).tick_values(lower, upper)
         return tuple(
             float(tick) for tick in ticks if lower - tolerance <= tick <= upper + tolerance
@@ -168,6 +160,9 @@ def marker_icon(
 ) -> QPixmap:
     """Draw one Matplotlib marker shape as a small icon, for labels outside the plots.
 
+    The icon uses the path of the drawn marker, so a label shows the same shape as the plot. Shape,
+    not only color, then separates the classes for a reader who cannot separate the colors.
+
     Parameters
     ----------
     path : matplotlib.path.Path
@@ -177,7 +172,7 @@ def marker_icon(
     filled : bool
         True fills the outline, as for a dot. False strokes it, as for a cross.
     size : int, default=16
-        Height of the icon, and its width without ``width``, in pixels.
+        Icon height in pixels, and the width when ``width`` is None.
     width : int or None, default=None
         Icon width in pixels. A wider icon centers the marker, so marker and line icons of one
         legend share one width.
@@ -186,12 +181,6 @@ def marker_icon(
     -------
     QPixmap
         Transparent icon with the marker centered and scaled to fit.
-
-    Notes
-    -----
-    The icon uses the path of the drawn marker, so a label shows the same shape as the plot. A
-    shape that only a color separates from another shape would not help a reader who cannot
-    separate the two colors.
     """
     pixmap = QPixmap(size if width is None else width, size)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -226,11 +215,11 @@ def line_icon(
     color : str
         Qt color name of the line.
     width : float
-        Line width in points. The icon converts it to pixels.
+        Line width in points.
     dashed : bool
         True draws dashes, as for the current solution box.
     gap : str or None, default=None
-        Qt color name of the gaps between dashes, or None for transparent gaps.
+        Qt color name of the gaps between dashes. None gives transparent gaps.
     size : QSize or None, default=None
         Icon size in pixels. None gives 22 by 16 pixels.
 
@@ -264,13 +253,12 @@ def patch_icon(face: str, edge: str, size: QSize | None = None, hatch: str = "")
     Parameters
     ----------
     face, edge : str
-        Qt color names of the fill and of the border and the hatch.
+        Qt color names of the fill, and of the border and the hatch.
     size : QSize or None, default=None
         Icon size in pixels. None gives 22 by 16 pixels.
     hatch : str, default=""
         Matplotlib hatch of the area, such as ``"////"`` or ``"...."``. Its first character
-        selects the nearest Qt brush pattern: diagonal, dotted, vertical, horizontal, or
-        crossed lines. The empty text draws no hatch.
+        selects the nearest Qt brush pattern. The empty text draws no hatch.
 
     Returns
     -------
@@ -306,28 +294,21 @@ _HATCH_PATTERNS = {
 
 
 class LegendStrip(QWidget):
-    """Show legend entries, each an icon and a text, in rows of related entries.
+    """Legend entries, each an icon and a text, in rows of related entries.
+
+    Each group of entries, such as the sample classes or the box marks, starts a new row. Its
+    entries flow from left to right and wrap to a further row only when the strip is too narrow;
+    a wrapped group spreads its entries evenly over its rows. The strip uses the window font and
+    the icons of the other pages, so a class marker looks the same everywhere.
 
     Parameters
     ----------
     parent : QWidget or None, default=None
         Qt parent widget.
-
-    Notes
-    -----
-    Qt draws the strip with the window font and the icon renderer of the other pages, so a class
-    marker looks the same in the legend, on the Quantities tab, and on the Inspect tab. Each group
-    of entries, such as the sample classes or the box marks, starts a new row. Its entries flow
-    from left to right with their natural widths and wrap to a further row only when the strip is
-    too narrow. A wrapped group spreads its entries evenly over its rows. Related entries
-    therefore stay together, and the strip uses as few rows as the width allows.
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        """Create the empty strip.
-
-        The inputs are documented by the class, and the method returns None.
-        """
+        """Create the empty, hidden strip."""
         super().__init__(parent)
         self._groups: list[list[QWidget]] = []
         self._lines: list[list[QWidget]] = []
@@ -339,23 +320,18 @@ class LegendStrip(QWidget):
         self.hide()
 
     def set_entries(self, entries: list[tuple[QPixmap, str, int]]) -> None:
-        """Show new entries, replacing the earlier ones.
+        """Show new entries in place of the earlier ones.
 
         Parameters
         ----------
         entries : list of tuple[QPixmap, str, int]
-            Icon, plain text, and group number of each entry, in legend order. Entries with one
-            group number share rows. An empty list hides the strip.
-
-        Returns
-        -------
-        None
-            No return value.
+            Icon, plain text, and group number of each entry, in legend order. Consecutive entries
+            with one group number share rows. An empty list hides the strip.
 
         Notes
         -----
         Qt deletes a replaced entry only when control returns to its event loop. The entry is
-        hidden at once, so it never shows on top of the new entries, also in a caller that
+        hidden at once, so it never shows on top of the new entries, also for a caller that
         processes events without returning to the event loop.
         """
         for old_group in self._groups:
@@ -384,15 +360,7 @@ class LegendStrip(QWidget):
         self._reflow()
 
     def entry_texts(self) -> list[str]:
-        """Return the texts of the shown entries, in legend order.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        list of str
-            Entry texts.
-        """
+        """Return the texts of the shown entries, in legend order."""
         texts = []
         for group in self._groups:
             for item in group:
@@ -402,48 +370,18 @@ class LegendStrip(QWidget):
 
     @override
     def resizeEvent(self, event: QResizeEvent) -> None:
-        """Flow the entries again after the strip width changed.
-
-        Parameters
-        ----------
-        event : QResizeEvent
-            Qt resize event.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Flow the entries again for the new width."""
         super().resizeEvent(event)
         self._reflow()
 
     def _reflow(self) -> None:
-        """Break each group into rows that fit the width, and rebuild the rows when they change.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Break each group into rows that fit the width, and rebuild the rows when they change."""
         margins = self._rows.contentsMargins()
         room = max(self.width() - margins.left() - margins.right(), 1)
         lines: list[list[QWidget]] = []
 
         def width_of(line: list[QWidget]) -> int:
-            """Return the width of one row of entries with the spacing between them.
-
-            Parameters
-            ----------
-            line : list of QWidget
-                Entries of one row.
-
-            Returns
-            -------
-            int
-                Width in pixels.
-            """
+            """Return the width in pixels of one row of entries, with the spacing between them."""
             return sum(item.sizeHint().width() for item in line) + self._spacing * (len(line) - 1)
 
         for group in self._groups:
@@ -487,16 +425,19 @@ class LegendStrip(QWidget):
 class RangeSlider(QWidget):
     """Edit one closed interval with two handles on a track that has numbered ticks.
 
-    The track spans the limits. The band between the handles is the current interval. Pressing
-    the mouse selects the nearer handle, and moving the mouse moves that handle. A handle stops
-    at the limit on its side and at the other handle, so the lower value never exceeds the upper
-    value. The values are floating-point numbers. The slider has no steps, because a step would
-    round a bound.
+    The track spans the limits, and the band between the handles is the interval. A mouse press
+    selects the nearer handle, and moving the mouse moves it. A handle stops at the limit on its
+    side and at the other handle, so the lower value never exceeds the upper value. The values are
+    continuous: a step would round a bound.
 
-    The keyboard also moves the handles, so the slider works without a mouse. Tab moves the
-    focus from the lower handle to the upper handle before it leaves the slider, and Shift+Tab
-    moves it back. The arrow keys move the focused handle by one hundredth of the track, Page Up
-    and Page Down by one tenth, and Home and End move it to the limit on its side.
+    The keyboard also moves the handles. Tab moves the focus from the lower handle to the upper
+    handle before it leaves the slider, and Shift+Tab moves it back. The arrow keys move the
+    focused handle by one hundredth of the track, Page Up and Page Down by one tenth, and Home and
+    End move it to the limit on its side.
+
+    Only a pointer gesture or a key press emits ``values_changed(lower, upper)``. A method call
+    changes the values without a signal, so the owner can show an accepted value without repeating
+    the edit.
 
     Parameters
     ----------
@@ -505,17 +446,11 @@ class RangeSlider(QWidget):
     lower, upper : float
         Initial finite values inside the limits with ``lower <= upper``.
     accent : str, default="#1f5fbf"
-        Qt color name of the band between the handles and of the handle borders. The window
-        passes the color of the draggable box lines, so the slider and the projections show the
-        solution box in one color.
+        Qt color name of the band and of the handle borders. The window passes the color of the
+        draggable box lines, so the slider and the projections show the solution box in one color.
+        A disabled slider draws them in gray.
     parent : QWidget or None, default=None
         Qt parent widget.
-
-    Notes
-    -----
-    A method call changes the values without a signal. Only a pointer gesture or a key press
-    emits ``values_changed``. The owner can therefore show an accepted value without repeating the
-    edit.
     """
 
     values_changed = Signal(float, float)
@@ -529,10 +464,7 @@ class RangeSlider(QWidget):
         accent: str = "#1f5fbf",
         parent: QWidget | None = None,
     ) -> None:
-        """Store the limits, the values, and the accent color, and fix the slider height.
-
-        The inputs are documented by the class, and the method returns None.
-        """
+        """Store the limits, the values, and the accent color, and fix the slider height."""
         super().__init__(parent)
         self._limits = (float(lower_limit), float(upper_limit))
         self._values = (float(lower), float(upper))
@@ -545,15 +477,7 @@ class RangeSlider(QWidget):
 
     @override
     def sizeHint(self) -> QSize:
-        """Return the preferred slider size: track, ticks, and one line of tick labels.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        QSize
-            Preferred width and height in device-independent pixels.
-        """
+        """Return the preferred size: the track, the ticks, and one line of tick labels."""
         return QSize(
             240,
             int(_TRACK_TOP + _TRACK_HEIGHT + _TICK_LENGTH + _TICK_LABEL_GAP)
@@ -562,27 +486,11 @@ class RangeSlider(QWidget):
         )
 
     def values(self) -> tuple[float, float]:
-        """Return the current lower and upper values.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        tuple[float, float]
-            Lower value and upper value, with lower not above upper.
-        """
+        """Return the lower and the upper value."""
         return self._values
 
     def limits(self) -> tuple[float, float]:
-        """Return the track limits.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        tuple[float, float]
-            Lower limit and upper limit.
-        """
+        """Return the lower and the upper track limit."""
         return self._limits
 
     def set_state(self, limits: tuple[float, float], values: tuple[float, float]) -> None:
@@ -594,11 +502,6 @@ class RangeSlider(QWidget):
             Finite lower and upper track limits.
         values : tuple[float, float]
             Finite lower and upper values inside the limits.
-
-        Returns
-        -------
-        None
-            No return value.
         """
         new_limits = (float(limits[0]), float(limits[1]))
         new_values = (float(values[0]), float(values[1]))
@@ -607,36 +510,14 @@ class RangeSlider(QWidget):
             self.update()
 
     def _position_of(self, value: float) -> float:
-        """Convert a value to a horizontal widget coordinate.
-
-        Parameters
-        ----------
-        value : float
-            Value inside the limits.
-
-        Returns
-        -------
-        float
-            Pixel coordinate on the track. Equal limits map to the track start.
-        """
+        """Return the horizontal widget coordinate of a value; equal limits give the track start."""
         lower, upper = self._limits
         span = upper - lower
         fraction = (value - lower) / span if span > 0 else 0.0
         return _HORIZONTAL_MARGIN + fraction * max(self.width() - 2 * _HORIZONTAL_MARGIN, 1.0)
 
     def _value_at(self, position: float) -> float:
-        """Convert a horizontal widget coordinate to a value inside the limits.
-
-        Parameters
-        ----------
-        position : float
-            Pixel coordinate. A coordinate beyond the track gives the nearer limit.
-
-        Returns
-        -------
-        float
-            Value inside the limits.
-        """
+        """Return the value at a horizontal widget coordinate, clipped to the limits."""
         lower, upper = self._limits
         length = max(self.width() - 2 * _HORIZONTAL_MARGIN, 1.0)
         fraction = min(max((position - _HORIZONTAL_MARGIN) / length, 0.0), 1.0)
@@ -644,22 +525,10 @@ class RangeSlider(QWidget):
 
     @override
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        """Select the handle nearer to the pointer and move it to the pointer.
+        """Select the handle nearer to the pointer and move it there; only the left button acts.
 
-        Parameters
-        ----------
-        event : QMouseEvent
-            Press event. Only the left button acts.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        Two handles at one position have equal distances. The pointer side then selects the
-        handle, because only the handle on that side can move toward the pointer.
+        Two handles at one position have equal distances. The pointer side then selects the handle,
+        because only the handle on that side can move toward the pointer.
         """
         if event.button() != Qt.MouseButton.LeftButton:
             return
@@ -675,67 +544,29 @@ class RangeSlider(QWidget):
 
     @override
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        """Move the selected handle while the left button stays pressed.
-
-        Parameters
-        ----------
-        event : QMouseEvent
-            Move event that holds the pointer position.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Move the selected handle while the left button stays pressed."""
         if self._active_handle is not None:
             self._move_active_handle(event.position().x())
 
     @override
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        """Finish the handle movement.
-
-        Parameters
-        ----------
-        event : QMouseEvent
-            Release event, which holds no needed value.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Finish the handle movement."""
         self._active_handle = None
 
     def _move_active_handle(self, position: float) -> None:
-        """Move the selected handle to a pointer coordinate and report changed values.
-
-        Parameters
-        ----------
-        position : float
-            Horizontal widget coordinate of the pointer.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Move the selected handle to a pointer coordinate."""
         if self._active_handle is not None:
             self._set_handle(self._active_handle, self._value_at(position))
 
     def _set_handle(self, handle: int, value: float) -> None:
-        """Move one handle to a value, stop it at its limit and at the other handle, and report.
+        """Move one handle, stop it at its limit and at the other handle, and emit a change.
 
         Parameters
         ----------
         handle : int
             0 for the lower handle, 1 for the upper handle.
         value : float
-            Proposed value. A value beyond the limit or the other handle stops there.
-
-        Returns
-        -------
-        None
-            No return value. Changed values emit ``values_changed``.
+            Proposed value.
         """
         lower, upper = self._values
         if handle == 0:
@@ -749,18 +580,7 @@ class RangeSlider(QWidget):
 
     @override
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        """Move the focused handle with the arrow, page, Home, and End keys.
-
-        Parameters
-        ----------
-        event : QKeyEvent
-            Key event. Other keys pass to the parent widget.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Move the focused handle with the arrow, page, Home, and End keys; pass other keys on."""
         key = event.keyCombination().key()
         span = self._limits[1] - self._limits[0]
         steps = {
@@ -795,7 +615,8 @@ class RangeSlider(QWidget):
         Returns
         -------
         bool
-            True when the focus moved to the other handle of this slider.
+            True when the focus moved: to the other handle, or, through the base method, to another
+            control.
         """
         if next and self._focus_handle == 0:
             self._focus_handle = 1
@@ -808,18 +629,7 @@ class RangeSlider(QWidget):
 
     @override
     def focusInEvent(self, event: QFocusEvent) -> None:
-        """Focus the lower handle after Tab and the upper handle after Shift+Tab.
-
-        Parameters
-        ----------
-        event : QFocusEvent
-            Focus event with the reason of the focus change.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Focus the lower handle after Tab and the upper handle after Shift+Tab."""
         if event.reason() == Qt.FocusReason.TabFocusReason:
             self._focus_handle = 0
         elif event.reason() == Qt.FocusReason.BacktabFocusReason:
@@ -829,18 +639,7 @@ class RangeSlider(QWidget):
 
     @override
     def focusOutEvent(self, event: QFocusEvent) -> None:
-        """Redraw the handles without the focus mark.
-
-        Parameters
-        ----------
-        event : QFocusEvent
-            Focus event.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Draw the handles again without the focus ring."""
         super().focusOutEvent(event)
         self.update()
 
@@ -848,22 +647,8 @@ class RangeSlider(QWidget):
     def paintEvent(self, event: QPaintEvent) -> None:
         """Draw the track, the band of the interval, the ticks, and the two handles.
 
-        Parameters
-        ----------
-        event : QPaintEvent
-            Paint event, which holds no needed value.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The band uses the accent color, the color of the draggable box lines. The tick texts use
-        the formatter of the projections, so a bound reads the same on the slider and on the
-        axis. A disabled slider draws the band and the handles in gray, as Qt draws other
-        disabled controls.
+        The tick texts use the formatter of the projections, so a bound reads the same on the slider
+        and on the axis.
         """
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -922,13 +707,11 @@ class RangeSlider(QWidget):
 
 
 class _RingAboveStyle(QProxyStyle):
-    """Ask a focus frame to sit above its control, in the nearest window or scroll viewport.
+    """Style that places a focus frame above its control, in the nearest window or scroll viewport.
 
-    Notes
-    -----
-    Without this style hint (``SH_FocusFrame_AboveWidget``), Qt places a focus frame in the
-    direct parent of the control and below it. A control in a tight cell, such as the row revert
-    button, then clips its own ring.
+    Without the style hint ``SH_FocusFrame_AboveWidget``, Qt places a focus frame in the direct
+    parent of the control and below it. A control in a tight cell, such as the row revert button,
+    then clips its own ring.
     """
 
     @override
@@ -939,88 +722,41 @@ class _RingAboveStyle(QProxyStyle):
         widget: QWidget | None = None,
         returnData: QStyleHintReturn | None = None,
     ) -> int:
-        """Return 1 for the focus-frame placement hint, else the base answer.
-
-        Parameters
-        ----------
-        hint : QStyle.StyleHint
-            Requested hint.
-        option : QStyleOption or None, default=None
-            Style option of the request.
-        widget : QWidget or None, default=None
-            Widget of the request.
-        returnData : QStyleHintReturn or None, default=None
-            Extra data of the request.
-
-        Returns
-        -------
-        int
-            Hint value.
-        """
+        """Return 1 for the focus-frame placement hint, else the answer of the base style."""
         if hint == QStyle.StyleHint.SH_FocusFrame_AboveWidget:
             return 1
         return super().styleHint(hint, option, widget, returnData)
 
 
 class FocusRing(QFocusFrame):
-    """Draw a ring in the focus color around the control that has the keyboard focus.
+    """Ring in the focus color around the control that has the keyboard focus.
+
+    The ring is two pixels wide, at a small gap outside the control, in a color with a contrast of
+    about 6:1 against white. :class:`QFocusFrame` places it above the control and follows the
+    control when it moves or scrolls.
 
     Parameters
     ----------
     parent : QWidget
         Window whose controls the ring follows.
-
-    Notes
-    -----
-    The Fusion style marks the focus of a field, a combo box, a check box, or a tab bar only with
-    a thin light line, or not at all. The ring is two pixels wide, in a color with a contrast of
-    about 6:1 against white, at a small gap outside the control. :class:`QFocusFrame` places the
-    ring above the control and follows it when the control moves or scrolls. The window does not
-    draw the ring for push buttons, tool buttons, and sliders, because they draw their own focus
-    marks.
     """
 
     def __init__(self, parent: QWidget) -> None:
-        """Create the hidden ring; :meth:`follow` shows it.
-
-        The input is documented by the class, and the method returns None.
-        """
+        """Create the hidden ring; :meth:`follow` shows it."""
         super().__init__(parent)
         self._ring_style = _RingAboveStyle()
         self.setStyle(self._ring_style)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
     def follow(self, widget: QWidget | None) -> None:
-        """Draw the ring around a control, or hide it.
-
-        Parameters
-        ----------
-        widget : QWidget or None
-            Control with the keyboard focus, or None to hide the ring.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Draw the ring around a control, or hide it with None."""
         # Qt accepts no widget here: the ring then stops following the earlier control.
         self.setWidget(cast(QWidget, widget))
         self.setVisible(widget is not None)
 
     @override
     def paintEvent(self, event: QPaintEvent) -> None:
-        """Draw the rounded ring inside the frame rectangle.
-
-        Parameters
-        ----------
-        event : QPaintEvent
-            Paint event, which holds no needed value.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Draw the rounded ring inside the frame rectangle."""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor(FOCUS_COLOR), _FOCUS_WIDTH))
@@ -1030,30 +766,23 @@ class FocusRing(QFocusFrame):
 
 
 class WrappingRow(QWidget):
-    """Show two control groups on one line, or the second group on its own line when narrow.
+    """Two control groups on one line, or the trailing group on a second line when narrow.
+
+    The trailing group stays right-aligned on both lines. The row reports the height of one or two
+    lines through ``heightForWidth``, so the layout above it gives the row that height. The module
+    docstring explains why the row wraps.
 
     Parameters
     ----------
     leading, trailing : QWidget
         Groups at the left end and at the right end of the line. The row takes ownership.
-
-    Notes
-    -----
-    A line of fixed controls sets a minimum width for the whole window. This row needs only the
-    width of its wider group. When the panel is narrower than both groups together, the trailing
-    group moves to a second line and stays right-aligned. The row reports the height of one or
-    two lines through ``heightForWidth``, so the layout above it gives the row that height. This
-    behavior is called wrapping.
     """
 
     _GAP = 12
     _LINE_GAP = 6
 
     def __init__(self, leading: QWidget, trailing: QWidget) -> None:
-        """Take the two groups and allow a height that depends on the width.
-
-        The inputs are documented by the class, and the method returns None.
-        """
+        """Take the two groups and allow a height that depends on the width."""
         super().__init__()
         self._leading, self._trailing = leading, trailing
         for group in (leading, trailing):
@@ -1063,88 +792,34 @@ class WrappingRow(QWidget):
         self.setSizePolicy(policy)
 
     def _line_height(self) -> int:
-        """Return the height of one line: the taller group.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        int
-            Height in pixels.
-        """
+        """Return the height of one line: that of the taller group."""
         return max(self._leading.sizeHint().height(), self._trailing.sizeHint().height())
 
     def _one_line(self, width: int) -> bool:
-        """Return whether both groups fit on one line of a width.
-
-        Parameters
-        ----------
-        width : int
-            Row width in pixels.
-
-        Returns
-        -------
-        bool
-            True when the groups fit side by side.
-        """
+        """Return whether both groups fit on one line of the given width in pixels."""
         needed = self._leading.sizeHint().width() + self._GAP + self._trailing.sizeHint().width()
         return needed <= width
 
     @override
     def hasHeightForWidth(self) -> bool:
-        """Report that the row height depends on its width.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        bool
-            Always True.
-        """
+        """Report that the row height depends on its width."""
         return True
 
     @override
     def heightForWidth(self, width: int) -> int:
-        """Return the height of one line, or of two lines when the groups do not fit.
-
-        Parameters
-        ----------
-        width : int
-            Row width in pixels.
-
-        Returns
-        -------
-        int
-            Row height in pixels.
-        """
+        """Return the height of one line, or of two lines when the groups do not fit on one."""
         line = self._line_height()
         return line if self._one_line(width) else 2 * line + self._LINE_GAP
 
     @override
     def sizeHint(self) -> QSize:
-        """Return the one-line size.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        QSize
-            Width of both groups and the gap, and one line height.
-        """
+        """Return the one-line size: both groups and the gap."""
         width = self._leading.sizeHint().width() + self._GAP + self._trailing.sizeHint().width()
         return QSize(width, self._line_height())
 
     @override
     def minimumSizeHint(self) -> QSize:
-        """Return the smallest size: the wider group on a line of its own.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        QSize
-            Width of the wider group, and one line height.
-        """
+        """Return the smallest size: the wider group on a line of its own."""
         width = max(
             self._leading.minimumSizeHint().width(), self._trailing.minimumSizeHint().width()
         )
@@ -1152,19 +827,7 @@ class WrappingRow(QWidget):
 
     @override
     def event(self, event: QEvent) -> bool:
-        """Place the groups again when a group asks for a new layout.
-
-        Parameters
-        ----------
-        event : QEvent
-            Qt event. A layout request of a group, for example after a control shows, updates
-            the row.
-
-        Returns
-        -------
-        bool
-            Result of the base method.
-        """
+        """Place the groups again when a group requests a new layout."""
         if event.type() == QEvent.Type.LayoutRequest:
             self.updateGeometry()
             self._place()
@@ -1172,31 +835,12 @@ class WrappingRow(QWidget):
 
     @override
     def resizeEvent(self, event: QResizeEvent) -> None:
-        """Place the groups for the new width.
-
-        Parameters
-        ----------
-        event : QResizeEvent
-            Qt resize event.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Place the groups for the new width."""
         super().resizeEvent(event)
         self._place()
 
     def _place(self) -> None:
-        """Set the geometry of both groups for the current width.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Set the geometry of both groups for the current width."""
         width, line = self.width(), self._line_height()
         trailing = min(self._trailing.sizeHint().width(), width)
         if self._one_line(width):
@@ -1208,25 +852,20 @@ class WrappingRow(QWidget):
 
 
 class TabFocusMark(QWidget):
-    """Draw the focus ring around the current tab of a tab bar.
+    """Focus ring around the current tab of a tab bar.
+
+    A tab bar takes the keyboard focus as one control, and the arrow keys then change the current
+    tab. A ring around the whole bar would not show which tab the arrow keys move from, so the mark
+    surrounds only the current tab. It uses the color and the width of :class:`FocusRing`.
 
     Parameters
     ----------
     bar : QTabBar
         Tab bar whose current tab gets the ring.
-
-    Notes
-    -----
-    A tab bar takes the keyboard focus as one control, and the arrow keys then change the current
-    tab. A ring around the whole bar would not show which tab the arrow keys move from, so the mark
-    surrounds only the current tab. It uses the color and the width of :class:`FocusRing`.
     """
 
     def __init__(self, bar: QTabBar) -> None:
-        """Create the hidden mark on the tab bar.
-
-        The input is documented by the class, and the method returns None.
-        """
+        """Create the hidden mark on the tab bar."""
         super().__init__(bar)
         self._bar = bar
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -1234,52 +873,19 @@ class TabFocusMark(QWidget):
         self.hide()
 
     def show_on(self, shown: bool) -> None:
-        """Show the mark on the current tab, or hide it.
-
-        Parameters
-        ----------
-        shown : bool
-            True shows the mark.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Show the mark on the current tab when ``shown`` is True, else hide it."""
         if shown:
             self._place()
             self.raise_()
         self.setVisible(shown)
 
     def _place(self, _index: int = -1) -> None:
-        """Move the mark over the current tab.
-
-        Parameters
-        ----------
-        _index : int, default=-1
-            Unused index that the tab bar passes when the current tab changes.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Move the mark over the current tab; the tab bar passes an unused index."""
         self.setGeometry(self._bar.tabRect(self._bar.currentIndex()))
 
     @override
     def paintEvent(self, event: QPaintEvent) -> None:
-        """Draw the rounded ring just inside the tab.
-
-        Parameters
-        ----------
-        event : QPaintEvent
-            Paint event, which holds no needed value.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Draw the rounded ring just inside the tab."""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor(FOCUS_COLOR), _FOCUS_WIDTH))
@@ -1291,7 +897,9 @@ class TabFocusMark(QWidget):
 
 
 def _relative_luminance(color: QColor) -> float:
-    """Return the relative luminance of a color, as the Web Content Accessibility Guidelines define.
+    """Return the relative luminance of a color.
+
+    The definition is that of the Web Content Accessibility Guidelines (WCAG).
 
     Parameters
     ----------
@@ -1301,23 +909,11 @@ def _relative_luminance(color: QColor) -> float:
     Returns
     -------
     float
-        Luminance in the range 0 (black) to 1 (white). Each component is first converted from
-        its gamma-encoded value to linear light.
+        Luminance from 0 (black) to 1 (white), computed from the linear-light components.
     """
 
     def linear(value: float) -> float:
-        """Convert one gamma-encoded sRGB component to linear light.
-
-        Parameters
-        ----------
-        value : float
-            Component in the range 0 to 1.
-
-        Returns
-        -------
-        float
-            Linear component in the range 0 to 1.
-        """
+        """Convert one gamma-encoded sRGB component in [0, 1] to linear light in [0, 1]."""
         return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
 
     return (
@@ -1328,61 +924,34 @@ def _relative_luminance(color: QColor) -> float:
 
 
 def _contrast_with_black(color: QColor) -> float:
-    """Return the contrast ratio of black text on a color.
-
-    Parameters
-    ----------
-    color : QColor
-        Background color.
-
-    Returns
-    -------
-    float
-        Contrast ratio from 1 to 21.
-    """
+    """Return the contrast ratio of black text on a color, from 1 to 21."""
     return (_relative_luminance(color) + 0.05) / 0.05
 
 
 def _contrast_with_white(color: QColor) -> float:
-    """Return the contrast ratio of white text on a color.
-
-    Parameters
-    ----------
-    color : QColor
-        Background color.
-
-    Returns
-    -------
-    float
-        Contrast ratio from 1 to 21.
-    """
+    """Return the contrast ratio of white text on a color, from 1 to 21."""
     return 1.05 / (_relative_luminance(color) + 0.05)
 
 
 class ColorSwatch(QToolButton):
-    """Show one color on a button labeled Color…, and report a color selected in a dialog.
+    """Button labeled Color… that shows one color and opens a color dialog.
+
+    Only a dialog selection emits ``color_selected``, with the red, green, and blue components in
+    [0, 1]. A method call changes the color without a signal. The label is black or white,
+    whichever has the higher contrast ratio on the color.
 
     Parameters
     ----------
     color : tuple[float, float, float]
-        Initial red, green, and blue components, each in the range 0 to 1.
+        Initial red, green, and blue components, each in [0, 1].
     parent : QWidget or None, default=None
         Qt parent widget.
-
-    Notes
-    -----
-    A method call changes the color without a signal. Only a dialog selection emits
-    ``color_selected``, which carries the three components in the range 0 to 1. The label is
-    black or white, whichever has the higher contrast ratio on the color.
     """
 
     color_selected = Signal(object)
 
     def __init__(self, color: tuple[float, float, float], parent: QWidget | None = None) -> None:
-        """Show the initial color and open the dialog on a click.
-
-        The inputs are documented by the class, and the method returns None.
-        """
+        """Show the initial color and open the dialog on a click."""
         super().__init__(parent)
         self.setText("Color…")
         self.setFixedSize(76, 30)
@@ -1391,30 +960,11 @@ class ColorSwatch(QToolButton):
         self.clicked.connect(self._choose_color)
 
     def color(self) -> tuple[float, float, float]:
-        """Return the shown color.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        tuple[float, float, float]
-            Red, green, and blue components in the range 0 to 1.
-        """
+        """Return the shown red, green, and blue components, each in [0, 1]."""
         return self._color
 
     def set_color(self, color: tuple[float, float, float]) -> None:
-        """Show a color without emitting ``color_selected``.
-
-        Parameters
-        ----------
-        color : tuple[float, float, float]
-            Red, green, and blue components in the range 0 to 1.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Show red, green, and blue components in [0, 1] without emitting ``color_selected``."""
         new_color = (float(color[0]), float(color[1]), float(color[2]))
         if new_color == self._color and self.styleSheet():
             return
@@ -1427,15 +977,7 @@ class ColorSwatch(QToolButton):
         )
 
     def _choose_color(self) -> None:
-        """Open the color dialog and report a valid selection.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value. A canceled dialog changes nothing.
-        """
+        """Open the color dialog and emit a valid selection; a canceled dialog changes nothing."""
         selected = QColorDialog.getColor(QColor.fromRgbF(*self._color), self, "Violation color")
         if selected.isValid():
             self.color_selected.emit((selected.redF(), selected.greenF(), selected.blueF()))

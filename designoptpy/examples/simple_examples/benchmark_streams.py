@@ -97,10 +97,10 @@ def rng_stream_identity(
     Returns
     -------
     generator : numpy.random.Generator
-        New generator ``numpy.random.default_rng(identity.seed)``. This is NumPy's default bit
-        generator (PCG64). No other generator shares its state.
+        New generator ``numpy.random.default_rng(identity.seed)``. No other generator shares
+        its state.
     identity : RngStreamIdentity
-        The inputs and the resolved seed in ``[0, 2**32)``.
+        The inputs and the resolved seed.
 
     Raises
     ------
@@ -113,11 +113,9 @@ def rng_stream_identity(
 
     Notes
     -----
-    The seed is the polynomial hash of the module docstring: start at ``random_seed`` and,
-    for each character ``c`` of ``f"{len(benchmark_key)}:{benchmark_key}:{run}:"
-    f"{len(purpose)}:{purpose}"``, set ``seed = (31 * seed + ord(c)) % 2**32``. The arithmetic
-    is exact integer arithmetic. Equal inputs always give equal seeds, also in another
-    process. Different inputs can collide on one seed; the module docstring states this limit.
+    The seed is the polynomial string hash of the module docstring, in exact integer
+    arithmetic. Equal inputs therefore give equal seeds, also in another process. Different
+    inputs can give one seed (a hash collision).
     """
     seed = validate_integer(random_seed, "random_seed", minimum=0)
     if seed >= _SEED_MODULUS:

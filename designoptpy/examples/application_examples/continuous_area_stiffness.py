@@ -3,28 +3,73 @@
 
 """Compare solution spaces for the varying cross-sectional areas of two parallel bars.
 
-A design row holds sampled cross-sectional areas at equally spaced points of two bars.
-:func:`two_bar_continuous_area_stiffness` rebuilds each area distribution, integrates the axial
-compliance of each bar, and adds the two bar stiffnesses. The design variables are therefore a
-sampled property distribution, not one value per bar. The number of area values per bar sets
-the dimension of each component, so the model is a natural many-variable test case for
-component solution spaces.
+A design row holds sampled cross-sectional areas at equally spaced points of two bars. The
+design variables are therefore a sampled property distribution, not one value per bar. The
+number of area values per bar, the division count, sets the dimension of each component. The
+model is thus a natural many-variable test case for component solution spaces. The example
+compares a box solution space with two component solution spaces, one with planar trimming and
+one with corner removal, and checks each returned region with independent designs.
 
-:func:`run` runs a batch study. Each combination of a division count (the number of area values
-per bar), a sample count, and a random seed is one run. Each run searches a box solution space
-and two component solution spaces, one with planar trimming and one with corner removal. It then
-checks each returned region with independent designs drawn inside the region. After each run,
-the function prints one progress line and one line per method: the normalized measure, the
-termination reason, and the validation purity with its 95 percent Wilson interval. At the end,
-it plots the summary figures: the normalized measure of each method against the sample count
-for each division count, the tendency of the component measures over the division counts, and
-the area distributions of trusses drawn inside a region of the last run of each division count.
+Model. :func:`two_bar_continuous_area_stiffness` gives the total axial stiffness. Under an axial
+force ``F``, a bar section of length ``dx`` and area ``A(x)`` extends by ``F*dx/(E*A(x))``.
+Young's modulus ``E`` relates the elastic axial stress to the strain. The total extension is
+``F*c``, with the compliance ``c = integral of 1/(E*A(x)) dx``. Compliance is the extension per
+unit force, and its reciprocal is the bar stiffness. Parallel bars share one extension, so their
+forces, and therefore their stiffnesses, add: ``k = 1/c1 + 1/c2``.
 
-The default study has 4 division counts and 5 sample counts, so it holds 20 runs. Each run
-searches with 50 exploration and 50 consolidation iterations. The default study is a very long
-run; the README of the examples gives its cost relative to the other examples. The 4-division
-runs are the most expensive, and corner removal takes most of their time. A fast first run
-with the small settings of :data:`FAST_FIRST_RUN` is short; most of it is the figure export::
+Piecewise cubic Hermite interpolation (PCHIP) rebuilds the area between the samples. It joins
+the samples with cubic segments whose end slopes preserve the shape of the data. The interpolant
+creates no new extremum between samples, so positive samples give positive areas and ``1/A``
+stays finite. A standard cubic spline can overshoot below the smallest sample. With two samples,
+PCHIP is linear; one sample gives a constant area. The trapezoidal rule integrates the
+compliance. Its error is of order ``h**2`` for a smooth integrand, with the spacing
+``h = L/(n - 1)`` for ``n`` integration points. Sharp area minima make the integrand ``1/A``
+peak, so the rule needs many points. Increase ``n`` until the stiffness stops changing. For a
+linear taper from ``A0`` to ``A1``, the exact compliance is ``L*ln(A1/A0)/(E*(A1 - A0))``, and
+the computed value converges to it as ``n`` grows.
+
+Requirement. The initial design has every area at the midpoint of the area bounds. Its stiffness
+``k0`` sets the limits: a design is good when
+``stiffness_lower_factor * k0 <= k <= stiffness_upper_factor * k0``. The model has no physical
+feasibility requirement, so every good design is also a valid design. The areas of one bar form
+one component.
+
+Methods. The box method gives one interval for each area. Planar trimming cuts each component
+region with planes. Corner removal removes axis-aligned corners of each component region. Before
+each method, a new search generator starts from the seed of the run. All methods of one run
+therefore start from the same random numbers. This technique is called common random numbers.
+
+Normalized measure. The normalized measure divides the region measure by the volume of the
+design space, so the values of different runs compare directly. The tendency figure divides, for
+each division count, the largest normalized measure of a component method by the largest
+normalized measure of the box, over all runs of that division count. The two maxima can come
+from different runs.
+
+Validation. Each returned region is checked with designs drawn inside it by
+:func:`designoptpy.sso.estimate_solution_space_purity`. A box is sampled uniformly. A component
+region is the Cartesian product of the regions of the two bars. Each bar is drawn uniformly from
+the sampling box of its region, and only the draws inside the region are kept. This technique is
+called rejection sampling. Independent uniform draws of the two bars are uniform draws of the
+product. The empirical purity is the fraction of good draws. Its 95 percent Wilson score
+interval stays inside ``[0, 1]`` and keeps a nonzero width when all draws are good.
+
+Limits. Neither a large measure nor a finite sample proves that every design in a region is
+good. The purity is a volume fraction, so a thin layer of bad designs at the boundary gets few
+draws. A component region that the proposals cannot fill within the batch limit reports an
+unavailable purity. A plot shows at most three variables, so the region figures of each bar
+exist only for at most three divisions.
+
+Run the example. :func:`run` runs a batch study. Each combination of a division count, a sample
+count, and a random seed is one run. After each run, the function prints one progress line and
+one line per method: the normalized measure, the termination reason, and the validation purity
+with its Wilson interval. At the end, it plots the summary figures: the normalized measure of
+each method against the sample count for each division count, the tendency of the component
+measures over the division counts, and the area distributions of trusses drawn inside a region.
+
+The default study is a very long run; the README of the examples gives its cost relative to the
+other examples. The runs with the most divisions are the most expensive, and corner removal
+takes most of their time. A fast first run with the small settings of :data:`FAST_FIRST_RUN` is
+short; most of it is the figure export::
 
     from examples.application_examples.continuous_area_stiffness import FAST_FIRST_RUN, run
 
@@ -33,15 +78,14 @@ with the small settings of :data:`FAST_FIRST_RUN` is short; most of it is the fi
 
 By default, :func:`run` records the study in a new
 ``RESULTS/continuous_area_stiffness/<timestamp>`` folder below the current folder: the console
-output, ``Summary.csv``, ``Results.json``, the summary figures, and the figures of each run; the
-figures are saved in PNG and PDF. ``Results.json`` holds the settings and the values of every
-run and method. The figures of each run are closed as soon as they are saved. After the run
-folder closes, the function shows the summary figures and waits until the user closes their
-windows. ``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
-``keep_figures=True`` keeps the summary figures open after the call. Direct execution runs the
-default study with these defaults. ``python continuous_area_stiffness.py --fast-first-run`` runs
-the small study, and ``--no-save`` and ``--no-show`` turn off the run folder and the windows.
-Importing the module runs no search.
+output, ``Summary.csv``, ``Results.json``, the summary figures, and the figures of each run, in
+PNG and PDF. ``Results.json`` holds the settings and the values of every run and method. After
+the run folder closes, the function shows the summary figures and waits until the user closes
+their windows. ``results_folder=None`` writes no file, ``show_figures=False`` opens no window,
+and ``keep_figures=True`` keeps the summary figures open after the call. Direct execution runs
+the default study with these defaults. ``python continuous_area_stiffness.py --fast-first-run``
+runs the small study, and ``--no-save`` and ``--no-show`` turn off the run folder and the
+windows. Importing the module runs no search.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision. The formulas use
 their plain form. A bar compliance that leaves the positive finite range raises ValueError.
@@ -140,11 +184,10 @@ _FIGURE_FORMATS: Final[tuple[str, ...]] = ("png", "pdf")
 class ContinuousAreaSettings(TypedDict, total=False):
     """Name the study keywords of :func:`run`.
 
-    Each key is a keyword of :func:`run`, with the same meaning and type. A typed dictionary
-    declares the value type of each key, so ``**settings`` passes type-checked keywords. The
-    study record :class:`ContinuousAreaStudy` stores every key after the defaults are applied.
-    The output keywords ``results_folder``, ``show_figures``, and ``keep_figures`` are not
-    keys; the record holds their effect in ``run_folder`` and ``figures``.
+    Each key is a keyword of :func:`run`, with the same meaning and type, so ``**settings`` passes
+    type-checked keywords. :class:`ContinuousAreaStudy` stores every key after the defaults are
+    applied. The output keywords ``results_folder``, ``show_figures``, and ``keep_figures`` are not
+    keys; the study record holds their effect in ``run_folder`` and ``figures``.
     """
 
     seeds: Sequence[int]
@@ -198,14 +241,14 @@ class ContinuousAreaSearch(ImmutableArrayRecord):
         Returned measure divided by the volume of the design space, in ``[0, 1]``. ``None``
         means that the search reported no final measure.
     validation : SolutionSpacePurityEstimate or None
-        Independent validation evidence of the returned region. It holds the draw counts, the
-        drawn designs and their acceptance labels, the empirical purity, and its 95 percent
-        Wilson interval. ``None`` when :func:`run` received ``validation_samples=0``. The
-        purity and its interval are ``None`` when a component region could not be filled
-        with draws.
+        Independent validation of the returned region: the draw counts, the drawn designs and
+        their acceptance labels, the empirical purity, and its 95 percent Wilson interval.
+        ``None`` when :func:`run` received ``validation_samples=0``. The purity and its interval
+        are ``None`` when a component region could not be filled with draws. The draws come from
+        a separate generator with the seed ``(seed + 104729) % 2**32`` of the run.
     elapsed_seconds : float
-        Nonnegative wall-clock time of the search and its validation, in seconds. It depends
-        on the computer and its load, so compare it only with the other methods of the study.
+        Nonnegative wall-clock time of the search and its validation, in seconds. It depends on
+        the computer and its load, so compare it only with the other methods of the study.
     """
 
     method: MethodName
@@ -228,7 +271,7 @@ class ContinuousAreaRun(ImmutableArrayRecord):
     seed : int
         Seed of the search generator of every method, in ``[0, 2**32)``.
     methods : tuple of ContinuousAreaSearch
-        One search for each method of ``methods``, in that order.
+        One search for each selected method, in the order of ``methods``.
     """
 
     divisions: int
@@ -244,23 +287,21 @@ class ContinuousAreaStudy(ImmutableArrayRecord):
     Attributes
     ----------
     settings : ContinuousAreaSettings
-        Every study keyword of :func:`run` after the defaults. ``case_figures`` is True only
-        when the figures of each run were saved, and the sequences are tuples.
+        Every study keyword of :func:`run` after the defaults. The sequences are tuples.
+        ``case_figures`` is True only when the figures of each run were saved.
     run_folder : pathlib.Path or None
         Folder of the written files, or ``None`` when ``results_folder`` was ``None``.
     elapsed_seconds : float
-        Wall-clock time of the whole study, in seconds. It ends before the figure windows
-        open.
+        Wall-clock time of the whole study, in seconds. It ends before the figure windows open.
     runs : tuple of ContinuousAreaRun
         One record for each combination of division count, sample count, and seed, ordered by
         division count, then by sample count, then by seed.
     figures : tuple of matplotlib.figure.Figure
         Summary figures kept open after the study; empty when ``keep_figures`` is False. They
-        hold the measure figure and the area figure (``random_truss_count`` above zero) of
-        each division count, and the tendency figure (only with two or more division counts).
-        They are pyplot figures: pyplot keeps them registered until
-        ``matplotlib.pyplot.close(figure)``, and ``matplotlib.pyplot.show()`` displays them.
-        The figures of each run are never kept; the study saves them and closes them at once.
+        hold the measure figure and the area figure (``random_truss_count`` above zero) of each
+        division count, and the tendency figure (only with two or more division counts). Pyplot
+        keeps them registered until ``matplotlib.pyplot.close(figure)``, and
+        ``matplotlib.pyplot.show()`` displays them. The figures of each run are never kept.
     """
 
     settings: ContinuousAreaSettings = field(metadata={"immutable": "opaque"})
@@ -275,68 +316,36 @@ def two_bar_continuous_area_stiffness(
 ) -> FloatArray:
     """Return the total axial stiffness of two parallel bars with sampled area distributions.
 
-    Each bar has a cross-sectional area that varies along its length and a constant Young's
-    modulus. The function rebuilds each area distribution from its samples, integrates the
-    axial compliance ``1/(E*A)`` along each bar, and adds the reciprocal compliances of the
-    two bars.
+    For each bar, the function places the area samples on ``numpy.linspace(0, L, n_divisions)``,
+    rebuilds the area at ``numpy.linspace(0, L, n)`` with PCHIP (one sample gives a constant
+    area), integrates the compliance ``1/(E*A)`` with the trapezoidal rule, and takes its
+    reciprocal. The module docstring explains the model and the accuracy of the integration.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 2 * n_divisions)
-        Positive finite cross-sectional areas. The first ``n_divisions`` columns are the
-        samples of bar one at equally spaced points from its start to its end. The remaining
-        columns are the samples of bar two. The column count must be even and at least two.
+        Positive finite cross-sectional areas. The first ``n_divisions`` columns are the samples
+        of bar one at equally spaced points from its start to its end. The remaining columns are
+        the samples of bar two. The column count must be even and at least two.
     system_parameters : array_like of shape (5,)
-        Positive finite ``[L1, L2, E1, E2, n]``. These are the two bar lengths, the two
-        Young's moduli, and the number ``n`` of integration points per bar. ``n`` must be an
-        integer of at least two.
+        Positive finite ``[L1, L2, E1, E2, n]``: the two bar lengths, the two Young's moduli, and
+        the number ``n`` of integration points per bar. ``n`` must be an integer of at least two.
 
     Returns
     -------
     ndarray of shape (n_samples,)
         Total parallel axial stiffness ``k1 + k2``. With lengths in metres, areas in square
-        metres, and moduli in pascals, the stiffness is in newtons per metre. Other
-        consistent units are supported.
+        metres, and moduli in pascals, the stiffness is in newtons per metre. Other consistent
+        units are supported.
 
     Raises
     ------
     ValueError
-        If the designs are not a finite real matrix with an even, positive number of
-        positive columns. Also if a system parameter is not positive and finite, or if ``n``
-        is not an integer of at least two. Also if a bar compliance is not positive and
-        finite, or if the total stiffness is not finite.
-
-    Notes
-    -----
-    The steps for each bar of each design are:
-
-    1. The function places the ``n_divisions`` area samples on
-       ``numpy.linspace(0, L, n_divisions)``.
-    2. The function rebuilds the area at the ``n`` integration points
-       ``numpy.linspace(0, L, n)``. One sample gives a constant area. Two or more samples use
-       piecewise cubic Hermite interpolation.
-    3. The function integrates the compliance ``c = integral of 1/(E*A(x)) dx`` with the
-       trapezoidal rule.
-    4. The function returns ``1/c1 + 1/c2``.
-
-    Under an axial force ``F``, a bar section of length ``dx`` and area ``A(x)`` extends by
-    ``F*dx/(E*A(x))``. The total extension is therefore ``F*c``. Compliance is the extension
-    per unit force, and its reciprocal is the bar stiffness. Parallel bars share one
-    extension, so their forces, and therefore their stiffnesses, add.
-
-    Piecewise cubic Hermite interpolation (PCHIP) joins the samples with cubic segments whose
-    end slopes preserve the shape of the data. The interpolant creates no new extremum between
-    samples, so positive samples give positive areas and ``1/A`` stays finite. A standard
-    cubic spline can overshoot below the smallest sample. With two samples, PCHIP is linear.
-
-    The trapezoidal rule has an error of order ``h**2`` for a smooth integrand with the spacing
-    ``h = L/(n - 1)``. Increase ``n`` until the stiffness stops changing. For a linear taper
-    from ``A0`` to ``A1``, the exact compliance is ``L*ln(A1/A0)/(E*(A1 - A0))``, and the
-    computed value converges to it as ``n`` grows.
-
-    The formulas use their plain form. A product ``E*A`` that underflows to zero, a
-    compliance that overflows, or a stiffness that overflows is outside the supported domain.
-    The function then raises ValueError instead of returning a zero or infinite stiffness.
+        If the designs are not a finite real matrix with an even, positive number of positive
+        columns. Also if a system parameter is not positive and finite, or if ``n`` is not an
+        integer of at least two. Also if a bar compliance is not positive and finite (for example,
+        when a product ``E*A`` underflows to zero), or if the total stiffness is not finite. The
+        function raises instead of returning a zero or infinite stiffness.
     """
 
     samples = as_samples(designs, name="designs")
@@ -392,43 +401,35 @@ def run(
 ) -> ContinuousAreaStudy:
     """Compare box, planar-trimming, and corner-removal solution spaces over a batch of runs.
 
-    For each division count, each sample count, and each seed, the function runs every method
-    of ``methods`` and checks each returned region with ``validation_samples`` designs drawn
-    inside the region. After each run, it prints the run line and one line per method. Then it
-    plots the summary figures: one measure figure per division count, the tendency figure, and
-    one area figure per division count. With a run folder and ``case_figures``, it also saves
-    the figures of each run: the region of each bar (at most three divisions), the metric
-    figures of each method, and their comparison. After the run folder closes, it shows the
-    summary figures (``show_figures``) and then keeps them open (``keep_figures``) or closes
-    them. When no file, no window, and no returned record uses a figure, the function plots
-    none. The defaults are the full study. ``run(**FAST_FIRST_RUN)`` runs the small settings
-    of :data:`FAST_FIRST_RUN`; any other keyword can still be changed.
-
-    The design variables are the cross-sectional areas at ``divisions`` equally spaced points
-    of each bar, so a design has ``2 * divisions`` variables. A design is good when the total
-    axial stiffness is within the stiffness limits. The model has no physical feasibility
-    requirement, so every good design is also a valid design.
+    For each division count, each sample count, and each seed, the function runs every method of
+    ``methods`` and checks each returned region with ``validation_samples`` designs drawn inside
+    it. After each run, it prints the run line and one line per method. Then it plots the summary
+    figures: one measure figure per division count, the tendency figure, and one area figure per
+    division count, from the last run of that count. With a run folder and ``case_figures``, it
+    also saves the figures of each run: the region of each bar (at most three divisions), the
+    metric figures of each method, and their comparison. When no file, no window, and no returned
+    record uses a figure, the function plots none and skips the region sampling of the area
+    figures. ``run(**FAST_FIRST_RUN)`` runs the small settings of :data:`FAST_FIRST_RUN`; any other
+    keyword can still be changed.
 
     Parameters
     ----------
     seeds : sequence of int, default=(4,)
         Seeds of the search generators, one run for each seed, each in ``[0, 2**32)``.
     divisions : sequence of int, default=(1, 2, 3, 4)
-        Positive numbers of area values per bar, one run for each value. One value per bar
-        gives a constant area along the bar.
+        Positive numbers of area values per bar, one run for each value. A design has
+        ``2 * divisions`` variables. One value per bar gives a constant area along the bar.
     bar_lengths : tuple of float, default=(1.0, 1.0)
         Positive finite lengths of bar 1 and bar 2, in metres.
     youngs_moduli : tuple of float, default=(45e9, 45e9)
-        Positive finite Young's moduli of bar 1 and bar 2, in pascals. Young's modulus relates
-        the elastic axial stress to the strain.
+        Positive finite Young's moduli of bar 1 and bar 2, in pascals.
     area_bounds : tuple of float, default=(0.001, 1.0)
         Positive finite lower and upper bound of every area variable, in square metres. The
         lower bound must be below the upper bound.
     interpolation_points : int, default=1000
-        Integration points per bar, an integer of at least two. Sharp area minima make the
-        integrand ``1/A`` peak, so the trapezoidal rule needs many points. For 4,000 random
-        designs with four area values per bar, 1,000 points gave the labels of a 20,001-point
-        reference for all but one design; 50 points changed 46 labels.
+        Integration points per bar, an integer of at least two. For 4,000 random designs with
+        four area values per bar, 1,000 points gave the labels of a 20,001-point reference for
+        all but one design; 50 points changed 46 labels.
     stiffness_lower_factor : float, default=0.9
         Nonnegative finite lower stiffness limit as a fraction of the initial stiffness.
     stiffness_upper_factor : float, default=1.1
@@ -456,10 +457,10 @@ def run(
         Nonnegative number of trusses drawn for the area figure of each division count. ``0``
         skips the area figures.
     case_figures : bool, default=True
-        Save the figures of each run in the run folder, in the subfolder
-        ``Divisions-<n>/Sample-<count>/Seed-<seed>``. Each figure is closed as soon as it is
-        saved, so it is never shown or kept. A run has about 40 such figures. Without a run
-        folder, they are not plotted. False saves only the summary figures.
+        Save the figures of each run in the subfolder
+        ``Divisions-<n>/Sample-<count>/Seed-<seed>`` of the run folder. A run has about 40 such
+        figures. Each is closed as soon as it is saved, so it is never shown or kept. Without a
+        run folder, they are not plotted. False saves only the summary figures.
     logging_level : int, str, or None, default="debug"
         Lowest severity of the progress records that each search writes (see
         :class:`designoptpy.sso.BoxSsoOptions`). ``"debug"`` writes every record: the label
@@ -469,32 +470,28 @@ def run(
     workers : int, default=1
         Worker processes of the runs. ``1`` runs them one after another in this process. A
         larger value runs them in a process pool, at most one process per run. Each run builds
-        its own evaluator, options, and generators from its seed, so the study record is the
-        same for every worker count. The run lines print in run order when each run's result
-        arrives. Each line reports the time that its run took in its worker process; this
-        time includes the contention of the other processes but not the queue time. The
-        progress records of the searches stay in the worker processes and are not shown. The
-        total work does not fall. In one measurement, 6 runs with 20 iterations per phase took
-        28 s with four workers instead of 46 s.
+        its own evaluator, options, and generators from its seed, so the study record is the same
+        for every worker count. The run lines print in run order. Each line reports the time of
+        its run in its worker process: with the contention of the other processes, without the
+        queue time. The progress records of the searches stay in the worker processes and are
+        not shown. The total work does not fall. In one measurement, 6 runs with 20 iterations
+        per phase took 28 s with four workers instead of 46 s.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped ``continuous_area_stiffness`` run folder. A relative path
-        is relative to the current folder. The run folder records the console output, the
-        figures in PNG and PDF, ``Summary.csv`` with one row per method and run, and
-        ``Results.json`` with the settings and the values of every run and method (no regions,
-        designs, or figures). The console prints the run folder first. ``None`` writes no file.
+        Parent of a new timestamped ``continuous_area_stiffness`` run folder. A relative path is
+        relative to the current folder. The run folder records the console output, the figures
+        in PNG and PDF, ``Summary.csv`` with one row per method and run, and ``Results.json``
+        with the settings and the values of every run and method (no regions, designs, or
+        figures). The console prints the run folder first. ``None`` writes no file.
     show_figures : bool, default=True
-        Show the summary figures after the run folder closes, so the windows open only at the
-        end of the study. Without ``keep_figures``, the call waits until the user closes the
-        windows and then closes the figures.
+        Show the summary figures after the run folder closes, so the windows open only at the end
+        of the study. Without ``keep_figures``, the call waits until the user closes the windows
+        and then closes the figures.
     keep_figures : bool, default=False
         Keep the summary figures open after the call and return them in
         :attr:`ContinuousAreaStudy.figures`. With ``show_figures``, the windows open without
         waiting. Without ``show_figures``, nothing is displayed until the caller calls
-        ``matplotlib.pyplot.show()``. False closes the summary figures after they are saved
-        and shown. Without a run folder and with both ``show_figures`` and ``keep_figures``
-        False, the function plots no figure at all and skips the region sampling of the area
-        figures; the console line that reports an area figure without a sampleable region is
-        then not printed either.
+        ``matplotlib.pyplot.show()``. False closes the summary figures after they are saved and
+        shown.
 
     Returns
     -------
@@ -511,77 +508,26 @@ def run(
 
     Notes
     -----
-    Model. :func:`two_bar_continuous_area_stiffness` gives the stiffness ``k = 1/c1 + 1/c2``.
-    The initial design has every area at the midpoint of ``area_bounds``. Its stiffness
-    ``k0`` sets the limits: a design is good when
-    ``stiffness_lower_factor * k0 <= k <= stiffness_upper_factor * k0``. The areas of one bar
-    form one component, so each component has ``divisions`` variables.
+    The searches use selected policies, not calibrated optima. All methods use uniform random
+    sampling, fixed iteration counts, and adaptive growth with a target accepted fraction of 0.8 in
+    exploration. One trimming pass (``TrimmingPasses.SINGLE``) trims in the order of the lowest
+    score first (``TrimmingOrderMode.SCORE_ASCENDING``). Leanness is off, so the regions show growth
+    and trimming only. The component methods draw each component inside its own candidate region,
+    use the advanced shape construction (``ShapeType.ADVANCED``) in both phases, and trim in
+    normalized variables with the slack 0.5. Each candidate region estimates its measure with twice
+    its definition rows (``measure_estimation_factor=2``). Corner removal runs its exact redundancy
+    proof at every 20th update that adds cuts (``check_redundancy_cadence=20``). The single pass and
+    the cadence 20 do less work than the library defaults (full or reduced passes, and cadence 10),
+    and they can return other regions. The factor 2 gives noisier measure estimates than the library
+    default 10.
 
-    Methods. The box method gives one interval for each area. Planar trimming cuts each
-    component region with planes. Corner removal removes axis-aligned corners of each
-    component region. Before each method, a new search generator starts from the seed of the
-    run. All methods of one run therefore start from the same random numbers. This technique
-    is called common random numbers.
-
-    Selected policies. These settings are selected policies, not calibrated optima:
-
-    - All methods: uniform random sampling, fixed iteration counts, and adaptive growth with
-      a target accepted fraction of 0.8 in exploration. One trimming pass
-      (``TrimmingPasses.SINGLE``) trims in the order of the lowest score first
-      (``TrimmingOrderMode.SCORE_ASCENDING``). Leanness is off, so the regions show growth
-      and trimming only.
-    - Component methods: each component is drawn inside its own candidate region, both
-      phases use the advanced shape construction (``ShapeType.ADVANCED``), and trimming works
-      in normalized variables with the slack 0.5. Each candidate region estimates its measure
-      with twice its definition rows (``measure_estimation_factor=2``).
-    - Corner removal runs its exact redundancy proof at every 20th update that adds cuts
-      (``check_redundancy_cadence=20``).
-
-    The single pass and the cadence 20 do less work than the library defaults (full or reduced
-    passes, and cadence 10). They can return other regions. The factor 2 gives noisier measure
-    estimates than the library default 10.
-
-    Normalized measure and tendency. The normalized measure divides the region measure by the
-    volume of the design space, so the values of different runs compare directly. The measure
-    figures use a logarithmic axis, because the methods can differ by orders of magnitude. The
-    tendency figure divides, for each division count, the largest normalized measure of a
-    component method by the largest normalized measure of the box, over all runs of that
-    division count. The two maxima can come from different runs. A ratio is unavailable (not
-    drawn) when the largest box measure is not positive.
-
-    Validation. For each method, the function draws ``validation_samples`` designs inside the
-    returned region with :func:`designoptpy.sso.estimate_solution_space_purity` and evaluates
-    them. A box is sampled uniformly. A component region is the Cartesian product of the
-    regions of the two bars; each bar is drawn uniformly from the sampling box of its region,
-    and only the draws inside the region are kept. This technique is called rejection
-    sampling. Independent uniform draws of the two bars are uniform draws of the product. The
-    draws come from a separate generator with the seed ``(seed + 104729) % 2**32``. The
-    empirical purity is the fraction of good draws. Its 95 percent Wilson score interval stays
-    inside ``[0, 1]`` and keeps a nonzero width when all draws are good.
-
-    Area figure. For each division count, the function takes the last run of that count and
-    draws ``random_truss_count + 1`` designs inside the corner-removal region, or inside the
-    planar region and then the box when that method did not run. The draws come from a
-    separate generator with the seed of the run. Thin lines show the area values of each
-    design at their division points, scaled so that the upper area bound reaches one fifth of
-    the truss width. The thick line with markers shows the last draw.
-
-    Limits. A finite sample does not prove that every design in a region is good. The purity
-    is a volume fraction, so a thin layer of bad designs at the boundary gets few draws. A
-    component region that the proposals cannot fill within the batch limit reports an
-    unavailable purity, and its area figure is skipped. The area figure joins the division
-    values with straight lines; the model interpolates them with PCHIP. The region figures of
-    each bar exist only for at most three divisions, because a plot shows at most three
-    variables.
-
-    Output. While the run folder is open, it captures the console output of the whole process.
-    The function therefore shows the summary figures only after the run folder closes, so an
-    open window does not hold that capture. The figures of each run are saved and closed one
-    run at a time, because the default study makes hundreds of them. Pyplot interactive mode
-    (``matplotlib.pyplot.ion()``) displays a figure when it is created, so the function draws
-    with interactive mode off and restores the previous mode after the run folder closes. No
-    window therefore opens before the show step, or at all without ``show_figures``. A call
-    that fails closes the summary figures that it created before the error propagates.
+    While the run folder is open, it captures the console output of the whole process. The function
+    therefore shows the summary figures only after the run folder closes, so that an open window
+    does not hold that capture. The figures of each run are saved and closed one run at a time,
+    because the default study makes hundreds of them. Pyplot interactive mode
+    (``matplotlib.pyplot.ion()``) displays a figure when it is created, so the function draws with
+    interactive mode off and restores the previous mode after the run folder closes. A call that
+    fails closes the summary figures that it created before the error propagates.
     """
 
     started = time.perf_counter()
@@ -752,18 +698,16 @@ def plot_normalized_measures(
 ) -> tuple[tuple[Figure, ...], Figure | None]:
     """Plot the normalized measures of the runs and their tendency over the division counts.
 
-    The function creates one measure figure for each division count of ``runs``, in the order
-    of first appearance. A measure figure has one line for each method and seed: the
-    normalized measure of each run against its sample count, on a logarithmic vertical axis.
-    The tendency figure has one line for each component method: for each division count, the
-    largest normalized measure of the method divided by the largest normalized measure of the
-    box, on a logarithmic vertical axis. The function writes no file.
+    The function creates one measure figure for each division count of ``runs``, in the order of
+    first appearance. A measure figure has one line for each method and seed: the normalized
+    measure of each run against its sample count. The tendency figure has one line for each
+    component method: the ratio defined in the module docstring. Both use a logarithmic vertical
+    axis, because the methods can differ by orders of magnitude. The function writes no file.
 
     Parameters
     ----------
     runs : sequence of ContinuousAreaRun
-        Run records of :func:`run`. Their normalized measures lie in ``[0, 1]`` or are
-        ``None``.
+        Run records of :func:`run`. Their normalized measures lie in ``[0, 1]`` or are ``None``.
 
     Returns
     -------
@@ -771,19 +715,17 @@ def plot_normalized_measures(
         One pyplot figure for each division count.
     tendency_figure : matplotlib.figure.Figure or None
         Pyplot figure of the ratio of the component measures to the box measure, or ``None``
-        when ``runs`` hold fewer than two division counts. Pyplot keeps each figure
-        registered until ``matplotlib.pyplot.close(figure)``, so ``matplotlib.pyplot.show()``
-        can display it.
+        when ``runs`` hold fewer than two division counts. Pyplot keeps each figure registered
+        until ``matplotlib.pyplot.close(figure)``, so ``matplotlib.pyplot.show()`` can display it.
 
     Notes
     -----
-    A measure figure keeps the runs of one division count together, so the sample counts of
-    one design dimension compare directly. Separate lines for the seeds keep the variation
-    between runs visible. The tendency ratio uses the largest measure over all runs of a
-    division count; the two maxima can come from different runs. A ratio is unavailable, and
-    not drawn, when the box did not run or its largest measure is not positive. Unavailable
-    measures and measures of zero do not appear on the logarithmic axes. The figures do not
-    show the validation purity; that value stays in the validation record of each method.
+    A measure figure keeps one division count, so the sample counts of one design dimension
+    compare directly. Separate lines for the seeds keep the variation between runs visible. A
+    ratio is unavailable, and not drawn, when the box did not run or its largest measure is not
+    positive. Unavailable measures and measures of zero do not appear on the logarithmic axes.
+    The figures do not show the validation purity; that value stays in the validation record of
+    each method.
     """
 
     division_counts = list(dict.fromkeys(case.divisions for case in runs))
@@ -874,11 +816,11 @@ def plot_area_distribution(
 ) -> Figure | None:
     """Draw the area distributions of trusses sampled inside one region of a run.
 
-    The function draws ``truss_count + 1`` designs inside the corner-removal region of the
-    run, or inside the planar region or the box when that method did not run. It draws a
-    sketch of the two-bar truss with the walls, the load arrow, and the division points, then
-    one thin line for the area distribution of each of the first ``truss_count`` designs. The
-    last design is drawn as a thick line with markers and labels.
+    The function draws ``truss_count + 1`` designs inside the corner-removal region of the run, or
+    inside the planar region or the box when that method did not run. It draws a sketch of the
+    two-bar truss with the walls, the load arrow, and the division points, then one thin line for
+    the area distribution of each of the first ``truss_count`` designs. The last design is drawn
+    as a thick line with markers and labels.
 
     Parameters
     ----------
@@ -892,17 +834,17 @@ def plot_area_distribution(
     Returns
     -------
     matplotlib.figure.Figure or None
-        Pyplot area figure, or ``None`` when the region cannot be sampled. Pyplot keeps the
-        figure registered until ``matplotlib.pyplot.close(figure)``, so
-        ``matplotlib.pyplot.show()`` can display it.
+        Pyplot area figure, or ``None`` when the region cannot be sampled; the function then
+        prints one line. Pyplot keeps the figure registered until
+        ``matplotlib.pyplot.close(figure)``, so ``matplotlib.pyplot.show()`` can display it.
 
     Notes
     -----
     The draws come from a new generator with the seed of the run, so the figure repeats. The
-    sketch places bar 1 on ``[0, 0.5]`` and bar 2 on ``[0.5, 1]``, whatever the bar lengths
-    are. The heights are areas scaled by ``0.2 / area_bounds[1]``, so the upper bound reaches
-    one fifth of the truss width. Straight lines join the division values; the model
-    interpolates them with PCHIP, so the lines sketch the area distribution.
+    sketch places bar 1 on ``[0, 0.5]`` and bar 2 on ``[0.5, 1]``, whatever the bar lengths are.
+    The heights are areas scaled by ``0.2 / area_bounds[1]``, so the upper bound reaches one fifth
+    of the truss width. Straight lines join the division values, while the model interpolates them
+    with PCHIP, so the lines only sketch the area distribution.
     """
 
     # Draw the trusses from the preferred region.
@@ -1049,21 +991,17 @@ def _checked_settings(
 ) -> ContinuousAreaSettings:
     """Check every keyword of :func:`run` except ``results_folder`` and return the study keywords.
 
-    Parameters
-    ----------
-    seeds, divisions, bar_lengths, youngs_moduli, area_bounds, interpolation_points,
-    stiffness_lower_factor, stiffness_upper_factor, methods, sample_counts, iterations,
-    growth_rate, minimum_padding, maximum_padding, validation_samples, random_truss_count,
-    case_figures, logging_level, workers, show_figures, keep_figures
-        Keywords of :func:`run`, with the domains that its documentation states.
+    The keywords have the domains that :func:`run` states. A Boolean is rejected as an integer,
+    although Python treats ``True`` as 1. The search options check ``logging_level`` when the
+    first run starts.
 
     Returns
     -------
     ContinuousAreaSettings
-        Every study keyword. Sequences become tuples of Python numbers, so later changes of
-        the caller's lists do not reach the study. ``case_figures`` is not yet combined with
-        the presence of a run folder. ``show_figures`` and ``keep_figures`` are checked but
-        not returned, because they set only the output (see :class:`ContinuousAreaSettings`).
+        Every study keyword. Sequences become tuples of Python numbers, so later changes of the
+        caller's lists do not reach the study. ``case_figures`` is not yet combined with the
+        presence of a run folder. ``show_figures`` and ``keep_figures`` are checked but not
+        returned (see :class:`ContinuousAreaSettings`).
 
     Raises
     ------
@@ -1071,32 +1009,13 @@ def _checked_settings(
         If a value is outside its domain.
     TypeError
         If ``case_figures``, ``show_figures``, or ``keep_figures`` is not a Boolean.
-
-    Notes
-    -----
-    A Boolean is rejected as an integer, although Python treats ``True`` as 1. The search
-    options check the logging level when the first run starts.
     """
 
     def integers(name: str, values: Sequence[int], minimum: int) -> tuple[int, ...]:
-        """Return a nonempty tuple of distinct integers of at least ``minimum`` and below ``2**32``.
+        """Return ``values`` as a nonempty tuple of distinct integers in ``[minimum, 2**32)``.
 
         Each value names one case of the batch, so a repeated value would repeat a case and
         reuse its run folder.
-
-        Parameters
-        ----------
-        name : str
-            Keyword name for the error message.
-        values : sequence of int
-            Values to check.
-        minimum : int
-            Smallest allowed value.
-
-        Returns
-        -------
-        tuple of int
-            The values as Python integers.
         """
         checked = tuple(values)
         if not checked or any(
@@ -1111,42 +1030,14 @@ def _checked_settings(
         return tuple(int(value) for value in checked)
 
     def pair(name: str, values: tuple[float, float]) -> tuple[float, float]:
-        """Return two positive finite numbers.
-
-        Parameters
-        ----------
-        name : str
-            Keyword name for the error message.
-        values : tuple of float
-            Values to check.
-
-        Returns
-        -------
-        tuple of float
-            The two values as Python floats.
-        """
+        """Return ``values`` as two positive finite Python floats."""
         checked = np.asarray(values, dtype=np.float64)
         if checked.shape != (2,) or not np.all(np.isfinite(checked) & (checked > 0.0)):
             raise ValueError(f"{name} must hold two positive finite numbers")
         return float(checked[0]), float(checked[1])
 
     def count(name: str, value: int, minimum: int) -> int:
-        """Return an integer of at least ``minimum``.
-
-        Parameters
-        ----------
-        name : str
-            Keyword name for the error message.
-        value : int
-            Value to check.
-        minimum : int
-            Smallest allowed value.
-
-        Returns
-        -------
-        int
-            The value as a Python integer.
-        """
+        """Return ``value`` as a Python integer of at least ``minimum``."""
         if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
             raise ValueError(f"{name} must be an integer of at least {minimum}")
         return int(value)
@@ -1210,24 +1101,10 @@ def _checked_settings(
 def _timed_run_case(
     settings: ContinuousAreaSettings, division: int, samples: int, seed: int
 ) -> tuple[ContinuousAreaRun, float]:
-    """Run one case with :func:`_run_case` and measure its wall-clock duration.
+    """Run one case with :func:`_run_case` and return its record and its duration in seconds.
 
-    Parameters
-    ----------
-    settings : ContinuousAreaSettings
-        Checked settings of :func:`run`, with every key present.
-    division, samples, seed : int
-        Division count, sample count, and seed of the case, as in :func:`_run_case`.
-
-    Returns
-    -------
-    tuple[ContinuousAreaRun, float]
-        The run record and the nonnegative duration of the case in seconds.
-
-    Notes
-    -----
-    A worker process calls this function, so the duration covers the work of the case only.
-    It excludes the queue time before the case starts and the wait of the parent process.
+    A worker process calls this function, so the duration covers the work of the case only. It
+    excludes the queue time before the case starts and the wait of the parent process.
     """
     started = time.perf_counter()
     case_run = _run_case(settings, division, samples, seed)
@@ -1239,9 +1116,9 @@ def _run_case(
 ) -> ContinuousAreaRun:
     """Compare the selected methods for one division count, sample count, and seed.
 
-    The function builds the two-bar evaluator for ``division`` areas per bar, runs each
-    selected method from the same random state, and checks each returned region with
-    independent designs drawn inside it.
+    The function builds the two-bar evaluator for ``division`` areas per bar and sets the selected
+    policies of :func:`run` (see its Notes). It runs each method from a new generator with ``seed``
+    and checks each returned region with draws from the validation seed.
 
     Parameters
     ----------
@@ -1258,13 +1135,6 @@ def _run_case(
     -------
     ContinuousAreaRun
         Configuration and method results of one run.
-
-    Notes
-    -----
-    The design has ``2 * division`` area variables inside ``area_bounds``. The initial design
-    is the midpoint of the bounds, and its stiffness sets the requirement limits. The selected
-    policies of :func:`run` (Notes) are set here. Neither a large measure nor complete
-    acceptance of the validation draws certifies the entire region.
     """
 
     # Define the design space and the requirement.
@@ -1415,6 +1285,9 @@ def _draw_region_designs(
 ) -> FloatArray | None:
     """Draw designs uniformly inside the box or the component regions of one search.
 
+    Component regions are sampled by rejection sampling (see the module docstring), without
+    padding rows.
+
     Parameters
     ----------
     search : ContinuousAreaSearch
@@ -1429,15 +1302,8 @@ def _draw_region_designs(
     Returns
     -------
     FloatArray or None
-        Designs of shape ``(count, n_variables)``, or ``None`` when a component region cannot
-        be filled within the batch limit of the sampler.
-
-    Notes
-    -----
-    Rejection sampling from the sampling box of each component region gives uniform draws in
-    that region, because the sampling box contains it. Independent uniform component draws
-    are uniform in the Cartesian product of the component regions. Padding rows are not
-    needed, so the call keeps none.
+        Designs of shape ``(count, n_variables)``, or ``None`` when a component region cannot be
+        filled within the batch limit of the sampler.
     """
 
     result = search.result
@@ -1456,11 +1322,12 @@ def _draw_region_designs(
 def _plot_case_figures(case: ContinuousAreaRun, folder: Path) -> None:
     """Save the region of each bar, the metric figures of each method, and their comparison.
 
-    For at most three divisions, the function draws one figure for each bar with the
-    component regions of that bar. It then draws the metric figures of each method and the
-    comparison figures of all methods of the run. It saves every figure in ``folder`` (the
-    metric figures in ``ResultsBox``, ``ResultsPlanarTrimming``, ``ResultsCornerRemoval``,
-    and ``ResultsComparison``) and releases it at once.
+    For at most three divisions, the function draws one figure for each bar with the component
+    regions of that bar. It then draws the metric figures of each method and the comparison
+    figures of all methods of the run. It saves every figure in ``folder`` (the metric figures in
+    ``ResultsBox``, ``ResultsPlanarTrimming``, ``ResultsCornerRemoval``, and
+    ``ResultsComparison``) and releases it at once, so no figure stays open. A run in which a
+    method has no iterations has no history, so it gets no metric or comparison figure.
 
     Parameters
     ----------
@@ -1468,23 +1335,6 @@ def _plot_case_figures(case: ContinuousAreaRun, folder: Path) -> None:
         Run record of :func:`run`.
     folder : pathlib.Path
         Existing folder of the figure files.
-
-    Returns
-    -------
-    None
-        No return value. No figure stays open. The region and comparison figures are
-        unmanaged and are cleared after saving. The metric figures are pyplot figures, because
-        :func:`designoptpy.sso.plotting.plot_box_metrics` and
-        :func:`designoptpy.sso.plotting.plot_component_metrics` create them with pyplot; these
-        functions close them after saving.
-
-    Notes
-    -----
-    A bar region has ``divisions`` variables. A plot shows one, two, or three variables, so
-    the region figures need at most three divisions. The metric figures show the iteration
-    history of one method; the comparison figures show the histories of all methods of the
-    run on shared axes. A run without iterations has no history, so it gets no metric or
-    comparison figure.
     """
 
     save_options = {"formats": _FIGURE_FORMATS}
@@ -1596,20 +1446,12 @@ def _plot_case_figures(case: ContinuousAreaRun, folder: Path) -> None:
 
 
 def _print_run_summary(case: ContinuousAreaRun) -> None:
-    """Print the normalized measure and the validation result of each method of one run.
+    """Print one line for each method of one run.
 
-    Parameters
-    ----------
-    case : ContinuousAreaRun
-        Run record of :func:`run`.
-
-    Returns
-    -------
-    None
-        No return value. Each line holds the method, its normalized measure, its termination
-        reason, and, with validation, the good draws, the empirical purity, and its 95 percent
-        Wilson interval. An unavailable measure prints as ``unavailable``. A region that could
-        not be sampled prints its validation as unavailable.
+    A line holds the method, its normalized measure, its termination reason, and, with validation,
+    the good draws, the empirical purity, and its 95 percent Wilson interval. An unavailable
+    measure prints as ``unavailable``. A region that could not be sampled prints its validation as
+    unavailable.
     """
 
     for search in case.methods:
@@ -1637,22 +1479,12 @@ def _print_run_summary(case: ContinuousAreaRun) -> None:
 
 
 def _write_summary_table(path: Path, runs: Sequence[ContinuousAreaRun]) -> None:
-    """Write one comma-separated row for each method of each run.
+    """Write ``Summary.csv`` at ``path``: one row for each method of each run.
 
-    Parameters
-    ----------
-    path : pathlib.Path
-        New file in an existing folder.
-    runs : sequence of ContinuousAreaRun
-        Run records of :func:`run`.
-
-    Returns
-    -------
-    None
-        No return value. The columns are the division count, the sample count, the seed, the
-        method, the normalized measure, the termination reason, the drawn and good validation
-        designs, the empirical purity, the Wilson interval bounds, and the run time of the
-        method in seconds. An unavailable value is an empty field.
+    The columns are the division count, the sample count, the seed, the method, the normalized
+    measure, the termination reason, the drawn and good validation designs, the empirical purity,
+    the Wilson interval bounds, and the run time of the method in seconds. An unavailable value is
+    an empty field.
     """
 
     with path.open("w", newline="", encoding="utf-8") as stream:
@@ -1700,7 +1532,7 @@ def _write_summary_table(path: Path, runs: Sequence[ContinuousAreaRun]) -> None:
 
 
 def _results_settings(settings: ContinuousAreaSettings) -> dict[str, RunResultsValue]:
-    """Return the ``settings`` object of ``Results.json``: the settings of both implementations.
+    """Return the ``settings`` object of ``Results.json``.
 
     Parameters
     ----------
@@ -1711,21 +1543,15 @@ def _results_settings(settings: ContinuousAreaSettings) -> dict[str, RunResultsV
     Returns
     -------
     dict[str, RunResultsValue]
-        The 18 keys of :class:`ContinuousAreaSettings` without ``logging_level``, in the key
-        order of the class: ``seeds``, ``divisions``, ``bar_lengths`` (m), ``youngs_moduli``
-        (Pa), ``area_bounds`` (m^2), ``interpolation_points``, ``stiffness_lower_factor``,
-        ``stiffness_upper_factor``, ``methods``, ``sample_counts``, ``iterations``,
-        ``growth_rate``, ``minimum_padding``, ``maximum_padding``, ``validation_samples``,
-        ``random_truss_count``, ``case_figures``, and ``workers``. Sequences are lists in the
-        given order; counts are integers and real quantities are floats.
+        The keys of :class:`ContinuousAreaSettings` without ``logging_level``, in the key order of
+        the class. Units: ``bar_lengths`` in m, ``youngs_moduli`` in Pa, ``area_bounds`` in m^2.
+        Sequences are lists in the given order; counts are integers and real quantities are
+        floats. The validation seed is derived from the run seed, so it is not written.
 
     Notes
     -----
-    The mapping is built key by key, so a later key of :class:`ContinuousAreaSettings` is a
-    deliberate addition. ``logging_level`` is not written, because only this implementation has
-    it. The validation seed of a run is derived from the run seed, so it is not written either.
-    A ``list`` is invariant for the type checker, so each built list is typed
-    ``list[RunResultsValue]``.
+    The mapping is built key by key, so a new key of :class:`ContinuousAreaSettings` needs a
+    deliberate addition here.
     """
     return {
         "seeds": list[RunResultsValue](settings["seeds"]),
@@ -1763,18 +1589,15 @@ def _results_record(runs: Sequence[ContinuousAreaRun]) -> dict[str, RunResultsVa
         ``runs``, one object per run in record order with ``divisions``, ``samples``, ``seed``,
         and ``methods`` in the method order of the run. Each method object holds the values of
         its ``Summary.csv`` row under the column names, without ``divisions``, ``samples``, and
-        ``seed``: ``method``, ``normalized_measure``, ``status``, ``validation_draws``,
-        ``validation_good``, ``purity``, ``purity_lower``, ``purity_upper``, and
-        ``elapsed_seconds`` (full precision). It adds ``iterations``, and the box method adds
-        ``box``, the bounds of the returned box in square metres.
+        ``seed``, and with ``elapsed_seconds`` at full precision. It adds ``iterations``, and the
+        box method adds ``box``, the bounds of the returned box in square metres.
 
     Notes
     -----
-    The file holds numbers, text, and Booleans only. Regions, search results, and validation
-    designs have no JSON form; the returned :class:`ContinuousAreaStudy` keeps them. A value that
-    the record holds as unavailable stays unavailable: ``None`` without validation, and for a
-    component region that could not be sampled 0 draws, 0 good designs, and ``None`` purity
-    values, as ``Summary.csv`` writes ``0,0,,,``.
+    JSON holds numbers, text, and Booleans only, so regions, search results, and validation
+    designs stay in the returned :class:`ContinuousAreaStudy`. An unavailable value stays
+    unavailable: ``None`` without validation. A component region that could not be sampled has 0
+    draws, 0 good designs, and ``None`` purity values, as ``Summary.csv`` writes ``0,0,,,``.
     """
     run_records: list[RunResultsValue] = []
     for case in runs:
@@ -1810,58 +1633,22 @@ def _results_record(runs: Sequence[ContinuousAreaRun]) -> dict[str, RunResultsVa
 
 
 def _stiffness_column(designs: FloatArray, parameters: FloatArray) -> FloatArray:
-    """Return the stiffness of each design as one performance column.
+    """Return the stiffness of each design as an ``(n_samples, 1)`` performance matrix, in N/m.
 
-    Parameters
-    ----------
-    designs : FloatArray
-        Positive finite area matrix of shape (n_samples, 2 * division), one row per two-bar
-        design.
-    parameters : FloatArray
-        Bar lengths, moduli, and integration-point count of
-        :func:`two_bar_continuous_area_stiffness`.
-
-    Returns
-    -------
-    FloatArray
-        Total parallel stiffness as an (n_samples, 1) performance matrix, in newtons per metre.
+    ``parameters`` holds ``[L1, L2, E1, E2, n]`` of :func:`two_bar_continuous_area_stiffness`.
     """
     return two_bar_continuous_area_stiffness(designs, parameters)[:, None]
 
 
 def _layout(division: int) -> ComponentLayout:
-    """Return the two-bar component layout: the first ``division`` columns, then the rest.
-
-    Parameters
-    ----------
-    division : int
-        Positive number of area values per bar.
-
-    Returns
-    -------
-    ComponentLayout
-        Two components of ``division`` columns each, in a ``2 * division`` design.
-    """
+    """Return the two-bar component layout: the first ``division`` columns, then the rest."""
     return ComponentLayout(
         (np.arange(division), division + np.arange(division)), dimension=2 * division
     )
 
 
 def _combined_sampling_box(regions: Sequence[CandidateRegion], layout: ComponentLayout) -> Box:
-    """Join the sampling box of each component region into one full-design box.
-
-    Parameters
-    ----------
-    regions : sequence of CandidateRegion
-        One region per component, in layout order.
-    layout : ComponentLayout
-        Design columns of each component.
-
-    Returns
-    -------
-    Box
-        Full-design box whose columns of each component are that region's sampling box.
-    """
+    """Join the sampling box of each component region into one full-design box."""
     lower = np.empty(layout.dimension)
     upper = np.empty(layout.dimension)
     for region, indices in zip(regions, layout.indices, strict=True):
@@ -1873,18 +1660,8 @@ def _combined_sampling_box(regions: Sequence[CandidateRegion], layout: Component
 def _finish_log_axes(axes: Axes, *, x_label: str, y_label: str, title: str) -> None:
     """Set a logarithmic vertical axis, the labels, the grid, and the legend of one plot.
 
-    Parameters
-    ----------
-    axes : matplotlib.axes.Axes
-        Axes with the measure lines.
-    x_label, y_label, title : str
-        Axis labels and title; Matplotlib mathtext is allowed.
-
-    Returns
-    -------
-    None
-        No return value. Nonpositive and unavailable values are masked on the logarithmic
-        axis. Axes without lines get no legend.
+    Nonpositive and unavailable values are masked on the logarithmic axis. Axes without lines get
+    no legend. The labels and the title can use Matplotlib mathtext.
     """
     axes.set_yscale("log", nonpositive="mask")
     axes.grid(True, which="both")
@@ -1896,18 +1673,7 @@ def _finish_log_axes(axes: Axes, *, x_label: str, y_label: str, title: str) -> N
 
 
 def _inches(size_cm: tuple[float, float]) -> tuple[float, float]:
-    """Convert a figure size from centimetres to inches.
-
-    Parameters
-    ----------
-    size_cm : tuple of float
-        Positive width and height, in centimetres.
-
-    Returns
-    -------
-    tuple of float
-        Width and height, in inches.
-    """
+    """Convert a figure size ``(width, height)`` from centimetres to inches."""
     return size_cm[0] / 2.54, size_cm[1] / 2.54
 
 
@@ -1928,7 +1694,8 @@ def _bar_stiffness(
     Returns
     -------
     ndarray of shape (n_samples,)
-        Reciprocal of the trapezoidal compliance ``integral of 1/(modulus*A(x)) dx``.
+        Reciprocal of the trapezoidal compliance ``integral of 1/(modulus*A(x)) dx``. A
+        subnormal compliance gives an infinite value; the caller checks the total.
 
     Raises
     ------

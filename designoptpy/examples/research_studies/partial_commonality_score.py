@@ -32,7 +32,8 @@ Reading the figures. The shared region of the pattern is where every circle acce
 design, the area inside the zero contour. It shrinks quickly as variants join the pattern. The
 negative contour levels are finer for two and three variants, so they resolve the small
 interior of the shared region. Near zero, the negative levels take colors near the grey center
-of the signed colormap; they stay visible, because that grey has a contrast of 3:1 with white.
+of the signed colormap. They stay visible on white; see
+:data:`designoptpy.core.plotting.style.SIGNED_ZERO_COLOR`.
 
 What a run prints, saves, and shows. A call of :func:`run`, and also direct execution, prints,
 for each ``k``, the minimum score with its location and the fraction of grid points with a
@@ -111,14 +112,12 @@ def circle_score(designs: FloatArray, center: FloatArray, radius: float) -> Floa
 def variant_regions() -> tuple[AnalyticalRegion, ...]:
     """Return the circular regions of the three product variants.
 
-    No inputs.
-
     Returns
     -------
     tuple of AnalyticalRegion
         One region per entry of :data:`VARIANT_CENTERS`, in that order, on ``[0, 1]^2`` with
-        the score :func:`circle_score`, the sampling box ``[c - R, c + R]``, and
-        ``consider_sampling_box=False``, so membership and score come from the circle alone.
+        the score :func:`circle_score` and the sampling box ``[c - R, c + R]``. Membership and
+        score come from the circle alone (see the module docstring).
     """
     regions: list[AnalyticalRegion] = []
     for center in VARIANT_CENTERS:
@@ -138,17 +137,7 @@ def variant_regions() -> tuple[AnalyticalRegion, ...]:
 def _contour_levels(n_variants: int) -> FloatArray:
     """Return the contour levels of the score figure of the first ``n_variants`` variants.
 
-    Parameters
-    ----------
-    n_variants : int
-        Number of variants in the pattern, at least 1.
-
-    Returns
-    -------
-    FloatArray
-        One variant: 16 levels in ``[-0.30, 0]`` and 20 in ``[0.05, 1]``. Two or more
-        variants: 21 levels in ``[-0.10, 0]`` and 20 in ``[0.05, 1]``, finer below zero, where
-        the shared region is small.
+    Two or more variants take finer negative levels, which resolve the small shared region.
     """
     negative = np.linspace(-0.30, 0.0, 16) if n_variants == 1 else np.linspace(-0.10, 0.0, 21)
     return np.concatenate((negative, np.linspace(0.05, 1.0, 20)))
@@ -218,9 +207,9 @@ def run(
     Notes
     -----
     The inside fraction counts grid points, so it estimates the area of the shared region with
-    an error that falls as the grid grows. On a 201-point grid, the fractions are about 0.279,
-    0.022, and 0.014 for one, two, and three variants. A figure that fails to draw or save is
-    closed before the error propagates.
+    an error that falls as the grid grows. With 201 points per axis, each fraction differs by
+    less than 0.003 from the default grid. A figure that fails to draw or save is closed
+    before the error propagates.
     """
     grid_points = validate_integer(grid_points, "grid_points", minimum=2)
     for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
@@ -334,15 +323,10 @@ def _draw_circles(axes: Axes, n_variants: int, *, linewidth: float) -> None:
     linewidth : float
         Boundary line width in points.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Notes
     -----
-    Variant ``j`` takes the item color ``j - 1`` and the item line style ``j - 1``, so the
-    circles stay apart in grayscale print. A light item color draws in a darker shade.
+    Each variant takes its own item color and item line style, so the circles stay apart in
+    grayscale print.
     """
     from designoptpy.core.plotting.geometry import plot_circle_2d
     from designoptpy.core.plotting.style import (
@@ -367,18 +351,7 @@ def _draw_circles(axes: Axes, n_variants: int, *, linewidth: float) -> None:
 
 
 def _set_unit_view(axes: Axes) -> None:
-    """Show ``[0, 1]^2`` with equal axis scales and the axis labels.
-
-    Parameters
-    ----------
-    axes : Axes
-        Two-dimensional axes.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Show ``[0, 1]^2`` with equal axis scales and the axis labels."""
     axes.set_xlim(0.0, 1.0)
     axes.set_ylim(0.0, 1.0)
     axes.set_aspect("equal")
@@ -387,18 +360,7 @@ def _set_unit_view(axes: Axes) -> None:
 
 
 def _draw_variant_regions(axes: Axes) -> None:
-    """Draw the three variant circles with a legend outside the axes on the right.
-
-    Parameters
-    ----------
-    axes : Axes
-        Empty two-dimensional axes.
-
-    Returns
-    -------
-    None
-        No return value.
-    """
+    """Draw the three variant circles on empty axes, with a legend at the right."""
     _draw_circles(axes, len(VARIANT_CENTERS), linewidth=2.0)
     _set_unit_view(axes)
     axes.figure.legend(loc="outside right center", fontsize="small")
@@ -416,18 +378,11 @@ def _draw_scores(axes: Axes, result: PartialCommonalityScores, n_variants: int) 
     n_variants : int
         Number of variants in the pattern, 1 to 3.
 
-    Returns
-    -------
-    None
-        No return value.
-
     Notes
     -----
-    The score is signed (at most zero in the shared region), so the contours take the signed
-    colormap with limits symmetric about zero, ``[-1, 1]``, where 1 is the largest level
-    magnitude. Proportional spacing places each level line at its score on the colorbar; the
-    finer negative levels would otherwise take half of the bar. The thick circles with their
-    line styles stay apart from the thin blue negative contours.
+    The score is signed, so the contours take the signed colormap with limits symmetric about
+    zero. Proportional colorbar spacing places each level at its score; otherwise the finer
+    negative levels would take about half of the bar.
     """
     from matplotlib.colors import Normalize
     from matplotlib.lines import Line2D

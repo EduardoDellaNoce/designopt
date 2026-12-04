@@ -1,12 +1,37 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Fit independent nonlinear least-squares models for each response output.
+"""Nonlinear least-squares surrogate with one independent model per output.
 
-The module predicts with fitted parameters or an explicitly reported linear fallback.
-Numerical failures or optimizer nonconvergence can permit fallback.
-Malformed callbacks and configuration errors propagate instead.
-This module depends on core arrays and shared model interfaces.
+The model is a caller formula ``f(parameters, x)``. A residual is a prediction minus its
+observed response. The fit minimizes the loss of the residuals of one output over the
+parameters: by default their sum of squares. A robust loss reduces the influence of large
+residuals, which changes the fitted parameters. The optimizer starts from a parameter
+seed: a starting parameter vector, not a random-generator seed.
+
+The default formula, :func:`quadratic_response`, has an intercept, a linear term, and a
+square term per coordinate, and no cross products. It is nonlinear in the design
+coordinates but linear in its parameters. Its seed therefore comes from an ordinary least
+squares fit of the intercept and linear terms, plus small square-term coefficients. Its
+Jacobian (the derivative of the residuals with respect to the parameters) is the constant
+matrix ``[1, x, x**2]``. With the exact Jacobian, the optimizer needs one residual call per
+iteration instead of one more per parameter, and it reaches the least-squares solution to
+rounding accuracy instead of finite-difference accuracy.
+
+A fit can fail numerically or stop without convergence. The fallback then fits the
+intercept and linear terms of that output by ordinary least squares, so the model still
+predicts and reports the failure. Only arithmetic failures and optimizer nonconvergence
+permit the fallback. A malformed callback output or a configuration error is a defect of
+the caller, so it propagates.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designoptpy.surrogate import NonlinearSurrogate
+>>> x = np.linspace(0.0, 1.0, 6).reshape(-1, 1)
+>>> model = NonlinearSurrogate().fit(x, 1.0 + 2.0 * x - x**2)
+>>> model.used_fallback, np.round(model.predict(np.array([[0.5]])).mean, 6)
+((False,), array([[1.75]]))
 """
 
 from __future__ import annotations
@@ -35,33 +60,27 @@ NonlinearModelFunction = Callable[[FloatArray, FloatArray], FloatArray]
 
 
 def quadratic_response(parameters: FloatArray, design_samples: FloatArray) -> FloatArray:
-    """Evaluate an intercept plus independent linear and quadratic terms.
+    """Evaluate an intercept plus a linear and a square term per coordinate.
+
+    The response is ``b0 + x @ b_linear + x**2 @ b_square``, without cross products.
 
     Parameters
     ----------
     parameters : ndarray of shape (1 + 2 * n_dimensions,)
-        Intercept followed by linear and elementwise-square coefficients.
+        Intercept, then the linear coefficients, then the square coefficients.
     design_samples : ndarray of shape (n_samples, n_dimensions)
-        Finite query designs, one row per design.
+        Finite query designs.
 
     Returns
     -------
     ndarray of shape (n_samples,)
-        Scalar quadratic response for each design.
+        Response of each design.
 
     Raises
     ------
     ValueError
-        If the designs are not finite or ``parameters`` does not have
+        If the designs are not finite, or ``parameters`` does not have
         ``1 + 2 * n_dimensions`` entries.
-
-    Notes
-    -----
-    The function evaluates the intercept, independent first powers, and independent
-    squares. This response form contains no cross-variable products.
-
-    The intercept is a constant. Each linear coefficient multiplies one coordinate; each
-    quadratic coefficient multiplies its square.
     """
 
     x = _matrix(design_samples, "design_samples")
@@ -78,88 +97,64 @@ def quadratic_response(parameters: FloatArray, design_samples: FloatArray) -> Fl
 class NonlinearSurrogate:
     """Fit a separate nonlinear least-squares model to each output.
 
-    The default model is an intercept-plus-linear-plus-quadratic response. A failed
-    nonlinear fit can either raise or use a transparent linear least-squares fallback
-    for that output. Only numerical arithmetic failures or explicit optimizer
-    nonconvergence permit fallback; malformed callback outputs, configuration errors,
-    and other callback exceptions propagate.
+    The module docstring explains the fit, the default formula, and the fallback.
 
     Parameters
     ----------
     model_function : callable, default=quadratic_response
-        Response callback with signature ``model_function(parameters, design_samples)``.
-        Parameters form a vector of shape ``(n_parameters,)``. Design samples have shape
-        ``(n_samples, n_dimensions)`` in original design coordinates.
-        The callback returns one finite real response per row, with shape
-        ``(n_samples,)`` or ``(n_samples, 1)``. The same callback is fitted separately to
-        each output.
-        The default contains an intercept, each coordinate, and each coordinate's square.
-        It contains no cross-variable products.
+        Formula ``model_function(parameters, design_samples)`` with a parameter vector of
+        shape ``(n_parameters,)`` and designs of shape ``(n_samples, n_dimensions)`` in
+        original coordinates. It returns one finite real response per row, with shape
+        ``(n_samples,)`` or ``(n_samples, 1)``. Each output is fitted separately.
     initial_parameters : ndarray, sequence of ndarray, or None, default=None
-        Starting parameter values. One NumPy array supplies the same initial vector
-        to every output. A sequence supplies one vector per output, in output order.
-        Each vector must be nonempty and finite. Custom model callbacks require
-        explicit initial parameters: construction raises ``ValueError`` without them, and
-        :meth:`fit` checks again after a field change. None initializes only the default
-        quadratic model. It fits an intercept-plus-linear least-squares seed and appends
-        small square-term coefficients. See Notes for their scale. The automatic seed
-        describes only the default model's parameters, so it has no defined meaning, and
-        possibly the wrong length, for another formula.
-    least_squares_options : mapping, optional
-        Keyword options passed to :func:`scipy.optimize.least_squares`, excluding
-        ``fun`` and ``x0``. An empty mapping retains SciPy defaults.
-        ``loss="linear"`` minimizes squared residuals. ``"soft_l1"``, ``"huber"``,
-        ``"cauchy"``, ``"arctan"``, or a callable loss changes the fitting objective.
-        ``f_scale`` sets the residual scale for nondefault losses, in response units.
-        Loss functions and method restrictions follow SciPy's contract; see References.
-        An unknown option name, or a ``ftol``, ``xtol``, ``gtol``, or ``f_scale`` that is
-        not positive and finite, raises ``ValueError`` at construction. SciPy accepts such
-        values silently. With the default optimizer, an invalid ``method``, ``tr_solver``, or
-        ``loss`` raises SciPy's own ``ValueError`` when :meth:`fit` runs; it never triggers
-        the fallback. A custom ``optimizer`` receives the options unchanged. Without
-        ``jac``, ``args``, and ``kwargs``, the default model with SciPy's optimizer gets the
-        exact Jacobian (see Notes); a caller ``jac`` replaces it.
+        Nonempty finite parameter seed. One array applies to every output; a sequence
+        gives one vector per output, in output order. None is allowed only for the default
+        formula. Its seed is the intercept-plus-linear least-squares fit, followed by the
+        square coefficient ``0.01 * std(y) / (max(std(x))**2 + eps)`` (population standard
+        deviations, machine epsilon ``eps``). A custom formula requires explicit values.
+    least_squares_options : mapping, default={}
+        Keyword options of :func:`scipy.optimize.least_squares`, except ``fun`` and ``x0``.
+        Empty keeps the SciPy defaults. ``loss`` selects the loss (``"linear"`` is the sum of
+        squares); ``f_scale`` is the residual scale of a nondefault loss, in response units.
+        An unknown name, or a ``ftol``, ``xtol``, ``gtol``, or ``f_scale`` that is not
+        positive and finite, raises at construction, because SciPy accepts these values
+        silently. SciPy rejects an invalid ``method``, ``tr_solver``, or ``loss`` with its
+        own ``ValueError`` during :meth:`fit`; this never triggers the fallback. With the
+        default formula and optimizer, the fit passes the exact Jacobian unless the options
+        set ``jac``, ``args``, or ``kwargs``.
     fit_failure_action : {"fallback", "error"}, default="fallback"
-        ``"fallback"`` uses an intercept-plus-linear ordinary least-squares fallback
-        after permitted numerical failure or optimizer nonconvergence. ``"error"`` raises
-        the failure. Fallback always minimizes squared residuals, including when the nonlinear fit
-        requests a different loss. ``used_fallback``, ``fit_failures``, and
-        ``fit_failure_kinds`` report each output's result.
+        ``"fallback"`` replaces a failed output with the linear fallback, which always
+        minimizes squared residuals, also for another loss. ``"error"`` raises the failure.
     optimizer : callable or None, default=None
-        Optional optimizer replacing :func:`scipy.optimize.least_squares`.
-        The model calls ``optimizer(residual, initial, **least_squares_options)`` once
-        per output. The residual callback returns prediction minus observation for each
-        training row. The optimizer returns a result with ``success``, a finite parameter
-        vector ``x`` with the shape of ``initial``, and failure ``message``. A vector of
-        another shape, or a complex or nonnumeric vector, raises ValueError under either
-        ``fit_failure_action`` and whatever ``success`` reports. None uses SciPy's
-        optimizer.
+        Replacement of :func:`scipy.optimize.least_squares`, called once per output as
+        ``optimizer(residual, initial, **least_squares_options)``. It returns a result with
+        ``success``, a parameter vector ``x`` of the shape of ``initial``, and a failure
+        ``message``. A vector of another shape, or a complex or nonnumeric vector, raises
+        ``ValueError`` under either failure action. A custom optimizer gets no exact
+        Jacobian. None uses SciPy.
 
     Attributes
     ----------
     design_samples, measures : ndarray or None
-        Accepted finite training data, one row per sample. None before fitting.
+        Accepted finite training rows. None before fitting.
     accepted_rows : ndarray of int64 or None
-        Ascending zero-based indices of the input rows that the last fit or update kept,
-        because every design and measure value of the row is finite. After :meth:`fit`,
-        they index the rows passed to it. After :meth:`update` of a fitted model, they
-        index ``[previous design_samples; new rows as passed]``, so the previous rows are
-        ``0 .. n_previous - 1``. None before the first successful fit. A failed fit or
-        update keeps the previous value.
+        Ascending indices of the input rows that the last fit or update kept, because all
+        their values are finite. After :meth:`update`, they index
+        ``[previous design_samples; new rows as passed]``. None before the first fit.
     discarded_rows : int or None
-        Number of input rows of the last fit or update that held a NaN or infinite value.
-        The discarded indices are the complement of ``accepted_rows`` in
-        ``range(accepted_rows.size + discarded_rows)``. None before the first successful
-        fit.
+        Number of input rows of the last fit or update with a NaN or infinite value. None
+        before the first fit.
     parameters : tuple of ndarray
-        One fitted parameter vector per output. A fallback output holds the
+        Fitted parameter vector of each output. A fallback output holds the
         ``1 + n_dimensions`` linear coefficients instead.
     used_fallback : tuple of bool
-        One entry per output. True when that output uses the linear fallback.
+        True for each output that uses the linear fallback.
     fit_failures : tuple of str or None
-        One entry per output. The failure that caused the fallback, or None.
+        Failure message that caused the fallback of each output, or None.
     fit_failure_kinds : tuple of {"convergence", "numerical", None}
-        Machine-readable kind of each ``fit_failures`` entry.
+        Kind of each failure. ``"convergence"`` means that the optimizer reported no
+        success or returned nonfinite parameters. ``"numerical"`` means an
+        ``ArithmeticError``. None means no failure.
 
     Raises
     ------
@@ -167,34 +162,8 @@ class NonlinearSurrogate:
         If ``model_function`` is not callable, or ``least_squares_options`` is not a
         mapping with string keys.
     ValueError
-        If ``fit_failure_action`` or a checked option value is invalid, an option name
-        is unknown, or a custom ``model_function`` has no ``initial_parameters``.
-
-    Notes
-    -----
-    The default seed uses ordinary least squares for the intercept and linear terms.
-    One least-squares solve with every output as a right-hand side gives these terms for
-    all outputs; the linear fallback of an output reuses its column.
-    Every square-term seed is ``0.01 * std(y) / (max(std(x))**2 + eps)`` for that output.
-    Here, ``std`` uses population standard deviations and ``eps`` is floating-point machine epsilon.
-    A seed is the optimizer's starting parameter vector, not a random-generator seed.
-
-    The default quadratic response is nonlinear in design coordinates but linear in
-    its fitted coefficients. Its Jacobian, the derivative of the residuals with respect
-    to the parameters, is therefore the constant matrix ``[1, x, x**2]``. With SciPy's
-    optimizer and no caller ``jac``, ``args``, or ``kwargs`` option, :meth:`fit` passes
-    this exact Jacobian. The optimizer then needs one residual call per iteration instead
-    of one more per parameter for a finite-difference estimate, and it reaches the
-    least-squares solution to rounding accuracy instead of the finite-difference
-    accuracy. A custom optimizer or model keeps the documented call without ``jac``.
-    The optimizer can also fit custom responses nonlinear
-    in their parameters. A residual is a prediction minus its observed response.
-    The default loss minimizes the sum of squared residuals. Robust losses reduce
-    the influence of large residuals; custom losses follow their supplied definitions.
-    They can change the fitted parameters and prediction quality.
-    The intercept is a constant response term.
-    A fallback is the alternative linear fit used only when the configured
-    numerical-failure policy permits it.
+        If ``fit_failure_action`` or a checked option is invalid, an option name is
+        unknown, or a custom ``model_function`` has no ``initial_parameters``.
 
     References
     ----------
@@ -221,23 +190,7 @@ class NonlinearSurrogate:
     optimizer: Callable[..., Any] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
-        """Validate a nonlinear model and its least-squares configuration.
-
-        No call-time inputs.
-
-        The method reads ``model_function``, the optional ``initial_parameters``,
-        ``fit_failure_action``, and ``least_squares_options``. It requires a callable
-        model and explicit initial parameters for a custom model. The failure action is
-        fallback or error. Options have supported string keys; supplied ftol, xtol,
-        gtol, and f_scale are positive finite. The method copies the option mapping.
-        SciPy validates remaining solver choices at fit time, so construction does not
-        establish that a nonlinear fit will succeed.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
+        """Validate the formula and the options, and store a copy of the option mapping."""
         if not callable(self.model_function):
             raise TypeError("model_function must be callable")
         # The automatic seed describes only the default quadratic model.
@@ -278,40 +231,31 @@ class NonlinearSurrogate:
         linear_fit: FloatArray | None,
         design_spread: float | None,
     ) -> FloatArray:
-        """Choose the explicit or inferred nonlinear-fit parameter seed for one output.
+        """Return the explicit or inferred parameter seed of one output.
 
         Parameters
         ----------
         y : ndarray of shape (n_samples,)
-            Accepted finite responses of this output.
+            Accepted responses of this output.
         index : int
             Zero-based output index.
         measure_count : int
             Number of outputs.
         linear_fit : ndarray of shape (1 + n_dimensions,) or None
-            Intercept-plus-linear least-squares coefficients of this output, which the
-            inferred seed starts from. None when ``initial_parameters`` is set.
+            Intercept-plus-linear coefficients of this output. None for explicit seeds.
         design_spread : float or None
-            Largest population standard deviation of a design column. None when
-            ``initial_parameters`` is explicit, because only the inferred seed reads it.
+            Largest population standard deviation of a design column. None for explicit seeds.
 
         Returns
         -------
         ndarray of shape (n_parameters,)
-            Starting parameters. The caller checks that they are nonempty and finite.
+            The seed. The caller checks that it is nonempty and finite.
 
         Raises
         ------
         ValueError
-            If a custom model has no initial parameters, or an initial-parameter sequence
-            does not hold one entry per output.
-
-        Notes
-        -----
-        A parameter seed is the starting parameter vector used by the optimizer, not a
-        random-generator seed. The inferred seed for the default quadratic model is the
-        intercept-plus-linear least-squares fit followed by the small square-term value
-        described in the class Notes.
+            If a custom formula has no seed, or a seed sequence does not hold one entry per
+            output.
         """
         if self.initial_parameters is None:
             if self.model_function is not quadratic_response:
@@ -329,46 +273,33 @@ class NonlinearSurrogate:
         return initial.reshape(-1)
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Fit one nonlinear least-squares model per output measure.
+        """Fit one nonlinear least-squares model per output.
+
+        A failed fit leaves the model unchanged.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major (one row per sample) training designs; NaN or infinite rows are discarded.
+            Training designs. Rows with a NaN or infinite value are discarded.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
-            Responses paired with the training designs.
+            Responses of the training designs.
 
         Returns
         -------
         Self
-            This model with one parameter vector per output and fallback flags.
+            This model.
 
         Raises
         ------
         ValueError
-            If training shapes or initial parameters are invalid, or if the optimizer
-            returns a parameter vector whose shape differs from the initial parameters.
+            If the shapes or seeds are invalid, no row is finite, or the optimizer returns a
+            parameter vector of another shape than the seed. A vector of another shape does
+            not describe the model, so it raises under either failure action.
         ArithmeticError
-            If a numerical failure occurs while ``fit_failure_action`` is ``"error"``.
+            If a numerical failure occurs and ``fit_failure_action="error"``.
         RuntimeError
-            If the optimizer does not converge, or returns non-finite parameters, while
-            ``fit_failure_action`` is ``"error"``.
-
-        Notes
-        -----
-        The method fits a parameter vector separately for each output. Numerical
-        arithmetic failures or completed optimizer nonconvergence can use the configured
-        linear fallback. The method validates callback outputs before it commits any
-        replacement fitted state.
-        A parameter vector of another shape does not describe the model that the initial
-        parameters describe. Installing it would replace the prior fit with parameters
-        that ``model_function`` can reject at prediction, so the fit raises first.
-
-        The default loss minimizes squared prediction errors. Nondefault losses
-        change this objective according to ``least_squares_options``.
-        The fallback uses ordinary linear least squares after permitted numerical failure.
-        A callback is a caller-supplied response function. Its output must meet the
-        declared dimensions and numeric rules.
+            If the optimizer does not converge or returns nonfinite parameters, and
+            ``fit_failure_action="error"``.
         """
         self.__post_init__()
         raw_x = _real_numeric_array(design_samples, name="design_samples")
@@ -417,19 +348,10 @@ class NonlinearSurrogate:
                 quadratic_design = np.column_stack((linear_design, x**2))
 
             def quadratic_jacobian(beta: FloatArray) -> FloatArray:
-                """Return the exact Jacobian of the default quadratic residuals.
+                """Return a new copy of the exact Jacobian ``[1, x, x**2]``.
 
-                Parameters
-                ----------
-                beta : ndarray of shape (1 + 2 * n_dimensions,)
-                    Candidate parameter vector. SciPy passes it; the Jacobian of a
-                    parameter-linear model does not depend on it.
-
-                Returns
-                -------
-                ndarray of shape (n_samples, 1 + 2 * n_dimensions)
-                    New copy of ``[1, x, x**2]``. Older SciPy versions scale the returned
-                    Jacobian in place for a robust loss, so each call gets its own copy.
+                Some SciPy versions scale the returned Jacobian in place for a robust loss, so
+                each call gets its own copy.
                 """
                 return quadratic_design.copy()
 
@@ -449,31 +371,12 @@ class NonlinearSurrogate:
                     beta: FloatArray,
                     target_measure: FloatArray = target,
                 ) -> FloatArray:
-                    """Return nonlinear least-squares residuals for one output.
-
-                    Parameters
-                    ----------
-                    beta : ndarray
-                        Candidate parameter vector for ``model_function``.
-                    target_measure : ndarray of shape (n_samples,)
-                        Captured training values for the current output.
-
-                    Returns
-                    -------
-                    ndarray of shape (n_samples,)
-                        Prediction minus target at each training design.
+                    """Return the residuals ``prediction - target`` of one output.
 
                     Raises
                     ------
                     ValueError
                         If ``model_function`` does not return one finite prediction per row.
-
-                    Notes
-                    -----
-                    Each difference between a prediction and its target is a residual.
-                    The default loss minimizes their squared sum. A configured robust or custom
-                    loss instead transforms their squares according to SciPy's contract.
-                    Either consistent residual sign convention gives the same loss.
                     """
                     prediction = _real_numeric_array(
                         self.model_function(beta, x), name="model_function"
@@ -530,30 +433,25 @@ class NonlinearSurrogate:
         return self
 
     def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Append observations and refit every nonlinear output model.
+        """Append observations and refit every output.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_new_samples, n_dimensions)
-            New sample-major (one row per sample) designs matching the fitted input width.
+            New designs with the fitted width.
         measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
-            New responses matching the fitted output width.
+            New responses with the fitted width.
 
         Returns
         -------
         Self
-            This refitted nonlinear surrogate.
+            This model.
 
         Raises
         ------
         ValueError
-            If shapes disagree or no new row is finite in every column.
-
-        Notes
-        -----
-        The combined data keep the new rows as passed. :meth:`fit` then removes rows with
-        NaN or infinite values, so ``accepted_rows`` and ``discarded_rows`` use the
-        coordinates ``[previous design_samples; new rows as passed]``.
+            If the shapes disagree or no new row is finite. :meth:`fit` raises the other
+            errors.
         """
         x, y = _appended_training_matrices(
             design_samples, measures, self.design_samples, self.measures
@@ -561,25 +459,25 @@ class NonlinearSurrogate:
         return self.fit(x, y)
 
     def predict(self, design_samples: FloatArray) -> Prediction:
-        """Evaluate each fitted nonlinear or fallback response model.
+        """Predict each output with its fitted formula or its linear fallback.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Finite sample-major (one row per sample) query designs.
+            Finite query designs.
 
         Returns
         -------
         Prediction
-            Means of shape ``(n_samples, n_measures)`` without uncertainty.
+            Means of shape ``(n_samples, n_measures)``, without uncertainty.
 
         Raises
         ------
         RuntimeError
-            If the surrogate has not been fitted.
+            If the model is not fitted.
         ValueError
-            If the queries are not finite, their width differs from the fitted width, or
-            ``model_function`` returns invalid predictions.
+            If the queries are not finite or have the wrong width, or ``model_function``
+            returns invalid predictions.
         """
         if self.design_samples is None or not self.parameters:
             raise RuntimeError("the surrogate has not been fitted")

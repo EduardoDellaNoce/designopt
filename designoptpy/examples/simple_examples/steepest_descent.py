@@ -3,8 +3,24 @@
 
 """Minimize a paraboloid with steepest descent and inspect its search history.
 
-Steepest descent follows the negative gradient and uses a line search to select accepted steps.
-The known minimum ``[1, -2]`` with objective zero is the analytic reference.
+The objective is the squared distance from ``[1, -2]``. Its known minimum ``[1, -2]``, with
+objective zero, is the analytic reference. Steepest descent moves along the negative gradient:
+the vector of objective derivatives with respect to the coordinates. The solver estimates the
+gradient with finite-difference probes, which evaluate nearby designs. A line search then
+chooses the step length along that direction. For this objective the gradient
+``2 * (x - [1, -2])`` points directly away from the minimum, so the first exact line search can
+reach it in one step. An objective with unequal curvature along its axes makes steepest descent
+zigzag instead.
+
+A call of :func:`run`, and also direct execution, starts at ``[4, 3]`` within ``[-5, 5] ** 2``.
+It prints the status and the returned point beside the analytic minimum, the distance to the
+minimum, the gradient norm at the returned point, and the objective evaluation count. It then
+draws two figures from the library views. The dashboard shows the design and objective
+histories (the trace of retained search records) with the objective contour and surface. The
+line-search view shows the trial steps of the first line search along its search direction.
+The run records the console output and the figures in a new
+``RESULTS/steepest_descent/<timestamp>`` folder below the current folder. The script option
+``--no-save`` writes no file, and ``--no-show`` opens no figure window.
 
 Read tutorial 01 first. Tutorial 06 continues with point optimization: it compares the
 minimization of a distance with the minimization of a performance score.
@@ -56,29 +72,23 @@ def run(
     show_figures: bool = True,
     keep_figures: bool = False,
 ) -> OptimizationResult:
-    """Minimize squared distance from ``[1, -2]`` and return the retained search trace.
+    """Minimize the squared distance from ``[1, -2]`` and return the retained search trace.
 
-    The search starts steepest descent at ``[4, 3]`` within ``[-5, 5] ** 2``. Defaults permit
-    40 iterations.
-    The negative gradient gives the search direction, and the line search chooses each
-    accepted step.
-    The function prints the status and the returned point beside the analytic minimum. It
-    then draws two figures from the library views. The dashboard shows the design and
-    objective histories with the objective contour and surface. The line-search view shows
-    the trial steps of the first line search along its search direction.
+    The function prints the checks and draws the figures that the module docstring describes.
+    With ``results_folder=None`` and both figure options false, it draws no figure. Figures
+    that fail to draw or save are closed before the error propagates.
 
     Parameters
     ----------
-    options : LocalOptions, optional
+    options : LocalOptions or None, default=None
         Steepest-descent limits, convergence checks, and retained diagnostics.
-        Omitted uses ``LocalOptions(max_iterations=40)``.
+        None selects ``LocalOptions(max_iterations=40)``.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
-        Parent of a new timestamped run folder,
-        ``<results_folder>/steepest_descent/<timestamp>``. A relative path
-        starts at the current folder. The run folder holds ``Console Output.txt``, a copy of
-        the console output, and the figures as ``dashboard.png`` and ``line_search.png``,
-        Portable Network Graphics (PNG) files. None writes no file. Source files are never
-        copied.
+        Parent of a new ``<results_folder>/steepest_descent/<timestamp>`` run folder. A
+        relative path starts at the current folder. The run folder holds
+        ``Console Output.txt``, a copy of the console output, and the figures as
+        ``dashboard.png`` and ``line_search.png``, Portable Network Graphics (PNG) files.
+        None writes no file.
     show_figures : bool, default=True
         Show both figures in windows after the run folder closes. Without ``keep_figures``,
         the call waits until the user closes the windows, and then closes the figures.
@@ -93,19 +103,7 @@ def run(
     OptimizationResult
         Final design and objective, termination status, evaluation counts, and
         accepted iterations and line-search trials. Finite-difference probes count
-        toward evaluations but are not individually retained by this direct application
-        programming interface (API).
-
-    Notes
-    -----
-    The gradient contains objective derivatives with respect to the coordinates.
-    Finite-difference probes estimate those derivatives by evaluating nearby designs.
-    The trace is the sequence of retained search records.
-    For this objective the gradient ``2 * (x - [1, -2])`` points directly away from the
-    minimum. The first exact line search can therefore reach it in one step. An objective with
-    unequal curvature along its axes makes steepest descent zigzag instead.
-    With ``results_folder=None`` and both figure options false, no figure is drawn.
-    Figures that fail to draw or save are closed before the error propagates.
+        toward evaluations, but this direct call does not retain them individually.
     """
     figures: list[Figure] = []
     with (

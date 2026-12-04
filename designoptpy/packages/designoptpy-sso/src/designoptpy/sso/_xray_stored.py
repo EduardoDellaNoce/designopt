@@ -1,11 +1,10 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Convert stored X-Ray observations and trim their valid design evidence.
+"""Convert stored Box X-Ray observations to deficits and trim a box from them.
 
-Stored rows need no sampler or model. Their direct quantities use the same conversion
-policies as raw model responses. A trimmed box states only what the retained rows show;
-an unsampled gap inside the box remains untested.
+The stored-data mode in the :mod:`designoptpy.sso.xray` module docstring explains the conversion,
+the valid rows, and the limits of a trimmed box.
 """
 
 from __future__ import annotations
@@ -28,31 +27,35 @@ from .models import BoxSsoOptions
 
 @dataclass(frozen=True, slots=True, eq=False)
 class XRayStoredBoxResult(ImmutableArrayRecord):
-    """Describe a box selected only from stored design rows.
+    """Box selected from stored design rows only, without a model call.
 
     Attributes
     ----------
-    candidate_box, initial_box : Box
-        Final box and the initial extent of all valid rows inside the design space.
-    number_stored_rows, total_valid_rows : int
-        Total observations and valid observations inside the design space.
+    candidate_box : Box
+        Selected box.
+    initial_box : Box
+        Extent of the valid rows inside the design space, where the search starts.
+    number_stored_rows : int
+        Number of stored rows.
+    total_valid_rows : int
+        Number of valid rows inside the design space.
     number_valid_rows, number_other_rows : int
-        Valid and other observations inside the final box.
-    trimming_complete, trimming_passes : bool or None, int or None
-        Whether every requested pass ran, and completed pass count. None means an
-        uncapped custom trimmer did not report that fact. Neither proves unsampled validity.
+        Numbers of valid and other rows inside ``candidate_box``.
+    trimming_complete : bool or None
+        Whether every requested trimming pass ran. ``None`` when an uncapped custom trimmer
+        did not report it. A complete search does not prove validity between the rows.
+    trimming_passes : int or None
+        Number of completed trimming passes, or ``None`` when an uncapped custom trimmer did
+        not report it. A pass cap can select a smaller box than a longer search.
     final_measure : float
-        Geometric box volume, using the design-variable units.
+        Geometric volume of ``candidate_box``, in the product of the design-variable units.
     selected_measure : float
-        Configured measure of the selected trim. Its fraction is the valid-row fraction.
+        Configured measure of ``candidate_box``, as the trimmer reported it. Without a trim,
+        the measure of ``initial_box`` with a usefulness fraction of one.
     options : BoxSsoOptions
-        Effective trimming order, measure, slack, pass policy, and cap. Sampling and growth
-        options are unused. The default stored search uses reduced passes and a 200-pass cap.
-
-    Notes
-    -----
-    No design is evaluated. The search starts at the valid-row extent and only shrinks it.
-    A pass limit can select a smaller box than a longer search would select.
+        Effective options. Only the trimming order and orderer, the measure, the trimmer, the
+        slack, the pass policy, the pass cap, and the performance scoring act on a stored
+        search. :attr:`XRayDomain.optimization_options` gives the stored-search defaults.
     """
 
     candidate_box: Box
@@ -69,18 +72,18 @@ class XRayStoredBoxResult(ImmutableArrayRecord):
 
 
 def stored_evaluation(domain: XRayDomain) -> DesignEvaluation:
-    """Convert named stored measures to deficits under the current domain limits.
+    """Convert the stored measures of a domain to deficits under its current limits.
 
     Parameters
     ----------
     domain : XRayDomain
-        Domain with stored observations, quantity limits, and conversion policies.
+        Domain with stored observations, quantity limits, and deficit conversion options.
 
     Returns
     -------
     DesignEvaluation
-        Raw deficits and measures in the current record order. Conversion preserves
-        positive-infinity rejection and uses no model or sampler.
+        Deficits and measures, with the columns in the current record order. A positive
+        infinite measure stays a rejection.
 
     Raises
     ------
@@ -115,33 +118,29 @@ def stored_evaluation(domain: XRayDomain) -> DesignEvaluation:
 def trim_stored_box(
     domain: XRayDomain, options: BoxSsoOptions, rng: np.random.Generator
 ) -> XRayStoredBoxResult:
-    """Shrink the valid-row extent using only the stored observations.
+    """Shrink the extent of the valid stored rows into a box (see :mod:`designoptpy.sso.xray`).
 
     Parameters
     ----------
     domain : XRayDomain
-        Stored source and current limits. The design space admits rows for the initial box.
+        Stored source and current limits. Only rows inside the design space set the initial
+        box.
     options : BoxSsoOptions
-        Effective order, measure, trimmer, slack, pass policy, and pass cap.
+        Effective options; see :attr:`XRayStoredBoxResult.options` for the fields that act.
     rng : numpy.random.Generator
-        Generator used only by a random trimming order.
+        Generator passed to the trimming orderer. The built-in orderer draws from it only for
+        a random order.
 
     Returns
     -------
     XRayStoredBoxResult
-        Contained box and actual row and trimming diagnostics. No model call occurs.
+        Selected box with its row counts and trimming diagnostics.
 
     Raises
     ------
     ValueError
-        If no stored row in the design space is valid, or a custom trimmer returns an
-        exterior box, invalid measure, or invalid capped-work diagnostics.
-
-    Notes
-    -----
-    Valid means good performance and physical feasibility, independently of an intermediate
-    requirement-space policy. Rejected observations are never valid. Unsampled designs remain
-    untested even when every retained observation is valid.
+        If no stored row in the design space is valid, or a custom trimmer returns a box
+        outside the initial box, an invalid measure, or invalid capped-work diagnostics.
     """
     if domain.sample_data is None:
         raise ValueError("stored trimming requires sample_data")
