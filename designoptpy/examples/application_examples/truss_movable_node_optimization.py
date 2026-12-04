@@ -558,13 +558,19 @@ def _checked_settings(
 
 
 def _displacement_column(performance: FloatArray, physical_feasibility: FloatArray) -> FloatArray:
-    """Return the displacement column of a response batch as the objective."""
+    """Return the displacement column of a response batch as the objective.
+
+    ``physical_feasibility`` is not used by this objective.
+    """
     del physical_feasibility
     return performance[:, 0]
 
 
 def _mass_column(performance: FloatArray, physical_feasibility: FloatArray) -> FloatArray:
-    """Return the mass column of a response batch as the objective."""
+    """Return the mass column of a response batch as the objective.
+
+    ``physical_feasibility`` is not used by this objective.
+    """
     del physical_feasibility
     return performance[:, 1]
 

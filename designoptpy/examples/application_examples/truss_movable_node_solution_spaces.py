@@ -1365,8 +1365,7 @@ def _plot_metric_figures(
 def _displacement_column(performance: FloatArray, physical_feasibility: FloatArray) -> FloatArray:
     """Return the displacement column of the performance rows as the objective.
 
-    ``physical_feasibility`` is required by the objective signature of
-    :func:`designoptpy.point.optimize_quantities_of_interest` and is not used.
+    ``physical_feasibility`` is not used by this objective.
     """
     del physical_feasibility
     return performance[:, 0]
@@ -1375,8 +1374,7 @@ def _displacement_column(performance: FloatArray, physical_feasibility: FloatArr
 def _mass_column(performance: FloatArray, physical_feasibility: FloatArray) -> FloatArray:
     """Return the mass column of the performance rows as the objective.
 
-    ``physical_feasibility`` is required by the objective signature of
-    :func:`designoptpy.point.optimize_quantities_of_interest` and is not used.
+    ``physical_feasibility`` is not used by this objective.
     """
     del physical_feasibility
     return performance[:, 1]
