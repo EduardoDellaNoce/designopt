@@ -145,7 +145,7 @@ pub fn derivative_with_low_pass_filter(
 /// `tau * y' + y = u'`. Each step from one sample time to the next integrates the equation with the trapezoidal
 /// rule, so irregular sample times are valid. With `r = (step / tau) / 2`, the previous output has the weight
 /// `(1 - r) / (1 + r)`. The trapezoidal rule is stable for every positive `tau`, but for `tau < step / 2` that
-/// weight is negative and the output alternates in sign. Clamping `tau` to at least the largest step keeps the
+/// weight is negative, and a transient can alternate in sign. Clamping `tau` to at least the largest step keeps the
 /// weight at least one third. The derivative filter treats the signal as piecewise linear between the samples.
 ///
 /// A filter can run over a long signal in chunks: pass the [`FilterState`] of one call as

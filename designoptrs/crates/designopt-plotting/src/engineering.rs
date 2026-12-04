@@ -754,9 +754,9 @@ fn standard_normal_quantile(p: f64) -> f64 {
 ///
 /// # Notes
 ///
-/// For independent observations drawn from their Gaussian predictions, the event "inside the
-/// central p interval" has probability p for every sample, so the observed share is a binomial
-/// proportion with mean p. The curve generalizes the single "within ±1 standard deviation" share of
+/// For independent observations drawn from Gaussian predictions with positive standard deviations,
+/// the event "inside the central p interval" has probability p for every sample, so the observed
+/// share is a binomial proportion with mean p. The curve generalizes the single "within ±1 standard deviation" share of
 /// [`surrogate_svg`] (the point p = 68.3 %) to all interval widths. The view assumes Gaussian
 /// predictions; a non-Gaussian predictive distribution needs its own quantiles.
 pub fn surrogate_calibration_svg(
