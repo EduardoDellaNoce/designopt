@@ -1,7 +1,12 @@
 //! Native multistart optimal acquisition with scoped host optimizer probes.
 use super::*;
+use designopt_core::choice_names::unknown_choice;
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+
+/// Canonical names of the `nonconvergence` option.
+const NONCONVERGENCE: &[&str] = &["use-candidate", "error"];
+
 #[path = "surrogate_optimal_sampling_results.rs"]
 mod results;
 pub(super) use results::{diagnostics_result, optimizer_controls, trial_result};
@@ -29,17 +34,18 @@ pub(super) fn optimal_options(value: Option<&Value>) -> BridgeResult<OptimalSamp
                 }
                 "retain_candidates" => options.retain_candidates = checked_extract(value)?,
                 "nonconvergence" => {
-                    options.nonconvergence =
-                        match designopt_core::choice!(value.as_text()?, ["use-candidate", "error"])
-                        {
-                            Some("use-candidate") => SamplingNonconvergence::UseCandidate,
-                            Some("error") => SamplingNonconvergence::Error,
-                            _ => {
-                                return Err(BridgeError::invalid(
-                                    "nonconvergence must be use_candidate or error",
-                                ));
-                            }
+                    let given = value.as_text()?;
+                    options.nonconvergence = match designopt_core::choice!(given, NONCONVERGENCE) {
+                        Some("use-candidate") => SamplingNonconvergence::UseCandidate,
+                        Some("error") => SamplingNonconvergence::Error,
+                        _ => {
+                            return Err(BridgeError::invalid(unknown_choice(
+                                "nonconvergence",
+                                given,
+                                NONCONVERGENCE,
+                            )));
                         }
+                    }
                 }
                 _ => unreachable!(),
             }
