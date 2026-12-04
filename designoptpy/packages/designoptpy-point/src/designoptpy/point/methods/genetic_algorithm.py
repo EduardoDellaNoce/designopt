@@ -868,8 +868,10 @@ def inverse_fitness(objectives: ArrayLike) -> FloatArray:
 
     The best objective gets fitness one. Roulette selection depends only on the ratios of the
     weights, so the common factor ``min(f)`` keeps the probabilities of ``1 / f`` while it keeps the
-    values in (0, 1] instead of overflowing for small objectives. Zero and negative objectives have
-    no meaningful reciprocal weight; use :func:`normalized_fitness` for them.
+    values in [0, 1] instead of overflowing for small objectives. A ratio below the smallest
+    positive float64 underflows to 0, for example for the objectives ``1e-300`` and ``1e300``.
+    Zero and negative objectives have no meaningful reciprocal weight; use
+    :func:`normalized_fitness` for them.
 
     Parameters
     ----------
@@ -879,7 +881,7 @@ def inverse_fitness(objectives: ArrayLike) -> FloatArray:
     Returns
     -------
     FloatArray
-        Fitness in (0, 1], shape (n_individuals,). An empty input gives an empty vector.
+        Fitness in [0, 1], shape (n_individuals,). An empty input gives an empty vector.
 
     Raises
     ------

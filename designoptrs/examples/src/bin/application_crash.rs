@@ -52,8 +52,8 @@
 //! - `--design-space-lower F1,F2` and `--design-space-upper F1,F2` (defaults `1e5,1e5` and `1e6,1e6`): N, finite,
 //!   `0 <= lower < upper` in both coordinates, because the model rejects negative forces.
 //! - `--initial-design F1,F2` (default `4.05e5,4.05e5`): N, inside the closed design space.
-//! - `--maximum-acceleration A` (default `32*9.81 = 313.92`): m/s^2, positive and finite; it must permit a force that
-//!   absorbs the kinetic energy, or the good region is empty.
+//! - `--maximum-acceleration A` (default `32*9.81 = 313.92`): m/s^2, positive and finite; it must permit a force above
+//!   the equal force that absorbs the kinetic energy, or the good region has no positive area.
 //! - `--iterations-per-phase N` (default 20, at least 0); `--samples-per-iteration N` (default 100, at least 1).
 //!   A default run evaluates `2 * 20 * 100 = 4000` designs in the search. `--iterations-per-phase 0` returns the
 //!   zero-volume start box, whose share is unavailable.
@@ -263,8 +263,8 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
 ///
 /// Input: the settings. Output: the geometry of `car_crash_good_geometry`, which also checks the system parameters
 /// and the acceleration limit. Errors (input errors that name the option): invalid system parameters or acceleration
-/// limit, an empty good region, nonfinite or unordered force bounds (`0 <= lower < upper`), a start outside the closed
-/// design space, a zero sample count, and a growth rate that is not finite or negative.
+/// limit, a good region without positive area, nonfinite or unordered force bounds (`0 <= lower < upper`), a start
+/// outside the closed design space, a zero sample count, and a growth rate that is not finite or negative.
 fn check(settings: &Settings) -> Result<CrashGoodGeometry> {
     // Step 1 (analytic reference): the geometry also checks the parameters and the limit.
     let geometry =

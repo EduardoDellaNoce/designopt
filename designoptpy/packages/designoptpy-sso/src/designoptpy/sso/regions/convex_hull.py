@@ -26,8 +26,8 @@ A region has one of three states:
 - Fitted: vertices and facet equations.
 
 A full-dimensional hull in ``d`` coordinates needs more than ``d`` rows whose differences have
-numerical rank ``d``. Rows of lower rank span a set of zero measure, which a hull cannot
-represent (:class:`~designoptpy.sso.regions.base.RankDeficientEvidenceError`).
+numerical rank ``d``. Rows of lower rank span a set of zero or nearly zero measure, which a hull
+does not represent (:class:`~designoptpy.sso.regions.base.RankDeficientEvidenceError`).
 
 The volume does not decide membership. A full-dimensional hull has a positive volume, so a
 physical volume of zero means underflow, and a volume that is not finite means overflow. The

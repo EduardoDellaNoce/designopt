@@ -56,8 +56,8 @@ Theory.
    one it collects B-space starts: stored nearby designs, the additional starts, and the B-space
    center, in this order. It evaluates the starts and stops at the first valid one. Otherwise it
    refines the best-ranked starts with the solver, up to a cap, and stops at the first valid
-   refinement. It returns the best examined design: valid first, then physically feasible, then
-   lower score.
+   refinement. It returns the best evaluated start or refinement result: valid first, then
+   physically feasible, then lower score. Intermediate optimizer evaluations do not compete.
 3. Policies and stopping rules. Old reuses no earlier result. Its starts are the B-space values
    of the prepared designs, the same for every A-space design, and the B-space center. It
    ranks with the worst-case score, the largest deficit. A worst-case score below zero means

@@ -82,8 +82,9 @@ pub struct BoundaryBandSelection {
 /// A surrogate fitted by least squares gives every training design the same weight, also the designs far from
 /// every limit. A predicted label depends only on the predicted boundaries, where the prediction crosses a limit.
 /// A model that cannot follow the response everywhere can still place its boundaries correctly, but a fit to all
-/// designs trades boundary accuracy for small residuals far from the limits. A refit on the designs near a limit
-/// is a weighted least-squares fit with weight one inside the band and zero outside it, a *local fit*. It spends
+/// designs trades boundary accuracy for small residuals far from the limits. A least-squares refit on the selected
+/// designs is a weighted least-squares fit with weight one on the selected designs and zero on the others, a
+/// *local fit*. It spends
 /// the shape of the model on the region that decides the labels. The minimum count keeps the refit well
 /// determined: with too few designs, a least-squares fit can pass through every design, and its shape between
 /// them is arbitrary.

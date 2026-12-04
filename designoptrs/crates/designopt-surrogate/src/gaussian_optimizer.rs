@@ -167,7 +167,8 @@ impl GaussianCovarianceSolution {
 /// wins. Convergence describes a stopping rule, not a global optimum.
 ///
 /// Extra starts draw log lengths uniformly in `[log(1e-3), log(1e3))` and noise log-uniformly in
-/// `[1e-4, max(1e-3, 10 sample_std(y)))` with a ChaCha8 random stream; shape and signal keep their
+/// `[1e-4, max(1e-3, 10 sample_std(y)))` with a ChaCha8 random stream. A drawn noise below
+/// `noise_standard_deviation_lower_bound + 1e-3` starts at that value. Shape and signal keep their
 /// first-start values. All starts are drawn before the first runs, so parallel built-in starts give the
 /// same trials and winner as serial ones. A custom optimizer always runs its starts serially.
 pub trait GaussianCovarianceOptimizer {

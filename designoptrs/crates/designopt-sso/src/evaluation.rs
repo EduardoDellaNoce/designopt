@@ -2081,7 +2081,8 @@ pub struct CompensationDiagnostics {
 }
 
 /// Search the B-space variables for every fixed A-space row using native model callbacks.
-/// Selected evidence is the best examined candidate, not a certified optimum or infeasibility proof.
+/// Selected evidence is the best evaluated start or verified refinement result, not a certified optimum or
+/// infeasibility proof.
 pub struct CompensationEvaluator<E, O = SequentialCompensationOptimizer> {
     base: E,
     optimizer: O,

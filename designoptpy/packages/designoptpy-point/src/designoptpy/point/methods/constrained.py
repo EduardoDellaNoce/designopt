@@ -46,8 +46,7 @@ Theory. By Farkas' lemma, ``g @ d >= 0`` on the linearized feasible cone is the 
 of the infinity norm. When the cone has only bound restrictions, the LP value is therefore
 ``-r * ||pg||_inf`` for the projected gradient pg, and the check equals the projected-gradient
 test of the gradient methods. Inactive bounds do not limit d, so a short distance to an inactive
-bound cannot hide a large gradient: minimizing ``-x`` on ``[0, 1e-8]`` fails at every design below
-the upper bound.
+bound cannot hide a large gradient: minimizing ``-x`` on ``[0, 1e-8]`` fails at ``x = 5e-9``.
 
 Activity. An inequality is active when its residual is close to zero. A bound is active when the
 distance to it is small relative to the finite width of its coordinate. The relative distance

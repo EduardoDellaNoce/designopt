@@ -1083,9 +1083,9 @@ pub fn evaluate_truss_bar_properties_movable_nodes(
 /// is slightly conservative. Real tubes buckle at a fraction of the classical stress because of
 /// imperfections (knock-down factors, often 0.2 to 0.6). The ratio does not include such a factor, so
 /// for imperfect tubes it is optimistic. The formula assumes a thin wall (`t` much smaller than `r`);
-/// for a thick wall or a solid bar it is an extrapolation, and the Euler ratio governs. `1 - nu*nu`
-/// must be positive, so the Poisson ratio must lie in (-1, 1); isotropic materials have values in
-/// (-1, 0.5]. The critical stress has the units of the modulus.
+/// for a thick wall or a solid bar it is an extrapolation, and either computed ratio can govern.
+/// `1 - nu*nu` must be positive, so the Poisson ratio must lie in (-1, 1); isotropic materials have
+/// values in (-1, 0.5]. The critical stress has the units of the modulus.
 ///
 /// Material values: an undefined material value, such as a modulus outside the table of a material
 /// relation, gives no physical tube, like a nonpositive design value. Its row is therefore rejected,

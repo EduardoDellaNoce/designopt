@@ -101,9 +101,10 @@ class RankDeficientEvidenceError(TrimmingGeometryUnavailableError):
 
     :meth:`~designoptpy.sso.regions.ConvexHullRegion.apply_trimming` raises this error when the
     rows of a hull fit, in ``d`` coordinates, are at most ``d`` rows or their differences have
-    a numerical rank below ``d``. Such rows span a well-defined set of zero measure, such as a
-    point, a segment, or a flat polygon, which a hull region cannot represent. The error marks
-    a rank-deficient region, not an arithmetic failure. Component trimming rejects a proposal
+    a numerical rank below ``d``. Such rows span a set of zero measure, such as a point, a
+    segment, or a flat polygon, or a set so thin that the relative rank tolerance cannot tell it
+    from one. A hull region does not represent such a set. The error marks a rank-deficient
+    region, not an arithmetic failure. Component trimming rejects a proposal
     trial that raises it and counts the trial in ``rank_deficient_trials`` (see
     :class:`~designoptpy.sso.ComponentTrimResult`). Other callers handle it as the parent class.
     """

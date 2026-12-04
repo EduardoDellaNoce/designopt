@@ -188,9 +188,9 @@ fn displacements(
 /// figures, the summary table, and the results file of a saved run.
 ///
 /// The reference check: the displacement and mass objectives equal the model responses at the returned
-/// designs (relative `1e-10`); the binary returns an error otherwise. Each result is a local optimum; a
-/// termination status does not certify a global optimum. Check that the combined score is negative: the
-/// lesson prints a note when it is not.
+/// designs (relative `1e-10`); the binary returns an error otherwise. Each result is a search candidate. An
+/// iteration limit can stop it before a local optimum, and no termination status certifies a global optimum.
+/// Check that the combined score is negative: the lesson prints a note when it is not.
 fn main() -> Result<()> {
     let started = Instant::now();
     let Some(arguments) = arguments()? else {

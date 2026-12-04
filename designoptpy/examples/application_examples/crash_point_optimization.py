@@ -406,8 +406,9 @@ def run(
         Start design ``[F1, F2]`` in newtons, inside the closed design space. The default is
         a bad design.
     maximum_acceleration : float, default=32*9.81
-        Positive finite peak-acceleration limit, in metres per second squared. It must
-        permit a force that absorbs the kinetic energy, or the good region is empty.
+        Positive finite peak-acceleration limit, in metres per second squared. The permitted
+        force ``m * maximum_acceleration`` must exceed ``E / (d1 + d2)``, with the kinetic
+        energy ``E = m * v0**2 / 2``. Otherwise the good region has no positive area.
     normalization_factors : array_like of shape (3,), default=(5.3e3, 3.1392, 1.7e4)
         Positive finite divisors of the energy [J], acceleration [m/s^2], and order [N]
         margins of the score.

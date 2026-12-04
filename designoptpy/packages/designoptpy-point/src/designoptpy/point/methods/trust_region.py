@@ -412,8 +412,8 @@ def trust_region(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     gradient: FloatArray | None = None
-    # The record of the gradient that the next iteration record describes; a rejected trial
-    # reuses the gradient of its unchanged design, so its record holds None.
+    # The record of the gradient that the next iteration record describes; a trial after a
+    # rejected one reuses the gradient of the unchanged design, so its record holds None.
     gradient_record: DerivativeResult | None = None
     stationarity_scale = 1.0
     # Projected-gradient norm at the current design; None after a move without a new gradient.

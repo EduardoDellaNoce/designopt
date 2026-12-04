@@ -27,9 +27,9 @@
 //! wider A-space box.
 //!
 //! Witness starts come from the closest earlier witnesses of the same evaluation call, then the B-space part of the
-//! initial design (`x3 = 0`), then the B-space center (`x3 = 0`); identical starts are removed. Every witness of this
-//! sphere has `x3 = 0`, so each search has one start, and the constants `MAXIMUM_OPTIMIZATIONS`, `MAXIMUM_CLOSEST`,
-//! and `WITNESS_MAXIMUM_ITERATIONS` do not change the boxes here. On other problems, smaller witness limits reduce work
+//! initial design (`x3 = 0`), then the B-space center (`x3 = 0`); identical starts are removed. Every witness that
+//! the evaluator of this lesson keeps has `x3 = 0`, so each search has one start, and the constants
+//! `MAXIMUM_OPTIMIZATIONS`, `MAXIMUM_CLOSEST`, and `WITNESS_MAXIMUM_ITERATIONS` do not change the boxes here. On other problems, smaller witness limits reduce work
 //! and can miss witnesses, which can shrink the compensation box. The witness solver is sequential quadratic
 //! programming (SQP).
 //!
@@ -88,7 +88,7 @@ const FAST_FIRST_RUN_ITERATIONS: usize = 5;
 /// Radius of the ball of good designs.
 const SPHERE_RADIUS: f64 = 5.0;
 /// Cap on the witness solver starts of each A-space design. `None` allows every start; zero evaluates the starts
-/// without solving. Change it to see its effect; for this sphere every witness has `x3 = 0`.
+/// without solving. Change it to see its effect; for this sphere every kept witness has `x3 = 0`.
 const MAXIMUM_OPTIMIZATIONS: Option<usize> = None;
 /// Number of nearby earlier witnesses of the same evaluation call that serve as starts. `None` uses all of them.
 const MAXIMUM_CLOSEST: Option<usize> = None;

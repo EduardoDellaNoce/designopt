@@ -108,7 +108,7 @@ where
 /// The value is the correctly rounded cube root of the double-precision machine epsilon,
 /// `f64::EPSILON.cbrt()`. It is a literal because `cbrt` is not available in a constant.
 pub const DEFAULT_GRADIENT_STEP: f64 = 6.055454452393339e-6;
-/// Relative step balancing truncation and rounding in a three-point second derivative.
+/// Relative step balancing truncation and rounding in a central three-point second derivative.
 pub const DEFAULT_HESSIAN_STEP: f64 = 1e-4;
 /// Relative step balancing truncation and rounding in a two-point forward first derivative.
 ///
