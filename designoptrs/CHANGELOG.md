@@ -9,6 +9,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Changed `SvmFitDiagnostics::kernel_scale` from `Option<f64>` to `f64`, because every fit sets it.
 - Removed the `StepTolerance` and `IterationLimit` variants of `HyperparameterTermination` (and their `"step-tolerance"` and `"iteration-limit"` names in the Python binding and the bridge records). No fit reported them.
 - Renamed the trait `LimitSamplingAcquisition` to `OptimalSamplingAcquisition`, because optimal sampling also calls it for exploration requests.
+- Changed the error of `train_from_observations` for a NaN in the supplied initial responses from `Evaluation` to `InvalidInput` (a `ValueError` instead of a `RuntimeError` in the Python binding). Evaluator output keeps `Evaluation`.
 
 ## 0.1.0 - 2026-11-30
 
