@@ -72,6 +72,16 @@
 //! Phase I therefore never proposes a ray. Pivots use plain Gauss-Jordan elimination without
 //! refactorization, so rounding can accumulate over many pivots.
 //!
+//! The materiality test judges each column alone in the scaled tableau. The optimality
+//! certificate of the endpoint checks (the weak-duality lower bound and the multiplier residuals,
+//! below) can still reject the stop: several immaterial gains can add up past the gap tolerance,
+//! and one immaterial gain can leave a caller multiplier with a material wrong sign. When Phase II
+//! has no material column and this certificate fails, a certificate pivot enters the column with
+//! the largest positive attainable gain (reduced cost times its largest ratio-test step), under
+//! both pivot rules, and the phase continues. The phase stops when the certificate passes, when
+//! no column has a positive gain, or when the pivot budget runs out; the last two keep the failed
+//! check. A basis whose certificate passes gets no certificate pivot.
+//!
 //! **Guarded and plain tableaus.** The solve first runs a guarded tableau. It differs from the
 //! textbook (plain) tableau in step 3 and in two guards that keep rounding out of the pivot
 //! decisions:
@@ -1017,37 +1027,7 @@ fn simplex_run(
     } = run;
     result.history = history.into();
     result.n_iterations = pivots;
-    result.point = simplex_point(&model, &tableau);
-    restore_bound_roundoff(
-        &mut result.point,
-        &program.bounds,
-        options.feasibility_tolerance,
-    );
-    result.objective_value =
-        objective_value(&result.point, &program.linear, program.constant, None);
-    let mut dual_bound = None;
-    if let Some(dual) = basis_dual(&model, &tableau, &model.cost) {
-        install_simplex_multipliers(&mut result, &model, &tableau, &dual);
-        dual_bound = simplex_dual_bound(&model, &dual, &simplex_coordinate_limits(&model, program));
-    }
-    result.evidence = kkt_evidence(
-        &result.point,
-        &program.linear,
-        program.constant,
-        None,
-        &program.constraints,
-        &program.bounds,
-        &result,
-    );
-    // The tableau bound replaces the tangent bound, which is infinite for any rounding-level
-    // remainder on a coordinate without an upper bound.
-    result.evidence.dual_lower_bound = dual_bound
-        .map(|bound| simplex_caller_bound(&model, program, bound))
-        .filter(|bound| bound.is_finite());
-    result.evidence.duality_gap = result
-        .objective_value
-        .zip(result.evidence.dual_lower_bound)
-        .map(|(objective, lower)| objective - lower);
+    let dual_bound = simplex_endpoint_evidence(&mut result, &model, program, options, &tableau);
     let primal_feasible = result.point.iter().all(|v| v.is_finite())
         && result.evidence.primal_residual <= options.feasibility_tolerance;
     result.feasible = phase_two_started.then_some(primal_feasible);
@@ -1118,6 +1098,52 @@ fn simplex_run(
         options.feasibility_tolerance,
     );
     Ok(result)
+}
+
+/// Fill the point, objective value, multipliers, and KKT evidence of `result` from a simplex tableau.
+///
+/// The endpoint checks of [`simplex_run`] and the certificate test of a certificate pivot
+/// ([`simplex_certificate_passes`]) both read this evidence. Output is the weak-duality lower bound in tableau units,
+/// or `None` when the basis gives no dual or no finite bound.
+fn simplex_endpoint_evidence(
+    result: &mut ProgramResult,
+    model: &SimplexModel,
+    program: &LinearProgram,
+    options: &SimplexOptions,
+    tableau: &Tableau,
+) -> Option<f64> {
+    result.point = simplex_point(model, tableau);
+    restore_bound_roundoff(
+        &mut result.point,
+        &program.bounds,
+        options.feasibility_tolerance,
+    );
+    result.objective_value =
+        objective_value(&result.point, &program.linear, program.constant, None);
+    let mut dual_bound = None;
+    if let Some(dual) = basis_dual(model, tableau, &model.cost) {
+        install_simplex_multipliers(result, model, tableau, &dual);
+        dual_bound = simplex_dual_bound(model, &dual, &simplex_coordinate_limits(model, program));
+    }
+    result.evidence = kkt_evidence(
+        &result.point,
+        &program.linear,
+        program.constant,
+        None,
+        &program.constraints,
+        &program.bounds,
+        result,
+    );
+    // The tableau bound replaces the tangent bound, which is infinite for any rounding-level
+    // remainder on a coordinate without an upper bound.
+    result.evidence.dual_lower_bound = dual_bound
+        .map(|bound| simplex_caller_bound(model, program, bound))
+        .filter(|bound| bound.is_finite());
+    result.evidence.duality_gap = result
+        .objective_value
+        .zip(result.evidence.dual_lower_bound)
+        .map(|(objective, lower)| objective - lower);
+    dual_bound
 }
 
 /// Minimize a convex quadratic program with the active-set method.
@@ -2213,24 +2239,76 @@ fn improving_columns(
     let mut improving = Vec::new();
     for j in (0..rhs_column).filter(|&j| nonbasic[j]) {
         let cost = tableau.rows[(objective_row, j)];
-        if cost > threshold {
+        // An unblocked column has an infinite gain, which exceeds every tolerance.
+        if cost > threshold
+            || (cost > 0.0 && attainable_gain(tableau, j, pivot_tolerance) > gain_tolerance)
+        {
             improving.push(j);
-        } else if cost > 0.0 {
-            let mut maximum_step = f64::INFINITY;
-            let floor = pivot_floor(tableau, j, pivot_tolerance);
-            for i in 0..objective_row {
-                let coefficient = tableau.rows[(i, j)];
-                if coefficient > floor {
-                    maximum_step =
-                        maximum_step.min(tableau.rows[(i, rhs_column)].max(0.0) / coefficient);
-                }
-            }
-            if !maximum_step.is_finite() || cost * maximum_step > gain_tolerance {
-                improving.push(j);
-            }
         }
     }
     improving
+}
+
+/// Return the objective decrease of a full ratio-test step along one nonbasic column with a positive reduced cost.
+///
+/// Inputs are the column and the floor share `pivot_tolerance` of the tableau rules.
+/// The largest step is the smallest `max(rhs, 0) / coefficient` over the entries above the [`pivot_floor`] of the
+/// column, the rows that the ratio test can select. Output is the reduced cost times that step: nonnegative, and
+/// infinite when no row blocks the column.
+fn attainable_gain(tableau: &Tableau, column: usize, pivot_tolerance: f64) -> f64 {
+    let objective_row = tableau.basis.len();
+    let rhs_column = tableau.rows.ncols() - 1;
+    let floor = pivot_floor(tableau, column, pivot_tolerance);
+    let mut maximum_step = f64::INFINITY;
+    for i in 0..objective_row {
+        let coefficient = tableau.rows[(i, column)];
+        if coefficient > floor {
+            maximum_step = maximum_step.min(tableau.rows[(i, rhs_column)].max(0.0) / coefficient);
+        }
+    }
+    tableau.rows[(objective_row, column)] * maximum_step
+}
+
+/// Return the nonbasic column with the largest positive attainable gain, for a certificate pivot ([`simplex_phase`]).
+///
+/// Input is the floor share `pivot_tolerance` of the tableau rules. `None` means that no column has a positive gain.
+/// A tie keeps the lowest column.
+fn largest_gain_column(tableau: &Tableau, pivot_tolerance: f64) -> Option<usize> {
+    let objective_row = tableau.basis.len();
+    let mut best: Option<(usize, f64)> = None;
+    for j in 0..tableau.rows.ncols() - 1 {
+        if tableau.basis.contains(&j) || tableau.rows[(objective_row, j)] <= 0.0 {
+            continue;
+        }
+        let gain = attainable_gain(tableau, j, pivot_tolerance);
+        if gain > best.map_or(0.0, |(_, largest)| largest) {
+            best = Some((j, gain));
+        }
+    }
+    best.map(|(j, _)| j)
+}
+
+/// Return whether the optimality certificate of the current Phase II basis passes.
+///
+/// The certificate is the dual part of the endpoint checks of [`simplex_run`]: a finite weak-duality lower bound that
+/// closes the gap ([`simplex_gap_closed`]), and stationarity, dual, and complementarity residuals within
+/// `optimality_tolerance`. Primal feasibility, the own-scale row check, and the basic reduced costs are not part of it,
+/// because a certificate pivot cannot repair them.
+fn simplex_certificate_passes(tableau: &Tableau, run: &SimplexRun<'_>) -> bool {
+    let program = run.program;
+    let mut trial = empty_result(program.linear.len(), &program.constraints);
+    let dual_bound = simplex_endpoint_evidence(&mut trial, run.model, program, run.options, tableau);
+    let tolerance = run.options.optimality_tolerance;
+    let evidence = &trial.evidence;
+    evidence.dual_lower_bound.is_some()
+        && simplex_gap_closed(run.model, tableau, dual_bound, tolerance)
+        && [
+            evidence.stationarity_residual,
+            evidence.dual_residual,
+            evidence.complementarity_residual,
+        ]
+        .iter()
+        .all(|residual| residual.is_some_and(|value| value <= tolerance))
 }
 
 /// Share of the largest entry of a tableau column below which an entry of that column counts as zero.
@@ -2298,6 +2376,11 @@ fn ratio_test(
 /// Dantzig enters the largest material reduced cost. Bland enters the lowest-index material column.
 /// The budget check precedes the ray check, because an improving column already needs another pivot decision.
 ///
+/// A Phase II certificate pivot ([module docs](self#two-phase-simplex)) enters [`largest_gain_column`] when no column
+/// is material and [`simplex_certificate_passes`] is false. Without a positive gain or a pivot left, the phase ends
+/// `Stationary`, so the endpoint checks report the failed certificate, and a guarded run still gets its plain run.
+/// A certificate pivot never proposes a ray: a column without a blocking row is always material.
+///
 /// Phase I never returns a ray. Its artificial sum has the lower limit zero, so in exact arithmetic every column with
 /// a positive reduced cost has a blocking row. A Phase-I column without a row above the [`pivot_floor`] therefore
 /// has a rounding-level cost. The phase drops that column and enters the next material column.
@@ -2321,6 +2404,12 @@ fn simplex_phase(
             objective_unit,
             pivot_tolerance,
         );
+        if improving.is_empty() && phase == 2 && !simplex_certificate_passes(tableau, run) {
+            match largest_gain_column(tableau, pivot_tolerance) {
+                Some(j) if run.pivots < run.options.max_iterations => improving.push(j),
+                _ => return PhaseEnd::Stationary,
+            }
+        }
         let (entering, row, step) = loop {
             let Some(&first) = improving.first() else {
                 return PhaseEnd::Stationary;

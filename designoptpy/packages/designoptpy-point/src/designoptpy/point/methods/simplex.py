@@ -43,6 +43,14 @@ lowest-index basic variable. A degenerate pivot changes the basis without moving
 Degenerate pivots can repeat a basis without end (cycling) under the Dantzig rule. The Bland rule
 prevents cycling in exact arithmetic.
 
+The materiality test judges each column alone, but the dual certificate (Certified statuses)
+bounds the sum of all remaining gains. Several immaterial gains can therefore add up past the
+certificate tolerance. When Phase II has no material column and the certificate fails, a
+certificate pivot enters the column with the largest positive attainable gain, under both rules,
+and the phase continues. The phase stops when the certificate passes, when no column has a
+positive gain, or when the pivot budget runs out. The last two keep the failed certificate.
+A tableau whose certificate passes gets no certificate pivot.
+
 Free coordinates
 ----------------
 The tableau needs nonnegative variables. A coordinate with lower bound -inf has no shift, so the
@@ -94,6 +102,7 @@ True
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Literal
@@ -832,7 +841,24 @@ def _dense_two_phase_simplex(
         cost[:dimension] = transformed_linear / objective_scale
         tableau = _canonical_tableau(tableau, cost, basis)
         phase_two_controls = replace(options, max_iterations=options.max_iterations - pivot_count)
-        phase_two = _solve_tableau(tableau, basis, phase_two_controls, objective_unit)
+
+        def certificate_fails(current: FloatArray, current_basis: IntArray) -> bool:
+            """Return True when the dual certificate of this Phase II basis fails."""
+            failure, _ = _simplex_optimality_message(
+                original_coefficients,
+                original_rhs,
+                cost,
+                current_basis,
+                _tableau_values(current, current_basis)[:dimension],
+                coordinate_limits,
+                inequality_count,
+                options.tolerance,
+            )
+            return failure is not None
+
+        phase_two = _solve_tableau(
+            tableau, basis, phase_two_controls, objective_unit, certificate_fails
+        )
         tableau, basis = phase_two.tableau, phase_two.basis
         history.extend(
             _simplex_iterations(
@@ -1800,23 +1826,72 @@ def _improving_columns(
     improving = nonbasic & (costs > threshold)
     candidates = np.flatnonzero(nonbasic & (costs > 0.0) & ~improving)
     if candidates.size:
-        # One ratio test for all small positive costs: the largest step of a column is the
-        # smallest max(rhs, 0) / coefficient over its positive coefficients, and infinity
-        # when no row blocks it.
-        coefficients = tableau[: basis.size, candidates]
-        positive = coefficients > 0.0
-        steps = np.full(coefficients.shape, np.inf)
-        rhs = np.broadcast_to(np.maximum(tableau[: basis.size, -1], 0.0)[:, None], steps.shape)
-        np.divide(rhs, coefficients, out=steps, where=positive)
-        maximum_step = np.min(steps, axis=0, initial=np.inf)
-        improving[candidates] = ~np.isfinite(maximum_step) | (
-            costs[candidates] * maximum_step > gain_tolerance
-        )
+        # An unblocked column has an infinite gain, which exceeds every tolerance.
+        improving[candidates] = _attainable_gains(tableau, basis, candidates) > gain_tolerance
     return np.flatnonzero(improving)
 
 
+def _attainable_gains(tableau: FloatArray, basis: IntArray, columns: IntArray) -> FloatArray:
+    """Return the objective decrease of a full ratio-test step along each positive-cost column.
+
+    The largest step of a column is the smallest ``max(rhs, 0) / coefficient`` over its positive
+    coefficients, and infinity when no row blocks it. The gain is the reduced cost times that step.
+
+    Parameters
+    ----------
+    tableau : FloatArray
+        Canonical tableau with the reduced-cost row last and the right-hand side last.
+    basis : IntArray
+        Basic column of each constraint row.
+    columns : IntArray
+        Nonbasic columns with positive reduced costs.
+
+    Returns
+    -------
+    FloatArray
+        Nonnegative gain per column, shape (n_columns,); infinite for an unblocked column.
+    """
+    coefficients = tableau[: basis.size, columns]
+    positive = coefficients > 0.0
+    steps = np.full(coefficients.shape, np.inf)
+    rhs = np.broadcast_to(np.maximum(tableau[: basis.size, -1], 0.0)[:, None], steps.shape)
+    np.divide(rhs, coefficients, out=steps, where=positive)
+    gains: FloatArray = tableau[-1, columns] * np.min(steps, axis=0, initial=np.inf)
+    return gains
+
+
+def _largest_gain_column(tableau: FloatArray, basis: IntArray) -> IntArray:
+    """Return the nonbasic column with the largest positive attainable gain (module, Pivot rules).
+
+    Parameters
+    ----------
+    tableau : FloatArray
+        Canonical tableau with the reduced-cost row last and the right-hand side last.
+    basis : IntArray
+        Basic column of each constraint row.
+
+    Returns
+    -------
+    IntArray
+        That one column index, or an empty array when no column has a positive gain.
+    """
+    costs = tableau[-1, :-1]
+    nonbasic = np.ones(costs.size, dtype=bool)
+    nonbasic[basis] = False
+    candidates = np.flatnonzero(nonbasic & (costs > 0.0))
+    if not candidates.size:
+        return candidates
+    gains = _attainable_gains(tableau, basis, candidates)
+    best = int(np.argmax(gains))
+    return candidates[best : best + 1] if gains[best] > 0.0 else candidates[:0]
+
+
 def _solve_tableau(
-    tableau: FloatArray, basis: IntArray, options: SimplexOptions, objective_unit: float
+    tableau: FloatArray,
+    basis: IntArray,
+    options: SimplexOptions,
+    objective_unit: float,
+    certificate_fails: Callable[[FloatArray, IntArray], bool] | None = None,
 ) -> _TableauSolve:
     """Pivot one simplex phase until no column is material, a ray, a failed pivot, or the budget.
 
@@ -1834,12 +1909,17 @@ def _solve_tableau(
         Solver options; ``max_iterations`` is the pivot budget of this phase.
     objective_unit : float
         Tableau value of one objective unit; see :func:`_improving_columns`.
+    certificate_fails : Callable[[FloatArray, IntArray], bool] | None
+        Dual certificate test of a tableau and its basis, True when the certificate fails. When
+        given, a failed certificate continues the phase with a certificate pivot (module, Pivot
+        rules). None stops at the first tableau without a material column.
 
     Returns
     -------
     _TableauSolve
         End state with status OPTIMAL, MAX_ITERATIONS, UNBOUNDED (with the proposed ray, which
-        the caller verifies), or NUMERICAL_ERROR.
+        the caller verifies), or NUMERICAL_ERROR. OPTIMAL means only that the pivot rules stop;
+        the caller still checks the certificate.
     """
     current = tableau.copy()
     current_basis = basis.copy()
@@ -1851,14 +1931,19 @@ def _solve_tableau(
     while True:
         improving = _improving_columns(current, current_basis, options.tolerance, objective_unit)
         if not improving.size:
-            return _TableauSolve(
-                current,
-                tuple(pivots),
-                pivot_count,
-                OptimizationStatus.OPTIMAL,
-                "An optimal simplex tableau was reached.",
-                current_basis,
-            )
+            # Certificate pivot: immaterial gains of several columns can add up past the
+            # certificate tolerance. Without a gain or a pivot left, the caller reports the failure.
+            if certificate_fails is not None and certificate_fails(current, current_basis):
+                improving = _largest_gain_column(current, current_basis)
+            if not improving.size or pivot_count >= options.max_iterations:
+                return _TableauSolve(
+                    current,
+                    tuple(pivots),
+                    pivot_count,
+                    OptimizationStatus.OPTIMAL,
+                    "An optimal simplex tableau was reached.",
+                    current_basis,
+                )
         if pivot_count >= options.max_iterations:
             return _TableauSolve(
                 current,

@@ -926,6 +926,20 @@ def test_slp_reaches_the_projection_onto_a_linear_constraint() -> None:
     assert result.final_constraints.feasible(1e-8).tolist() == [True]
 
 
+def test_slp_converges_when_small_lp_gains_add_up_past_the_simplex_certificate() -> None:
+    """SLP converges when its inner LP stops on two immaterial gains that fail the certificate."""
+
+    problem = OptimizationProblem(
+        lambda x: (x[:, 0] - 0.3) ** 2 + (x[:, 1] - 0.3) ** 2,
+        [[0.0, 0.0]],
+        Bounds([-1.0, -1.0], [1.0, 1.0]),
+        NonlinearConstraints(inequality=lambda x: (x[:, 0] - 0.5).reshape(-1, 1)),
+    )
+    result = sequential_linear_programming(problem)
+    assert result.status == OptimizationStatus.CONVERGED
+    assert_allclose(result.point, [0.3, 0.3], rtol=0.0, atol=1e-3)
+
+
 def test_slp_move_limit_function_overrides_built_in_selection() -> None:
     """A move-limit callback replaces the built-in move box of SLP."""
 
