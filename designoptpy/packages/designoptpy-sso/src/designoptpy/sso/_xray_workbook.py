@@ -99,6 +99,7 @@ _REAL_SCALAR_OPTIONS = frozenset(
 
 # XRayDomain fields that an "Other Options" row can set. A model, a callable sampler, stored
 # samples, and deficit-option objects are code, not cell values, so their fields are absent.
+# The reader assigns source_workbook from the file itself, so no row can set it.
 _FILE_OPTIONS = frozenset(
     {
         "number_samples_per_plot",
@@ -107,6 +108,8 @@ _FILE_OPTIONS = frozenset(
         "marker_colors_criterion",
         "initial_view",
         "reuse_transposed_pair_samples",
+        "reuse_unchanged_projections",
+        "batch_across_pairs",
         "maximum_evaluation_batch_size",
         "optimization_options",
         "sampling_options",
@@ -285,12 +288,17 @@ def parse_xray_workbook(
         ``physical_feasibility_columns`` or one of the ``XRayDomain`` fields
         ``number_samples_per_plot``, ``monitor``, ``maximum_number_of_plots_per_row``,
         ``marker_colors_criterion``, ``initial_view``, ``reuse_transposed_pair_samples``,
+        ``reuse_unchanged_projections``, ``batch_across_pairs``,
         ``maximum_evaluation_batch_size``, ``optimization_options``, ``sampling_options``,
         ``plot_options_valid``, ``plot_options_bad``, ``plot_options_physically_infeasible``,
         ``plot_options_intervals``, ``plot_options_box``, ``axis_labels_options``,
         ``legend_options``, ``draggable_lines_color``, ``draggable_line_options``,
         ``patch_relative_width``, ``patch_alpha``, ``patch_options``, ``physical_lower``, and
         ``physical_upper``. Letter case, spaces, and punctuation count, and no name has an alias.
+        ``reuse_unchanged_projections`` and ``batch_across_pairs`` are independent opt-ins. True
+        declares an assumption about the model that the reader cannot check (see
+        :class:`~designoptpy.sso.xray.XRayDomain`). ``source_workbook`` is not an option row: the
+        reader assigns it from the file.
         The reader checks every name before any value, so an unknown name raises ``ValueError`` also
         when its value is blank. A repeated name raises ``ValueError``. Rows whose name is empty or
         white space are ignored. A nonempty value is a literal. A blank value or ``[]`` sets

@@ -379,7 +379,14 @@ def test_excel_parser_reads_the_workbook_schema_and_reuses_objects(tmp_path: Pat
 
 
 @pytest.mark.parametrize(
-    "name", ["Number Of Samples Per Plot", "NumberOfSamplesPerPlot", " monitor", "evaluator"]
+    "name",
+    [
+        "Number Of Samples Per Plot",
+        "NumberOfSamplesPerPlot",
+        " monitor",
+        "evaluator",
+        "source_workbook",
+    ],
 )
 @pytest.mark.parametrize("value", ["2", None])
 def test_workbook_option_names_are_exact_file_option_names(
@@ -548,6 +555,17 @@ def test_workbook_optimization_options_select_the_requirement_space(tmp_path: Pa
     assert dict(cast(Mapping[str, object], domain.optimization_options)) == {
         "requirement_space": "Omega1"
     }
+
+
+def test_workbook_sets_the_boolean_work_options(tmp_path: Path) -> None:
+    """Other Options rows set ``reuse_unchanged_projections`` and ``batch_across_pairs``."""
+    path = tmp_path / "work.xlsx"
+    _write_xray_workbook(path)
+    _append_option(path, "reuse_unchanged_projections", True)
+    _append_option(path, "batch_across_pairs", "true")
+    domain, _ = parse_xray_workbook(path)
+    assert domain.reuse_unchanged_projections is True
+    assert domain.batch_across_pairs is True
 
 
 def test_other_options_numbers_accept_a_decimal_comma(tmp_path: Path) -> None:

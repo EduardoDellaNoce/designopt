@@ -21,6 +21,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - `pareto_search_with_domain` returns `Evaluation` (was `InvalidInput`) for an objective vector
   with fewer than two entries or a changing length, as `pareto_search` does. Python
   `pareto_search_domain` raises RuntimeError (was ValueError) for it.
+- `QuantityOfInterest::new` gives the violation color `[238, 102, 119]` (#EE6677, was
+  `[255, 0, 0]`), as DesignOptPy does. A workbook quantity without a color text or fill takes it.
+- The Python `XRayDomain` constructor names the variables `x1`, `x2`, ... (was `x0`, `x1`, ...),
+  as `XRayDomain.from_stored_data` does.
+- `designopt_xray` exports `BundleEvidence`, the return type of `XRaySession::bundle_evidence`.
 
 ## 0.1.0 - 2026-11-30
 

@@ -35,6 +35,13 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   `options` parameter.
 - Importing `designoptpy.xray.__main__` no longer runs the X-Ray command line.
   `python -m designoptpy.xray` still runs it.
+- A direct assignment to `XRayDomain.physical_lower` or `physical_upper` raises ValueError when
+  the new limit crosses the other limit. `configure` checks only the complete new pair.
+- An X-Ray quantity given as a mapping without a color takes the record default #EE6677 (was
+  pure red), as `QuantityOfInterest` and the workbook reader do.
+- The Box X-Ray workbook accepts the `reuse_unchanged_projections` and `batch_across_pairs` rows
+  in Other Options. `source_workbook` stays reader-assigned.
+- The X-Ray legend keeps one entry per requirement when two requirements share a violation text.
 
 ## 0.1.0 - 2026-11-30
 
