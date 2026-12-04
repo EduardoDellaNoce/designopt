@@ -295,7 +295,9 @@ def parse_xray_workbook(
         ``legend_options``, ``draggable_lines_color``, ``draggable_line_options``,
         ``patch_relative_width``, ``patch_alpha``, ``patch_options``, ``physical_lower``, and
         ``physical_upper``. Letter case, spaces, and punctuation count, and no name has an alias.
-        ``reuse_unchanged_projections`` and ``batch_across_pairs`` are independent opt-ins. True
+        Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (its workbook rejects
+        the ``reuse_unchanged_projections`` and ``batch_across_pairs`` rows). This contract can
+        change in DesignOptPy alone. These two rows are independent opt-ins. True
         declares an assumption about the model that the reader cannot check (see
         :class:`~designoptpy.sso.xray.XRayDomain`). ``source_workbook`` is not an option row: the
         reader assigns it from the file.

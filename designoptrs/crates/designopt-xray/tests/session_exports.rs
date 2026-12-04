@@ -420,13 +420,8 @@ fn bundle_evidence_writes_the_copied_bundle_after_the_session_changes() {
         session.bundle_evidence(),
         Err(XRayError::StaleResult)
     ));
-    let root = std::env::temp_dir().join(format!(
-        "designopt-xray-bundle-evidence-{}",
-        std::process::id()
-    ));
-    let written = evidence.write(&root);
-    let _ = std::fs::remove_dir_all(&root);
-    let files = written.unwrap();
+    let folder = TemporaryFolder::new("bundle-evidence");
+    let files = evidence.write(&folder.0.join("bundle")).unwrap();
     assert!(files.iter().any(|path| path.ends_with("results.csv")));
 }
 

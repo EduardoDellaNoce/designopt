@@ -626,6 +626,27 @@ def test_workbook_vector_physical_limits_apply_per_physical_measure(tmp_path: Pa
     np.testing.assert_array_equal(projection.rows.is_feasible, [False, True])
 
 
+def test_workbook_replaces_physical_limits_of_a_supplied_domain(tmp_path: Path) -> None:
+    """A workbook loads new physical limits into a domain whose old limits do not overlap them."""
+    paths = []
+    for name, lower, upper in (("old", "-1", "0"), ("new", "5", "10")):
+        path = tmp_path / f"{name}.xlsx"
+        _write_xray_workbook(path)
+        workbook = load_workbook(path)
+        try:
+            workbook["Other Options"].append(["physical_lower", lower])
+            workbook["Other Options"].append(["physical_upper", upper])
+            workbook.save(path)
+        finally:
+            workbook.close()
+        paths.append(path)
+    domain, _ = parse_xray_workbook(paths[0])
+    parsed, _ = parse_xray_workbook(paths[1], domain_configuration=domain)
+    assert parsed is domain
+    np.testing.assert_array_equal(domain.physical_lower, 5.0)
+    np.testing.assert_array_equal(domain.physical_upper, 10.0)
+
+
 @pytest.mark.parametrize(
     ("parameter", "upper", "expected"),
     [

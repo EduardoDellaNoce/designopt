@@ -175,12 +175,18 @@ def test_command_line_rejects_invalid_evaluator_references_before_reading_the_wo
 def test_importing_the_entry_module_does_not_run_the_command_line() -> None:
     """Importing designoptpy.xray.__main__, as doctest collection does, does not call main."""
     calls: list[str] = []
+    package = importlib.import_module("designoptpy.xray")
     previous = sys.modules.pop("designoptpy.xray.__main__", None)
+    previous_attribute = package.__dict__.get("__main__")
     try:
         with patch("designoptpy.xray.gui.main", side_effect=lambda: calls.append("main")):
             importlib.import_module("designoptpy.xray.__main__")
     finally:
+        # The import also binds the module on its package; restore both places.
         sys.modules.pop("designoptpy.xray.__main__", None)
+        package.__dict__.pop("__main__", None)
         if previous is not None:
             sys.modules["designoptpy.xray.__main__"] = previous
+        if previous_attribute is not None:
+            package.__dict__["__main__"] = previous_attribute
     assert calls == []

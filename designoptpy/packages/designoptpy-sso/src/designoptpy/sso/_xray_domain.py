@@ -1149,9 +1149,10 @@ class XRayDomain:
             raise RuntimeError("Box X-Ray domain does not define design variables")
 
     def _copy_from(self, other: XRayDomain) -> None:
-        """Assign every constructor field of a validated domain to this domain.
+        """Store every constructor field of a validated domain in this domain.
 
-        Ordinary assignments keep this identity and count the changed inputs as revisions.
+        The fields are stored without a second check, so an intermediate physical limit pair
+        cannot reject a valid new pair. The identity stays, and changed inputs count as revisions.
 
         Parameters
         ----------
@@ -1162,7 +1163,7 @@ class XRayDomain:
         object.__setattr__(self, "sample_data", None)
         for item in fields(self):
             if item.init:
-                setattr(self, item.name, getattr(other, item.name))
+                self._store(item.name, getattr(other, item.name))
 
 
 def _requirement_key(
