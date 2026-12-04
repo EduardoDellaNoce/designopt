@@ -7,8 +7,8 @@ use designopt_point::PointBounds;
 use designopt_point::differentiation::CoordinateControl;
 use designopt_point::differentiation::{ObjectiveHessian, finite_difference_gradient};
 use designopt_point::gradient_methods::{
-    GradientCallbacks, LocalOptions, conjugate_gradient, modified_newton, quasi_newton,
-    steepest_descent,
+    GradientCallbacks, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions, conjugate_gradient,
+    modified_newton, quasi_newton, steepest_descent,
 };
 use designopt_point::trust_region::{TrustRegionOptions, trust_region};
 use designopt_point::{
@@ -106,14 +106,20 @@ fn scalar_aware_derivative_callbacks_solve_with_exact_physical_objective_counts(
                         &mut objective,
                         array![1.0].view(),
                         &bounds,
-                        &local,
+                        &QuasiNewtonOptions {
+                            local: local.clone(),
+                            ..Default::default()
+                        },
                         callbacks,
                     )?,
                     _ => modified_newton(
                         &mut objective,
                         array![1.0].view(),
                         &bounds,
-                        &local,
+                        &ModifiedNewtonOptions {
+                            local: local.clone(),
+                            ..Default::default()
+                        },
                         callbacks,
                         Some(&mut hessian),
                     )?,
@@ -270,8 +276,11 @@ fn swallowed_hessian_probe_budget_error_stops_without_an_unverified_step() -> Re
                 &mut objective,
                 array![1.0].view(),
                 &bounds,
-                &LocalOptions {
-                    max_evaluations: Some(2),
+                &ModifiedNewtonOptions {
+                    local: LocalOptions {
+                        max_evaluations: Some(2),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
                 GradientCallbacks {

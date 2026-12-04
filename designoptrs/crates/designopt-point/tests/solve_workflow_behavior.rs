@@ -12,7 +12,7 @@ use designopt_point::constrained::{
     SequentialOptions,
 };
 use designopt_point::gradient_methods::{
-    GradientCallbacks, GradientMethod, GradientMethodHooks, LocalOptions,
+    GradientCallbacks, GradientMethodHooks, GradientMethodOptions, LocalOptions,
     gradient_method_with_constraints,
 };
 use designopt_point::population::{
@@ -534,12 +534,11 @@ fn solve_runs_the_gradient_methods_with_their_merit_policy() {
         )
         .unwrap();
         gradient_method_with_constraints(
-            GradientMethod::SteepestDescent,
+            &GradientMethodOptions::SteepestDescent(LocalOptions::default()),
             &mut objective,
             array![0.0].view(),
             &bounds,
             &mut constraints,
-            &LocalOptions::default(),
             &evaluation,
             GradientCallbacks::default(),
             GradientMethodHooks::default(),

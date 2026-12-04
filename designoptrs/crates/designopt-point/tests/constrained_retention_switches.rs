@@ -12,7 +12,7 @@ use designopt_point::constrained::{
     augmented_lagrangian, method_of_moving_asymptotes, penalty_barrier,
     sequential_linear_programming, sequential_quadratic_programming,
 };
-use designopt_point::gradient_methods::LocalOptions;
+use designopt_point::gradient_methods::QuasiNewtonOptions;
 use ndarray::{ArrayView1, array};
 
 /// Edit the common options of one run to select one retention switch.
@@ -87,7 +87,9 @@ fn run(
                 ConstraintTolerances::uniform(0, 1, 1e-6)?,
             )?;
             let bounds = PointBounds::new(array![-3.0], array![3.0])?;
-            let inner = Some(ConstrainedInnerSolver::QuasiNewton(LocalOptions::default()));
+            let inner = Some(ConstrainedInnerSolver::QuasiNewton(
+                QuasiNewtonOptions::default(),
+            ));
             if method == Method::Penalty {
                 let mut options = PenaltyOptions::default();
                 options.common.inner_solver = inner;
