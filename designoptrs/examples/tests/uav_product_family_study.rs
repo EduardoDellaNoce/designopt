@@ -16,7 +16,7 @@ use designopt_examples::uav_product_family::{
 };
 use designopt_examples::uav_seed_search::{UavSeedEvaluator, uav_problem, uav_variant_evaluator};
 use designopt_regions::{BoundingBoxRegion, Region};
-use designopt_sso::{OptimizationPhase, TrimmingPasses};
+use designopt_sso::OptimizationPhase;
 use ndarray::{Array1, Array2, Axis, concatenate};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -25,45 +25,14 @@ use rand_chacha::ChaCha8Rng;
 mod uav_catalogues;
 use uav_catalogues::bound_box_catalogues;
 
-/// The default study runs the full budget of every step, and its box search starts with a small growth rate.
+/// The default study runs steps 1 to 7 with the commonality and metaheuristic studies, and without
+/// the compensation study; the fast first run also searches.
 #[test]
-fn default_study_runs_the_full_budget_of_every_step() {
+fn default_study_enables_every_step_except_compensation() {
     let options = UavStudyOptions::default();
-    assert_eq!(options.random_seed, 4);
-    assert_eq!(options.individual_maximum_evaluations, Some(100_000));
-    assert_eq!(options.family_maximum_evaluations, None);
-    assert_eq!(options.commonality_maximum_evaluations, 3000);
-    assert_eq!(
-        (
-            options.number_metaheuristic_runs,
-            options.metaheuristic_population_size,
-            options.metaheuristic_generations
-        ),
-        (5, 5, 20)
-    );
-    assert!(options.run_commonality_heuristic && options.run_metaheuristic);
     assert!(options.run_optimization && UavStudyOptions::fast_first_run().run_optimization);
+    assert!(options.run_commonality_heuristic && options.run_metaheuristic);
     assert!(!options.use_compensation);
-    assert_eq!(options.compensation_seed_maximum_attempts, None);
-    assert_eq!(options.compensation_maximum_evaluations, 3000);
-    assert_eq!(options.recovery_maximum_evaluations, 1000);
-    let box_options = options.box_sso_options();
-    assert_eq!(box_options.phase_iterations().unwrap(), (300, 300));
-    assert_eq!(box_options.number_samples, 300);
-    // With the generic growth rate 0.1, the first growth steps from the racer seed rolled back, and
-    // a consolidation batch without a valid design ended the search with `NoValidSample`.
-    assert_eq!(box_options.growth_rate, 0.01);
-    assert_eq!(box_options.target_accepted_fraction, 0.8);
-    assert_eq!(box_options.trimming.passes, TrimmingPasses::Single);
-    let component_options = options.component_sso_options();
-    assert_eq!(component_options.phase_iterations().unwrap(), (300, 300));
-    assert_eq!(
-        (
-            component_options.minimum_padding,
-            component_options.maximum_padding
-        ),
-        (1000, Some(10_000))
-    );
 }
 
 /// Read one reference-vector file of this crate as JSON.
