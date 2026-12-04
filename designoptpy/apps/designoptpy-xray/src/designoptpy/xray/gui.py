@@ -204,11 +204,9 @@ _INFEASIBLE_HATCH = "ooo"
 # Line width, in points, of the hatches of the share views: thin, so the hatches stay a cue
 # and do not darken a region.
 _HATCH_WIDTH = 0.6
-# Hatch of the unclear class in the share styles: a cell whose most frequent failure does not
-# lead the next one by more than sampling noise. Such a cell shows a cross (_draw_cell_crosses).
-_MIXED_HATCH = "xx"
-# Color of the unclear crosses and of the unclear hatch: a gray, so cells without a clear failure
-# stay quiet.
+# Color of the unclear crosses (_draw_cell_crosses): a gray, so cells without a clear failure
+# stay quiet. An unclear cell is one whose most frequent failure does not lead the next one by
+# more than sampling noise.
 _MIXED_COLOR = "#909090"
 # Opacity of the unclear crosses on every cell: a mid-gray at this opacity stays visible on the
 # green shades and stays quieter than a failure hatch.
@@ -3143,7 +3141,7 @@ class XRayController:
             )
             mixed = (
                 _MIXED_FAILURES,
-                {"edgecolor": _MIXED_COLOR, "hatch": _MIXED_HATCH, "alpha": _UNCLEAR_ALPHA},
+                {"edgecolor": _MIXED_COLOR, "alpha": _UNCLEAR_ALPHA},
                 "",
             )
             for number, style, _ in (*styles, mixed):

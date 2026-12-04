@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import importlib
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -169,3 +170,17 @@ def test_command_line_rejects_invalid_evaluator_references_before_reading_the_wo
     # A valid reference would reach the absent workbook and raise FileNotFoundError instead.
     with pytest.raises(ValueError, match=token):
         main([str(tmp_path / "unread.xlsx"), "--evaluator", reference])
+
+
+def test_importing_the_entry_module_does_not_run_the_command_line() -> None:
+    """Importing designoptpy.xray.__main__, as doctest collection does, does not call main."""
+    calls: list[str] = []
+    previous = sys.modules.pop("designoptpy.xray.__main__", None)
+    try:
+        with patch("designoptpy.xray.gui.main", side_effect=lambda: calls.append("main")):
+            importlib.import_module("designoptpy.xray.__main__")
+    finally:
+        sys.modules.pop("designoptpy.xray.__main__", None)
+        if previous is not None:
+            sys.modules["designoptpy.xray.__main__"] = previous
+    assert calls == []

@@ -8,4 +8,5 @@ The return value of ``main`` becomes the process exit status.
 
 from designoptpy.xray.gui import main
 
-raise SystemExit(main())
+if __name__ == "__main__":
+    raise SystemExit(main())

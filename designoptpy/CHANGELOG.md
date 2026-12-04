@@ -33,6 +33,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - `solve` calls the solver of a `SolverSpec` without an options type as `function(problem)` when
   no options value is supplied, in direct, workflow, and refinement calls. Such a solver needs no
   `options` parameter.
+- Importing `designoptpy.xray.__main__` no longer runs the X-Ray command line.
+  `python -m designoptpy.xray` still runs it.
 
 ## 0.1.0 - 2026-11-30
 

@@ -14,6 +14,7 @@ from threading import Event, get_ident
 import numpy as np
 import pytest
 from matplotlib.backend_bases import MouseEvent, ResizeEvent
+from matplotlib.colors import to_hex
 from matplotlib.patches import Rectangle, StepPatch
 from numpy.testing import assert_allclose
 from PySide6.QtCore import QPoint, Qt
@@ -44,7 +45,7 @@ from designoptpy.sso.xray import (
 )
 from designoptpy.xray import XRayController, XRayRenderPolicy, create_xray_gui
 from designoptpy.xray._widgets import RangeSlider, _contrast_with_white
-from designoptpy.xray._window import layout_choices, projection_grid
+from designoptpy.xray._window import layout_choices, projection_grid, qt_application
 
 
 def test_sliders_show_the_current_solution_box(tmp_path: Path) -> None:
@@ -383,23 +384,29 @@ def test_public_record_setters_reject_invalid_indices_without_changing_state(
 
 def test_range_slider_handles_stop_at_each_other_and_at_the_limits() -> None:
     """Range slider handles stop at each other and at the limits, and report each change."""
+    # A widget needs the application object, which no earlier test may have created.
+    qt_application()
     slider = RangeSlider(0.0, 10.0, 4.0, 6.0)
-    slider.resize(244, 50)
-    reported: list[tuple[float, float]] = []
-    slider.values_changed.connect(lambda lower, upper: reported.append((lower, upper)))
-    y = 12
-    left = 22
-    track = 200
-    QTest.mousePress(slider, Qt.MouseButton.LeftButton, pos=QPoint(left + int(0.3 * track), y))
-    QTest.mouseMove(slider, QPoint(left + int(0.9 * track), y))
-    QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, pos=QPoint(left + track, y))
-    assert_allclose(slider.values(), [6.0, 6.0], atol=1e-12)
-    assert reported[-1] == slider.values()
-    QTest.mousePress(slider, Qt.MouseButton.LeftButton, pos=QPoint(left + track, y))
-    QTest.mouseMove(slider, QPoint(left + 5 * track, y))
-    QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, pos=QPoint(left + 5 * track, y))
-    assert_allclose(slider.values(), [6.0, 10.0], atol=1e-12)
-    slider.deleteLater()
+    try:
+        slider.resize(244, 50)
+        reported: list[tuple[float, float]] = []
+        slider.values_changed.connect(lambda lower, upper: reported.append((lower, upper)))
+        y = 12
+        left = 22
+        track = 200
+        QTest.mousePress(
+            slider, Qt.MouseButton.LeftButton, pos=QPoint(left + int(0.3 * track), y)
+        )
+        QTest.mouseMove(slider, QPoint(left + int(0.9 * track), y))
+        QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, pos=QPoint(left + track, y))
+        assert_allclose(slider.values(), [6.0, 6.0], atol=1e-12)
+        assert reported[-1] == slider.values()
+        QTest.mousePress(slider, Qt.MouseButton.LeftButton, pos=QPoint(left + track, y))
+        QTest.mouseMove(slider, QPoint(left + 5 * track, y))
+        QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, pos=QPoint(left + 5 * track, y))
+        assert_allclose(slider.values(), [6.0, 10.0], atol=1e-12)
+    finally:
+        slider.deleteLater()
 
 
 def test_box_field_moves_a_bound_and_clips_it_with_a_warning(tmp_path: Path) -> None:
@@ -737,11 +744,20 @@ def test_selected_sample_marker_uses_its_own_requirement_with_repeated_violation
     controller = create_xray_gui(domain, show=False)
     try:
         pair = next(iter(controller.axes))
-        assert controller.select_nearest(pair, 0.0, 0.0) is not None
-        marker = controller._selected_marker
-        assert marker is not None
+        selected = controller.select_nearest(pair, 0.0, 0.0)
+        assert selected is not None
+        point = [[selected[pair[0]], selected[pair[1]]]]
+        # The visible markers at the selected design: the rings and the class marker.
+        colors = {
+            to_hex(line.get_markeredgecolor())
+            for line in controller.axes[pair].lines
+            if line.get_visible()
+            and len(line.get_xydata()) == 1
+            and np.allclose(line.get_xydata(), point)
+        }
         # Every sample violates only the second requirement, so its blue color applies.
-        assert marker[1] == "#0000ff"
+        assert "#0000ff" in colors
+        assert "#ff0000" not in colors
     finally:
         controller.close()
 
@@ -923,7 +939,7 @@ def test_relabel_command_labels_the_shown_samples_for_a_new_limit_without_a_job(
         controller.close()
 
 
-def test_matrix_diagonal_shows_the_good_share_along_its_variable(tmp_path: Path) -> None:
+def test_matrix_diagonal_shows_the_good_share_along_its_variable() -> None:
     """The diagonal tile of a variable shows the good share along that variable."""
 
     class LowA:
