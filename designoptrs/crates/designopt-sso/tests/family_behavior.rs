@@ -470,6 +470,33 @@ fn component_family_constraints_and_genetic_search_keep_truthful_heuristic_signa
     Ok(())
 }
 
+/// The low-level bounded search rejects sequential quadratic programming before any evaluation.
+#[test]
+fn bounded_search_rejects_sequential_quadratic_programming_at_entry() -> Result<()> {
+    let bounds = interval_box(0.0, 1.0)?;
+    // Zero iterations would end the search after the starts if the method were checked late.
+    let settings = ContinuousSearchOptions {
+        method: ContinuousSearchMethod::SequentialQuadraticProgramming,
+        maximum_iterations: 0,
+        ..ContinuousSearchOptions::default()
+    };
+    let mut calls = 0_usize;
+    let result = search_bounded(
+        &bounds,
+        &[array![0.5]],
+        &settings,
+        &mut ChaCha8Rng::seed_from_u64(1),
+        |_point| {
+            calls += 1;
+            Ok((0.0, true, 0.0))
+        },
+        None,
+    );
+    assert!(matches!(result, Err(DesignOptError::InvalidInput(_))));
+    assert_eq!(calls, 0);
+    Ok(())
+}
+
 /// Evolve finite bounded designs reproducibly and stop before exceeding the actual callback-row cap.
 #[test]
 fn differential_evolution_replays_and_caps_real_candidate_evaluations() -> Result<()> {
