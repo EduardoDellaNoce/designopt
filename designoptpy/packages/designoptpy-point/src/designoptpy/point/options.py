@@ -174,11 +174,11 @@ class FeasibleStartOptions(ImmutableArrayRecord):
         Separate row cap of the recovery; None sets no separate cap. The budget of the problem
         also covers the recovery. When a cap denies a recovery batch, ``feasibility_result``
         reports MAX_EVALUATIONS and the solver starts from the design that recovery kept.
-    stationarity : StationarityOptions, default=StationarityOptions()
+    stationarity : StationarityOptions | None, default=StationarityOptions()
         First-order check after an SLSQP success, passed to ``ScipyMinimizeOptions.stationarity``;
         the default verifies, as ``scipy_minimize`` does. Its verdict only labels
         ``feasibility_result`` (STALLED instead of CONVERGED); the recovered design and the main
-        solve do not depend on it. ``StationarityOptions(verify=False)`` saves its work: one
+        solve do not depend on it. None skips the check and saves its work: one
         gradient estimate of the recovery objective at the returned design, about
         ``2 * n_free`` rows of each nonlinear constraint callback for ``n_free`` free
         coordinates, and a second one at the start when the descent rate is above the unscaled
@@ -210,7 +210,7 @@ class FeasibleStartOptions(ImmutableArrayRecord):
     integer_polish: bool = False
     rng: Generator | int | None = None
     evaluation_budget: EvaluationBudget | None = None
-    stationarity: StationarityOptions = field(default_factory=StationarityOptions)
+    stationarity: StationarityOptions | None = field(default_factory=StationarityOptions)
     equality_residual_weight: float = 1.0
 
     def __post_init__(self) -> None:
@@ -234,8 +234,8 @@ class FeasibleStartOptions(ImmutableArrayRecord):
             self.evaluation_budget, EvaluationBudget
         ):
             raise TypeError("evaluation_budget must be EvaluationBudget or None.")
-        if not isinstance(self.stationarity, StationarityOptions):
-            raise TypeError("stationarity must be StationarityOptions.")
+        if self.stationarity is not None and not isinstance(self.stationarity, StationarityOptions):
+            raise TypeError("stationarity must be StationarityOptions or None.")
         ImmutableArrayRecord.__post_init__(self)
 
 

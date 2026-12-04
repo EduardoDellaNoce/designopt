@@ -7,10 +7,10 @@ use crate::{
 };
 use designopt_core::DesignBox;
 use designopt_point::bayesian::{
-    AcquisitionFunction, AcquisitionOptimizerOutput, BayesianAcquisitionKind, BayesianCallbacks,
-    BayesianIteration, BayesianOptimizationResult, BayesianOptions, FeasibilityModel,
-    GaussianBasis, GaussianKernel, SamplingPhase, SurrogateModel, UncertaintyKind,
-    bayesian_optimization_with_callbacks,
+    AcquisitionFunction, AcquisitionOptimizerOutput, AcquisitionUncertaintyKind,
+    BayesianAcquisitionKind, BayesianCallbacks, BayesianIteration, BayesianOptimizationResult,
+    BayesianOptions, FeasibilityModel, GaussianBasis, GaussianKernel, SamplingPhase,
+    SurrogateModel, UncertaintyKind, bayesian_optimization_with_callbacks,
 };
 use designopt_point::population::PopulationProblem;
 use ndarray::{Array1, Array2, ArrayView2};
@@ -60,7 +60,11 @@ impl FromValue for UncertaintyKind {
         })
     }
 }
-value_name!(UncertaintyKind, BayesianAcquisitionKind);
+value_name!(
+    UncertaintyKind,
+    BayesianAcquisitionKind,
+    AcquisitionUncertaintyKind
+);
 // The record omits `evaluation_ledger`: the bridge call owns the run ledger.
 option_record!(BayesianOptions, "bayesian" { max_iterations, initial_evaluations, trial_batch_size,
     evaluate_from_batch, initial_exploration, objective_threshold, constraint_tolerance,

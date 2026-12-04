@@ -700,3 +700,24 @@ def test_ray_check_refuses_an_overflowing_row_sum() -> None:
     rows = [[1e308, 1e308], [1e308, float(np.nextafter(1e308, np.inf))]]
     result = simplex([-1.0, 0.0], 0.0, None, None, rows, [0.0, 0.0], free, [np.inf, np.inf])
     assert result.status is not OptimizationStatus.UNBOUNDED
+
+
+def test_failed_cleanup_pivot_returns_numerical_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A nonfinite artificial-basis cleanup pivot gives NUMERICAL_ERROR, not an exception."""
+    import designoptpy.point.methods.simplex as simplex_module
+
+    def failing_pivot(tableau: np.ndarray, leaving: int, entering: int) -> np.ndarray:
+        """Fail as a pivot that produces a nonfinite tableau."""
+        raise FloatingPointError("injected nonfinite pivot")
+
+    # Minimize x with x >= 0 and -x = 0: Phase I ends at once, and cleanup must pivot x in.
+    monkeypatch.setattr(simplex_module, "_pivot_tableau", failing_pivot)
+    result = simplex([1.0], 0.0, None, None, [[-1.0]], [0.0], [0.0], None)
+    assert result.status is OptimizationStatus.NUMERICAL_ERROR
+    assert result.message == "injected nonfinite pivot"
+
+
+def test_upper_bound_error_names_the_accepted_values() -> None:
+    """A negative-infinite upper bound fails with a message that names the accepted values."""
+    with pytest.raises(ValueError, match="only finite values or positive infinity"):
+        simplex([1.0], 0.0, None, None, None, None, [0.0], [-np.inf])

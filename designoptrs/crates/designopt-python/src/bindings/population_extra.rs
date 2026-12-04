@@ -558,6 +558,7 @@ fn pareto_iteration_to_python<'py>(
 ///
 /// Raises:
 /// - `ValueError`: invalid inputs or an unknown option key.
+/// - `RuntimeError`: an objective vector with fewer than two entries or a changing length.
 ///
 /// The first exception of a Python callable is raised unchanged.
 #[pyfunction(name = "pareto_search", signature = (objective, bounds, *, initial=None, seed=0, options=None, progress=None, vectorized=false))]

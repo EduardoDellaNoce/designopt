@@ -271,7 +271,8 @@ def optimization_quadratic_programming(
     Raises
     ------
     TypeError
-        ``probe_options`` is not CoefficientProbeOptions.
+        ``options`` is not ActiveSetOptions or None, or ``probe_options`` is not
+        CoefficientProbeOptions.
     ValueError
         The design, bounds, callback outputs, or ``validation_tolerance`` are invalid, the
         recovered objective is not convex, or step 2 rejects the model. Also, a recovery needs more
@@ -288,6 +289,8 @@ def optimization_quadratic_programming(
         raise ValueError("initial_design and bounds have incompatible dimensions.")
     if not bool(bounds.contains(initial)[0]):
         raise ValueError("initial_design must lie inside the supplied bounds.")
+    if options is not None and not isinstance(options, ActiveSetOptions):
+        raise TypeError("options must be ActiveSetOptions or None.")
     active_set_options = ActiveSetOptions() if options is None else options
     # Check the option before any callback work.
     validation_tolerance = _as_real_scalar(validation_tolerance, name="validation_tolerance")

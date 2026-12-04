@@ -296,9 +296,7 @@ def test_constrained_results_keep_the_evidence_of_their_verdict() -> None:
     assert evidence.linearization is not None
     np.testing.assert_array_equal(evidence.linearization.point, result.point)
 
-    unchecked = sequential_linear_programming(
-        _slp_problem(), options=SlpOptions(stationarity=StationarityOptions(verify=False))
-    )
+    unchecked = sequential_linear_programming(_slp_problem(), options=SlpOptions(stationarity=None))
     assert unchecked.stationarity_evidence is None
 
     # A zero tolerance accepts only an exact zero rate, so the verdict can go either way;

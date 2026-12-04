@@ -88,9 +88,7 @@ def test_scipy_history_costs_no_objective_rows_beyond_scipy_work() -> None:
     # call. The stationarity check evaluates its own gradient rows, so it is off here.
     result = scipy_minimize(
         problem,
-        options=ScipyMinimizeOptions(
-            method="L-BFGS-B", stationarity=StationarityOptions(verify=False)
-        ),
+        options=ScipyMinimizeOptions(method="L-BFGS-B", stationarity=None),
     )
     assert result.history
     assert rows == result.counts.objective == result.backend_result.nfev + 1
@@ -162,9 +160,7 @@ def test_scipy_constraint_groups_run_only_their_own_callback() -> None:
 
     bounds = Bounds([0.0, 0.0], [1.0, 1.0])
     # The stationarity check after a SciPy success queries every source together, so it is off.
-    unchecked = ScipyMinimizeOptions(
-        stationarity=StationarityOptions(verify=False), reuse_constraint_residuals=False
-    )
+    unchecked = ScipyMinimizeOptions(stationarity=None, reuse_constraint_residuals=False)
     separate = scipy_minimize(
         OptimizationProblem(
             bowl,
@@ -445,9 +441,7 @@ def test_scipy_success_without_stationarity_reports_a_stall() -> None:
     assert "descent rate" in result.message
     unchecked = scipy_minimize(
         problem,
-        options=ScipyMinimizeOptions(
-            scipy_options=loose, stationarity=StationarityOptions(verify=False)
-        ),
+        options=ScipyMinimizeOptions(scipy_options=loose, stationarity=None),
     )
     assert unchecked.status is OptimizationStatus.CONVERGED
 
@@ -462,9 +456,7 @@ def test_scipy_stationarity_check_estimates_the_start_gradient_only_for_the_scal
     loose = {"ftol": 1e3}
     unchecked = scipy_minimize(
         problem,
-        options=ScipyMinimizeOptions(
-            scipy_options=loose, stationarity=StationarityOptions(verify=False)
-        ),
+        options=ScipyMinimizeOptions(scipy_options=loose, stationarity=None),
     )
     # SLSQP stops at the start (-4, -4), where the gradient is (-14, -14), so the descent
     # rate and the scale max(1, ||pg_0||_inf) are both 14. One central gradient costs four

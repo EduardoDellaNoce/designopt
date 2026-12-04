@@ -20,7 +20,7 @@ coordinate (the dimension limit).
 Bounds:
 
 - A coordinate is held when its negative gradient points out of the box and it lies at its
-  bound, or within eight relative machine epsilons of it. CG keeps its step zero, and the trial
+  bound, or within a relative rounding band of it. CG keeps its step zero, and the trial
   places the coordinate exactly on that bound, so the next stationarity test finds it blocked.
 - The CG step is truncated at the first box boundary. The method compares it with the Cauchy
   step, the model minimizer along the projected negative gradient inside the radius and the
@@ -514,7 +514,9 @@ def trust_region(
             # Hold a coordinate at a bound, or within a relative rounding band of it, whose
             # negative gradient points out of the box. A coordinate one floating-point step
             # inside a bound must not limit the motion of the other coordinates.
-            # An infinite bound has no band, so its magnitude does not enter the band width.
+            # The band is eight machine epsilons times the larger magnitude of the coordinate
+            # and the bound. An infinite bound has no band, so its magnitude does not enter
+            # the band width.
             bound_roundoff = 8.0 * np.finfo(np.float64).eps
             finite_lower, finite_upper = np.isfinite(lower), np.isfinite(upper)
             lower_band = bound_roundoff * np.maximum(

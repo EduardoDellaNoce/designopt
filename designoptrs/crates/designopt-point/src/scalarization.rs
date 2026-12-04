@@ -380,12 +380,8 @@ pub fn scalarize(
     aggregation: Aggregation,
     retain_terms: bool,
 ) -> Result<ScalarizationResult> {
+    // `select_objective_terms` rejects a matrix without columns, so every row has a term.
     let terms = select_objective_terms(values, options)?;
-    if aggregation == Aggregation::WorstCase && terms.ncols() == 0 {
-        return Err(invalid(
-            "worst-case aggregation requires at least one objective column",
-        ));
-    }
     let mut scores = Array1::zeros(terms.nrows());
     for (row, selected) in terms.rows().into_iter().enumerate() {
         let mut score = if aggregation == Aggregation::WorstCase {

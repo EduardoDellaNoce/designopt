@@ -246,14 +246,8 @@ fn fresh_final_observation_controls_the_returned_threshold_verdict() {
         )
         .unwrap();
         assert_eq!(result.status, expected);
-        assert_eq!(
-            result.solver_status,
-            if budget == 4 {
-                expected
-            } else {
-                OptimizationStatus::ObjectiveThreshold
-            }
-        );
+        // The fresh observation qualifies the returned design; solver_status keeps the loop stop.
+        assert_eq!(result.solver_status, OptimizationStatus::ObjectiveThreshold);
         assert_eq!(result.feasible, feasible);
         assert_eq!(result.counts.total(), budget);
         assert_eq!(result.final_reevaluated, Some(budget == 4));

@@ -1416,13 +1416,20 @@ fn constrained_value(options: &ConstrainedOptions) -> Value {
         retain_derivatives,
         retain_inner_results,
     } = options;
-    let StationarityOptions {
-        verify,
-        tolerance,
-        active_set_tolerance,
-        radius,
-        simplex_options,
-    } = stationarity;
+    let stationarity = stationarity.as_ref().map_or(Value::Null, |stationarity| {
+        let StationarityOptions {
+            tolerance,
+            active_set_tolerance,
+            radius,
+            simplex_options,
+        } = stationarity;
+        json!({
+            "tolerance": optional_number(*tolerance),
+            "active_set_tolerance": optional_number(*active_set_tolerance),
+            "radius": number(*radius),
+            "simplex_options": simplex_value(simplex_options),
+        })
+    });
     let typical_x = match typical_x {
         CoordinateControl::Scalar(value) => number(*value),
         CoordinateControl::PerCoordinate(values) => numbers(values.iter().copied()),
@@ -1433,13 +1440,7 @@ fn constrained_value(options: &ConstrainedOptions) -> Value {
     json!({
         "objective_tolerance": number(*objective_tolerance),
         "objective_relative_tolerance": number(*objective_relative_tolerance),
-        "stationarity": {
-            "verify": verify,
-            "tolerance": optional_number(*tolerance),
-            "active_set_tolerance": optional_number(*active_set_tolerance),
-            "radius": number(*radius),
-            "simplex_options": simplex_value(simplex_options),
-        },
+        "stationarity": stationarity,
         "max_iterations": max_iterations,
         "max_evaluations": optional_count(*max_evaluations),
         "gradient_step": number(*gradient_step),

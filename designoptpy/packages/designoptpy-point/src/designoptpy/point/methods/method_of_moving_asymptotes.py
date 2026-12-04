@@ -209,8 +209,9 @@ class MmaOptions(ImmutableArrayRecord):
         Jacobians, and Hessians inside the bounds; see :class:`~designoptpy.point.DerivativePolicy`.
         The final stationarity check keeps the nominal three-point stencil. Supplied analytic
         derivatives also serve that check.
-    stationarity : StationarityOptions, default=StationarityOptions()
-        Final first-order check of a convergence claim; see :class:`StationarityOptions`.
+    stationarity : StationarityOptions | None, default=StationarityOptions()
+        Final first-order check of a convergence claim; see :class:`StationarityOptions`. None
+        skips the check.
     retain_derivative_records : bool, default=False
         True keeps in each iteration record the finite-difference records of the objective
         gradient (``gradient_record``) and of the constraint Jacobian
@@ -302,7 +303,7 @@ class MmaOptions(ImmutableArrayRecord):
     """
 
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
-    stationarity: StationarityOptions = field(default_factory=StationarityOptions)
+    stationarity: StationarityOptions | None = field(default_factory=StationarityOptions)
     retain_derivative_records: bool = False
     history_stride: int = 1
     history_limit: int | None = None
@@ -329,8 +330,8 @@ class MmaOptions(ImmutableArrayRecord):
         _normalize_real_fields(self)
         if not isinstance(self.derivative_policy, DerivativePolicy):
             raise TypeError("derivative_policy must be DerivativePolicy")
-        if not isinstance(self.stationarity, StationarityOptions):
-            raise TypeError("stationarity must be StationarityOptions")
+        if self.stationarity is not None and not isinstance(self.stationarity, StationarityOptions):
+            raise TypeError("stationarity must be StationarityOptions or None")
         if not isinstance(self.retain_derivative_records, bool):
             raise TypeError("retain_derivative_records must be a boolean.")
         validate_integer(self.history_stride, "history_stride", minimum=1)
@@ -1571,7 +1572,7 @@ def mma_subproblem(
     constants : array_like
         Row constants r, shape (1 + n_inequalities,).
     lower_asymptote, upper_asymptote : array_like
-        Asymptotes, shape (n,), strictly below and above the subproblem bounds.
+        Finite asymptotes, shape (n,), strictly below and above the subproblem bounds.
     lower_bound, upper_bound : array_like
         Move bounds, shape (n,), with ``lower_bound < upper_bound``. Remove fixed coordinates
         before the call.
@@ -1598,9 +1599,10 @@ def mma_subproblem(
         ``options`` is not an :class:`MmaOptions` or None, or a custom solver reports a success
         flag that is not a bool or None.
     ValueError
-        The shapes do not agree, a coefficient, an equality value, or an equality gradient is
-        not finite, a coefficient p or q is negative, a bound interval is empty, the bounds do
-        not lie strictly inside the asymptotes, or a custom solver returns an invalid design.
+        The shapes do not agree, an asymptote, a coefficient, an equality value, or an equality
+        gradient is not finite, a coefficient p or q is negative, a bound interval is empty, the
+        bounds do not lie strictly inside the asymptotes, or a custom solver returns an invalid
+        design.
 
     Examples
     --------
@@ -1628,6 +1630,8 @@ def mma_subproblem(
     upper = as_float_array(upper_asymptote, name="upper_asymptote").reshape(-1)
     if lower.size != initial.size or upper.size != initial.size:
         raise ValueError("asymptotes must contain one value per design variable.")
+    if not np.all(np.isfinite(lower)) or not np.all(np.isfinite(upper)):
+        raise ValueError("asymptotes must contain only finite values.")
     if np.any(lower >= bounds.lower) or np.any(upper <= bounds.upper):
         raise ValueError("subproblem bounds must lie strictly inside the asymptotes.")
     positive = as_float_array(positive_coefficients, name="positive_coefficients")

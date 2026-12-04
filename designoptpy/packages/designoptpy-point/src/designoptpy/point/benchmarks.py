@@ -313,19 +313,25 @@ def michalewicz(points: FloatArray, *, steepness: float = 10.0) -> FloatArray:
     points : ndarray of shape (n_samples, n_dimensions)
         Finite designs, one per row.
     steepness : float, default=10.0
-        Exponent m, conventionally positive. The function uses it as given, without validation.
+        Finite real exponent m, conventionally positive, whose double ``2 * m`` is also finite.
 
     Returns
     -------
     ndarray of shape (n_samples,)
         Objective value of each row.
+
+    Raises
+    ------
+    ValueError
+        The points are invalid, or ``steepness`` or ``2 * steepness`` is not a finite real scalar.
     """
 
     samples = _samples(points)
+    exponent = 2.0 * _finite_coefficient(steepness, "steepness")
+    if not np.isfinite(exponent):
+        raise ValueError("2 * steepness must be finite")
     indices = np.arange(1, samples.shape[1] + 1)
-    return -np.sum(
-        np.sin(samples) * np.sin(indices * samples**2 / np.pi) ** (2 * steepness), axis=1
-    )
+    return -np.sum(np.sin(samples) * np.sin(indices * samples**2 / np.pi) ** exponent, axis=1)
 
 
 def styblinski_tang(points: FloatArray) -> FloatArray:
@@ -1178,9 +1184,11 @@ def _hartman_terms(
 
 # Hartman tables: distance weights a, centers p, and term coefficients c. The tables are
 # read-only constants. The three-dimensional and six-dimensional functions share c.
+# The three-dimensional tables are those of Surjanovic and Bingham, Virtual Library of
+# Simulation Experiments (https://www.sfu.ca/~ssurjano/hart3.html), centers to four decimals.
 _HARTMAN_COEFFICIENTS = read_only_array(np.array([1.0, 1.2, 3.0, 3.2]))
 _HARTMAN_THREE_WEIGHTS = read_only_array(
-    np.array([[3.0, 10.0, 30.0], [0.1, 10.0, 35.0], [3.0, 10.0, 30.0], [0.1, 10.0, 36.0]])
+    np.array([[3.0, 10.0, 30.0], [0.1, 10.0, 35.0], [3.0, 10.0, 30.0], [0.1, 10.0, 35.0]])
 )
 _HARTMAN_THREE_CENTERS = read_only_array(
     np.array(
@@ -1198,7 +1206,8 @@ def hartman3(points: FloatArray) -> FloatArray:
     """Evaluate the canonical three-dimensional Hartman benchmark.
 
     ``f(x) = -sum_{i=1..4} c_i * exp(-sum_j a_ij * (x_j - p_ij)**2)``, with fixed tables a,
-    p, and c. Four overlapping Gaussian wells.
+    p, and c. Four overlapping Gaussian wells. On ``[0, 1]**3`` the global minimum is about
+    -3.86278 at (0.114614, 0.555649, 0.852547).
 
     Parameters
     ----------
@@ -1410,7 +1419,7 @@ def perm0db(points: FloatArray, *, beta: float = 10.0) -> FloatArray:
     points : ndarray of shape (n_samples, n_dimensions)
         Finite designs, one per row.
     beta : float, default=10.0
-        Finite coupling coefficient.
+        Finite real coupling coefficient.
 
     Returns
     -------
@@ -1420,12 +1429,11 @@ def perm0db(points: FloatArray, *, beta: float = 10.0) -> FloatArray:
     Raises
     ------
     ValueError
-        The points are invalid, or ``beta`` is not finite.
+        The points are invalid, or ``beta`` is not a finite real scalar.
     """
 
     samples = _samples(points)
-    if not np.isfinite(beta):
-        raise ValueError("beta must be finite")
+    beta = _finite_coefficient(beta, "beta")
     dimensions = samples.shape[1]
     indices = np.arange(1.0, dimensions + 1.0)
     powers = np.arange(1.0, dimensions + 1.0)
@@ -1446,7 +1454,7 @@ def permdb(points: FloatArray, *, beta: float = 0.5) -> FloatArray:
     points : ndarray of shape (n_samples, n_dimensions)
         Finite designs, one per row.
     beta : float, default=0.5
-        Finite coupling coefficient.
+        Finite real coupling coefficient.
 
     Returns
     -------
@@ -1456,12 +1464,11 @@ def permdb(points: FloatArray, *, beta: float = 0.5) -> FloatArray:
     Raises
     ------
     ValueError
-        The points are invalid, or ``beta`` is not finite.
+        The points are invalid, or ``beta`` is not a finite real scalar.
     """
 
     samples = _samples(points)
-    if not np.isfinite(beta):
-        raise ValueError("beta must be finite")
+    beta = _finite_coefficient(beta, "beta")
     dimensions = samples.shape[1]
     indices = np.arange(1.0, dimensions + 1.0)
     powers = np.arange(1.0, dimensions + 1.0)
@@ -1747,7 +1754,7 @@ class BenchmarkDefinition(ImmutableArrayRecord):
         Lower requirement limit of each output, shape (n_outputs,). ``-inf`` means no lower limit.
     desired_output_upper_limit : FloatArray
         Upper requirement limit of each output, shape (n_outputs,). ``+inf`` means no upper limit.
-    compensation_is_a_space : tuple[bool, ...]
+    a_space_mask : tuple[bool, ...]
         One flag per design variable. True marks an early-decision variable in the A-space. False
         marks a late-decision (compensation) variable in the B-space.
     regime : {"requirement-classification", "all-good-shape-only"} | None
@@ -1778,7 +1785,7 @@ class BenchmarkDefinition(ImmutableArrayRecord):
     design_space_upper_bound: FloatArray
     desired_output_lower_limit: FloatArray
     desired_output_upper_limit: FloatArray
-    compensation_is_a_space: tuple[bool, ...]
+    a_space_mask: tuple[bool, ...]
     regime: Literal["requirement-classification", "all-good-shape-only"] | None = None
     output_names: tuple[str, ...] = ()
     output_units: tuple[str, ...] = ()
@@ -1793,8 +1800,8 @@ class BenchmarkDefinition(ImmutableArrayRecord):
         )
         if lower.shape != upper.shape:
             raise ValueError("design space lower/upper bounds must share a shape")
-        if len(self.compensation_is_a_space) != lower.shape[0]:
-            raise ValueError("compensation_is_a_space must have one entry per design variable")
+        if len(self.a_space_mask) != lower.shape[0]:
+            raise ValueError("a_space_mask must have one entry per design variable")
         object.__setattr__(self, "design_space_lower_bound", lower)
         object.__setattr__(self, "design_space_upper_bound", upper)
         object.__setattr__(
@@ -1857,7 +1864,7 @@ def _def(
     upper: ArrayLike,
     output_lower: ArrayLike,
     output_upper: ArrayLike,
-    compensation_is_a_space: tuple[bool, ...],
+    a_space_mask: tuple[bool, ...],
     *,
     regime: Literal["requirement-classification", "all-good-shape-only"] | None = None,
     output_names: tuple[str, ...] = (),
@@ -1875,7 +1882,7 @@ def _def(
         Design bounds, one entry per variable.
     output_lower, output_upper : ArrayLike
         Requirement limits, one entry per output.
-    compensation_is_a_space : tuple[bool, ...]
+    a_space_mask : tuple[bool, ...]
         One A-space flag per design variable.
     regime : {"requirement-classification", "all-good-shape-only"} | None
         Explicit regime, or None to derive it from the limits.
@@ -1895,7 +1902,7 @@ def _def(
         design_space_upper_bound=as_float_array(upper, name="upper"),
         desired_output_lower_limit=as_float_array(output_lower, name="output_lower"),
         desired_output_upper_limit=as_float_array(output_upper, name="output_upper"),
-        compensation_is_a_space=compensation_is_a_space,
+        a_space_mask=a_space_mask,
         regime=regime,
         output_names=output_names,
         output_units=output_units,

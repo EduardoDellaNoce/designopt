@@ -27,9 +27,14 @@ from designoptpy.point.coefficients import (
     extract_program_coefficients,
     extract_quadratic_coefficients,
 )
-from designoptpy.point.methods.active_set import ActiveSetOptions, QuadraticProgrammingResult
+from designoptpy.point.methods.active_set import (
+    ActiveSetOptions,
+    QuadraticProgrammingResult,
+    solve_quadratic_program,
+)
 from designoptpy.point.methods.simplex import SimplexOptions
 from designoptpy.point.problem import Bounds
+from designoptpy.point.program_models import QuadraticProgram
 from designoptpy.point.programming import (
     optimization_linear_programming,
     optimization_quadratic_programming,
@@ -477,6 +482,34 @@ def test_zero_model_validation_tolerance_is_rejected_before_any_callback(validat
     assert calls["rows"] == 0
 
 
+def test_wrong_options_type_is_rejected_before_any_callback() -> None:
+    """Both wrappers and the direct active-set solver reject a wrong options type with TypeError."""
+
+    def forbidden(points: FloatArray) -> FloatArray:
+        """Fail when invalid options reach a callback."""
+        raise RuntimeError("callback reached")
+
+    with pytest.raises(TypeError, match="options must be SimplexOptions"):
+        optimization_linear_programming(
+            forbidden,
+            [0.5],
+            [0.0],
+            [1.0],
+            options=ActiveSetOptions(),  # type: ignore[arg-type]
+        )
+    with pytest.raises(TypeError, match="options must be ActiveSetOptions"):
+        optimization_quadratic_programming(
+            forbidden,
+            [0.5],
+            [0.0],
+            [1.0],
+            options=SimplexOptions(),  # type: ignore[arg-type]
+        )
+    program = QuadraticProgram(np.eye(1), np.zeros(1), 0.0, Bounds([0.0], [1.0]))
+    with pytest.raises(TypeError, match="options must be ActiveSetOptions"):
+        solve_quadratic_program(program, [0.5], options=SimplexOptions())  # type: ignore[arg-type]
+
+
 def test_numeric_affine_validation_rejects_a_deliberate_nonpolynomial_callback() -> None:
     """Independent validation rejects a sine callback given as an affine objective."""
     with pytest.raises(ValueError, match="objective_function"):
@@ -664,7 +697,7 @@ def test_callback_lp_qp_facades_and_history_controls() -> None:
         np.array([0.0]),
         np.array([-2.0]),
         np.array([2.0]),
-        options=ActiveSetOptions(save_tableau=False),
+        options=ActiveSetOptions(retain_history=False),
     )
     assert quadratic.point[0] == pytest.approx(1.5, abs=5e-8)
     assert quadratic.n_iterations > 0

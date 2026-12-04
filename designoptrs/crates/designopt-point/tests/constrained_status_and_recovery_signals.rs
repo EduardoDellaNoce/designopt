@@ -361,7 +361,7 @@ fn line_search_history_retention_does_not_change_the_sqp_status() -> Result<()> 
             use_bfgs: true,
             ..Default::default()
         };
-        options.common.stationarity.verify = false;
+        options.common.stationarity = None;
         options.line_search_options = LineSearchOptions::GoldenSection(GoldenSectionOptions {
             retain_history,
             ..Default::default()

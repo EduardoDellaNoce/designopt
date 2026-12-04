@@ -188,7 +188,6 @@ from designoptpy.point import (
     OptimizationResult,
     PatternSearchOptions,
     PatternSearchResult,
-    StationarityOptions,
     pattern_search,
     scipy_minimize,
     solve,
@@ -1112,7 +1111,7 @@ def budgeted_score_search(
         options=ScipyMinimizeOptions(
             method="SLSQP",
             scipy_options={"maxiter": int(maximum_iterations)},
-            stationarity=StationarityOptions(verify=False),
+            stationarity=None,
         ),
     )
     design = np.asarray(result.point, dtype=np.float64).reshape(-1)

@@ -66,7 +66,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             result = optimize_constrained("barrier", lambda x: float(0.1 * (x[0] - 2.0) ** 2),
                 lambda x: ConstraintResiduals([x[0] - 1.0]), [0.0], DesignBox([0.0], [3.0]),
                 inequality_tolerances=[1e-6], options={**barrier_options, "common": {"max_iterations": 30,
-                    "stationarity": {"verify": False}}}, callbacks={"inner_optimizer": frozen})
+                    "stationarity": None}}, callbacks={"inner_optimizer": frozen})
             self.assertEqual(result["status"], "converged")
             self.assertEqual(result["n_iterations"], 21)
             self.assertAlmostEqual(merits[0], first)

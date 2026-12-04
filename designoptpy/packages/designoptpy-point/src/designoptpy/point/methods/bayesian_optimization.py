@@ -544,7 +544,7 @@ class BayesianIteration(IterationRecord):
     evaluation_offset : int | None
         Number of observations before this iteration, independent of history thinning. None marks
         missing evidence.
-    acquisition_uncertainty_kind : {'latent', 'response'} | None
+    acquisition_uncertainty_kind : {'latent'} | None
         Uncertainty kind of the scores: ``'latent'`` for the built-in acquisitions, None for a
         custom acquisition, whose kind the solver does not know.
     training_sample_count : int | None
@@ -576,7 +576,7 @@ class BayesianIteration(IterationRecord):
     previous_surrogate: object | None = None
     previous_best_value: float | None = None
     evaluation_offset: int | None = None
-    acquisition_uncertainty_kind: Literal["latent", "response"] | None = "latent"
+    acquisition_uncertainty_kind: Literal["latent"] | None = "latent"
     training_sample_count: int | None = None
     acquisition_optimizer_outputs: tuple[AcquisitionOptimizerOutput, ...] = ()
     acquisition_kind: BayesianAcquisitionKind = "acquisition"
@@ -1064,7 +1064,7 @@ def bayesian_optimization(
         acquisition is expected_improvement or acquisition is probability_of_improvement
     )
     # The built-in acquisitions declare latent uncertainty; a custom policy declares none.
-    acquisition_uncertainty_kind: Literal["latent", "response"] | None = (
+    acquisition_uncertainty_kind: Literal["latent"] | None = (
         "latent" if built_in_acquisition else None
     )
     analytic_gradient = options.acquisition_gradient == "analytic"
@@ -1425,7 +1425,8 @@ def bayesian_optimization(
 
     # Step 4: Optionally replace the selected observation by a fresh complete observation.
     # For a noisy or stateful objective, only a fresh observation shows that the returned design
-    # still meets the target. A fresh observation does not refit the retained models.
+    # still meets the target. A fresh observation does not refit the retained models. The fresh
+    # observation qualifies the returned design; solver_status keeps the stop of the loop.
     solver_status = status
     final_reevaluated: bool | None = None
     if options.reevaluate_final_candidate:
@@ -1468,7 +1469,6 @@ def bayesian_optimization(
             elif fresh_threshold_reached and solver_status is not OptimizationStatus.STOPPED:
                 # A stop_callback stop keeps STOPPED and claims no success.
                 status = OptimizationStatus.OBJECTIVE_THRESHOLD
-            solver_status = status
 
     messages = {
         OptimizationStatus.OBJECTIVE_THRESHOLD: "Objective threshold reached.",

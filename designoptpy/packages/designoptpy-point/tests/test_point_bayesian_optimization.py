@@ -156,6 +156,8 @@ def test_analytic_expected_improvement_gradient_is_zero_where_the_clamp_acts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The analytic EI gradient is zero where the zero clamp sets the value."""
+    # No public output exposes the acquisition gradient, and a public GaussianProcess cannot
+    # produce this subnormal tail. The test therefore calls the private helper.
     from designoptpy.point.methods.bayesian_optimization import (
         _negative_acquisition_and_gradient,
     )
@@ -1002,6 +1004,8 @@ def test_fresh_final_observation_confirms_or_withdraws_threshold_success(
     assert result.status is expected_status
     assert result.feasible is expected_feasible
     assert result.success is (expected_status is OptimizationStatus.OBJECTIVE_THRESHOLD)
+    # The fresh observation qualifies the returned design; solver_status keeps the loop stop.
+    assert result.solver_status is OptimizationStatus.OBJECTIVE_THRESHOLD
     if budget is None:
         assert result.final_reevaluated is True
         assert result.selected_observation_index == 1
@@ -1009,7 +1013,6 @@ def test_fresh_final_observation_confirms_or_withdraws_threshold_success(
         assert result.counts.objective == 2
     else:
         assert result.final_reevaluated is False
-        assert result.solver_status is OptimizationStatus.OBJECTIVE_THRESHOLD
         assert result.selected_observation_index == 0
         assert result.counts.objective == 1
 
@@ -1019,6 +1022,7 @@ def test_analytic_acquisition_gradient_matches_central_differences(
     acquisition: Callable[..., FloatArray],
 ) -> None:
     """The analytic acquisition gradient matches central differences through all scaling."""
+    # No public output exposes the acquisition gradient, so the test calls the private helper.
     from designoptpy.point.methods.bayesian_optimization import (
         _negative_acquisition_and_gradient,
     )
@@ -1104,51 +1108,27 @@ def test_analytic_acquisition_gradient_requires_the_built_in_gaussian_process_pa
 
 
 def test_analytic_likelihood_gradient_reaches_the_finite_difference_fit() -> None:
-    """The analytic likelihood gradient is exact and reaches the default maximum-likelihood fit."""
-    from designoptpy.point.methods.bayesian_optimization import (
-        _negative_profile_log_likelihood,
-        _negative_profile_log_likelihood_and_gradient,
-        _squared_distances,
-    )
-
+    """The analytic likelihood gradient reaches a stationary point and the default fit."""
     rng = default_rng(1)
     points = rng.uniform(0.0, 1.0, (25, 3))
     values = np.sin(4.0 * points[:, 0]) + points[:, 1]
-    standardized_points = (points - points.mean(axis=0)) / points.std(axis=0, ddof=1)
-    standardized_values = (values - values.mean()) / values.std(ddof=1)
-    squared_distances = _squared_distances(standardized_points)
-    for log_parameters in ([0.0, 0.0, -3.0], [-0.5, 0.4, -6.0], [0.7, -0.3, -1.0]):
-        theta = np.array(log_parameters)
-        value, gradient = _negative_profile_log_likelihood_and_gradient(
-            theta, squared_distances=squared_distances, standardized_values=standardized_values
-        )
-        reference = _negative_profile_log_likelihood(
-            theta, standardized_points=standardized_points, standardized_values=standardized_values
-        )
-        assert value == pytest.approx(reference, rel=1e-12)
-        # The profile likelihood is smooth in the log settings, so central differences agree.
-        central = np.array(
-            [
-                (
-                    _negative_profile_log_likelihood(
-                        theta + step,
-                        standardized_points=standardized_points,
-                        standardized_values=standardized_values,
-                    )
-                    - _negative_profile_log_likelihood(
-                        theta - step,
-                        standardized_points=standardized_points,
-                        standardized_values=standardized_values,
-                    )
-                )
-                / 2e-6
-                for step in np.eye(3) * 1e-6
-            ]
-        )
-        assert_allclose(gradient, central, rtol=1e-6, atol=1e-6)
+    analytic = GaussianProcess.fit(points, values, likelihood_gradient="analytic")
+
+    def log_likelihood(log_settings: FloatArray) -> float:
+        """Return the public log likelihood at the given log covariance settings."""
+        length_scale, signal_variance, noise = np.exp(log_settings)
+        model = GaussianProcess(points, values, length_scale, signal_variance, noise)
+        return model.log_marginal_likelihood()
+
+    # All three fitted settings are interior here, so the likelihood slope is zero at the fit.
+    # A wrong analytic gradient stops the search elsewhere. The finite-difference fit has slope
+    # 3.6e-4, so the bound 1e-4 also shows that the analytic search is the more accurate one.
+    fitted = np.log([analytic.length_scale, analytic.signal_variance, analytic.noise])
+    steps = np.eye(3) * 1e-5
+    slope = [(log_likelihood(fitted + s) - log_likelihood(fitted - s)) / 2e-5 for s in steps]
+    assert_allclose(slope, 0.0, atol=1e-4)
     # Both searches start at the same data-based settings, so they reach the same local maximum.
     default = GaussianProcess.fit(points, values)
-    analytic = GaussianProcess.fit(points, values, likelihood_gradient="analytic")
     assert analytic.log_marginal_likelihood() == pytest.approx(
         default.log_marginal_likelihood(), rel=1e-6
     )

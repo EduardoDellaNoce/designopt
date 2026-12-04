@@ -178,6 +178,29 @@ impl BayesianAcquisitionKind {
 }
 designopt_core::assert_choice_names!(BayesianAcquisitionKind);
 
+/// Uncertainty kind that an acquisition record reports (`"latent"`).
+///
+/// Only the built-in acquisitions declare a kind, and both score with latent uncertainty. A custom
+/// acquisition declares none, so its records hold `None`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AcquisitionUncertaintyKind {
+    /// Variance of the noise-free process ([`UncertaintyKind::Latent`]).
+    Latent,
+}
+
+impl AcquisitionUncertaintyKind {
+    /// Return the exact interface name: `latent`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Latent => "latent",
+        }
+    }
+
+    /// Every choice, in declaration order.
+    pub const ALL: [Self; 1] = [Self::Latent];
+}
+designopt_core::assert_choice_names!(AcquisitionUncertaintyKind);
+
 /// Sampler that returns `count` finite design rows inside the box for the given phase.
 ///
 /// The sampler receives the box, the row count (never zero), the caller's generator, and the
@@ -646,7 +669,7 @@ pub struct BayesianIteration {
     /// Number of observations before this iteration, independent of history retention.
     pub evaluation_offset: usize,
     /// `Some(Latent)` for the built-in acquisitions, `None` for a custom acquisition.
-    pub acquisition_uncertainty_kind: Option<UncertaintyKind>,
+    pub acquisition_uncertainty_kind: Option<AcquisitionUncertaintyKind>,
     /// Observations used by the refit after this iteration, or `None` when no refit followed:
     /// either no later acquisition needed it and `retain_surrogates` is false, or the refit was
     /// denied (see [`BayesianOptions::max_model_fits`]).
@@ -719,8 +742,10 @@ pub struct BayesianOptimizationResult {
     pub initial_objective_value: Option<f64>,
     /// Final status, including the budget and fresh-observation statuses.
     pub status: OptimizationStatus,
-    /// Loop termination. It differs from `status` only when the budget denied the requested
-    /// fresh final observation.
+    /// Loop termination. The fresh final observation qualifies the returned design and never
+    /// changes it. It differs from `status` when the budget denied that observation
+    /// (`MaxEvaluations`), or when the observation changed the claim: `FinalFeasibilityFailed`,
+    /// `FinalObjectiveThresholdFailed`, or `ObjectiveThreshold` after another loop stop.
     pub solver_status: OptimizationStatus,
     /// True only for `ObjectiveThreshold` with a feasible selected observation.
     pub success: bool,
@@ -1032,7 +1057,7 @@ pub fn bayesian_optimization_with_callbacks(
         callbacks.acquisition_function,
         AcquisitionFunction::Custom(_)
     );
-    let uncertainty_kind = built_in.then_some(UncertaintyKind::Latent);
+    let uncertainty_kind = built_in.then_some(AcquisitionUncertaintyKind::Latent);
     let residual_columns = run_tolerances
         .as_ref()
         .is_some_and(|tolerances| tolerances.inequality.len() + tolerances.equality.len() > 0);
@@ -1412,8 +1437,8 @@ pub fn bayesian_optimization_with_callbacks(
 
     // Step 4: optionally replace the selected observation by a fresh complete observation. For a
     // noisy or stateful objective, only a fresh observation shows that the design still meets the
-    // target. It does not refit the kept models.
-    let mut solver_status = status;
+    // target. It does not refit the kept models. solver_status keeps the stop of the loop.
+    let solver_status = status;
     let mut final_reevaluated = None;
     if options.reevaluate_final_candidate {
         let fresh_point = points
@@ -1451,7 +1476,6 @@ pub fn bayesian_optimization_with_callbacks(
                     // A stop request keeps Stopped and claims no success.
                     status = OptimizationStatus::ObjectiveThreshold;
                 }
-                solver_status = status;
             }
         }
     }

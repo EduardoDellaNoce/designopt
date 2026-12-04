@@ -166,7 +166,7 @@ read_record!(CustomInnerResult {
     message
 });
 impl FromValue for StationarityOptions {
-    /// Read the stationarity controls `verify`, `tolerance`, `active_set_tolerance`, `radius`, and `simplex_options`.
+    /// Read the stationarity controls `tolerance`, `active_set_tolerance`, `radius`, and `simplex_options`.
     ///
     /// A supplied `simplex_options` record starts from the stationarity default, which keeps no pivot records:
     /// `retain_history` stays false unless the record sets it. The other simplex keys start from their defaults.
@@ -177,7 +177,6 @@ impl FromValue for StationarityOptions {
             value,
             "stationarity",
             &[
-                "verify",
                 "tolerance",
                 "active_set_tolerance",
                 "radius",
@@ -185,7 +184,6 @@ impl FromValue for StationarityOptions {
             ],
         )? {
             match name.as_str() {
-                "verify" => options.verify = bool::read(value)?,
                 "tolerance" => options.tolerance = FromValue::read(value)?,
                 "active_set_tolerance" => options.active_set_tolerance = FromValue::read(value)?,
                 "radius" => options.radius = f64::read(value)?,
@@ -638,7 +636,7 @@ fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<Constr
             "retain_derivative_records" => options.retain_derivative_records = bool::read(value)?,
             "retain_derivatives" => options.retain_derivatives = bool::read(value)?,
             "retain_inner_results" => options.retain_inner_results = bool::read(value)?,
-            "stationarity" => options.stationarity = StationarityOptions::read(value)?,
+            "stationarity" => options.stationarity = Option::<StationarityOptions>::read(value)?,
             "gradient_step" => options.gradient_step = f64::read(value)?,
             "jacobian_step" => options.jacobian_step = f64::read(value)?,
             "stationarity_tolerance" => options.stationarity_tolerance = f64::read(value)?,
