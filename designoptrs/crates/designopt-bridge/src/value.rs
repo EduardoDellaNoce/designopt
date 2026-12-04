@@ -3,6 +3,19 @@
 //! Arrays use row-major data. Rank-zero arrays contain one element. An array
 //! with a zero dimension contains no elements. Public enum variants permit
 //! direct native construction; call `validate` at every external boundary.
+//!
+//! Boundary rules for hosts:
+//! - Inputs are copied; native code never keeps a borrowed host array. The copy prevents a callback from changing
+//!   retained algorithm state, at the cost of one copy per crossing.
+//! - Real values keep NaN and signed infinity. A missing value is `Value::None`, never a number.
+//!   A Boolean scalar is not a real number, and an integer control requires an integer value.
+//! - A text that names one choice of a fixed set, such as a method, a metric, or a policy, follows the choice-name
+//!   rule of `designopt_core::choice_names`: ASCII `A` to `Z` are lowered and `_` reads as `-`. The bridge passes
+//!   the canonical name to the native code. Option keys and record keys stay exact.
+//! - `PlainValue` holds no object or callback, so it can cross threads as owned data. Evaluator metadata uses it:
+//!   a host attaches a plain tree to a `DesignEvaluation` (`metadata` keyword) or returns one from
+//!   `evaluator_snapshot` and `start_batch_row_metadata`, and gets the same tree back from `evaluation_metadata`,
+//!   `evaluator_snapshot`, and the `metadata` getter. An object or a callback in such a tree is a type error.
 
 use crate::{BridgeError, BridgeResult, CallbackRef, ObjectRef};
 

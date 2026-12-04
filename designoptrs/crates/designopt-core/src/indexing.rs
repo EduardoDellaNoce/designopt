@@ -1,18 +1,4 @@
 //! Positions in a full list and in its masked subset.
-//!
-//! Behavior: a Boolean mask over a full list selects a subset: its true entries, in their order. Each selected
-//! entry has a position in the full list and a position in the subset. [`convert_index_base`] translates
-//! zero-based positions from one list, the source, to the other, the destination. For the mask
-//! `[true, false, true, false, true]`, the subset holds the full positions 0, 2, and 4:
-//! [`IndexBaseDirection::SubsetToFull`] maps the subset positions `[0, 1, 2]` to `[0, 2, 4]`, and
-//! [`IndexBaseDirection::FullToSubset`] maps the full positions `[0, 1, 2, 3, 4]` to
-//! `[0, None, 1, None, 2]`. A full position outside the subset has no subset position.
-//!
-//! Theory: subset-to-full uses a lookup table: entry `k` is the full position of the `k`-th true entry.
-//! Full-to-subset uses the running count of true entries, a prefix sum: the count minus one is the subset
-//! position of every true entry, and a false entry has none. On the selected entries the two tables are inverse
-//! maps, so a round trip returns the original positions. Each converted position is one table entry, so the
-//! conversion is exact.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -91,7 +77,13 @@ pub struct IndexBaseConversion {
 /// running count of true entries minus one, None at the false entries, for full-to-subset). A position query
 /// takes the table entry of every position. A Boolean query takes, for each column, the table entries of its
 /// true rows in increasing order and pads shorter columns with None at the end. The mask marks every available
-/// converted position. The module documentation gives the theory.
+/// converted position.
+///
+/// Example: for the mask `[true, false, true, false, true]`, subset-to-full maps `[0, 1, 2]` to `[0, 2, 4]`, and
+/// full-to-subset maps `[0, 1, 2, 3, 4]` to `[0, None, 1, None, 2]`.
+///
+/// Theory: on the selected entries the two tables are inverse maps, so a round trip returns the original
+/// positions. Each converted position is one table entry, so the conversion is exact.
 ///
 /// Errors: `InvalidInput` for an empty mask, for a position at or above `n_source`, and for a Boolean query
 /// without `n_source` rows.

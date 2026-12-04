@@ -305,6 +305,8 @@ fn py_two_bar(
 /// matrices and returns a sample-by-element deficit matrix. Supply at most one of them.
 /// `workers` is the number of threads that solve the design rows (default 1, the serial loop).
 /// The result does not depend on it. Material callbacks always run on the calling thread.
+/// A failed batch raises the error of the first failed row in row order, for any worker count.
+/// Shared geometry rejection raises TrussDesignRejected; numerical range failures raise RuntimeError.
 /// `condition_method` is that of `analyze_truss` (default `exact`) and applies to every row solve.
 /// `nonfinite_material_policy` is `raise` (default) or `reject` for NaN or infinite material scores.
 #[pyfunction(name = "evaluate_truss_bar_properties", signature = (designs, definition, *, material_feasibility_estimator=None, material_feasibility_estimator_batch=None, keep_diagnostics=false, workers=1, condition_method="exact", nonfinite_material_policy="raise"))]

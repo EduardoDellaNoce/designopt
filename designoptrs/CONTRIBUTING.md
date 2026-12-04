@@ -1,340 +1,298 @@
 # Contributing
 
-This guide explains how DesignOptRs relates to DesignOptPy, the Python implementation in this repository.
-It also gives the checklist that moves a confirmed DesignOptPy behavior into DesignOptRs.
+Read [`AGENTS.md`](../AGENTS.md) first. It holds the repository rules for language, documentation, tests,
+quality assurance, and reports. This guide adds what is specific to DesignOptRs: the toolchain, the local checks,
+the promotion of DesignOptPy behavior, and the release.
 
-Other documents hold the rest of the development contract. This guide does not repeat them:
+Refer to a DesignOptPy file in plain text, never with a Markdown link: give the path from the repository root and the
+section name in quotation marks. Some checks copy only one implementation folder, and a link across folders breaks there.
 
-- [PORTING.md](PORTING.md) gives the native development contract and the local toolchain.
-- [qualification.md](qualification.md) describes the check groups of `xtask`, the local quality assurance runner.
-- The README and the CHANGELOG of each crate describe its methods and its changes.
-  The [component table](README.md#choose-a-component) links each crate README.
+## Prepare the installed compiler
 
-Paths of DesignOptRs files in this guide start at the `designoptrs` folder.
-Paths of DesignOptPy files and of `AGENTS.md` start at the repository root.
+DesignOptRs needs a current stable Rust toolchain and a platform linker. On Windows, use the `x86_64-pc-windows-msvc`
+toolchain with the Microsoft C++ build tools. Local qualification uses Rust 1.99.1. No command here installs a toolchain.
+Run these PowerShell commands from the repository root. They change only the current process:
 
-A reference from DesignOptRs to DesignOptPy is plain text, never a Markdown link.
-It names the file path from the repository root in code format and the section heading in quotation marks,
-for example `designoptpy/CONTRIBUTING.md`, section "Documentation".
-DesignOptPy follows the same rule for its references to DesignOptRs.
-Each implementation is complete in its own folder, and some checks work on a copy of one folder.
-For example, the DesignOptPy release checks copy only the `designoptpy` folder and reject a link whose target is missing.
-A Markdown link across the two folders does not resolve in such a copy.
+```powershell
+$env:PATH = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:PATH
+$env:CARGO_HOME = Join-Path $PWD '.cargo-home'
+$qaBuild = Join-Path $PWD 'designoptrs/target'
+cargo build --manifest-path designoptrs/Cargo.toml --package xtask --target-dir $qaBuild
+if ($LASTEXITCODE -ne 0) { throw 'xtask build failed.' }
+$qaLaunch = Join-Path $PWD ('.artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_qualification-runner')
+New-Item -ItemType Directory -Path $qaLaunch | Out-Null
+$qa = Join-Path $qaLaunch 'xtask.exe'
+Copy-Item -LiteralPath (Join-Path $qaBuild 'debug/xtask.exe') -Destination $qa
+```
 
-## DesignOptPy is the reference
+The first line puts the rustup folder on `PATH`. If `cargo` is elsewhere, put that folder on `PATH` instead.
+`.cargo-home` is a repository-local registry cache that Git ignores. `xtask` gives it to every Cargo command it starts.
+The launcher is copied because Windows cannot replace a running executable:
+a Cargo build during qualification would otherwise fail to write `debug/xtask.exe`.
 
-DesignOptPy is the reference for learning, research, and experimentation.
-DesignOptRs is the stable, fast implementation and a full product of its own.
+## Local qualification
 
-DesignOptRs holds no numerical capability, option, result field, or result signal that DesignOptPy lacks.
-A result signal is a result value that tells the caller what happened, for example a status, a flag, or a stop reason.
-To add such an item, add it to DesignOptPy first. Then promote it with the checklist in
-[Promote a DesignOptPy behavior](#promote-a-designoptpy-behavior).
+`xtask` is the local quality assurance runner. It reads the workspace through `cargo metadata`, so no package list,
+source inventory, or dependency list needs manual upkeep, and it needs no Git metadata.
+`xtask --help` lists every option. Give each run a new folder below `.artifacts`. An existing folder is an error,
+so earlier evidence stays intact.
 
-The rule does not cover these kinds of work:
+```powershell
+& $qa test --artifacts .artifacts/2026-12-03_native-tests
+& $qa test --package designopt-core --artifacts .artifacts/2026-12-03_core-tests
+& $qa all --continue-all --artifacts .artifacts/2026-12-03_native-qualification
+```
 
-- Performance work that keeps the results. State any tradeoff in solution quality,
-  as `AGENTS.md`, section "General Best Practices", requires.
-- The interfaces to other languages: Python, C++, and Julia.
-- The lessons of `designopt-examples`.
+`inventory` saves the package metadata. `all` runs the `test`, `static`, and `package` groups, in that order.
+The run stops at the first failure unless `--continue-all` is given. Both policies return failure if any check fails.
+`--offline` and `--locked` are never implicit. Each result folder has its own `build` directory by default,
+so a run never waits for a build directory that another Cargo process locks. `--target-dir` selects another one,
+for example a short path when a deep Windows path makes the linker fail.
 
-This guide uses these terms:
+| Group | Commands | What it protects |
+| --- | --- | --- |
+| Behavior | `cargo test`, then `cargo run --bin NAME` for each headless binary | Library, integration, and documentation tests pass, and every headless lesson binary exits successfully. |
+| Static | `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps` | Formatting, lints as errors, and documentation builds with broken intra-doc links as errors. |
+| Package | `cargo package --list`, `cargo package --no-verify`, `cargo build --release`, a release build of each example | Package contents, archives of crates without path dependencies, and release builds. Examples are compiled, never run. |
 
-- A **promotion** moves one confirmed DesignOptPy behavior into DesignOptRs.
-- A **counterpart** is a public item of a DesignOptRs library component that has the same behavior under the shared names.
-  The library components are the crates of the [component table](README.md#choose-a-component) without the interface rows:
-  core, point optimization, solution spaces, regions, surrogates, trusses, engineering applications, input/output,
-  plotting, and X-Ray.
-  The interfaces (Python, C++, Julia, and the operation bridge) and `designopt-examples` are not library components.
-  Code that exists only in `designopt-examples` is lesson code, not a counterpart.
-- A **marker** is the DesignOptPy documentation text that labels an item **Not yet in DesignOptRs** or **Python only**.
-  DesignOptPy marks a public item Not yet in DesignOptRs when DesignOptRs has no counterpart or an incomplete one.
-  It marks a SciPy, scikit-learn, or SymPy adapter Python only when DesignOptRs fills the role of the adapter with a native algorithm.
-  Such an adapter gets no counterpart, and its marker names the native algorithm.
-  A **stable** item carries no marker. `designoptpy/README.md`, section "Stability labels", defines the three labels
-  and what each label promises to a caller.
-  DesignOptRs documentation carries no stability label.
+No group checks Markdown links or heading fragments. Check each changed link and fragment yourself.
 
-Theory: one implementation is the reference, so each contract has one place where it is designed, tested, and settled.
-Research changes contracts often: it adds options and result fields, and it corrects result signals.
-DesignOptPy carries that cost alone while a behavior is not yet in DesignOptRs.
-A promotion then copies a settled contract and its expected outputs into DesignOptRs.
-An item that exists only in DesignOptRs has no reference, so no test can show that the two implementations agree on it.
+Exit code `0` means every selected check passed, `1` means a check failed, and `2` means invalid input or a report
+error. `results.json` records each command with its arguments, status, exit code, and log paths. A command after a
+fail-fast stop has the status `not_run`, and a report left at `running` after an interruption is incomplete evidence.
+An empty lane selection fails rather than passing. The runner sets
+`MPLBACKEND=Agg` and `QT_QPA_PLATFORM=offscreen` for child processes. It sets no time limit, and it does not snapshot
+the source, so run it at a coherent checkpoint.
 
-## Promote a DesignOptPy behavior
+### Lanes and package metadata
 
-A promotion ports one confirmed DesignOptPy behavior to the library crate that owns its domain.
-It keeps the DesignOptPy contract and records the DesignOptPy outputs as reference vectors.
-It is complete when the DesignOptPy item loses its Not yet in DesignOptRs marker.
+A lane is a set of packages that qualify together. The default `native` lane holds the headless engines.
+The `python`, `gui`, `development`, and `foreign` lanes need `--lane NAME`, and the runner enables the matching
+`python` or `gui` feature. Native selection rejects an active Python or GUI dependency, also behind an alias or an
+enabled optional feature, so the numerical crates qualify without the optional bindings. Default features stay
+enabled, so the runner never tests a cheaper configuration than users get. A package can declare its lane and the
+arguments of its binaries:
 
-### A confirmed behavior
+```toml
+[package.metadata.qualification]
+lane = "development"             # native, python, gui, development, or foreign
+binary_runtime = "manual"        # headless binaries run in the behavior group; manual ones never do
+binary_default_arguments = ["--no-save"]
+binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"] }
+```
 
-A DesignOptPy behavior is confirmed when all of these conditions hold:
+A plain example run is made for a person: it saves results and opens figures. The behavior group therefore passes
+`binary_default_arguments` to every binary, then the binary's own `binary_arguments`, such as a fast run of a long
+study. A binary that writes files or needs interaction with these arguments is a defect.
 
-- **Merged:** it was reviewed and merged.
-- **Documented:** its docstrings and its component README state the contract: purpose, inputs and outputs,
-  numerical domain, errors, and result signals (`designoptpy/CONTRIBUTING.md`, section "Documentation").
-- **Tested:** its behavior tests pass in the full local run of DesignOptPy,
-  `uv run python run_local_quality_checks.py` and `uv run python run_all_tests.py --fail-on-skips`
-  (`designoptpy/CONTRIBUTING.md`, section "Prepare and run focused tests").
-- **Settled:** no known open defect, open contract question, or planned interface change concerns it.
-- **Named:** its shared names are final (see [Shared names](#shared-names)).
-- **Selected:** a maintainer decided to promote it.
-  A maintainer is a person who decides the scope and the releases of the repository,
-  with the meaning of `designoptpy/CONTRIBUTING.md`, section "Versions and releases".
-  Benchmark and research studies stay in DesignOptPy unless a maintainer decides otherwise.
+The Python lane checks the Rust binding only. Also build and test the `designoptrs` package as
+[Build the Python package](#build-the-python-package) describes.
+The GUI lane checks builds, not graphical interaction.
+The lanes test `designopt-plotting` without its raster features. After a change to GIF or PNG export, run
+`cargo test`, `cargo clippy --all-targets -- -D warnings`, and `cargo doc --no-deps` with
+`-p designopt-plotting --features gif-export,figure-export`.
 
-A behavior that fails one condition stays in DesignOptPy with its Not yet in DesignOptRs marker.
+### Foreign Rust qualification
 
-Theory: the reference vectors record DesignOptPy outputs.
-A port of a wrong or unsettled behavior copies the defect into DesignOptRs.
-The next DesignOptPy fix then makes the two implementations disagree, and the fix must reach DesignOptRs and every interface.
-A rename after the promotion also touches both implementations and every interface.
-The conditions move these costs before the port, where only DesignOptPy changes.
+The `foreign` lane holds `designopt-bridge` and `designopt-capi`. Every command accepts it:
 
-### Steps
+```powershell
+& $qa all --lane foreign --continue-all --artifacts .artifacts/2026-12-03_foreign-rust-all
+```
 
-1. Check that the behavior is confirmed (see [A confirmed behavior](#a-confirmed-behavior)).
-   Start from a commit that contains it. This commit is the promotion base.
-2. Take the shared names from DesignOptPy (see [Shared names](#shared-names)).
-3. Write the reference vectors from DesignOptPy at the promotion base (see [Reference vectors](#reference-vectors)).
-4. Implement the behavior in the owning library crate. Follow [PORTING.md](PORTING.md).
-   Keep the DesignOptPy contract: options, defaults, validation, outputs, result signals, unavailable values, and edge cases.
-   Use native algorithms. Do not call Python.
-5. Test the behavior. One test reads each vector file and compares with the tolerance that the file states.
-   Add behavior tests for the validation errors.
-   Test random behavior through invariants with a fixed seed, because native ChaCha8 seeds do not reproduce NumPy draws
-   (see [Native conventions](README.md#native-conventions)).
-   Name each test after the behavior that it protects, and state the regression in its documentation.
-6. If the port shows a DesignOptPy defect or an unclear contract, stop the port.
-   Fix or settle DesignOptPy first, write the affected vector files again, and then continue.
-   Do not port a known defect. Do not fix it only in DesignOptRs.
-7. Document the behavior and record it in the changelogs (see [Documentation and changelogs](#documentation-and-changelogs)).
-8. Expose the behavior in the interfaces (see [Interface exposure](#interface-exposure)).
-9. In the same change as steps 4 and 5, remove the Not yet in DesignOptRs marker of the DesignOptPy item.
-   `designoptpy/CONTRIBUTING.md`, section "Stability labels and promotion", describes how.
-10. Run the checks:
-    - The DesignOptPy static checks for the changed docstrings: `uv run python run_local_quality_checks.py` from `designoptpy`.
-    - For each changed crate, `cargo test -p <crate>` from `designoptrs`.
-    - For each changed crate, `& $qa test --package <crate>` and `& $qa static --package <crate>`, each with a new
-      `--artifacts` folder. `$qa` is the copied `xtask` launcher of
-      [Prepare the installed compiler](qualification.md#prepare-the-installed-compiler).
-    - The lane of each changed interface (see [qualification.md](qualification.md)).
-    - `python designoptrs/python/qualification/check_sources.py --output <new folder>/check-sources.json`
-      from the repository root, when `designoptrs/python` changes.
+The lane adds architecture checks that keep the C interface small and safe:
 
-Theory: step 9 keeps the label truthful.
-The Not yet in DesignOptRs marker states a fact about DesignOptRs: no complete counterpart exists.
-The change that merges the counterpart changes that fact, so the same change removes the marker.
-Step 6 keeps one reference. A fix only in DesignOptRs would make DesignOptRs the reference for that behavior.
+- The C API may depend only on the bridge. Neither may reach Python, GUI, plotting, X-Ray, or application crates,
+  also through aliases or optional, development, build, or target-specific dependencies.
+- The workspace forbids `unsafe` code. Only `designopt-capi/src/ffi` may hold it, and Clippy denies undocumented
+  unsafe blocks there. The checks do not prove that an unsafe operation is correct.
+- The release profile must keep `panic = "unwind"`, because the C API catches panics at the boundary.
+- The `dopt_` declarations of the C header must equal the Rust exports. Both sets are computed from the source.
 
-### Reference vectors
+These checks cover Rust only. Also [test the C++ interface](#test-the-c-interface) and
+[test the Julia package](#test-the-julia-package).
 
-A reference vector file is a small JSON file with deterministic inputs and the expected outputs of one DesignOptPy behavior.
-Native tests read it, so DesignOptRs keeps the DesignOptPy behavior without a Python runtime.
+### Build the Python package
 
-Production:
+Create an isolated Python environment and install `maturin` and `numpy` in it. From `designoptrs`:
 
-- A short script calls the public DesignOptPy functions at the promotion base and writes the file.
-- Run the script outside the repository tree or in a new folder of the ignored `.artifacts` folder. Do not commit it.
-  The vector file is the record of the behavior.
-  A committed script would make the DesignOptRs tree depend on the DesignOptPy sources.
+```powershell
+maturin develop --manifest-path crates/designopt-python/Cargo.toml --features python
+python -m unittest discover -s python/tests -v
+uvx ruff check python
+```
 
-Format:
+`maturin build` creates an installable wheel instead. Both commands use the optimized release profile, which
+`pyproject.toml` selects, because every numerical call from Python runs in this extension. Add `--profile dev` for a
+faster build while you change the bindings; numerical calls then run many times slower. Set `RUSTFLAGS` to
+`-C target-cpu=native` for a build that uses every vector instruction of the build processor. Do not distribute that
+wheel: it fails on processors without those instructions, and its seeded results can differ in the last digits.
+Ruff checks annotations, public docstrings, and indentation with the rules in [pyproject.toml](pyproject.toml).
+[compare_trim.py](python/qualification/compare_trim.py) optionally compares box trimming with DesignOptPy.
 
-- One JSON object with the keys `description` and `cases`.
-- The description names the DesignOptPy functions, states the behavior (with its formula when it is short),
-  and states the tolerance.
-  It names the Python version when the output depends on it, for example "Generated with Python 3.14.6"
-  in the number-format vectors of `designopt-core`.
-- Each case holds named inputs and expected outputs with the DesignOptPy argument and field names.
-- Keep a few cases with small arrays. Include the edge cases and the error cases of the contract.
-  Encode an error as the existing files of the crate do.
+### Test the C++ interface
 
-This example shortens the growth-rate vectors of `designopt-sso` to one case:
+Build `designopt-capi` in release mode first. This loop builds and tests the [C++ interface](cpp/README.md) in C++17
+and C++20 modes against the same native library, from the repository root on Windows:
 
-```json
-{
-  "description": "Growth multipliers of the volume and volume-conservative policies. ... Compare with relative tolerance 1e-12.",
-  "cases": [
-    {
-      "policy": "volume",
-      "purity": 0.8,
-      "target": 0.7,
-      "dimension": 2,
-      "fraction": 0.6,
-      "minimum_growth_exponent": 1.0,
-      "factor": 1.4696106481790514
-    }
-  ]
+```powershell
+$designoptCmakeRoot = Join-Path $PWD ('.artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_cpp-standards-qualification')
+foreach ($designoptStandard in @(17, 20)) {
+    $designoptCmakeOutput = Join-Path $designoptCmakeRoot "cpp$designoptStandard"
+    New-Item -ItemType Directory -Path $designoptCmakeOutput -ErrorAction Stop | Out-Null
+    Write-Host "Configure and build C++$designoptStandard."
+    cmake -S designoptrs/cpp -B $designoptCmakeOutput `
+        "-DCMAKE_CXX_STANDARD=$designoptStandard" "-DCMAKE_CXX_STANDARD_REQUIRED=ON" `
+        "-DDESIGNOPT_LIBRARY=$PWD/designoptrs/target/release/designopt_c.dll.lib" `
+        "-DDESIGNOPT_RUNTIME_LIBRARY=$PWD/designoptrs/target/release/designopt_c.dll" `
+        "-DDESIGNOPT_CPP_BUILD_TESTS=ON" `
+        1> "$designoptCmakeOutput/configure.stdout.log" 2> "$designoptCmakeOutput/configure.stderr.log"
+    if ($LASTEXITCODE -ne 0) { throw "C++$designoptStandard configuration failed." }
+    cmake --build $designoptCmakeOutput --config Release `
+        1> "$designoptCmakeOutput/build.stdout.log" 2> "$designoptCmakeOutput/build.stderr.log"
+    if ($LASTEXITCODE -ne 0) { throw "C++$designoptStandard compilation failed." }
+    Write-Host "Run C++$designoptStandard behavior tests."
+    ctest --test-dir $designoptCmakeOutput -C Release --output-on-failure `
+        1> "$designoptCmakeOutput/behavior.stdout.log" 2> "$designoptCmakeOutput/behavior.stderr.log"
+    if ($LASTEXITCODE -ne 0) { throw "C++$designoptStandard behavior tests failed." }
 }
 ```
 
-JSON encoding:
+`CMAKE_CXX_STANDARD_REQUIRED` makes configuration fail when the compiler cannot provide the requested mode.
+CMake discovers `tests/test_*.cpp` automatically and keeps plain `assert` active in every configuration.
+Run both example executables of each build as a separate package check. Local qualification uses MSVC 14.51.
 
-- Write strict JSON with `json.dumps(..., allow_nan=False)`.
-  Strict JSON has no literal for NaN or infinity. The default `json.dumps` writes `NaN` and `Infinity`,
-  which strict readers such as `serde_json` reject. With `allow_nan=False`, such a value raises `ValueError`,
-  so the script must encode it with a tag.
-- Keep floats at Python `repr` precision, the default of `json`.
-  `repr` writes the shortest text that reads back to the same double-precision value.
-- Encode a non-finite value as `{"state": "nonfinite", "value": "nan"}`, with `"positive_infinity"` or
-  `"negative_infinity"` in place of `"nan"` for the infinities.
-- Encode `None` as `{"state": "unavailable"}`.
-  An unavailable value differs from NaN. DesignOptRs reports it as `None` (see [Native conventions](README.md#native-conventions)).
+### Test the Julia package
 
-Location and name:
+Run the suite in a copy under `.artifacts`, because `Pkg` can write `Project.toml` and `Manifest.toml`.
+Use two Julia threads, which the owner-thread tests need. From the repository root:
 
-- Put the file at `crates/<owning crate>/tests/data/reference-vectors/<behavior-name>.json`.
-  The behavior name is kebab-case and unique in the folder.
-- Existing files keep their names, including the short label in front of the behavior name.
-  A rename would change tests and source notes without a change of behavior.
+```powershell
+$juliaQualificationName = [DateTime]::Now.ToString('yyyy-MM-dd-HH-mm-ss') + '_julia-package-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$juliaQualificationRoot = Join-Path (Join-Path (Get-Location).Path '.artifacts') $juliaQualificationName
+New-Item -ItemType Directory -Path $juliaQualificationRoot -ErrorAction Stop | Out-Null
+$juliaPackageCopy = Join-Path $juliaQualificationRoot 'DesignOptRsWrapper'
+Copy-Item -LiteralPath 'designoptrs/julia/DesignOptRsWrapper' -Destination $juliaPackageCopy -Recurse -ErrorAction Stop
+$juliaQualifiedLibrary = (Resolve-Path -LiteralPath 'designoptrs/target/release/designopt_c.dll' -ErrorAction Stop).Path
+$juliaPreviousThreads = [Environment]::GetEnvironmentVariable('JULIA_NUM_THREADS', 'Process')
+$juliaPreviousLibrary = [Environment]::GetEnvironmentVariable('DESIGNOPTRS_LIBRARY', 'Process')
+try {
+    $env:JULIA_NUM_THREADS = '2'
+    $env:DESIGNOPTRS_LIBRARY = $juliaQualifiedLibrary
+    julia --startup-file=no --history-file=no --threads=2 "--project=$juliaPackageCopy" -e 'using Pkg; Pkg.test()' `
+        1> (Join-Path $juliaQualificationRoot 'stdout.log') 2> (Join-Path $juliaQualificationRoot 'stderr.log')
+    if ($LASTEXITCODE -ne 0) { throw "Julia package qualification failed. Read logs in $juliaQualificationRoot." }
+} finally {
+    [Environment]::SetEnvironmentVariable('JULIA_NUM_THREADS', $juliaPreviousThreads, 'Process')
+    [Environment]::SetEnvironmentVariable('DESIGNOPTRS_LIBRARY', $juliaPreviousLibrary, 'Process')
+}
+```
 
-Source note:
+The full suite requires every family test file and fails with the name of a missing one.
+`DESIGNOPT_JULIA_FOUNDATION_ONLY=1` runs only the transport checks, for an explicitly partial run.
+Local qualification uses Julia 1.13.2.
 
-- The source note of a crate records the provenance of its test data: where the data comes from and under which license.
-- Add one entry to the note for each new file: the file name, the DesignOptPy functions that produced it,
-  where the tolerance is stated, and the test that reads it. Keep the license paragraph of the note.
-- Most crates keep the note at `tests/data/SOURCE-LICENSE.txt`.
-  `designopt-regions` keeps it at `tests/data/reference-vectors/SOURCE-LICENSE.txt`.
-  In a crate without a note, create one with the same license paragraph.
+## Native code rules
 
-Rust check:
+- The ndarray `s!` macro conflicts with the workspace `unsafe_code = "forbid"` lint. Slice with `slice_axis`,
+  `slice_axis_mut`, `Axis`, and `Slice`.
+- Prepare a new crate outside the `crates/*` glob, and move it in when it is complete. A half-written member breaks
+  every workspace build. Keep the workspace lint settings in such a staging copy.
+- Follow the [native conventions](README.md#conventions): one sample per row, `f64`, `None` for unavailable
+  values, and `log` records instead of printing in library crates.
 
-- A local helper of the test file reads the vector file from `CARGO_MANIFEST_DIR`,
-  for example `reference_vector` in `crates/designopt-sso/tests/default_start_boxes.rs`.
-- Other local helpers decode the tags,
-  for example `number` and `optional` in `crates/designopt-regions/tests/point_hull_functions.rs`.
-- The documentation of each test states the tolerance.
-- For exact float comparisons, enable the `float_roundtrip` feature of the `serde_json` development dependency,
-  as `crates/designopt-regions/Cargo.toml` does.
-  The default float parser of `serde_json` is fast but not always correctly rounded,
-  so a rare value can read back one unit in the last place away from its text. The feature makes each parse exact.
+## DesignOptPy is the reference
 
-Tolerance:
+DesignOptPy is the reference for learning, research, and experimentation. DesignOptRs is the stable, fast
+implementation. DesignOptRs holds no numerical capability, option, result field, or result signal that DesignOptPy
+lacks. A result signal is a value that tells the caller what happened, such as a status, a flag, or a stop reason.
+Performance work that keeps the results, the language interfaces, and the lessons of `designopt-examples` are exempt.
 
-- Compare counts, indices, Booleans, text, and order exactly.
-- For floats, use the tightest tolerance that the arithmetic supports,
-  for example a relative `1e-12` when both implementations evaluate the same formula.
-- A looser tolerance needs its reason in the description,
-  for example an equivalent algorithm with a different factorization.
+The reason is one place to settle each contract. Research changes contracts often, and DesignOptPy carries that cost
+alone until a behavior is settled. An item that exists only in DesignOptRs has no reference, so no test can show that
+the implementations agree on it.
 
-Theory: each floating-point operation rounds its result by at most half a unit in the last place.
-For a normal finite double-precision result, that is a relative error of at most about `1.1e-16`.
-When both implementations evaluate the same formula in the same operation order, their results can still differ
-in the last places, because the math libraries can round elementary functions such as `exp` differently.
-A relative `1e-12` leaves a wide margin for that difference and still detects a changed formula.
-The bound does not hold in three cases, so the tolerance must then follow from the numerical domain of the behavior:
+A **promotion** moves one confirmed DesignOptPy behavior into the DesignOptRs library crate that owns its domain.
+A **counterpart** is the public DesignOptRs item with the same behavior under the shared names. A **marker** is the
+DesignOptPy text that labels an item Not yet in DesignOptRs or Python only.
+`designoptpy/CONTRIBUTING.md`, section "Stability labels and promotion", gives its format.
+DesignOptRs documentation carries no label.
 
-- Cancellation: in a sum of two values of opposite sign, or a difference of two values of the same sign,
-  with nearly equal magnitudes, the leading digits cancel.
-  The earlier rounding errors of the operands then form a large part of the result,
-  so the result loses relative accuracy, and another operation order can change it completely.
-  For example, `(1e16 + -1e16) + 1.0` gives `1.0`, but `1e16 + (-1e16 + 1.0)` gives `0.0`.
-  Compare such results with an absolute tolerance scaled to the magnitude of the terms, or keep the operation order.
-- Accumulation: a long sum or iteration adds one rounding error per step,
-  and the condition of the problem can enlarge the total.
-- Underflow: a result below the normal range keeps fewer significant bits, down to zero,
-  so its relative error can reach 1. Compare such values with an absolute tolerance.
+## Promote a DesignOptPy behavior
 
-A different factorization rounds at other steps, so it needs the same reasoning.
+### A confirmed behavior
 
-Random behavior has no reference vector. Native ChaCha8 seeds do not reproduce NumPy draws,
-so no fixed output can agree. Test its invariants instead, for example bounds, counts, and result signals.
+A behavior is confirmed when it is merged, documented, and passes the full DesignOptPy local checks, has no open
+defect or planned interface change, has final shared names, and a maintainer selected it.
+A port of an unsettled behavior copies its defects. Every later fix must then reach both implementations and every interface.
 
-DesignOptPy tests keep their own expected values.
-A DesignOptPy test whose fixture is the same case as a vector file names that file in its docstring.
-No DesignOptPy test reads the vector files, because the DesignOptPy source archives and its release checks
-contain only files of the `designoptpy` folder.
-A DesignOptPy change that departs from a vector therefore fails only when a DesignOptPy test covers the same case.
-Follow [Change a promoted behavior](#change-a-promoted-behavior) for each change of a stable item.
+### Steps
+
+1. Start from a commit that contains the confirmed behavior. This commit is the promotion base.
+2. Take the shared names from DesignOptPy (see [Shared names](#shared-names)).
+3. Write the reference vectors from DesignOptPy at the promotion base (see [Reference vectors](#reference-vectors)).
+4. Implement the behavior natively in the owning crate. Keep the whole contract: options, defaults, validation,
+   outputs, result signals, unavailable values, and edge cases. Do not call Python.
+5. Test it. One test reads each vector file, and behavior tests cover the validation errors. Native ChaCha8 seeds do
+   not reproduce NumPy draws, so test random behavior through invariants with a fixed seed.
+6. If the port shows a DesignOptPy defect or an unclear contract, stop. Fix DesignOptPy first, write the vectors
+   again, then continue. A fix only in DesignOptRs would make DesignOptRs the reference for that behavior.
+7. Document the new public items and add one entry under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md).
+8. Expose the behavior in the interfaces that already expose its domain (see the [C++ guide](cpp/README.md)
+   and the [Julia guide](julia/DesignOptRsWrapper/README.md)).
+   A new option of an exposed function must reach that interface. Interface tests check only that values reach the
+   native code and come back. The exposure can follow in a later change.
+9. In the same change as steps 4 and 5, remove the DesignOptPy marker, because the marker states that no counterpart exists.
+10. Run `uv run python run_local_quality_checks.py` from `designoptpy`, `& $qa test` and `& $qa static` for each
+    changed crate, and the lane of each changed interface.
+
+### Reference vectors
+
+A reference vector file is a small JSON file with deterministic inputs and the expected DesignOptPy outputs of one
+behavior. Native tests read it, so DesignOptRs keeps the behavior without a Python runtime.
+
+- Write it with a short script that calls the public DesignOptPy functions. Run the script in `.artifacts` and do
+  not commit it, so the DesignOptRs tree does not depend on the DesignOptPy sources.
+- Use one JSON object with `description` and `cases`. The description names the functions, the behavior, and the
+  tolerance. Each case uses the DesignOptPy argument and field names. Include the edge and error cases.
+- Write strict JSON with `json.dumps(..., allow_nan=False)`. Encode NaN and infinity as
+  `{"state": "nonfinite", "value": "nan"}` (or `"positive_infinity"`, `"negative_infinity"`), and `None` as
+  `{"state": "unavailable"}`. Strict readers such as `serde_json` reject a bare `NaN`.
+- Put the file at `crates/<crate>/tests/data/reference-vectors/<behavior-name>.json`. Add an entry to the
+  crate's `SOURCE-LICENSE.txt` with the producing functions and the test that reads the file.
+- Enable the `float_roundtrip` feature of the `serde_json` development dependency, as
+  `crates/designopt-regions/Cargo.toml` does. The default parser can read a value one unit in the last place off.
+
+Compare counts, indices, Booleans, text, and order exactly. For floats, use the tightest tolerance that the arithmetic
+supports, for example a relative `1e-12` when both implementations evaluate the same formula: math libraries can round
+`exp` and similar functions differently in the last places. Cancellation, long accumulations, and underflow break
+relative bounds. Use an absolute tolerance scaled to the terms there, and state the reason in the description.
+Random behavior has no reference vector, because no fixed output can agree across random generators.
 
 ### Shared names
 
-- The DesignOptPy names are the reference: option names, option values, result field names,
-  status and stop-reason values, and the keys and headers of shared file formats.
-- Option values and native result names have one spelling. Option values are usually hyphenated.
-  Status and stop-reason values keep the DesignOptPy underscores.
-  The paragraph that starts "Option values and native result names" in the introduction of [README.md](README.md)
-  states this rule and lists its exceptions, for example the Runge-Kutta method names and the distance names of SciPy.
-- Rust identifiers follow the Rust case rules: `UpperCamelCase` for types and enum variants,
-  and `snake_case` for modules, functions, and fields.
-- Field names equal the DesignOptPy field names of the same component.
-  Do not harmonize names across components. For example, point optimization uses `max_iterations`,
-  and solution spaces use `maximum_iterations`, as their DesignOptPy components do.
-- A choice is an enum. Its `as_str()` text, and its serde name when the enum derives serde,
-  equal the DesignOptPy value exactly. `#[serde(rename_all = "kebab-case")]` gives the usual hyphenated spelling.
-  `from_name` matches under the choice-name rule of `designopt_core::choice_names` and accepts no aliases.
-  Check the set when the crate compiles: add `designopt_core::assert_choice_names!(Type)` beside an `ALL` list, or
-  match on `designopt_core::choice!(text, ["a", "b"])`.
-- Interfaces report the native names unchanged.
-- When a DesignOptPy name is wrong, rename it in DesignOptPy first, in its own change, before the promotion.
-  Add no alias (`AGENTS.md`, section "General Best Practices").
-
-Theory: one spelling lets one batch table, workbook, saved record, or script mean the same in both implementations.
-An alias would add a second spelling that one implementation accepts and the other rejects.
-
-### Documentation and changelogs
-
-- Document every new public Rust item: a short description, the numerical input and output domain,
-  every input and output (optional ones too), the errors, and the result signals (`AGENTS.md`, section "Documentation").
-  The static group builds the documentation with `cargo doc` and treats documentation warnings as errors
-  (see [What each group establishes](qualification.md#what-each-group-establishes)).
-- Update the crate README: method, options, result signals, and numeric domain.
-  Remove or correct any statement that DesignOptRs lacks the behavior.
-- No `xtask` group checks the targets of Markdown links. Check each changed link and heading fragment yourself.
-  A fragment is the `#...` part of a link. It must match the GitHub heading anchor of its target
-  (`designoptpy/CONTRIBUTING.md`, section "Documentation", gives the steps that build an anchor).
-- Add an entry under `## Unreleased` of each changed crate and interface changelog. Follow the entry style of each file.
-  Start the entry with "Result signal:" when an existing status, flag, or default changes.
-- When the promotion spans several crates, also add a `###` subsection under `## Unreleased` of the workspace
-  [CHANGELOG.md](CHANGELOG.md), as its existing subsections do.
-- In DesignOptPy, the same change removes the marker (step 9) and records the promotion in the owning component changelog:
-  the item is stable, and its counterpart is `<crate>::<path>`.
-  Follow the changelog rules of `designoptpy/CONTRIBUTING.md`, section "Documentation":
-  before the first release of a distribution, update its release summary; after that release, add an entry under `## Unreleased`.
-
-### Interface exposure
-
-- Apply the exposure rule of [README.md](README.md) (introduction and [Use C++ or Julia](README.md#use-c-or-julia)):
-  - Python exposes native workflows, plotting, X-Ray, and scientific file and table input and output.
-  - C++ and Julia expose core numerics, point optimization, regions, solution-space workflows, surrogate models,
-    and truss analysis.
-  - No interface exposes the quadrotor applications of the examples crate (`designopt_examples::applications`).
-- A new option of a function that an interface already exposes must reach that interface.
-- The Python interface is `crates/designopt-python`, the package in `python`, its stubs, its guides, and its tests.
-  The foreign interfaces are `crates/designopt-bridge`, `crates/designopt-capi`, `cpp`, and `julia`.
-- Interface tests check that values reach the native code. They do not repeat the reference-vector checks.
-- The exposure can land in a later change. Until then, the interface README states the missing route.
-  A missing route does not keep the Not yet in DesignOptRs marker on the DesignOptPy item.
-
-Theory: the native counterpart fixes the contract, and its tests check the agreement with DesignOptPy.
-An interface only transports values to that counterpart and back, so its tests check the transport.
+DesignOptPy names are the reference: options, option values, result fields, status values, and the keys of shared
+file formats. Field names follow the component, so point optimization keeps `max_iterations` and solution spaces keep
+`maximum_iterations`. A choice is an enum whose `as_str()` and serde name equal the DesignOptPy value. Check the set at
+compile time with `designopt_core::assert_choice_names!`. Rename a wrong name in DesignOptPy first, without an alias.
+One spelling lets one table, workbook, or saved record mean the same thing in both implementations.
 
 ## Change a promoted behavior
 
-A contract change of a stable item lands in both implementations in one change. Make it in this order:
+A contract change of a stable item lands in both implementations in one change: change DesignOptPy, write the
+affected vectors again, make DesignOptRs match, then update the interfaces. Add a behavior test in each language
+that fails without the change, and a changelog entry in each implementation. Without the new vectors, the DesignOptRs
+tests still pass but no longer protect the DesignOptPy behavior. Removing a counterpart restores the marker and
+needs a maintainer decision.
 
-1. Change DesignOptPy.
-2. Write the affected vector files again from the changed DesignOptPy.
-3. Make DesignOptRs match.
-4. Update the interfaces.
+## Release
 
-Rules:
-
-- Give each changed component of both implementations a changelog entry.
-  Start the entry with "Result signal:" when a status, flag, or default changes.
-- Add a behavior test in each language that fails without the change.
-- Do not change a stable item in one implementation only.
-- A change that removes a counterpart puts the Not yet in DesignOptRs marker back on the DesignOptPy item.
-  This needs a maintainer decision.
-  `designoptpy/CONTRIBUTING.md`, section "Stability labels and promotion", describes how to record it.
-
-Precedent: the expected-improvement clamp of the Bayesian optimization changed DesignOptPy first and DesignOptRs in the same change.
-Its "Result signal:" entries are in `designoptpy/packages/designoptpy-point/CHANGELOG.md` and in
-[the point changelog](crates/designopt-point/CHANGELOG.md#bayesian-optimization).
-
-Theory: Stable does not promise that an interface never changes.
-It promises that DesignOptPy and DesignOptRs change it together, with changelog entries in both.
-A change in one implementation breaks the agreement that the vector files record.
-The DesignOptRs tests then still pass against the old vectors, but they no longer protect the DesignOptPy behavior.
+1. Set the new version in `[workspace.package]` and in the `version` of each internal dependency entry of
+   [Cargo.toml](Cargo.toml) and the crate manifests, and in [pyproject.toml](pyproject.toml) for the `designoptrs`
+   Python package. crates.io needs a version on every path dependency.
+2. Rename the `## Unreleased` heading of [CHANGELOG.md](CHANGELOG.md) to `## <version> - <date>`.
+3. Run `& $qa all --continue-all` and every interface lane on the release commit.
+4. Publish the library crates with `cargo publish -p <crate>`, dependencies first, starting with `designopt-core`.
+   `designopt-examples`, `designopt-python`, and `xtask` declare `publish = false`.
+5. Push a tag `v<version>`. The workflow `.github/workflows/release.yml` builds the `designoptrs` wheels for
+   CPython 3.11 to 3.14 and the source archive, and uploads them to PyPI with the DesignOptPy distributions.

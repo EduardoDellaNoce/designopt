@@ -53,6 +53,8 @@ pub struct PlanarTrimmingOptions {
     /// Default `WorkerCount::ONE`: the serial loop on the calling thread.
     /// The proposals, their order, and the errors are the same for every worker count.
     /// A target with less work than `PARALLEL_PLANAR_WORK` runs serially, because starting threads would cost more.
+    /// Measured (release build, 3 coordinates, 240 keep rows, a loaded 12-thread computer): 10300 rows took 59 to
+    /// 109 ms with one worker and 17 to 33 ms with four.
     /// The value is a run-time control, so it is not serialized.
     #[serde(skip)]
     pub workers: WorkerCount,

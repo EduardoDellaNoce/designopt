@@ -1,9 +1,56 @@
 //! Preserve optional physical response channels and typed metadata around native response learning.
 //!
-//! Accepted finite training responses and complete physical evaluations have distinct contracts.
-//! An unavailable channel remains None. A present zero-column matrix remains a present channel.
-
-#![doc = include_str!("../LEARNING_WORKFLOWS.md")]
+//! Behavior: [`LearningEvaluation`] holds optional performance and physical-feasibility channels and typed
+//! metadata. An absent channel is `None`; a present zero-column matrix stays present. `train_mapping_workflow`
+//! passes the channel that `LearningResponseChoice` (or a custom `LearningMeasureSelector`) selects to the
+//! shared learning runner and keeps the raw evaluations in the result. Signed infinity marks a rejected
+//! design: the model leaves that row out of training, but the physical records and the evaluation ledger
+//! keep it. A batch without any finite new selected row cannot make an append update and returns an error.
+//!
+//! Theory: training responses and physical evidence have different contracts. The model needs finite
+//! selected responses; the caller needs every evaluated value, also rejections and unselected channels.
+//! Keeping them separate lets one run serve both. A complete channel aggregate needs that channel in every
+//! batch, so it stays unavailable when any batch lacks it, and after a resume: a fitted model provides
+//! training responses, not the historical physical channels. An empty round has no physical evaluation and
+//! never becomes the final checkpoint.
+//!
+//! ```
+//! use designopt_core::DesignBox;
+//! use designopt_surrogate::*;
+//! use ndarray::{array, ArrayView2};
+//! use rand::SeedableRng;
+//! use rand_chacha::ChaCha8Rng;
+//! # fn main() -> Result<()> {
+//! let bounds = DesignBox::new(array![0.0], array![1.0])?;
+//! let mut strategy = ExplorationCandidateStrategy {
+//!     mode: ExplorationMode::Distance,
+//!     candidate_count: 16,
+//!     ..Default::default()
+//! };
+//! let options = LearningWorkflowOptions {
+//!     run: LearningRunOptions { iterations: 1, ..Default::default() },
+//!     snapshot: LearningSnapshotPolicy { mode: LearningSnapshotMode::MetricsOnly, ..Default::default() },
+//!     ..Default::default()
+//! };
+//! let result = train_mapping_workflow(
+//!     || Ok(LinearSurrogate::default()),
+//!     |x: ArrayView2<'_, f64>| LearningEvaluation::new(
+//!         Some(x.mapv(|value| 1.0 + 2.0 * value)), None,
+//!         Some(format!("evaluated {} designs", x.nrows())),
+//!     ),
+//!     &bounds,
+//!     MappingLearningInitialization::Designs(array![[0.0], [1.0]]),
+//!     &mut strategy,
+//!     &options,
+//!     MappingLearningCallbacks::<LinearSurrogate, (), (), String>::default(),
+//!     &mut LearningResponseChoice::Performance,
+//!     &mut ChaCha8Rng::seed_from_u64(7),
+//! )?;
+//! assert_eq!(result.learning.evaluated_rows, 3);
+//! assert!(result.performance.is_some());
+//! assert!(result.physical_feasibility.is_none());
+//! # Ok(()) }
+//! ```
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

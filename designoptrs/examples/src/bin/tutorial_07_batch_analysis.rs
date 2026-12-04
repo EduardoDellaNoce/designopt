@@ -49,8 +49,7 @@
 //! with `iteration-limit`. S005, whose consolidation stops at the purity 0.85, has the largest box and the last sample
 //! purity 0.945. Every final volume exceeds the volume 192.45 of the largest cube in the ball (tutorial 04), so every
 //! box holds bad designs, also where the last sample purity is 1. A saved default run writes 61 figures (9 per case
-//! and 7 summary figures). The run-time tables of the crate README give the saved run as a multiple of
-//! `tutorial_02_box_solution_space` in each build.
+//! and 7 summary figures).
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

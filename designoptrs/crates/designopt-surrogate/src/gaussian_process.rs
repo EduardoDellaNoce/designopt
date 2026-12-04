@@ -489,6 +489,7 @@ pub enum GaussianBasis {
     Zero,
     Constant,
     Linear,
+    /// Pure quadratic `[1, x, x^2]`, without cross products.
     Quadratic,
 }
 
@@ -611,12 +612,17 @@ pub struct GaussianProcessOptions {
     /// named trend callbacks, replaces this field and `basis`. A fixed trend callback
     /// ([`GaussianProcessSurrogate::with_trend`]) replaces them too.
     pub basis_candidates: Option<Vec<GaussianBasis>>,
-    /// Empty uses sample deviations of fitting coordinates. One entry broadcasts.
+    /// Empty uses `max(1e-3, sample_std)` of each fitting coordinate. One entry broadcasts.
     pub length_scales: Vec<f64>,
+    /// None uses `max(1e-3, sample_std(y) / sqrt(2))`. A custom covariance owns its amplitude and ignores it.
     pub signal_standard_deviation: Option<f64>,
+    /// None uses `max(1e-3, sample_std(y) / sqrt(2))`. A fixed value below the lower bound rises to it.
     pub noise_standard_deviation: Option<f64>,
+    /// None uses `max(1e-3, 0.01 sample_std(y))`.
     pub noise_standard_deviation_lower_bound: Option<f64>,
     pub rational_quadratic_alpha: f64,
+    /// Standardize design columns with the sample deviation (divisor `n - 1`). Default true.
+    /// Columns with deviation below `sqrt(epsilon)` stay unchanged. Responses keep their units.
     pub standardize: bool,
     pub uncertainty_kind: UncertaintyKind,
     pub optimize_hyperparameters: bool,
@@ -624,6 +630,7 @@ pub struct GaussianProcessOptions {
     pub optimize_signal: bool,
     pub optimize_noise: bool,
     pub optimize_shape: bool,
+    /// Positive start count of the continuous search. Default 1. Extra starts randomize lengths and noise only.
     pub optimizer_starts: usize,
     pub seed: u64,
     /// Positive native BFGS iteration limit per start. Default: 1000. Custom providers receive the same requested limit.
@@ -635,6 +642,7 @@ pub struct GaussianProcessOptions {
     pub search_step_tolerance: f64,
     pub fit_failure_action: FitFailureAction,
     pub fallback_options: GaussianFallbackOptions,
+    /// Modulo folds of family scoring per output. Default 5.
     pub model_selection_folds: usize,
     /// Explicit folds address accepted rows. The validated plan must match the accepted row count.
     pub model_selection_plan: Option<ValidationPlan>,
@@ -642,6 +650,7 @@ pub struct GaussianProcessOptions {
     /// A fit needs one weight per row passed to it. An update fits `[retained rows; new rows as passed]`,
     /// so it needs one weight per retained row, then one per new row, nonfinite new rows included.
     pub model_selection_weights: Option<Array1<f64>>,
+    /// Fit budget per output, including one reserved final all-data fit. Default 256.
     pub maximum_model_selection_fits: usize,
     pub retain_history: bool,
     /// Reuse of the previous fit by append updates. The default repeats the complete fit.
@@ -807,6 +816,28 @@ struct GaussianFit {
 /// A clone shares the fitted factors and the retained training rows of the last successful fit through
 /// reference counting (`Rc`), because a fit replaces that state as a whole and never changes it in place.
 /// A clone therefore costs the options and the diagnostics, not `outputs * n^2` factor entries.
+///
+/// Theory: every covariance candidate profiles its trend. Whiten the trend and response, then fit the trend
+/// by minimum-norm least squares.
+/// Built-in derivatives use the envelope theorem: optimized trend coefficients need no derivative.
+/// Continuous coordinates are unconstrained. Positivity comes from exponentials, including the noise offset.
+///
+/// Profiled likelihood: factor `C = K + sigma^2 I = L L^T`, whiten `A = L^-1 H` and `b = L^-1 y`, and solve
+/// `min ||A beta - b||` by minimum-norm singular value decomposition. This forms no normal equations and
+/// handles duplicate basis columns. With `r = b - A beta`, the objective is
+/// `0.5 ||r||^2 + sum(log(diag(L))) + 0.5 n log(2 pi)`. Prediction uses `H_query beta + K_query,train alpha`,
+/// with `L^T alpha = r`; it excludes the estimation uncertainty of the trend coefficients and of the fitted
+/// hyperparameters.
+///
+/// Family selection scores each kernel and basis pair by cross-validated loss on the accepted rows. Scoring
+/// fits disable recovery, so a recovery family is never scored under the candidate name. A numerical failure
+/// scores infinity and skips the remaining folds of that pair. Ties and all-infinite scores keep the first
+/// pair. Scoring weights affect the loss only, never covariance fitting. The final fit uses all rows.
+///
+/// Recovery: after a numerical rejection or reported nonconvergence, `FitFailureAction::Fallback` refits
+/// only the failed output with `GaussianFallbackOptions`, through the same profiled pipeline, without family
+/// search or further recovery. Input errors and optimizer callback errors propagate unchanged. A failed
+/// replacement fit keeps the previous predictions, training data, and diagnostics.
 #[derive(Debug, Clone, Default)]
 pub struct GaussianProcessSurrogate {
     pub options: GaussianProcessOptions,

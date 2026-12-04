@@ -1,8 +1,4 @@
 //! Profiled independent-output covariance fitting and family selection.
-//!
-//! Whiten the trend and response for every covariance. Minimum-norm least squares then profiles the trend.
-//! Built-in derivatives use the envelope theorem: optimized trend coefficients need no derivative.
-//! Continuous coordinates are unconstrained. Positivity comes from exponentials, including the noise offset.
 
 use super::*;
 use designopt_core::parallel::map_ordered;

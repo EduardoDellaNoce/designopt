@@ -298,7 +298,8 @@ pub enum SsoTerminationReason {
 pub enum GrowthRateUpdate {
     /// The caller disabled adaptation.
     NotAdaptive,
-    /// Unsuitable evidence reduced the next rate before any purity bypass.
+    /// Unsuitable evidence reduced the next rate before any purity bypass: the rate times
+    /// `min(0.5, minimum_growth_factor)`, or times 0.5 when that factor is zero, clipped to the rate bounds.
     ReducedAfterRollback,
     /// Positive measured growth allowed the configured policy to run.
     Adapted,
@@ -516,6 +517,8 @@ pub struct TrimOptions {
     /// Threads for the anchored passes of `TrimmingPasses::Full`. Default `WorkerCount::ONE`: the serial search.
     /// The selected box and every reported count are the same for each worker count. More than one worker
     /// needs a measure that threads can share: the built-in measure, or `trim_box_with_sync_measure`.
+    /// Measured (release build, 3 coordinates, two orders, a loaded 12-thread computer): 1000 rows took 42 ms with
+    /// one worker, 16 ms with four, and 12 ms with eight. A search below `PARALLEL_BOX_WORK` stays serial.
     /// The value is a run-time control, so it is not serialized.
     #[serde(skip)]
     pub workers: WorkerCount,

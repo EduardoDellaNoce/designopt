@@ -1,14 +1,4 @@
 //! Full-dimensional convex hulls from an incremental visible-facet algorithm.
-//!
-//! A rank test in the fit coordinates decides whether the evidence is full-dimensional.
-//! `normalize_variables` selects those coordinates.
-//! The facets are then built in the coordinates of the evidence box. A hull is invariant under this
-//! coordinate scaling, so the scaling changes rounding only. It makes the construction tolerances relative to the evidence.
-//! The construction starts with an affine-independent simplex.
-//! It inserts each remaining point by replacing visible facets with facets on the horizon.
-//! The horizon contains ridges shared by one visible and one retained facet.
-//! A final closed-boundary and point-containment check rejects inconsistent geometry.
-//! The construction (`native_hull`) also serves the point-matrix hull functions of `point_hull`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -45,6 +35,46 @@ pub struct HullFacet {
 
 /// A real convex hull with simplicial boundary facets in any positive dimension.
 /// Rank-deficient evidence is unavailable; it never becomes a bounding-box substitute.
+///
+/// # Algorithm
+///
+/// The incremental visible-facet construction:
+///
+/// 1. Test the affine rank in the fit coordinates (`normalize_variables`), and select an
+///    affine-independent simplex with pivoted orthogonal residuals.
+/// 2. Orient its boundary facets away from a fixed interior point.
+/// 3. Insert each remaining point. Remove the facets visible from it, and connect it to the horizon ridges.
+/// 4. Check closed boundary topology and the containment of all selected evidence.
+/// 5. Drop points that are not extreme, such as a point in the middle of a straight edge.
+/// 6. Sum the simplex cones from the interior point to calculate the volume.
+///
+/// A facet is a flat boundary simplex. A ridge is a boundary shared by two facets. A point sees a facet
+/// when it lies outside the facet's supporting half-space. The horizon separates visible from retained facets.
+/// The rank test counts singular values above `max(rows, columns) * eps * largest singular value`, so
+/// coordinates with strongly different units can reject evidence that normalized coordinates accept.
+/// The facets are built in the coordinates of the evidence box. A hull is invariant under this scaling, so the
+/// construction tolerance (`128 * eps * d^1.5`) is relative to the evidence, and small evidence in a large
+/// domain stays available. High dimension can require many facets; `GeometryWorkPolicy::maximum_facets` caps them.
+///
+/// Behavior: `ConvexHullRegion::from_box` stores a pending box without enumerating its corners. It
+/// supports fixed-coordinate seeds and box-only growth. The first real refit adds the positive-width
+/// seed corners, after a fixed check of at most 100000 corners. A degenerate facet (a zero-volume cone
+/// in evidence-box coordinates) makes the fit unavailable. A physical volume that underflows or
+/// overflows makes only the measure unavailable (`ArithmeticUnavailable`): the facets use evidence-box
+/// and unit coordinates, so membership stays available.
+///
+/// Theory: a fitted hull classifies with one supporting plane per facet, summed in a fixed coordinate
+/// order so that a row gets the same rounded projection in every call. Each plane is offset outward
+/// until it keeps the fitted inside evidence. With no explicit tolerance, the allowance is inferred
+/// from floating-point rounding: the reference point of a facet is its first vertex, and the scale is
+/// the coordinate range of the hull points. `facet_deficits` returns these adjusted per-facet values.
+/// Deficit signs define membership; `RegionScoringOptions` weights and rules change ranking only.
+///
+/// A trial update is rank-deficient when the inside rows of one of its fits cannot span a
+/// full-dimensional hull: at most `dimension` rows, or rows that fail the rank test.
+/// `Region::trimming_trial_is_rank_deficient` tests the kept rows of the preliminary fit first, then
+/// the merged rows. The trial shortcuts of `HullRegionOptions::fast_trial_membership` never give a
+/// membership to a rank-deficient trial; the option documents their assumptions.
 #[derive(Debug, Clone, Serialize)]
 pub struct ConvexHullRegion {
     bounds: DesignBox,

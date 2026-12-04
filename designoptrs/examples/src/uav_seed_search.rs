@@ -1,7 +1,20 @@
 //! Qualify unmanned aerial vehicle (UAV) starts and repair failures with a local phase I problem.
 //!
-//! A repaired design becomes a seed only after a fresh raw-deficit and bound check.
+//! A seed is a starting design that satisfies every requirement of one product. [`uav_seed_search`]
+//! checks each stored start first: finite coordinates, inclusive bounds, and every original deficit at
+//! most zero. Only a failed start is repaired, and the repaired design receives the same check.
 //! Solver success and a negative solver objective never replace that independent check.
+//!
+//! Theory. The repair is a phase I problem: it scales the design to `[0,1]` and minimizes a free slack
+//! `s` subject to `g_i(x) - s <= 0` for every deficit `g_i`. A design with `s <= 0` meets every
+//! requirement, so the smallest `s` measures how far the design is from feasibility (epigraph form).
+//! Native sequential quadratic programming (SQP) with Armijo backtracking solves it.
+//! Below hover thrust the modeled speed is zero, so its deficit has no gradient. [`bridged_deficits`]
+//! adds `1 - thrust/weight` to that positive deficit, which gives the repair a direction toward hover
+//! and keeps every sign.
+//!
+//! Limits. The repair is local, and the start budget bounds the work. A search that finds no seed
+//! does not prove that the product has no valid design.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -534,6 +547,7 @@ pub struct UavSeedSearchResult {
     /// Repair evidence per attempt. None identifies a start that qualified without repair.
     pub repairs: Vec<Option<SeedRepair>>,
     /// First evaluated in-bound candidate with the smallest positive violation. It can remain unqualified.
+    /// A design with a NaN or positive-infinite (model-rejection) deficit never becomes the best candidate.
     pub best_candidate: Option<Array1<f64>>,
     /// Actual model rows in independent qualification, separate from reported repair counts.
     pub qualification_evaluations: usize,

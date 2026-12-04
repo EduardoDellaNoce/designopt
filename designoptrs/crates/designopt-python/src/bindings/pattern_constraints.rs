@@ -170,7 +170,8 @@ pub(super) fn result_to_python<'py>(
 /// Missing initial residual evidence returns feasible=None. solver_status preserves the loop stop.
 /// With vectorized=True the objective and constraints receive one 2-D array of design rows per
 /// call; the objective returns one value per row and the constraints return a sequence with one
-/// ConstraintResiduals per row. Complete batches then form one call per channel.
+/// ConstraintResiduals per row. Only a complete poll (`complete_poll=True`) is one call per channel;
+/// the default first-improvement poll passes one row per call.
 #[pyfunction(name = "pattern_search_with_constraints", signature = (objective, initial_point, bounds, constraints, *, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,

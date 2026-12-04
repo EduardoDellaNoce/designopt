@@ -4,6 +4,46 @@
 //! partition. Every model design combines one feasible local sample from each region.
 //! Trimming removes a rejected full-design row by changing one component. Finite sampled purity does
 //! not certify feasibility between sampled designs or over every Cartesian combination.
+//!
+//! Each iteration runs these steps:
+//!
+//! 1. Check that the complete next batch fits its row budgets. During exploration, grow each region.
+//! 2. Measure the regions. Rejection-sample feasible local rows in each region and combine them into full designs.
+//! 3. Evaluate the designs and label them good, physically feasible, acceptable, and useful.
+//!    An exploration batch without jointly acceptable and useful rows rolls back to the prior regions.
+//! 4. Add the configured reused, shape, and padding rows, and trim the rejected rows (`trim_components`).
+//! 5. Apply the configured leanness, record diagnostics, and test convergence.
+//!
+//! Trimming is a greedy search. For each rejected row, it tries the configured cut directions of every
+//! component and checks the actual membership after each fit, because a box or hull refit can keep a row
+//! that the proposal removed. Anchored passes protect one viable row each. A greedy pass is not a global
+//! optimum over every cut sequence, and inclusive boundaries can leave residual exclusions.
+//! Shape and padding rows are synthetic: their fixed labels state geometric preferences, not model
+//! evidence, so they never protect a leanness cut. Leanness removes sampled non-useful rows while it
+//! keeps every protected evaluated row. It tries the union of safe cuts first, then the first safe cut.
+//!
+//! Volume growth adaptation treats the prior regions as acceptable. For grown measure `G`, prior measure
+//! `P`, and clipped purity `p`, the acceptable fraction of the added measure is `max(G p - P, 0) / (G - P)`.
+//! This is a sampled heuristic, not a continuous-feasibility guarantee.
+//! Exploration convergence compares successive regions with `component_geometry_change`. For convex sets it
+//! is the symmetric L-infinity Hausdorff distance: the largest coordinate difference to the nearest point of
+//! the other set, in either direction.
+//!
+//! Work limits and unavailable geometry keep the last accepted regions. A dropped proposal or a work limit
+//! makes the trim incomplete, which blocks convergence.
+//!
+//! The run writes progress records through the `log` facade with the target `designopt_sso::components`.
+//! `PHASE` is `exploration` or `consolidation`, `N` is the one-based iteration of the phase, and numbers use
+//! `designopt_core::format_general`. The records change no decision, count, result, or seeded draw.
+//! - `Debug`, after labeling: `component SSO PHASE iteration N counts: samples=S padding=D good=G physically_feasible=F acceptable=A useful=U joint=J`.
+//! - `Warn`, when a sampler stops at its proposal or batch cap: `component SSO PHASE iteration N stopped at a
+//!   sampling limit: candidate-region sampling limit reached before filling the sample`.
+//! - `Warn`, on a rollback or an invalid consolidation batch: `component SSO PHASE iteration N kept the prior
+//!   regions because the sample was unsuitable for trimming`, with `; the growth rate is reduced to RATE` when the rate fell.
+//! - `Info`, after the iteration record: `component SSO PHASE iteration N: purity=P measure=M`, where `M` is the
+//!   product of the kept component measures, or `unavailable`.
+//! - `Warn`, once at the end of a `NoValidSample` run without any acceptable row: `component SSO found no
+//!   acceptable sampled design in any iteration; check that the initial design satisfies the requirements`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -280,7 +320,8 @@ pub struct ComponentTrimmingOptions {
     pub geometry_work: GeometryWorkPolicy,
     /// Region measure policy. Planar trial measures use a deterministic local Monte Carlo estimate.
     /// `seed` is the seed of component 0: component `i` (zero-based) estimates with `seed + i` (wrapping addition), so
-    /// the components draw independent estimates. DesignOptPy `MeasureOptions.seed` follows the same rule.
+    /// the components draw independent estimates. The product of independent unbiased estimates is unbiased; one
+    /// shared seed would correlate them and bias the product. DesignOptPy `MeasureOptions.seed` follows the same rule.
     /// Every other field passes unchanged to the estimate of each component, also `evaluation_batch_size`, which
     /// bounds the rows drawn and classified per batch and changes no estimate. A zero count or batch size is an input
     /// error of the run, before any model call.
@@ -2907,7 +2948,11 @@ pub struct ComponentOptimizationResult {
     pub sampler_proposals: usize,
     /// Run stop reason. No value certifies unsampled feasibility.
     pub termination_reason: ComponentTerminationReason,
-    /// All applicable stopping facts in priority order.
+    /// All applicable stopping facts in priority order. The first entry is `termination_reason`, with one
+    /// exception given at the end. The order is stopped, not-run, no-valid-sample, consolidation-complete, exploration-converged, work and
+    /// geometry facts, then row caps: the total cap, then the consolidation cap, or the exploration cap of a run
+    /// without consolidation. `IterationLimit` applies when no other fact does. `GeometryIncomplete` comes last,
+    /// and it replaces a sole `IterationLimit` as `termination_reason`.
     pub termination_reasons: Vec<ComponentTerminationReason>,
     /// Work counts and independent run facts: evaluated rows and batches per phase, exhausted caps and limits,
     /// purity, convergence, the last batch, and incomplete trimming searches. Filled also without retained iterations.

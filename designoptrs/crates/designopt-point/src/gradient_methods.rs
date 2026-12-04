@@ -1,4 +1,32 @@
 //! Minimize bounded scalars with explicit gradient, conjugacy, inverse-curvature, or Newton steps.
+//!
+//! Behavior: each iteration computes a search direction at the current design, runs one line
+//! search along it, and keeps the endpoint. The four methods differ only in the direction:
+//!
+//! - Steepest descent uses `d = -g`.
+//! - Conjugate gradients use `d = -pg + beta * previous_direction`, with the Fletcher-Reeves
+//!   `beta = |pg_k|^2 / |pg_(k-1)|^2` by default. The first step, a changed set of blocked
+//!   coordinates, and a non-descent recurrence restart with `beta = 0`.
+//! - Quasi-Newton keeps a dense inverse-Hessian approximation `H`, updated by the inverse
+//!   Broyden-Fletcher-Goldfarb-Shanno (BFGS) formula when the secant pair has positive curvature.
+//! - Modified Newton solves the Hessian system of the free coordinates after the smallest identity
+//!   shift that lets a Cholesky factorization succeed (start `1e-3 - min(diagonal)`, then double).
+//!
+//! `pg` is the projected gradient: outward components at an exactly active bound are zero. Every
+//! direction drops outward motion at such a face. A direction that is not a descent direction
+//! falls back to `-pg`. With active coordinates `A` and free coordinates `F`, quasi-Newton uses the
+//! Schur complement `H_FF - H_FA * solve(H_AA, H_AF)`, the inverse of the free block of the
+//! Hessian, not only `H_FF`. `gradient_method_with_constraints` minimizes the merit of an
+//! [`EvaluationOptions`] policy and then reads the residuals of the returned design.
+//!
+//! Theory: steepest descent gives the largest first-order decrease per unit step, but zigzags in
+//! narrow valleys. Conjugate directions remove that zigzag on a quadratic. BFGS builds curvature
+//! from gradient differences, so it approaches Newton steps without second derivatives; the
+//! curvature guard keeps `H` positive definite. The Newton shift makes the local model convex, so
+//! its step is a descent step. A small objective change shows stagnation, not stationarity, so
+//! `Converged` always needs the stationarity test `|pg|_inf <= gradient_tolerance * max(1,
+//! |pg_0|_inf)`. Limits: dense `H` and Hessians need quadratic storage. The default golden-section
+//! search assumes a locally unimodal line. No result certifies a global optimum.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

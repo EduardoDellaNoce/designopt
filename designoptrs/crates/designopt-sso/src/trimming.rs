@@ -1,5 +1,16 @@
 //! Greedy box cuts with explicit order, anchor, tie-breaking, and completeness evidence.
 //! Inclusive boundaries can retain a requested exclusion at a coincident viable coordinate.
+//!
+//! A box measure ranks candidate boxes. A larger measure wins. The measure states a geometric
+//! preference only. It does not certify feasibility at unsampled designs.
+//! Weighted volume uses its weights as per-axis exponents, so they set how much expansion along each axis counts.
+//! Weighted minimum length uses its weights as per-axis divisors, so they set relative axis scales.
+//! A reference box divides widths by reference widths first, which removes dependence on physical units.
+//! A fixed coordinate gives a true zero measure even next to an overflowing width, which avoids an
+//! artificial `0 * infinity` failure.
+//! A custom measure, such as a closure that captures weights, goes to `trim_box_with_measure`,
+//! `trim_box_with_sync_measure`, or `BoxSsoCallbacks::measure`. A different measure can change the cuts
+//! and the final solution quality.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

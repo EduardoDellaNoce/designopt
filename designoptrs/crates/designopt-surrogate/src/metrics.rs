@@ -1,4 +1,10 @@
 //! Weighted regression diagnostics with explicit undefined-result signals.
+//!
+//! Observation weights are divided by their largest value before summation, so finite weights whose raw sum
+//! would overflow stay valid. Root mean squares scale each column by its largest magnitude first; the scale
+//! cancels mathematically and keeps intermediate squares from overflowing or underflowing. MSE is then RMSE
+//! squared, so it can be positive infinity or zero at the range limit while RMSE and the quality ratios stay
+//! valid. Zero-weight rows still affect the maximum error, but no other weighted metric.
 
 use crate::protocol::normalized_observation_weights;
 use designopt_core::{DesignOptError, Result};

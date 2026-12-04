@@ -114,7 +114,8 @@ pub struct CrashGoodGeometry {
 /// `system_parameters` is `[mass kg, stroke1 m, stroke2 m, impact_speed m/s]`.
 /// Mass and strokes must be positive finite values; speed must be finite and nonnegative.
 /// `maximum_acceleration` is positive and finite, in metres per second squared.
-/// Return an input error when the permitted force cannot create a positive-area region.
+/// Return an input error when the permitted force cannot create a positive-area region:
+/// the region needs `M > E/(d1+d2)` (symbols below), and equality leaves zero area.
 /// Derived quantities must stay finite at ordinary engineering magnitudes.
 ///
 /// Energy absorption requires `d1*F1+d2*F2>=E`, with `E=m*v^2/2`.

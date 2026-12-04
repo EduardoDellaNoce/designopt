@@ -1,17 +1,45 @@
 //! Gaussian-process Bayesian optimization of expensive bounded objectives with actual constraint
 //! evidence.
 //!
-//! The solver evaluates initial designs, fits a Gaussian process to the objective, and repeats:
-//! sample trial starts, optimize an acquisition from each start, evaluate the best new candidates,
-//! and refit. It returns the best feasible observation. Every objective and constraint row counts
-//! against one budget. Native seeds do not reproduce NumPy samples.
+//! Behavior: the solver evaluates initial designs, fits a Gaussian process (GP) to the
+//! observations, and then repeats: optimize an acquisition from several starts, evaluate the best
+//! new candidates, and refit. [`bayesian_optimization_with_callbacks`] lists the exact steps, the
+//! stop rules, and the budget signals.
 //!
-//! Optional study features: modeled feasibility (the search score is the acquisition times the
-//! probability of feasibility of `FeasibilityModel`, or that probability alone before a feasible
-//! observation exists), a model-fit budget and an acquisition-row budget with their own statuses,
-//! and warm-started hyperparameter fits.
-
-#![doc = include_str!("../bayesian.md")]
+//! Theory: the GP gives a predicted mean and a latent standard deviation at every design. The
+//! acquisition (expected improvement by default) trades a low predicted mean against high
+//! uncertainty, so each expensive evaluation goes where improvement is likely or the model knows
+//! little. Constraints enter the search in one of three ways: direct queries (one budget row
+//! each), surrogate means (`use_surrogate_constraints`), or the probability of feasibility of
+//! `FeasibilityModel` (`modeled_feasibility`). In every mode the actual residuals of each evaluated
+//! design decide feasibility; a model never does. Limits: the GP assumes a smooth objective and
+//! costs cubic work in the training rows. A threshold stop is the only success, and no result
+//! certifies a global optimum. Native seeds do not reproduce NumPy samples.
+//!
+//! ```rust
+//! use designopt_core::{DesignBox, Result};
+//! use designopt_point::bayesian::{BayesianOptions, bayesian_optimization};
+//! use designopt_point::population::PopulationProblem;
+//! use ndarray::{ArrayView1, array};
+//! use rand::SeedableRng;
+//! use rand_chacha::ChaCha8Rng;
+//!
+//! let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+//! let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok((x[0] - 1.0).powi(2)) };
+//! let mut problem = PopulationProblem::new(&mut objective, &bounds);
+//! let options = BayesianOptions {
+//!     initial_evaluations: 3,
+//!     max_iterations: 2,
+//!     trial_batch_size: 4,
+//!     ..BayesianOptions::default()
+//! };
+//! let mut rng = ChaCha8Rng::seed_from_u64(7);
+//! // `None`: the solver samples all three initial rows.
+//! let result = bayesian_optimization(&mut problem, None, &mut rng, &options)?;
+//! assert_eq!(result.counts.objective, result.evaluated_points.nrows());
+//! assert!(result.objective_value <= result.initial_objective_value);
+//! # Ok::<(), designopt_core::DesignOptError>(())
+//! ```
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -398,7 +426,8 @@ pub struct BayesianOptions {
 }
 
 impl Default for BayesianOptions {
-    /// Use the DesignOptPy defaults, no row limit, and a ledger of this run.
+    /// Use the DesignOptPy defaults, no row limit, and a ledger of this run: 30 iterations,
+    /// 10 initial evaluations, 100 trial starts, 1 evaluated candidate per iteration, and exploration 0.2.
     fn default() -> Self {
         Self {
             max_iterations: 30,

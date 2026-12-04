@@ -1,4 +1,29 @@
 //! Minimize finite box-bounded scalars with mirrored Nelder-Mead geometric simplex updates.
+//!
+//! Behavior: the method keeps a geometric simplex, a set of `n + 1` vertices for `n` free
+//! coordinates. (It is unrelated to the simplex method of linear programming.) Each free coordinate
+//! is normalized to `[0, 1]` by its box width; fixed coordinates stay fixed. The initial simplex is
+//! the start plus one inward step per free coordinate, toward the face with more room. Each update
+//! sorts the vertices stably, takes the centroid of all but the worst, and then:
+//!
+//! 1. reflects the worst vertex through the centroid;
+//! 2. expands a reflection that beats the best vertex;
+//! 3. keeps a reflection that beats the second-worst vertex;
+//! 4. otherwise tries an outside or inside contraction;
+//! 5. shrinks all non-best vertices toward the best when the contraction fails.
+//!
+//! Every trial is mirrored into the normalized box (`1 - |mod(u, 2) - 1|`) before evaluation.
+//! When the singular values of the edge matrix show that the simplex no longer spans every free
+//! direction, the method rebuilds coordinate vertices around the best vertex.
+//!
+//! Theory: the method compares objective values only, so it needs no derivatives and tolerates
+//! nonsmooth objectives. Mirroring keeps every trial feasible without clipping many trials onto one
+//! face, which would collapse the simplex. Optional constraints qualify the returned vertex; they do
+//! not change the compared values, so the search can return an infeasible vertex (`Infeasible`).
+//! `Converged` means a small normalized diameter and a small objective spread. That describes a
+//! contracted simplex, not a stationary point or a global minimum. Limits: mirroring, bounds, and
+//! rebuilds change the classical unconstrained trajectory, and dense geometry costs quadratic
+//! storage and cubic work per rank check.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -240,7 +265,9 @@ pub struct NelderMeadResult {
     /// Residuals of the retained vertex. By default they come from the observation of its scalar,
     /// with no final callback. With `defer_constraints` they come from one final callback there.
     pub final_constraints: Option<ConstraintResiduals>,
-    /// Geometric, budget, numerical, or requested termination reason.
+    /// Geometric, budget, numerical, or requested termination reason. `NumericalError` means a
+    /// nonfinite simplex diameter or spread; `NoRepresentableProgress` means a rank-deficient simplex
+    /// with no positive repair scale.
     pub status: OptimizationStatus,
     /// Algorithm termination before later final qualification.
     pub solver_status: OptimizationStatus,
@@ -358,15 +385,7 @@ impl NormalizedBox<'_> {
 /// Initialization admits as many complete designs as the row cap permits, in one objective batch then one constraint batch.
 /// An incomplete initialization returns its best complete vertex with `MaxEvaluations` and zero updates.
 /// A zero budget leaves the starting scalar unavailable. Invalid inputs and callback failures return `Err`.
-///
-/// A geometric simplex has one more vertex than free coordinates. Fixed coordinates are excluded.
-/// Reflect the worst vertex through the centroid of the other vertices. Expand a good reflection,
-/// contract an unsuitable reflection, and shrink after failed contraction.
-/// Repeated mirroring keeps each normalized proposal inside `[0,1]`.
-/// Rebuild inward coordinate vertices if the simplex loses numerical rank before convergence.
-/// Require both a small normalized vertex diameter and a small scalar spread.
-/// These geometric conditions do not certify gradient stationarity or a global minimum.
-/// This geometric simplex is distinct from the linear-programming simplex method.
+/// The module documentation explains the simplex updates and their limits.
 pub fn nelder_mead(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,

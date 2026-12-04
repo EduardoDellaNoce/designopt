@@ -1,4 +1,21 @@
 //! Approximate bounded derivatives and share stable projected-gradient numerical operations.
+//!
+//! Behavior: numerical derivatives use three-point formulas, central where room exists, or a
+//! one-sided formula near a face (the side with more room, with `h` shortened to fit two probes).
+//! The step of coordinate `i` is `h = step_i * max(|x_i|, typical_x_i)`, or `step_i` with absolute
+//! steps. Every probe stays inside the bounds, and fixed coordinates have zero derivatives. Each
+//! stencil is checked before any call: its probes must be finite, distinct, and close to their
+//! nominal offsets, or the call returns an error instead of using other weights. A sweep submits
+//! its probes as one counted batch, or in chunks of `evaluation_batch_size` rows.
+//!
+//! Theory: the default gradient step `cbrt(EPSILON)` balances the `O(h^2)` truncation error of a
+//! central difference against rounding error; a forward difference has `O(h)` error and suits
+//! `sqrt(EPSILON)`. Weighted differences are summed before the division by `h`, and second
+//! derivatives divide by `h` twice, so a narrow interval whose `h^2` underflows still works.
+//! Noise and rounding limit useful small steps; smoothness limits the truncation error.
+//!
+//! The damped BFGS update (`damped_bfgs_hessian_update`) mixes `y` with `B s` when
+//! `s^T y < 0.2 s^T B s` (Powell damping), so the model curvature stays positive.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

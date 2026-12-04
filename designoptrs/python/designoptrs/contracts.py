@@ -792,8 +792,8 @@ class ConstrainedOptions(TypedDict, total=False):
     equality_penalty_function: Callable[[FloatArray], ArrayLike] | None
 
 class MovingAsymptotesDiagnostics(TypedDict):
-    free_coordinates: list[int]
     'Describe a retained native reciprocal approximation when available.'
+    free_coordinates: list[int]
     matching_point: FloatArray
     lower_poles: FloatArray
     upper_poles: FloatArray

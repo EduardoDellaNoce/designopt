@@ -135,7 +135,8 @@ pub fn read_workbook_model_data(
 /// Convert typed workbook cells into paired numerical arrays under the supplied dense-cell limits.
 /// Booleans become 0/1. Numeric text accepts decimal numbers, NaN, and signed infinity.
 /// Empty, error, date, and unparseable cells become NaN. Short rows retain their column positions.
-/// Trailing wholly empty rows are removed. Mismatched sample counts and invalid selectors return errors.
+/// Trailing wholly empty rows are removed. A header-only sheet keeps its column count with zero samples.
+/// Mismatched sample counts and invalid selectors return errors.
 pub fn workbook_model_data(
     workbook: &WorkbookData,
     quantity_columns: &[usize],

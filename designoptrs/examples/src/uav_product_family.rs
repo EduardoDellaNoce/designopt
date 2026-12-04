@@ -180,7 +180,9 @@ pub struct UavStudyOptions {
     /// Designs sampled in each SSO iteration. Positive. Default 300.
     pub number_samples: usize,
     /// Initial growth rate of every SSO search, as a fraction of each domain width. Default 0.01.
-    /// Adaptive growth then changes the rate from the accepted fraction of each batch.
+    /// Adaptive growth then changes the rate from the accepted fraction of each batch. The generic box
+    /// default 0.1 made the first racer boxes almost empty, so the rate collapsed and the search ended
+    /// with `NoValidSample`; a small start rate and 300 samples avoid this.
     pub growth_rate: f64,
     /// Accepted fraction that adaptive growth aims at, in `(0,1]`. Default 0.8.
     pub target_accepted_fraction: f64,

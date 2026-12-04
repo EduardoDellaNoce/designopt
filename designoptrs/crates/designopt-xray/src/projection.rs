@@ -1,4 +1,17 @@
 //! Inspect two-coordinate sections and preserve aligned labels, source rows, and numerical channels.
+//!
+//! Behavior: a pair samples its two shown variables over the design space and every other variable
+//! over the solution box, evaluates the model, and labels each row. Stored observations replace the
+//! model: a stored panel keeps only the indices of the eligible rows, and the deficits and labels of
+//! all stored rows exist once, in a shared `StoredEvaluation`. Model panel arrays are shared (`Arc`),
+//! so clones, transposed pairs, reused runs, and relabels copy pointers, not rows.
+//!
+//! Theory: a panel keeps the raw deficits and classifies from effective deficits. An inactive finite
+//! performance deficit becomes negative infinity in the effective deficits, so it never violates and
+//! is never marked. Positive infinity stays, because it signals model rejection, not a margin. Physical
+//! deficits are never masked. Keeping the raw margins separate from the decision lets a relabel apply a
+//! new activation without a model call. Finite samples describe the shown section only; they do not
+//! certify the continuous box.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

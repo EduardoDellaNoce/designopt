@@ -536,6 +536,7 @@ impl PyXRayWorker {
     }
 
     /// Read one complete native result without waiting; return None while busy or idle and preserve original worker PyErr.
+    /// A failed Python callback raises its first original exception before any native failure is translated.
     fn poll(&mut self) -> PyResult<Option<PyCheckedXRayResult>> {
         let Some(completion) = self.inner.poll_completion() else {
             return Ok(None);

@@ -9,6 +9,7 @@
 //! `run_batch_components_parallel`) can run the cases on several threads. The cases are independent:
 //! each one starts from its own generator clone and its own evaluator, and no case reads the output of another.
 //! So the thread schedule changes no value, label, status, or counter.
+//! Host callbacks run on their owner thread only, so the Python and bridge batch functions use the streams.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -99,7 +100,67 @@ pub enum BatchOptionValue {
     Cells(Vec<Vec<BatchOptionValue>>),
 }
 
-/// Literal option values keyed by batch-table column. SSO tables use the option names of DesignOptPy, such as `number_samples`.
+/// Literal option values keyed by batch-table column.
+///
+/// # Columns
+///
+/// This section is the column contract of box and component batch tables. `read_batch_cases` reads the
+/// literal cells. `prepare_box_batch_cases` and `prepare_component_batch_cases` apply each row over fixed
+/// options. Each column name other than `id` and `reference_id` is an option name of DesignOptPy,
+/// compared exactly: case-sensitive, untrimmed, with no spelling variants. Every name is checked before any value, also in an all-blank column. A column that the workflow does
+/// not implement fails, and so does a column of the other workflow. Column order has no effect.
+///
+/// Both workflows accept `requirement_space`, `apply_leanness`, `number_samples`, `exploration_samples`,
+/// `consolidation_samples`, `growth_rate`, `adaptive_growth`, `do_not_adapt_on_full_purity`,
+/// `minimum_growth_rate`, `maximum_growth_rate`, `minimum_purity_for_adaptation`, `maximum_purity_for_adaptation`,
+/// `minimum_growth_factor`, `maximum_growth_factor`, `growth_adaptation`, `growth_adaptation_options`,
+/// `target_accepted_fraction`, `minimum_purity_reset`, `exploration_geometry_tolerance`, `exploration_purity`,
+/// `consolidation_purity`, `maximum_iterations`, `maximum_exploration_iterations`, `maximum_consolidation_iterations`,
+/// `maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`,
+/// `fixed_exploration_iterations`, `fixed_consolidation_iterations`, `trimming_passes`, `maximum_trimming_passes`,
+/// `trimming_order`, `leanness_order`, `save_geometry_change`, `save_evaluated_samples`, `save_evaluation`,
+/// `save_design_score`, `save_is_good_performance`, `save_is_physically_feasible`, `save_is_acceptable`,
+/// `save_is_useful`, and `save_evaluation_metadata`.
+/// Box tables also accept `trimming_slack` (real, in `[0, 1]`), `save_candidate_box_before_trim`, and
+/// `save_candidate_box_after_trim`. Component tables also accept `minimum_padding`, `maximum_padding`, `use_padding`,
+/// `use_shape_samples_exploration`, `use_shape_samples_consolidation`, `shape_type`, `shape_type_exploration`,
+/// `shape_type_consolidation`, `shape_samples_useful_exploration`, `shape_samples_useful_consolidation`,
+/// `reuse_previous_samples`, `maximum_sampler_evaluations`, `candidate_sampler_options`, `save_trimming_diagnostics`,
+/// `defer_leanness_updates`, `save_padding_samples`, `save_candidate_regions_before_trim`,
+/// `save_candidate_regions_after_trim`, `save_sampling_box_before_trim`, and `save_sampling_box_after_trim`.
+///
+/// Value rules:
+/// - A blank cell inherits the fixed option. Numeric zero is an explicit value. A quoted empty string is text.
+/// - `[]` sets an optional field to `None` and fails on a field without `None`. `growth_adaptation` `[]` selects `volume`.
+/// - `Inf` means no limit only on the three evaluation caps, `maximum_trimming_passes`, `maximum_sampler_evaluations`,
+///   and the key `maximum_refill_batch_size`. Any other `Inf`, and every `-Inf` or `NaN`, fails.
+/// - Enumerated text compares exactly. `requirement_space` is `Omega0` to `Omega3`. `apply_leanness` is `always`,
+///   `end-only`, or `never`. `trimming_passes` is `single`, `reduced`, or `full`. `trimming_order` is `score-ascending`,
+///   `score-descending`, `score-ascending-then-descending`, or `random`. `leanness_order` takes one order, so the
+///   combined order fails. `growth_adaptation` is `linear`, `volume`, or `volume-conservative`. `shape_type*` is
+///   `advanced` or `simple`.
+/// - `number_samples` is a whole number of at least 1, or a schedule vector with one row or one column (`[2 4]`,
+///   `[2;4]`, `{2,4}`) whose last entry repeats. `[]` fails. `prepare_box_options` and
+///   `prepare_component_batch_cases` state how a vector fills the phase schedules.
+/// - Name-value cells have the form of `name_value_configuration`.
+///   `growth_adaptation_options` takes only `minimum_growth_exponent` (finite, positive) and fails with `linear`.
+///   `candidate_sampler_options` takes only `maximum_batches` (whole, at least 1, default 1000; `Inf` and `[]` fail,
+///   because a rejection sampler without a batch cap need not end on an empty region) and
+///   `maximum_refill_batch_size` (whole, at least 1, or `Inf` or `[]` for no cap).
+/// - `minimum_padding` and `maximum_padding` set the padding schedules (scalar or vector). `[]` means no limit.
+///   `maximum_sampler_evaluations` is a positive integer, `Inf`, or `[]`.
+/// - Each `save_*` column is one Boolean: `true` or `false` in any letter case, or a Boolean cell. Some Rust
+///   fields hold several columns: box `save_labels` holds the five label columns, component `retain_evaluations`
+///   holds them and `save_evaluation`, and component `retain_regions` holds the two region columns. Such a field is
+///   true when a nonblank member is true, false when every nonblank member is false, and inherited when all are blank.
+///   `save_sampling_box_*` names arrays that Rust results do not hold, so only false or blank is accepted.
+/// - Shape columns, per phase: `use_shape_samples_<phase>` true turns the rows on, false turns them off, and blank
+///   keeps the fixed state. While the rows are on, the type is `shape_type`, else `shape_type_<phase>`, else the
+///   fixed type, else the phase default (`advanced` in exploration, `simple` in consolidation). A removed phase
+///   holds no type, so turning it on without a type column gives the phase default.
+/// - Columns that hold functions, their `<function>_options` cells, and `logging_level` fail. Text never names
+///   executable code, and a native run writes progress records through the `log` facade.
+///   `prepare_batch_cases` with a caller-owned `apply` callback resolves such values for other option types.
 pub type BatchConfiguration = BTreeMap<String, BatchOptionValue>;
 
 /// Native table resource bounds, the text delimiter, and workbook selection. Limits include the header row.

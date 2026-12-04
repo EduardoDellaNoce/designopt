@@ -55,8 +55,7 @@
 //! evaluations), the low-fidelity box the ratio 1.03 and the purity 0.9995 (40 evaluations), and the multi-fidelity
 //! box the ratio 1.18 and the purity 0.9991 (862 evaluations: 40 + 500 + 322 replaced predictions). Every ratio
 //! exceeds 1, so every box holds bad designs. Most of a saved run goes to the active learning with one million
-//! candidates per request. The run-time tables of the crate README give the saved run as a multiple of
-//! `tutorial_02_box_solution_space` in each build.
+//! candidates per request.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

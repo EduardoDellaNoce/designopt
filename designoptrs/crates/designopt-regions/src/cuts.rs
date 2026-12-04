@@ -304,6 +304,32 @@ pub(crate) struct PlanarVertexCache {
 
 /// A containing box intersected with inclusive half-spaces.
 /// Stored coordinate optima can certify unchanged proposal bounds after a narrowing update.
+///
+/// The lifecycle, the three boxes, and redundancy pruning below also apply to [`CornerRemovalRegion`].
+///
+/// Behavior: `PlanarRegion::new` and `CornerRemovalRegion::new` start uninitialized: membership is the
+/// domain, the observed measure is unavailable, and `Region::needs_initial_evidence` reports this state.
+/// The first evidence refresh infers the envelope from the retained in-domain rows; a `from_box` seed
+/// supplies it instead. Later refreshes keep that envelope. An update adds cuts, keeps coordinate
+/// extrema and surviving anchors, and labels the prepared rows once. Growth moves every cut outward and
+/// moves only in-domain evidence copies.
+///
+/// Theory: three boxes have different roles. `membership_box` is a certified containing box.
+/// `sampling_box` only controls proposals, so it may be tighter: planar regions move one face per
+/// axis-aligned cut, and tighten other cuts with bounded coordinate linear programs; corner regions
+/// tighten through bounded strict-orthant slice proofs. A failed or capped tightening keeps the wider
+/// box, so a proposal box never excludes a member. `plot_envelope` only sets the plot extent. Reused
+/// coordinate optima must satisfy every cut added since their solve.
+///
+/// A moved cut whose half-space keeps the whole domain is deleted. Redundancy pruning has two levels.
+/// Cheap pruning merges planar cuts with exactly equal unit normals, and removes duplicate or dominated
+/// corner orthants. Detailed pruning proves redundancy: bounded linear programs for planar cuts, and a
+/// coverage proof over a coordinate partition (anchor knots and interval interiors, strict boundaries
+/// included) for corner cuts. A failed solve, an exhausted partition cap, or an interval without a
+/// representable midpoint keeps the cut, so pruning never removes a bounding cut without proof
+/// (except under the opt-in planar `Witness` rule). Detailed proofs run only at cadence slots of
+/// cut-adding, non-trial updates. Delayed pruning saves work but can change later evidence, growth, and
+/// region quality. Near-parallel planar normals stay distinct.
 #[derive(Debug, Clone, Serialize)]
 pub struct PlanarRegion {
     bounds: DesignBox,
@@ -883,6 +909,7 @@ impl CandidateRegion for PlanarRegion {
 
 /// An explicit membership envelope with open orthants removed.
 /// Orthant boundaries remain inside. The resulting region can be nonconvex or disconnected.
+/// [`PlanarRegion`] describes the shared lifecycle, the three boxes, and redundancy pruning.
 #[derive(Debug, Clone, Serialize)]
 pub struct CornerRemovalRegion {
     bounds: DesignBox,

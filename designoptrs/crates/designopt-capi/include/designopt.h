@@ -13,6 +13,11 @@
  * to the same handle. Retain an object before transferring an owned reference.
  * Wrong-thread calls return DOPT_WRONG_THREAD before native state access.
  * Wrong-thread release intentionally leaks and increments leaked_handles.
+ * Handles that are not released when their owner thread exits also leak.
+ * A frozen dynamic region is native geometry that native code can move to a
+ * worker thread. Its callbacks stay on the creating thread: a query on another
+ * thread fails with a callback error that names the owner thread, and no host
+ * callback runs there.
  * Error-free has no return value: inspect diagnostics for a leaked error.
  * Handle identities are nonzero monotonic tokens, never storage addresses.
  * The library never dereferences a handle token or reissues an expired token.
@@ -35,6 +40,9 @@
  *
  * Returned output handles are owned, except explicitly borrowed accessors.
  * Input values are copied before native work; host buffers are never retained.
+ * Value handles share their tree: a clone or an input share costs O(1). A list
+ * or record mutation first copies a tree that another handle or call still
+ * shares (copy-on-write), so no handle sees the mutation of another handle.
  * Borrowed text/array/list/record pointers last until parent mutation or free.
  * Borrowed list/record entries must never be freed or used as consumed items.
  * Clone a borrowed value to obtain ownership. Object extraction retains it.

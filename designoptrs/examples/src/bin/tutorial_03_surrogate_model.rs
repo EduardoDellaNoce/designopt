@@ -41,8 +41,7 @@
 //! Measured with the default run (seed 4) on one development computer: stage 1 evaluated 36 designs, fewer than
 //! 20 of them lie in the band 0.1, so the refit uses the 20 designs nearest to a limit (largest absolute deficit
 //! 0.163). Stage 2 added 26 designs, so the final model fits 46 designs. The validation error rate fell from 0.0737
-//! (first stage; false-positive rate 0.1003) to 0.0130 (final model; false-positive rate 0.0157). The run-time
-//! tables of the crate README give the saved run as a multiple of `tutorial_02_box_solution_space` in each build.
+//! (first stage; false-positive rate 0.1003) to 0.0130 (final model; false-positive rate 0.0157).
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

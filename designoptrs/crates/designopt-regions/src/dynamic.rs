@@ -1,8 +1,4 @@
 //! Custom region geometry with frozen snapshots and detached mutable callbacks.
-//!
-//! Providers own the mathematical rule. Their clone operation must detach every mutable value
-//! that can change that rule. Callback execution uses working copies, never retained providers.
-//! Metadata export contains no executable state. A registry can restore only data it understands.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -131,7 +127,9 @@ pub struct RegionCapabilities {
     pub geometry_change: bool,
     /// A whole-set containment proof provider exists.
     pub containment: bool,
-    /// Proposal masks are exact and independent of previously applied cuts.
+    /// Proposal masks are exact and independent of previously applied cuts. Requires `trimming`.
+    /// Keep it false when fitting can change more labels than the mask predicts; component
+    /// optimization then ranks each proposal by its actual trial geometry.
     pub exact_proposal_masks: bool,
 }
 
@@ -479,6 +477,69 @@ pub trait DynamicRegionProvider: Any + Send + Sync {
 }
 
 /// Frozen native custom geometry. Clones share only retained providers that never execute callbacks.
+///
+/// Behavior: a [`DynamicRegion`] wraps a [`DynamicRegionProvider`] that owns a custom membership rule.
+/// `DynamicRegion::new` clones the provider, checks that the clone declares the same snapshot, and
+/// retains it behind `Arc` (atomic reference counting). Each numerical operation runs on another
+/// detached clone; operations that change geometry return a new frozen region with a new
+/// [`RegionSnapshotId`]. A region clone shares the frozen state, runs no callback, and cannot fail.
+/// Every optional operation needs an explicit [`RegionCapabilities`] declaration and provider; a
+/// missing one returns `CapabilityUnavailable`. [`analytical_region`] builds a query-only region from
+/// a score callback: nonpositive scores mean inside, and the only declared operation is proposal-box
+/// rejection sampling.
+///
+/// Theory: the wrapper cannot inspect callback mathematics, so it protects the earlier geometry
+/// structurally. Retained providers are only read; mutation happens on working copies. This makes a
+/// frozen region a fixed rule, provided that the provider author detaches every mutable value that
+/// affects results (parameters, captures, geometry, payloads). Generic `Clone` does not prove this.
+///
+/// Certificates are separate from proposals. The optional membership box certifies that every member
+/// lies inside it; the proposal box does not. Finite queries can refute a certificate but never
+/// establish it, so the provider owns that whole-set claim, and also every containment proof. Without
+/// a certificate, rejection sampling and generic measure estimation see only the intersection with the
+/// proposal box. The wrapper re-classifies each sampled row and charges that work to the proposal cap.
+/// Absent work counters mean unreported, not zero. No failure becomes a zero measure, a no-op growth,
+/// an empty region, or a successful proof.
+///
+/// Export is data only: it holds no provider, closure, or cut payload. [`RegionRegistry`] restores a
+/// region only through an explicitly registered callback, and matching metadata cannot prove that the
+/// restored rule equals the original. Geometry-dependent cache reuse needs a complete dependency key
+/// (`with_complete_dependency_key`); a snapshot identity is process-local and is not such a key.
+///
+/// ```
+/// use designopt_core::DesignBox;
+/// use designopt_regions::{AnalyticalScoreProvider, RegionDescriptor, RegionResult, analytical_region};
+/// use ndarray::{Array1, ArrayView2, array};
+///
+/// #[derive(Clone)]
+/// struct DiskScore { radius: f64 }
+///
+/// impl AnalyticalScoreProvider for DiskScore {
+///     fn clone_box(&self) -> RegionResult<Box<dyn AnalyticalScoreProvider>> {
+///         Ok(Box::new(self.clone()))
+///     }
+///     fn score(&mut self, points: ArrayView2<'_, f64>) -> RegionResult<Array1<f64>> {
+///         Ok(Array1::from_shape_fn(points.nrows(), |row| {
+///             points[[row, 0]].hypot(points[[row, 1]]) - self.radius
+///         }))
+///     }
+/// }
+///
+/// # fn main() -> RegionResult<()> {
+/// // The declared domain is small, but the score alone decides membership here.
+/// let region = analytical_region(
+///     RegionDescriptor::new("example.disk", 1, serde_json::json!({"radius": 2.0}))?,
+///     DesignBox::new(array![-0.5, -0.5], array![0.5, 0.5])?,
+///     None,
+///     false,
+///     Some(Box::new(DiskScore { radius: 2.0 })),
+/// )?;
+/// let result = region.classify(array![[1.5, 0.0], [1.5, 1.5]].view())?;
+/// assert_eq!(result.is_inside, array![true, false]);
+/// assert!(region.membership_box().is_none());
+/// # Ok(())
+/// # }
+/// ```
 ///
 /// Atomic reference counting (`Arc`) shares the frozen snapshot and the retained provider, so a
 /// clone costs two counter increments and the region can cross threads.
@@ -1031,8 +1092,11 @@ pub trait AnalyticalScoreProvider: Send + Sync {
 /// Construct actual analytical membership from a detached score provider and optional box intersection.
 ///
 /// Clip sampling_bounds to the positive-width declared domain; reject an empty intersection.
-/// An omitted score accepts every point before box intersection. With consider_sampling_box=false,
+/// An omitted score accepts every point before box intersection. With consider_sampling_box=true,
+/// membership is the intersection with the clipped proposal box, the score is the maximum of the
+/// analytical and box scores, and the proposal box certifies membership. With consider_sampling_box=false,
 /// classification can accept points outside bounds and gives no certified membership box.
+/// Without a score and without a box, scores are NaN (unavailable); score-dependent operations then fail.
 /// This query-only region supports declared proposal-box rejection. Growth, measure, and proofs are unavailable.
 pub fn analytical_region(
     descriptor: RegionDescriptor,

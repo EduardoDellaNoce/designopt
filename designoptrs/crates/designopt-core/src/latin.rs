@@ -1,6 +1,42 @@
 //! Latin hypercubes expose stratification, quality ranking, coordinate descent, and modified Lloyd relaxation.
-
-#![doc = include_str!("../LATIN_HYPERCUBE.md")]
+//!
+//! Behavior: `sample_latin_hypercube_with_options` draws finite rows inside a `DesignBox` with the caller's
+//! random generator. Fixed coordinates stay exact and are excluded from every quality calculation. The
+//! default draws one jittered sample per stratum, makes one candidate, and optimizes nothing. Seeded calls
+//! replay the native method; they do not reproduce NumPy trajectories.
+//!
+//! Theory: strength one puts one sample in each equal-width interval of each free coordinate, so every
+//! one-dimensional projection is evenly covered. Strength two (an orthogonal-array construction) also
+//! balances every pair of coarse coordinate symbols; it needs `count = p^2` for a prime `p` and at most
+//! `p + 1` free coordinates. Several independent candidates can then be ranked by `Maximin` (largest
+//! minimum Euclidean distance in free unit coordinates) or `Correlation` (smallest largest absolute column
+//! correlation), after any optimization. Coordinate descent swaps two entries of one column when the centered
+//! discrepancy decreases. A swap keeps the strata, and only the terms of the two swapped rows change, so each
+//! proposal costs `O(n d)` instead of the full `O(n^2 d)` formula. Swaps can break strength-two pair balance.
+//!
+//! Modified Lloyd relaxation (see [`relax_lloyd_unit`]) moves points toward the means of their finite
+//! Voronoi vertices to even out spacing. It is post-processing: it can remove Latin strata, pair balance,
+//! and discrepancy quality, and candidate ranking does not restore them.
+//!
+//! ```rust
+//! use designopt_core::{
+//!     DesignBox, LatinHypercubeOptions, LatinOptimization,
+//!     sample_latin_hypercube_with_options,
+//! };
+//! use ndarray::array;
+//! use rand::{SeedableRng, rngs::StdRng};
+//!
+//! let bounds = DesignBox::new(array![-2.0, 5.0], array![2.0, 9.0])?;
+//! let mut rng = StdRng::seed_from_u64(17);
+//! let options = LatinHypercubeOptions {
+//!     optimization: Some(LatinOptimization::Lloyd(Default::default())),
+//!     ..Default::default()
+//! };
+//! let result = sample_latin_hypercube_with_options(&bounds, 16, &mut rng, &options)?;
+//! assert_eq!(result.samples.dim(), (16, 2));
+//! assert!(result.lloyd.is_some());
+//! # Ok::<(), designopt_core::DesignOptError>(())
+//! ```
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

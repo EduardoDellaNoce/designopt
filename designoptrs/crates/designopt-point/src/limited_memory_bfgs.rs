@@ -168,6 +168,8 @@ pub struct LimitedMemoryBfgsOptions {
 impl Default for LimitedMemoryBfgsOptions {
     /// Return Python-method defaults, unlimited objective calls, and retained history.
     /// Derivatives use nominal stencils, relative steps, one batch per sweep, and no records.
+    /// Values: memory 10, 200 iterations, gradient tolerance 1e-6, gradient step `EPSILON.cbrt()`, `typical_x` 1,
+    /// curvature tolerance 1e-10, Armijo fraction 1e-4, contraction 0.5, and 40 trials per search.
     fn default() -> Self {
         Self {
             memory_size: 10,

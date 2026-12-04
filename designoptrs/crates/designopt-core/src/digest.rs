@@ -11,8 +11,7 @@
 //! a collision. No SHA-256 collision is known, and the chance of an accidental collision among
 //! `n` different messages is below `n * n / 2^257`, which is negligible for any number of
 //! messages that a computer can store. Equal digests therefore identify equal messages in
-//! practice. The digest is not a signature: a person who changes a message can also compute its
-//! new digest, so a digest proves no origin and no integrity against an author.
+//! practice.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -135,6 +134,9 @@ impl Sha256 {
 ///
 /// Input: the message bytes, such as the UTF-8 bytes of a name. Output: the digest text, two
 /// digits per byte, as Python `hashlib.sha256(bytes).hexdigest()` writes it.
+///
+/// Limits: the digest identifies a message; it is not a signature. A person who changes a message can
+/// also compute its new digest, so a digest proves no origin and no integrity against an author.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut hash = Sha256::new();

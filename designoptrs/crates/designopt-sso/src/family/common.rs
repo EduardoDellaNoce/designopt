@@ -1,4 +1,18 @@
 //! Find and verify a design shared by candidate regions inside their product domains.
+//!
+//! The search has three steps, from cheap to expensive:
+//!
+//! 1. Rank the known designs and the retained inside samples that pass the bounds, the signed region
+//!    scores, and the linear rows. Test the physical constraint in rank order and keep the first passing row.
+//! 2. Refine with a score search. The solver minimizes the signed common score under the physical
+//!    residuals and optional membership guidance. Guidance never replaces membership verification.
+//! 3. When no witness exists and every region is planar or a box, run the linear-program test (`polyhedral`).
+//!    It can give a checked witness or a certificate of emptiness. `linear_program_placement` can move it before step 2.
+//!
+//! The default solver is sequential quadratic programming, a local constrained method. A local method
+//! can miss a disconnected feasible set that a more expensive global search finds. Only a design that
+//! passes the independent check of the bounds, the linear rows, membership, and the raw residuals can be
+//! the witness, so solver scores never select it.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

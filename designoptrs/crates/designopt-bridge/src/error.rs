@@ -1,4 +1,12 @@
 //! Typed bridge failures. Algorithm termination remains in native result fields.
+//!
+//! A completed call does not imply optimization success: read the native `status`, `solver_status`, `success`,
+//! `feasible`, and `message` fields. The first host callback failure keeps its category and message, and language
+//! wrappers rethrow the original host exception. Native errors can add plain evidence under
+//! [`ERROR_DETAILS_SCHEMA`], such as case or region context and the `truss_rejection` signal; the evidence holds no
+//! object or callback handle. Malformed evidence becomes a checked `details_validation_error` text; it cannot replace
+//! an earlier host failure. A later native panic can add `native_panic.message`, and the earlier host failure stays
+//! authoritative.
 
 use crate::PlainValue;
 use std::fmt;

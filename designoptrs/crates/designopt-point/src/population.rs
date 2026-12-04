@@ -1,11 +1,53 @@
 //! Native bounded population methods with caller-owned randomness and explicit stopping evidence.
 //!
-//! Scalar methods minimize `Objective`. Pareto search minimizes each column of `MultiObjective`.
-//! Finite box widths are required. Fixed coordinates stay fixed. Additive domain entry points
-//! support physical constraints and integer coordinates for differential evolution and sampling.
-//! A small population spread does not prove global optimality.
-
-#![doc = include_str!("../population.md")]
+//! Behavior: scalar methods minimize an `Objective`; Pareto search minimizes every column of a
+//! `MultiObjective`. All methods need finite box widths, keep fixed coordinates fixed, and draw
+//! from a caller-owned random number generator, so a clone of the generator replays a run. The
+//! `_with_domain` entry points add physical constraints and integer coordinates to every family.
+//!
+//! - Differential evolution forms each donor `a + F (b - c)` from three other members, crosses it
+//!   with the target, and keeps the trial only on strict improvement.
+//! - Particle swarm moves each particle by inertia plus random pulls toward its personal best and
+//!   the global best observation.
+//! - The genetic algorithm selects parents by fitness, recombines and mutates them, and replaces a
+//!   member on improvement or excessive age.
+//! - Covariance matrix adaptation (CMA-ES) samples a Gaussian distribution, recombines the best
+//!   half, and adapts the step size and the full covariance from evolution paths.
+//! - Pareto search ranks members by nondominance fronts and crowding distance, and keeps a separate
+//!   archive of nondominated observations.
+//! - Direct sampling evaluates uniform, Latin-hypercube, or explicit rows in batches.
+//!
+//! Theory: these methods compare values only, so they need no derivatives and can leave a local
+//! basin. The default constrained comparison is feasible first: a feasible design beats an
+//! infeasible one, two feasible designs compare objectives, and two infeasible designs compare their
+//! largest tolerance-adjusted excess (Deb's rules). This needs no penalty weight, so objective
+//! and residual units never mix; rescaling a residual still changes the infeasible ranking.
+//! `ScalarMerit` instead ranks by the merit of an `EvaluationOptions` policy. Integer coordinates
+//! are rounded after clipping, so the methods explore the lattice but do not enumerate it.
+//! Limits: population spread, a contracted CMA-ES distribution, and an archive stall show agreement
+//! or stagnation, not stationarity, global optimality, or a complete Pareto front. Native seeds do
+//! not reproduce NumPy samples.
+//!
+//! ```rust
+//! use designopt_core::{DesignBox, Result};
+//! use designopt_point::population::{differential_evolution, DifferentialEvolutionOptions};
+//! use ndarray::{array, ArrayView1};
+//! use rand::SeedableRng;
+//! use rand_chacha::ChaCha8Rng;
+//!
+//! let bounds = DesignBox::new(array![-2.0, -2.0], array![2.0, 2.0])?;
+//! let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
+//!     Ok((x[0] - 0.3).powi(2) + (x[1] + 0.5).powi(2))
+//! };
+//! let mut rng = ChaCha8Rng::seed_from_u64(7);
+//! let options = DifferentialEvolutionOptions::default();
+//! let result = differential_evolution(
+//!     &mut objective, &bounds, None, &mut rng, &options, None,
+//! )?;
+//! // `status()` is the public status; `as_str()` names the test that stopped the run.
+//! println!("{} ({})", result.status.status().as_str(), result.status.as_str());
+//! # Ok::<(), designopt_core::DesignOptError>(())
+//! ```
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -679,6 +721,8 @@ pub struct ParticleSwarmOptions {
 }
 
 impl Default for ParticleSwarmOptions {
+    /// Return 10 particles, inertia 0.7298, cognitive and social weights 1.49618 with positive-uniform draws,
+    /// and a velocity limit of 0.2 times each coordinate width.
     fn default() -> Self {
         Self {
             population: PopulationOptions {

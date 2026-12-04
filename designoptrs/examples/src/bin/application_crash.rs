@@ -27,6 +27,8 @@
 //! touches all three limits. No box of good designs is larger, so a computed box above 100 percent of its area must
 //! hold bad designs. The exact share proves this for this model only, because only this model has a known polygon of
 //! good designs. A box that passes the largest good box at its lower right corner crosses the order line `F1 = F2`.
+//! A sample can miss a thin bad part: in the default run the bad corner holds about 0.1 percent of the box, so 2000
+//! uniform designs expect fewer than two bad designs and can hold none. The exact share shows that part.
 //! Limits: the box comes from finite samples. It does not prove that every design inside it is good. Fewer iterations
 //! or samples reduce work and can reduce the size and the purity of the box. For a general model, the purity is only
 //! estimated from new samples.

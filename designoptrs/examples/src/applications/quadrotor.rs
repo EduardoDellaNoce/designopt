@@ -1,8 +1,6 @@
 //! Thirteen-variable quadrotor responses and empirical component/fleet costs.
 //!
-//! The crate README lists the model equations, units, and assumptions in "Physical algorithm".
-//! Designs use rpm/V, amperes, grams, inches, and milliampere-hours. Ideal hover time is conditional:
-//! it is meaningful only when the available thrust supports the weight.
+//! The `applications` module documentation states the model equations, assumptions, and limits.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -148,6 +146,8 @@ pub struct QuadrotorSpeedDiagnostics {
 ///
 /// Performance has five columns: thrust/weight, conditional ideal hover minutes, speed `[m/s]`,
 /// collision clearance `[m]`, and package size `[inch]`. Physical feasibility has five component scores.
+/// A negative clearance means that the frame and the propellers overlap.
+/// The responses stay finite for a design outside a catalogue; only its score rejects it.
 /// Nonpositive component scores satisfy the supplied inequalities. They do not establish product availability.
 /// Hover time is achievable only when `can_hover` is true; below that threshold speed is exactly zero.
 #[derive(Debug, Clone, Serialize)]
@@ -359,7 +359,7 @@ pub fn propeller_cost(designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
 
 /// Evaluate positive finite 13-variable component rows against explicitly supplied catalogue boundaries.
 /// Return five checked physical responses, five signed catalogue scores, and explicit hover-support labels.
-/// See `quadrotor_uav_model_with_options` and the component README for units, assumptions, and numerical limits.
+/// See `quadrotor_uav_model_with_options` for units and errors, and the `applications` module for the physics.
 pub fn quadrotor_uav_model(
     designs: ArrayView2<'_, f64>,
     config: &QuadrotorConfig,
@@ -374,14 +374,9 @@ pub fn quadrotor_uav_model(
 /// battery capacity,current,mass, propeller diameter,pitch,four-set mass]`.
 /// Source units are `rpm/V`, amperes, grams, inches, and milliampere-hours, as applicable.
 /// Mass includes four motors, one frame, one controller, one battery, one propeller set, and payload.
-/// Current limits are motor, controller, and one quarter of battery discharge current.
-/// The accepted speed is the smaller of the torque-balance speed and `Kv*V/60`.
-/// A turning motor generates back electromotive force. At its no-load speed this voltage equals the supply.
-/// This upper bound prevents overstated thrust for low speed constants. It does not model winding resistance.
-/// Momentum theory gives conditional ideal hover power; energy divided by power gives ideal duration.
-/// Thrust below weight leaves this conditional duration positive but forces maximum speed to zero.
-/// The empirical drag-area fit uses frame size in inches, because the fit coefficients assume inches.
-/// Reject invalid inputs and nonfinite or nonpositive required physical intermediates; never invent catalogue membership.
+/// The `applications` module documentation states the physics, its assumptions, and its limits.
+/// Return `InvalidInput` for invalid inputs and `Numerical` for a nonfinite or nonpositive required
+/// physical intermediate. Never invent catalogue membership.
 pub fn quadrotor_uav_model_with_options(
     designs: ArrayView2<'_, f64>,
     config: &QuadrotorConfig,

@@ -2,6 +2,18 @@
 //!
 //! Boolean labels become exact zero/one numerical training targets for orchestration only.
 //! Classifier decisions remain signed margins. They are neither physical response means nor calibrated error probabilities.
+//!
+//! Behavior: `train_classifier_workflow` labels the selected physical channel with inclusive response limits
+//! and fits a [`TrainableClassifier`] on the Boolean labels; raw responses stay in the mapping result.
+//! [`ClassifierWorkflowModel`] wraps the classifier for the shared runner. Its prediction column holds signed
+//! decisions, and its predictive standard deviation is unavailable. [`ClassifierBoundaryStrategy`] predicts
+//! a full candidate pool and proposes the novel rows with the smallest absolute decision margin.
+//!
+//! Theory: the smallest margin marks the candidates nearest the learned boundary, where a new label best
+//! locates that boundary. A resumed classifier carries the [`ClassificationPredicate`] (channel and limits) that produced its
+//! labels; a mismatched predicate fails before any sampling, because labels from other limits would mix two
+//! different sets. Snapshot providers must copy every mutable state that later fits could change; external
+//! callback effects and completed physical work cannot be rolled back.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -164,6 +176,8 @@ impl<M: TrainableClassifier> SurrogateModel for ClassifierWorkflowModel<M> {
 /// Classifier boundary-pool controls. The bounded retry rule is fixed and full candidate evidence is retained.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ClassifierBoundaryOptions {
+    /// Positive first-pool size. Default 1000. A pool without novel rows triggers one retry of
+    /// [`classifier_retry_count`] rows.
     pub candidate_count: usize,
     pub retain_candidates: bool,
 }

@@ -344,7 +344,6 @@ fn py_box_volumes<'py>(
     .into_pyarray(py))
 }
 
-/// Register checked native geometry, interpolation records, functional reconstruction, and distances.
 /// Return the affine rank of a finite point set: the dimension of the smallest affine subspace that holds it.
 ///
 /// Input: a finite matrix with one point per row and at least one column. Output: an integer in `[0, columns]`,
@@ -445,6 +444,7 @@ fn rows_to_matrix<T: Clone>(
         .map_err(|_| PyValueError::new_err("index_query must be a rectangular array"))
 }
 
+/// Register checked native geometry, interpolation records, functional reconstruction, and distances.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyInterpolationCurve>()?;
     module.add_class::<PyFunctionalVariable>()?;

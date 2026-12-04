@@ -684,6 +684,9 @@ fn control_for(
 /// Synchronous model callbacks remain on the submitting Python thread. Compute
 /// methods return complete checked candidates. Commit methods compare against
 /// the original live session and reject stale results before changing evidence.
+/// An evaluator or sampler declares its result-affecting inputs with `configuration_snapshot() -> (mapping, complete)`;
+/// without it, its results stay unverifiable. An optional `clone_configuration()` returns an independent copy of the
+/// exact class with an equal declaration for each computation; without it, the collaborator stays shared.
 #[pyclass(name = "XRaySession", unsendable, module = "designoptrs")]
 pub(super) struct PyXRaySession {
     pub(super) inner: XRaySession,
@@ -880,6 +883,7 @@ impl PyXRaySession {
     /// Clones require the exact concrete class and matching captured declarations.
     /// Shared collaborators keep live observers. Every sampler return is checked
     /// natively before evaluator calls. Cancellation/deadlines commit no partial data.
+    /// Give `control` or `maximum_seconds`, not both; both raise ValueError. Deadline expiry raises TimeoutError.
     #[pyo3(signature = (*, seed=0, control=None, maximum_seconds=None))]
     fn compute_projections(
         slf: Py<Self>,

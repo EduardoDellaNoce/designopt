@@ -1,11 +1,3 @@
-//! Native response approximation and sequential learning.
-//!
-//! Matrices use one design or response per row. All numerical values use `f64`.
-//! Fit methods remove paired rows containing nonfinite values. Prediction requires finite inputs.
-//! Models retain their last successful fit when replacement fitting fails.
-//!
-//! Unavailable uncertainty is `None`. Zero standard deviation means available, deterministic uncertainty.
-
 #![doc = include_str!("../README.md")]
 
 // Copyright 2026 Eduardo Rodrigues Della Noce

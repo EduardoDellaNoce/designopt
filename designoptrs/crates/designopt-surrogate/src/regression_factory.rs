@@ -40,6 +40,12 @@ impl Default for RegressionFactoryFamily {
 /// Factory policy. OneFit retains all explicit estimator settings without cross-validation.
 #[derive(Debug, Clone, Default)]
 pub enum RegressionFactorySearch {
+    /// Draw `trials` settings per output and keep the first lowest mean fold MSE (original units, equal fold
+    /// weights). Ranges, log-uniform unless stated, with `n` rows and `r` the response IQR / 1.349 (1 / 1.349 at zero spread):
+    /// tree leaf size integers 1..max(2, n/2); ensemble tree count integers 10..500; kernel scale 1e-3..1e3,
+    /// lambda 1e-3/n..1e3/n, epsilon 1e-3 r..1e2 r; `Svm` C 1e-3..1e3, gamma 1e-6..1e6, epsilon 1e-3 r..1e2 r;
+    /// network one to three layers of integer widths 1..300, L2 penalty 1e-5/n..1e5/n, and a uniform activation.
+    /// Other base settings stay as given. Changing to `OneFit` reduces work and can change prediction quality.
     #[default]
     Automatic,
     OneFit,

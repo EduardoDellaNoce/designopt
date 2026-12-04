@@ -160,7 +160,8 @@ pub(super) fn result_to_python<'py>(
 /// max_evaluations caps actual objective plus nonlinear-constraint rows. A denied
 /// initial observation returns feasible=None. solver_status preserves algorithm termination.
 /// With vectorized=True the objective receives one 2-D array of design rows per call and
-/// returns a 1-D array with one value per row; complete batches then form one call.
+/// returns a 1-D array with one value per row. Only a complete poll (`complete_poll=True`) is one call;
+/// the default first-improvement poll passes one row per call.
 #[pyfunction(name = "pattern_search", signature = (objective, initial_point, bounds, *, options=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,

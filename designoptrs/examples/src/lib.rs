@@ -166,6 +166,7 @@ pub struct RunOptions {
     /// Options that this lesson uses. [`RunOptions::accept`] rejects the others.
     pub capabilities: Capabilities,
     /// Retain algorithm history and print selected diagnostic records. Default false.
+    /// Results report their termination, work, and final values also without it. Retention increases memory use.
     pub diagnostics: bool,
     /// Parent of the run folder. Default `Some("RESULTS")`, which is relative to the current folder.
     /// `None` writes no file.

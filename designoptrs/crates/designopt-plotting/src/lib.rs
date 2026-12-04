@@ -771,8 +771,10 @@ impl AxisScale {
 /// SVG text with truthful counts of finite plotted items and omitted nonfinite items.
 ///
 /// In a figure of this crate, every drawn coordinate lies near the canvas: an element with a coordinate more than
-/// twice the larger figure side outside the canvas is clipped to the band one figure side around it, with the same
-/// visible picture (see the crate README). A renderer that computes in 32-bit floats can therefore draw every figure.
+/// twice the larger figure side outside the canvas is clipped to the band one figure side around it. The clipping
+/// keeps the visible part of each line and fill (within 0.01 px for endpoints up to about 1e28 px) and the dash phase
+/// of each dashed line; it removes markers and texts that cannot reach the band. A figure without such a coordinate
+/// keeps its exact SVG text. A renderer that computes in 32-bit floats, such as `resvg`, can therefore draw every figure.
 #[derive(Clone, Debug)]
 pub struct SvgPlot {
     /// A self-contained XML document with inline presentation attributes.
@@ -795,6 +797,8 @@ impl SvgPlot {
     /// Write a unique temporary sibling first, then replace the destination directory entry.
     /// An existing symbolic link is replaced; its target is unchanged. Failed temporary files are removed on drop.
     /// This does not provide crash durability or coordinate concurrent writers.
+    /// On Unix, the published file keeps the owner-only mode (0600) of the temporary file; the permissions of the
+    /// previous destination are not kept.
     pub fn write(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
         let path = path.as_ref();
         let parent = path

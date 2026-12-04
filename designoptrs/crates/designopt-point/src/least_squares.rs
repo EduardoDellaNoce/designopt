@@ -3,6 +3,22 @@
 //! Residual callbacks evaluate one finite design vector. Jacobian rows contain residual derivatives.
 //! Success requires a small residual gradient `J^Tr`, including at the final accepted point.
 //! Singular-value decomposition solves linear residual models without forming normal equations.
+//!
+//! Behavior: both methods minimize `F(x) = 0.5 * |r(x)|^2` with the gradient `g = J^T r`, optionally
+//! inside point bounds. Each iteration linearizes `r(x + p) ~ r(x) + J p` on the free coordinates.
+//! Gauss-Newton solves `J_free p = -r` in the least-squares sense, falls back to `-g` when the step
+//! is not a descent direction, and runs an Armijo backtracking search. Levenberg-Marquardt solves
+//! the damped model `[J_free; sqrt(mu) I] p = [-r; 0]`, shortens the step to fit the bounds, and
+//! compares the actual reduction with the reduction that the model predicts for that bounded step.
+//! It accepts a strict reduction with sufficient agreement; poor agreement raises `mu`, and strong
+//! agreement lowers it. A rejected trial reuses the residual, the Jacobian, and its rank.
+//!
+//! Theory: forming `J^T J` squares the condition number, so the solvers use the singular-value
+//! decomposition (SVD) of `J` instead. A relative rank threshold drops singular values that rounding
+//! cannot resolve, which gives the minimum-norm step for dependent columns. The damping term
+//! penalizes step length, so the method moves between Gauss-Newton steps (small `mu`) and short
+//! gradient steps (large `mu`). Limits: a stationary point can have nonzero residuals or be a
+//! saddle point, and no result certifies a global minimum.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -242,7 +258,8 @@ pub struct LevenbergMarquardtOptions {
     pub initial_damping: f64,
     /// Positive lower damping limit.
     pub minimum_damping: f64,
-    /// Finite upper damping limit, at least the initial damping.
+    /// Finite upper damping limit, at least the initial damping. A rejected, nonstagnant trial at
+    /// this damping returns `NoFeasibleStep`.
     pub maximum_damping: f64,
     /// Multiplier greater than one after poor model agreement.
     pub damping_increase: f64,
@@ -389,7 +406,8 @@ pub struct LeastSquaresResult {
     pub initial_point: Array1<f64>,
     /// Initial residual objective, absent before initial evaluation.
     pub initial_objective_value: Option<f64>,
-    /// Explicit termination reason, independent of diagnostic retention.
+    /// Explicit termination reason, independent of diagnostic retention. A step that is not small
+    /// at the iteration limit returns `MaxIterations`, because no later pass checks its new Jacobian.
     pub status: OptimizationStatus,
     /// Solver termination before any later final qualification.
     pub solver_status: OptimizationStatus,

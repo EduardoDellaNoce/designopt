@@ -1,4 +1,26 @@
 //! Minimize bounded scalars through truncated-conjugate-gradient quadratic model trials.
+//!
+//! Behavior: each trial builds the quadratic model `m(p) = f + g^T p + p^T H p / 2` at the retained
+//! design, with an analytic or numerical Hessian. Fixed coordinates and active-bound coordinates
+//! whose negative gradient points outward are held. Truncated conjugate gradients approximately
+//! minimize `m` inside a Euclidean ball of the current radius; the recurrence stops at nonpositive
+//! curvature, at the ball boundary, at its residual target, or after one step per free coordinate.
+//! The step is shortened to fit the box and compared with the bounded Cauchy step (the model
+//! minimum along the projected negative gradient); the better predicted step is evaluated. The ratio
+//! `actual_reduction / predicted_reduction` decides: a strict improvement with a ratio above
+//! `acceptance_threshold` is accepted; a ratio below `0.25` quarters the radius; a ratio above
+//! `0.75` with a step near the boundary doubles it, up to `maximum_radius`.
+//!
+//! Theory: the ball limits the step to the region where the quadratic model is trusted, so the
+//! method needs no positive-definite Hessian; truncated conjugate gradients exploit negative
+//! curvature up to the boundary. The Cauchy step guarantees a fraction of the possible model
+//! decrease when clipping spoils the conjugate-gradient step. A rejected trial keeps the design and
+//! its derivatives, so the next, smaller trial costs no new derivative. `Converged` requires the
+//! projected-gradient test `|pg|_inf <= gradient_tolerance * max(1, |pg_0|_inf)`.
+//! `trust_region_with_constraints` minimizes the merit of an `EvaluationOptions` policy and then
+//! qualifies the returned design with its residuals, as `gradient_method_with_constraints` does.
+//! Limits: dense Hessians need quadratic storage and, numerically, quadratic objective work in the
+//! free-variable count; no result certifies a global minimum.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -276,7 +298,9 @@ pub struct TrustRegionResult {
     pub initial_point: Array1<f64>,
     /// Starting scalar, absent when no initial call was made.
     pub initial_objective_value: Option<f64>,
-    /// Ordinary numerical termination, independent of history retention.
+    /// Ordinary numerical termination, independent of history retention. `NoFeasibleStep` means the
+    /// radius fell below `minimum_radius` before stationarity; `NumericalError` means the model
+    /// arithmetic or the actual-to-predicted reduction ratio left the finite range.
     pub status: OptimizationStatus,
     /// Solver termination before later final qualification.
     pub solver_status: OptimizationStatus,
@@ -321,15 +345,9 @@ pub struct TrustRegionResult {
 /// Return the retained endpoint, first-order evidence, actual work counts, radii, and optional history.
 /// Invalid inputs and callback failures return `Err`; budgets and internal numerical limits return statuses.
 ///
-/// Truncated conjugate gradient approximately minimizes a quadratic model inside a Euclidean ball.
-/// Nonpositive curvature or ball-boundary arrival truncates that recurrence.
-/// Compare the bounded model step with the Cauchy step, which follows projected negative-gradient motion.
-/// Accept a trial only when actual reduction agrees sufficiently with positive predicted reduction.
-/// Rejected trials retain the point and reuse its gradient and Hessian at a smaller radius.
+/// The module documentation explains the trial model, the acceptance rule, and the limits.
 /// With equal gradient and Hessian steps and no derivative callbacks, the axial Hessian samples give
 /// the gradient. The mixed Hessian samples then run only after the stationarity test fails.
-/// Stable projected-gradient stationarity certifies local first-order evidence, not a global minimum.
-/// Dense Hessians cost quadratic storage; numerical Hessians also require quadratic model probes.
 #[allow(clippy::too_many_arguments)]
 pub fn trust_region(
     objective: &mut dyn Objective,

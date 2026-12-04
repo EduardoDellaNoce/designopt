@@ -800,7 +800,8 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
 /// A NativeEvaluator runs natively, without a Python call, with the same results and errors.
 /// Options override box_sso_defaults(). The optional progress callback observes
 /// copied iteration dictionaries; True requests a stop. A custom measure receives
-/// (DesignBox, useful_fraction) and returns a finite nonnegative scalar.
+/// (DesignBox, useful_fraction) and returns a finite nonnegative scalar. It runs on the calling
+/// thread, so a custom measure with trimming workers above one raises ValueError.
 /// Python exceptions propagate unchanged. Callbacks run attached to Python.
 ///
 /// Return candidate geometry, logical termination, counts, elapsed seconds,

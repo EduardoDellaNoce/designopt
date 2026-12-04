@@ -52,6 +52,8 @@ pub struct LearningRunOptions {
 }
 
 impl Default for LearningRunOptions {
+    /// Return 30 proposal rounds, 10 initial evaluations, batches of 1 row, no evaluation cap, no repeated
+    /// designs (exact coordinate equality), retained history, and no training snapshots.
     fn default() -> Self {
         Self {
             iterations: 30,

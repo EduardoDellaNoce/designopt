@@ -1,6 +1,18 @@
 //! Per-output Bayesian uncertainty proposals with bounded sampler and batch-optimizer collaborators.
 //!
 //! Each output selects one eligible refined maximum. The shared learning runner applies joint novelty and scientific budgets.
+//!
+//! Behavior: for every response output, the strategy draws a start batch (default ten starts, core uniform
+//! sampler or a custom `BoxSamplingFunction`) and passes it to a `BayesianBatchOptimizer`, which returns one
+//! refined design per start. The default optimizer runs independent bounded coordinate pattern searches.
+//! The selector recomputes the latent standard deviation at every returned design and keeps the largest
+//! eligible one. If every refinement is already known, that output proposes nothing; the selector never
+//! substitutes the sampled start. Coordinate-only results (`BayesianOptimizationBatch::coordinates`) keep
+//! unreported convergence and work as `None`.
+//!
+//! Theory: the selector trusts only values it recomputes, so a collaborator's report cannot change the
+//! choice. The local searches do not certify a global maximum of the uncertainty. The start count is
+//! optimization work and is separate from the number of expensive physical evaluations.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

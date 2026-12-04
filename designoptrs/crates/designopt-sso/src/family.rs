@@ -3,6 +3,22 @@
 //! An assignment is a set partition. Equal labels select variants that share one design.
 //! A commonality pattern is a Boolean vector that selects one possible group.
 //! Exact box intersections can prove emptiness. A finite search miss cannot prove emptiness.
+//!
+//! `AssignmentScheme` holds canonical restricted-growth labels: the first label is zero, and each later
+//! label opens at most one new group. One partition then has one label vector, so a memo or a search
+//! visits each partition once. The number of partitions grows as the Bell numbers, so complete
+//! traversals are practical only for small families. Use the lazy iterators or a budgeted enumeration otherwise.
+//!
+//! Box geometry is exact: the shared bounds of a group are the intersection of its boxes, and in one
+//! dimension the greedy interval cover gives a certified minimum group count. General regions need a
+//! search for a common design (`common`). Every search result is `Feasible` (a verified witness),
+//! `CertifiedInfeasible` (a proof of emptiness), or a search miss, which proves nothing.
+//!
+//! Every region has a finite declared product domain, and family designs must lie inside it.
+//! Actual classifier membership fixes the sign of a region score: accepted rows are nonpositive and
+//! rejected rows strictly positive. The variant score combines the region scores of one design as
+//! requirement deficits to rank candidates. No rule or callback can make a rejected row a witness.
+//! Every returned design passes an independent check (`verification`).
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

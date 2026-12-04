@@ -911,6 +911,8 @@ fn immutable_without_snapshot(immutable: bool, snapshot: &Option<Py<PyAny>>) -> 
 /// Each native query then uses the same Python object, without a `clone_region_snapshot` call.
 /// The default False keeps one detached working copy per query. A provider that declares itself
 /// immutable but changes its state can change frozen geometry, so the declaration is the caller's contract.
+/// Otherwise the provider needs `clone_region_snapshot()` or a `snapshot(provider)` callback; `immutable=True`
+/// together with `snapshot` raises ValueError.
 #[pyfunction(name = "dynamic_region", signature = (provider, *, snapshot=None, immutable=false))]
 fn py_dynamic_region(
     provider: Py<PyAny>,

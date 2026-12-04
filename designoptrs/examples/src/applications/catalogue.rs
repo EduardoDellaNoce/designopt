@@ -204,6 +204,8 @@ impl CatalogueHull {
     /// Require positive width in every coordinate and at least `dimension+1` affine-independent points.
     /// `policy` bounds complete hull work; failure never becomes a box approximation or a successful empty hull.
     /// Return physical-unit reference points and inward unit normals. Near-degenerate fitting can be unavailable.
+    /// A fitted hull can differ from a stored hull of the same points in its facets, normal scale, and
+    /// boundary scores. Use `from_facets` when the stored planes and normal scaling must stay.
     pub fn from_points(points: ArrayView2<'_, f64>, policy: &GeometryWorkPolicy) -> Result<Self> {
         if points.is_empty() || points.iter().any(|value| !value.is_finite()) {
             return Err(DesignOptError::InvalidInput(
@@ -399,7 +401,8 @@ pub fn catalogue_csv_header(component: QuadrotorComponent) -> Vec<String> {
 /// Every later record is one facet. Its first half holds the facet reference point, and its second half holds
 /// the inward normal, both in the component units. At least one facet is required.
 /// Each value must be a finite decimal number. The parser is correctly rounded, so the shortest round-trip
-/// decimal text of a binary64 value gives that value exactly. Blank cells, NaN, and infinity are errors.
+/// decimal text of a binary64 value gives that value exactly. Blank cells, NaN, infinity, and spaces around a
+/// value are errors.
 /// `CatalogueHull::from_facets` then rejects zero normals. Normals are not rescaled.
 /// Errors name the component, the record number (the header is record 1), and the column.
 /// The function reads records, not files, so it needs no optional feature.

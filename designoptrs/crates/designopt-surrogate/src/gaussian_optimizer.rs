@@ -1,9 +1,4 @@
 //! Typed native covariance-likelihood optimizer boundary for Gaussian-process fitting.
-//!
-//! The objective uses natural logarithms of enabled positive covariance settings.
-//! A numerical covariance failure produces positive infinity. Callback configuration errors remain typed errors.
-
-#![doc = include_str!("../GAUSSIAN_OPTIMIZERS.md")]
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -67,9 +62,11 @@ pub struct GaussianCovarianceProblem<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GaussianOptimizerStatus {
+    /// Accept only with a finite recomputed likelihood and gradient at representable settings.
     Converged,
     /// Accept only when independently recomputed likelihood improves on the start.
     LineSearchStopped,
+    /// Never accepted, even with a lower objective. It permits the configured recovery fit.
     Nonconverged,
 }
 
@@ -114,6 +111,30 @@ impl GaussianCovarianceSolution {
 }
 
 /// A mutable native covariance optimizer. Captured settings remain typed and need no Send or Sync requirement.
+///
+/// Behavior: the fitter calls a [`GaussianCovarianceOptimizer`] once per start with a
+/// [`GaussianCovarianceProblem`]. The problem coordinates are natural logarithms, in this order: enabled
+/// length scales, rational-quadratic shape, built-in signal deviation, and noise offset. The noise decodes
+/// as `sigma = lower_bound + exp(gamma)`. There are no artificial bounds. Malformed vectors return input
+/// errors. Unrepresentable decoded settings and numerical covariance failures return positive infinity.
+/// [`GaussianLogLikelihood::gradient`] gives analytic built-in derivatives and `None` for a custom
+/// covariance. The default optimizer is native Broyden-Fletcher-Goldfarb-Shanno (BFGS) with Armijo
+/// backtracking: every accepted step must strictly lower the objective, and only a full accepted step can
+/// meet the small-step rule. It differs from SciPy L-BFGS-B.
+///
+/// Theory: exponentials keep every covariance setting positive, so an unconstrained solver can search
+/// freely. The derivative of the negative profiled log likelihood is `0.5 sum((C^-1 - alpha alpha^T) * dC)`.
+/// The trend coefficients are already optimal for each covariance, so by the envelope theorem their own
+/// derivative terms vanish. The driver does not trust a provider's report: it validates and recomputes the
+/// likelihood of every returned candidate (or reuses the cached fit of the same native point). A
+/// `Converged` candidate needs a finite likelihood and gradient. A `LineSearchStopped` candidate must also
+/// improve on its start. A `Nonconverged` candidate never wins. Among the checked candidates, the first
+/// minimum objective wins. Convergence describes a stopping rule, not a global optimum.
+///
+/// Extra starts draw log lengths uniformly in `[log(1e-3), log(1e3))` and noise log-uniformly in
+/// `[1e-4, max(1e-3, 10 sample_std(y)))` with a native ChaCha8 stream; shape and signal keep their
+/// first-start values. All starts are drawn before the first runs, so parallel native starts give the
+/// same trials and winner as serial ones. A custom optimizer always runs its starts serially.
 pub trait GaussianCovarianceOptimizer {
     /// Minimize one unconstrained logarithmic likelihood problem and report status and optional evidence.
     /// Return callback errors directly. They propagate without ordinary numerical fallback, including errors with a Numerical variant.

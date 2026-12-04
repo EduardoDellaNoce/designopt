@@ -3,6 +3,9 @@
 //! Schema 1 has one `manifest.json` and one `arrays/NAME.f64le` entry per array.
 //! Arrays use row-major order. Binary storage retains NaN payloads, infinities, and signed zero.
 //! The manifest rejects unknown fields and invalid scalar tags. Files are never extracted.
+//! The reader rejects duplicate entry names, symbolic links, absolute paths, backslashes, drive syntax, and parent
+//! traversal, and it rejects multi-disk and ZIP64 containers; the default byte limits do not need ZIP64 addressing.
+//! Use an archive when a value must survive bit for bit: NaN payloads, signed zero, and empty shapes of any rank.
 
 pub use crate::bounded_zip::ZipLimits;
 use crate::bounded_zip::{checked_zip, read_bounded, read_bounded_expected};

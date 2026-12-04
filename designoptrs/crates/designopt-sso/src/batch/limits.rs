@@ -10,6 +10,9 @@ use crate::components::ComponentCountSchedule;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BatchCaseLimits {
     /// Positive maximum phase-schedule entry after one common batch scaling factor.
+    /// The factor is `min(1, sample_count / largest resolved phase entry of all cases)`, and each entry
+    /// becomes `max(1, floor(entry * factor))`. One factor keeps the relative sample counts before rounding:
+    /// a limit of 20 scales entries 80 and 20 to 20 and 5.
     pub sample_count: Option<usize>,
     /// Nonnegative cap applied independently to both resolved phase iteration counts.
     pub maximum_iterations: Option<usize>,

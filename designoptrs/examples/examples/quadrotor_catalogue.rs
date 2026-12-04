@@ -3,7 +3,7 @@
 //! Without an argument, the example uses the bundled catalogue (`bundled_quadrotor_catalogues`).
 //! With one folder argument, it reads the five component facet files `motor_facets.csv`, `frame_facets.csv`,
 //! `esc_facets.csv`, `battery_facets.csv`, and `propeller_facets.csv` of that folder.
-//! `quadrotor_applications.md` describes their columns.
+//! `catalogue_csv_header` and `catalogue_hull_from_csv_records` document their columns.
 //!
 //! Run with `cargo run -p designopt-examples --example quadrotor_catalogue`,
 //! or add `-- <folder>`. Source designs use rpm/V, amperes, grams, inches, and milliampere-hours.

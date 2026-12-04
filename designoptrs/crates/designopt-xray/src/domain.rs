@@ -107,6 +107,8 @@ pub struct QuantityOfInterest {
     pub lower: f64,
     #[serde(with = "crate::wire::float")]
     pub upper: f64,
+    /// For a performance quantity, false excludes its finite deficit from labels, scores, and markers.
+    /// A physical quantity always defines physical feasibility; this flag does not disable it.
     pub active: bool,
     pub violation_color: [u8; 3],
     pub violation_text: String,
@@ -210,6 +212,7 @@ impl XRayResourceLimits {
 }
 
 /// Fixed admission limit for one projection request, summed over every selected pair.
+/// A request over this limit fails before sampling. Stored observations and optimization do not use it.
 pub const MAXIMUM_TOTAL_PROJECTION_SAMPLES: usize = 2_000_000;
 
 /// Security bound for untrusted portable session input. It never limits session output.
@@ -1020,11 +1023,15 @@ pub(crate) enum ObservationCheck {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct XRayWorkPlan {
     pub pairs: Vec<[usize; 2]>,
+    /// Model rows per pair. Zero for stored observations, which run no sampler or evaluator.
     pub samples_per_pair: usize,
     pub sample_count: usize,
     pub evaluation_count: usize,
     pub figure_count: usize,
     pub numeric_channel_layout: Vec<crate::NumericChannelLayout>,
+    /// Rows times the bytes per row of the retained deficits, raw measures, and extra channels.
+    /// It excludes samples, labels, metadata, and allocation overhead, and counts shared arrays once
+    /// per panel row, so it is an exact channel-byte count, not a process-memory estimate.
     pub retained_numeric_bytes: usize,
     pub source_mode: crate::XRaySourceMode,
     /// Actual eligible rows per stored panel. Empty for equally sized model panels.

@@ -3,6 +3,25 @@
 //! Planar geometry uses incremental Delaunay triangulation with all-site finite-vertex verification.
 //! Higher dimensions use exhaustive empty-circumsphere enumeration, not random integration.
 //! The update follows SciPy's vertex-mean, rejection-boundary, decay, and L1 stopping rules.
+//!
+//! A Voronoi cell holds the positions nearest to its site. A circumcenter of `d + 1` independent sites is a
+//! finite cell vertex when no other site lies strictly inside its circumsphere (the empty-sphere test). In two
+//! dimensions an incremental Delaunay triangulation finds these triangles; orientation and empty-circle
+//! predicates use rounding-error filters with exact-sign floating-expansion fallbacks, and a mesh certificate
+//! checks the result. Higher dimensions enumerate every independent `(d + 1)`-site basis, so their work grows
+//! with the binomial count; a preflight stops before enumeration when even one test per basis cannot fit the cap.
+//!
+//! The target of a site is the arithmetic mean of its distinct finite cell vertices (SciPy's modified target,
+//! not the centroid of a clipped cell). Cells with only infinite rays keep their site. The proposal
+//! `site + c_i (target - site)`, with `c_i = 0.9 + 10^(-i / maximum_iterations)` (first value 1.9), replaces the
+//! site only when it is finite and inside `[0, 1]`; an outside proposal is rejected, not projected. The stop test
+//! compares successive minimum pairwise L1 distances. It measures one statistic and does not certify a
+//! centroidal optimum or equal spacing. `ScipyMeanSite` adds the sample mean as a geometry-only site, the
+//! unjoggled limit of SciPy's default Qhull options; Qhull's random joggle is not reproduced, so trajectories
+//! can differ from SciPy.
+//!
+//! Interrupted geometry never updates the sample: the result always holds the last complete committed sample,
+//! and work counters include the discarded attempt. There is no approximate fallback.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

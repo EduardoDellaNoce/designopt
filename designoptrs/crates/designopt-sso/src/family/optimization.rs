@@ -1,4 +1,14 @@
 //! Prepare shared component designs and optimize their complete family cost.
+//!
+//! The outer search visits canonical assignments: every assignment (exhaustive, the default), the built-in
+//! genetic heuristic, or a caller metaheuristic. For each requested assignment, the group searches give
+//! the admissible bounds and starts, and one bounded continuous solve minimizes the family cost of the
+//! packed design: one block of component coordinates per group, in group-label order.
+//! Linear rows of the packed design are given per assignment, because the packed width depends on the assignment.
+//!
+//! A certified infeasible group skips the cost solve. Only a verified finite-cost design can become
+//! `best`. The evaluation budget counts requested entries, also memo answers, so it admits a fixed prefix of
+//! the traversal. A complete traversal does not prove a continuous global optimum.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

@@ -2,6 +2,20 @@
 //!
 //! Each callback receives design rows and returns stable output groups. Independent validation
 //! compares sampled levels and changes. Finite agreement does not prove a polynomial identity.
+//!
+//! Behavior: affine recovery probes the center and one positive displacement per free coordinate
+//! (`n + 1` rows). Quadratic recovery adds the negative displacements and one positive probe per
+//! coordinate pair (`(n + 1)(n + 2) / 2` rows). Odd differences give the linear terms, second
+//! differences give the diagonal terms, and paired differences give the cross terms. A coordinate
+//! with zero scale stays at its center, so its coefficients are zero and its effect enters the
+//! constant.
+//!
+//! Theory: these probes are an interpolation, so they determine the model exactly when the callback
+//! is affine or quadratic, and only approximate it otherwise. The solver uses the actual represented
+//! offsets, not the nominal ones, so rounding of the probe coordinates does not bias the
+//! coefficients. Products and quotients keep the binary exponent apart from the mantissa, so an
+//! intermediate underflow cannot erase a representable mixed coefficient. A partial probe set
+//! cannot determine the model, so a row cap below the planned rows is an input error.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

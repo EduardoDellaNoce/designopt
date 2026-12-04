@@ -1,4 +1,18 @@
 //! Minimize bounded finite scalars by evaluating adaptive coordinate polls.
+//!
+//! Behavior: each poll evaluates the incumbent plus and minus the mesh size along each free
+//! coordinate (relative to the box width), clipped to the box, without duplicates or unchanged
+//! points. First-improvement polling accepts the first qualifying point; complete polling evaluates
+//! every point and takes the best. An accepted poll expands the mesh. Only a complete unsuccessful
+//! poll contracts it. `pattern_search_with_constraints` compares candidates feasibility first:
+//!
+//! 1. a feasible observation beats an infeasible one, whatever the objectives;
+//! 2. two feasible observations compare objective decrease against `objective_tolerance`;
+//! 3. two infeasible observations compare the summed residual excess beyond the tolerances;
+//! 4. close violations (absolute `1e-8` plus relative `1e-5`) let the objective break the tie.
+//!
+//! [`pattern_search`] states the convergence theory. Feasibility-first ranking needs no penalty weight,
+//! so objective and residual units never mix. Failure to find a feasible design does not prove infeasibility.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -68,7 +82,9 @@ pub struct PatternSearchOptions {
 }
 
 impl Default for PatternSearchOptions {
-    /// Return Python-method mesh and budget defaults, with reproducible optional randomization.
+    /// Return Python-method mesh and budget defaults, with reproducible optional randomization:
+    /// 100 polls, at most 10,000 rows, initial mesh 0.1, expansion 2, contraction 0.5, mesh tolerance 1e-6,
+    /// objective tolerance 0, first-improvement polling in lexicographic order, seed 0, and retained history.
     fn default() -> Self {
         Self {
             max_iterations: 100,
@@ -235,6 +251,10 @@ pub struct PatternSearchResult {
 /// An incomplete unsuccessful poll cannot justify geometric convergence.
 /// A nonfixed box with no representable coordinate motion returns `NoRepresentableProgress`.
 /// No derivative, gradient-stationarity certificate, or global-optimum certificate is produced.
+///
+/// Theory: for a smooth objective, a complete unsuccessful poll on a small mesh bounds the projected
+/// gradient by a multiple of the mesh size. `Converged` therefore requires that contraction.
+/// Geometric convergence does not certify stationarity of a nonsmooth objective.
 pub fn pattern_search(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,

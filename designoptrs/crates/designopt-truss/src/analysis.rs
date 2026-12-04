@@ -99,8 +99,8 @@ impl ElementValues {
 ///
 /// Arrays have shape `(nodes, dimension)`. Connectivity has shape `(elements, 2)`.
 /// Coordinates and forces are finite. Areas and moduli are positive and finite.
-/// A finite displacement prescribes a coordinate. NaN leaves that coordinate free.
-/// The model assumes pin joints, axial elasticity, and small displacements.
+/// A finite displacement prescribes a coordinate, including a nonzero settlement. NaN leaves that coordinate free.
+/// An infinite support entry is invalid. The model assumes pin joints, axial elasticity, and small displacements.
 #[derive(Debug, Clone)]
 pub struct TrussModel {
     node_positions: Array2<f64>,
@@ -363,7 +363,9 @@ impl TrussGeometry {
 }
 
 /// Prepare a validated model's geometry and material-independent support-rigidity certificate.
-/// Reuse the returned geometry for exactly matching coordinates and connectivity.
+/// Reuse the returned geometry for exactly matching coordinates and connectivity; a mismatch is an input error.
+/// The rigidity certificate and the cached stiffness pattern apply only to models with the same fixed/free
+/// support pattern; other models get a new rigidity check. Areas, moduli, loads, and support values stay per model.
 pub fn prepare_truss_geometry(model: &TrussModel) -> TrussAnalysisResult<TrussGeometry> {
     TrussGeometry::new(
         model.node_positions.clone(),

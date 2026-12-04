@@ -8,6 +8,48 @@
 //! samples. When the two boxes differ, the plots therefore show directly that the samples describe
 //! earlier inputs. The workbook display options (`XRayConfig::display`) can replace the blue and restyle the markers
 //! and lines; unset options keep this native look.
+//!
+//! # Using the window
+//!
+//! The left side holds the input tabs, the right side the projections, and the lower row the commands and the
+//! outcome of the last operation. **Hide inputs** (`I`) gives the plots the whole width.
+//!
+//! | Tab | Content |
+//! | --- | --- |
+//! | Design Variables | **Undo** and **Redo**, then per variable the design-space and box bounds and a range slider. |
+//! | System Parameters | The model summary and its constant parameters. Disabled for stored data. |
+//! | Quantities of Interest | Per performance quantity: violation text, active status, limits, and violation color. Physical feasibility quantities always apply. |
+//! | Values from Plot | The selected sample: its class, full design, responses with limits, and physical feasibility. A click on a value copies its exact text. |
+//! | Post-processing | The optimization result with its stopping reason and work counts, the diagnostic archive, **Save figures and data**, and **Save inputs as workbook**. |
+//! | Settings | Model, sampler, batch size, time limit, monitor, projection pairs (normal or matrix view), and optimization work. **Apply** validates them together. |
+//!
+//! Commands: **Update Plot** (`U`) evaluates the current inputs. **Optimize** (`O`) runs box SSO, or the trim of
+//! stored rows, and then updates the projections of the new box. **Cancel** (`Escape`) requests that a running job
+//! stops. `S` saves figures and data, and `L` switches between **Fit all** and **Larger plots**. A text field with the focus
+//! receives letter keys first. The status field shows the outcome, the progress of a running job, and a
+//! **History** of earlier messages; the application opens no dialogs. A save never overwrites a file.
+//!
+//! Reading the plots: valid designs are filled dots, physically infeasible designs rings, and rejected evaluations
+//! crosses. Each violated requirement has its own color and open shape (cross, plus, triangle, square, diamond).
+//! A bad sample shows one performance marker: by default the requirement with the largest normalized deficit.
+//! A physically infeasible sample that also violates a requirement counts in two classes. A click on a legend class
+//! hides its markers; a class row under the pointer emphasizes that class in every plot, and `Ctrl+click` keeps
+//! the emphasis. The bar icon of a tile opens a table of its classes, and the corner icon enlarges it.
+//!
+//! Two boxes: a black casing shows the box that produced the shown samples, and the blue box is the current box.
+//! Drag a blue line or a slider handle to move a bound. Edits do not evaluate the model, so the two boxes separate
+//! until **Update Plot**. A bound outside its interval moves to the nearest end (`Input adjusted`). Rejected text
+//! returns to the accepted value and marks the field. **Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Y`) step through
+//! bound edits and optimizations without evaluating a model.
+//!
+//! Selection: open **Values from Plot** and click a projection, or `Ctrl+click` on another tab. The nearest sample
+//! is selected; a hollow diamond marks the same design in the other projections, which did not evaluate it.
+//! Selection needs samples that describe the current inputs.
+//!
+//! While a job runs, the input fields are locked, and the display controls still apply. A display change never
+//! changes a sample, a label, or a count. `monitor` is a one-based monitor ordinal; the launcher orders monitors by
+//! primary status and desktop position, and uses the last monitor when the ordinal is too large. The desktop
+//! manager can override the placement.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

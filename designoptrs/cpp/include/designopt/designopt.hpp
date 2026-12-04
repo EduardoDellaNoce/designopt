@@ -1081,6 +1081,9 @@ private:
 
 /// Own a synchronous C++ callable through native callback reference counting.
 /// Every exception stays in C++; the ABI receives DOPT_CALLBACK_FAILED.
+/// The outer call rethrows the first original exception only when the callback and the call share one module.
+/// A module is one executable or dynamic-link library (DLL): each DLL copy has its own thread_local frame.
+/// Across modules, the call raises CallbackFailed with the what() text instead. That case is not runtime-qualified.
 class Callback {
 public:
     using Function = std::function<Value(const Value&, Scope&)>;

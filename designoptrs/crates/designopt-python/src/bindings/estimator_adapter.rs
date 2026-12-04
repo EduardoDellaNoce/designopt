@@ -145,6 +145,7 @@ impl EstimatorFactory {
 /// Return an explicit CallbackSurrogate for arbitrary Python estimators using typed, caller-owned fit and prediction adapters.
 /// Native filtering, weights, validation, model selection, updates, learning loops, and actual work counts remain unchanged.
 /// Every fit requires a fresh estimator. Predict adapters return native Prediction; missing uncertainty and predictor counts remain unavailable.
+/// Without training weights, the fit adapter receives None for the weights. It must apply supplied weights or raise; the binding cannot verify this.
 #[pyfunction]
 #[pyo3(signature=(factory, *, fit, predict, n_predictors=None, generalized_fit=None))]
 fn estimator_surrogate(

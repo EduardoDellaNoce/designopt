@@ -1,9 +1,28 @@
 //! The component trimming search, with optional custom rankings and a custom whole trimmer.
 //!
 //! One loop serves the plain entry point and the custom strategies, so both follow the same pass rules.
+//!
+//! Four choices are independent. A whole trimmer replaces the trimming algorithm.
+//! A cut ranker, a component ranker, and a pass ranker replace three selection decisions inside the
+//! built-in algorithm: the best proposal within one component, the best component among their best
+//! proposals, and the best complete exclusion-order and anchor pass. A ranker does not replace the whole trimmer.
 //! Rankings compare finite vectors lexicographically. Larger values win; exact ties keep the
-//! earlier proposal, component, or pass. A measure belongs to one concrete trial only.
+//! earlier proposal, component, or pass. The order is deterministic for given geometry, evidence, controls, and generator state.
+//!
+//! Measures are lazy. The first measure read of a diagnostic builds and measures its trial geometry.
+//! Later reads of the same diagnostic reuse that observation. No measure survives a different proposal,
+//! pass, or call, so a measure belongs to one concrete trial only. The default sample-count rankers request no trial measures.
+//! Selection always applies the chosen cut again and checks the actual membership and whole-set containment.
+//! An available trial never stands in for an unavailable final application.
+//!
+//! Custom rankers and dynamic regions can observe every call, so they disable the prefix replay of
+//! anchored passes and the shared exact-proposal store. This keeps their observable call sequence.
+//! Results do not depend on these stores.
+//!
 //! Whole-trimmer callbacks do not supply authoritative membership or containment evidence.
+//! So the search checks the returned geometry itself and reclassifies the original rows without model calls.
+//! Finite sample agreement alone never proves containment. A rounded distance within a tolerance is not a proof.
+//! An unavailable proof keeps the input geometry and reports its status.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

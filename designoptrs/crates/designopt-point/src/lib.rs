@@ -4,7 +4,7 @@
 //! Evaluated designs remain finite. Objectives can hold mutable state.
 //! Projected limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) avoids a dense inverse Hessian.
 //! Adaptive coordinate pattern search uses finite boxes for nonsmooth objectives.
-//! See the component README for the callback contract and numerical limits.
+//! The [`Objective`] trait states the callback contract. Each solver states its numerical limits.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

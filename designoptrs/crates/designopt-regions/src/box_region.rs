@@ -71,6 +71,21 @@ impl BoxRegionOptions {
 
 /// An inclusive candidate box inside a positive-width outer domain.
 /// Stored labels describe evidence; coordinate extrema of selected rows define fitted membership.
+///
+/// Behavior: `BoundingBoxRegion::fit` fits a box to supplied finite rows and aligned labels, with at least one
+/// inside label. `with_evidence` relabels new evidence geometrically and keeps the current box. A labeled
+/// update (`apply_trimming` and its trial forms) merges the new rows with the earlier evidence: the last
+/// label at each coordinate wins (both signs of zero count as equal), and the unique rows are sorted
+/// lexicographically before the fit. An update without remaining inside evidence returns `Degenerate`
+/// geometry. Plane descriptions in an update do not define the box; only the labels do.
+///
+/// Theory: a mixed-label update first fits the box of its new inside rows, then restricts the earlier inside
+/// rows to that fresh box. The earlier rows therefore cannot move a face, and the new rows alone decide the
+/// box. `trial_membership` uses this: it returns the trial labels from one `DesignBox::contains` pass over the
+/// new rows, without a merge or a fit. It returns `None`, so the caller builds the ordinary trial, for
+/// non-mixed labels and when a duplicate outside row can remove a face support. That fallback is
+/// conservative and changes cost only. All-inside and outside-only updates skip the restriction, because
+/// the earlier inside rows still define faces there.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoundingBoxRegion {
     bounds: DesignBox,

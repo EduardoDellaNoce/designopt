@@ -868,6 +868,7 @@ pub(super) fn projection_to_python<'py>(
 /// outer box; other coordinates stay in the selected solution box. Return copied
 /// projection channels, native work estimates, completed counts, seed, and producing
 /// configuration. Cancellation/deadline/model failure returns no partial result.
+/// Deadline expiry raises TimeoutError.
 /// The elapsed-time limit is cooperative and cannot interrupt a running callback.
 /// It must not exceed the configured native resource limit. Sampling is evidence,
 /// not certification of unsampled designs. No GUI or background thread is started.

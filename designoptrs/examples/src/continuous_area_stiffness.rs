@@ -535,6 +535,10 @@ pub fn run_continuous_area_study(
 /// `(seed + 104729) mod 2^32`. The empirical purity is the fraction of good draws with a 95 percent Wilson
 /// interval. A finite sample estimates the purity; it does not certify every design in the region.
 /// With fixed iteration counts a termination reason describes only the last consolidation batch.
+/// With the consolidation purity target 1, `ConsolidationComplete` means that batch held no bad design
+/// and `IterationLimit` that it held one; the region is returned either way. A batch of `n` designs at
+/// purity `p` is all good with probability `p^n` (about 0.37 for `p = 0.99`, `n = 100`), so the reason
+/// can change with the seed.
 ///
 /// Threads: one work item is one method of one run, in run order and then method order. No item reads
 /// another item, so with `options.workers` above one the items run on scoped threads with the same

@@ -110,6 +110,8 @@ pub struct HitAndRunOptions {
 }
 
 impl Default for HitAndRunOptions {
+    /// Return the Python defaults: 100 burn-in steps, 10 thinning steps, no step cap, distance-based thinning,
+    /// and 100 initialization draws, ray scans, and points per ray.
     fn default() -> Self {
         Self {
             initial_point: None,

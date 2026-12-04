@@ -217,6 +217,7 @@ impl PyClassifier {
 
     /// Classify finite query rows with copied labels, positive-for-true scores, and optional model probabilities.
     /// Missing SVM probabilities remain None. Logistic probabilities are model values, not accuracy guarantees.
+    /// To use a score where true means good as a signed deficit, negate it.
     fn classify<'py>(&self, py: Python<'py>, samples: RealArray2) -> PyResult<Bound<'py, PyDict>> {
         let prediction = match &self.inner {
             NativeClassifier::Svm(model) => model.classify(samples.as_array()),

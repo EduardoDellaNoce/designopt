@@ -2,6 +2,18 @@
 //!
 //! A slice fixes omitted coordinates. Scores locate boundaries between differently labeled grid nodes.
 //! Thin features can be missed. This sampled display does not certify unqueried designs.
+//!
+//! Theory: labels decide membership; scores only place a crossing on a grid edge whose end labels differ.
+//! Before 2D and 3D contouring, every score is made to agree with its label: an inside node keeps a nonpositive
+//! score and an outside node a positive one. A wrong-sign score or NaN becomes a tiny value with the label's sign,
+//! and signed infinity becomes the finite border `max(1, max|finite scores|)`. Linear interpolation is then exact
+//! for affine scores wherever preprocessing kept the values. The plot envelope is a caller choice and can be
+//! smaller than the design bounds; an outside node layer closes the boundary at the envelope without widening it.
+//!
+//! Coarse-to-fine classification (`CandidatePlotOptions::coarse_grid_stride`) relies on one fact: two adjacent
+//! coarse cells whose corners all share one label share that label, and interpolated scores there never exceed the
+//! corner magnitudes, so the contour does not change. Only features inside such cells are lost, which is why the
+//! option is off by default.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,6 +42,8 @@ pub struct CandidatePlotOptions {
     /// The cap applies to the full grid also with `coarse_grid_stride`, because every node keeps a label.
     pub maximum_grid_points: Option<usize>,
     /// Positive rows per classification call. None queries every grid node in one call.
+    /// Batching changes only memory and timing, provided that each row's label does not depend on the
+    /// other rows of its batch.
     pub membership_batch_size: Option<usize>,
     /// Optional coarse-to-fine classification with this positive node stride. None, the default,
     /// classifies every node of the full grid.

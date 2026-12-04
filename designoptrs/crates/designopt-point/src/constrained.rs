@@ -1,7 +1,39 @@
 //! Native constrained optimization with separate physical and transformed objective evidence.
 //!
-//! Inequalities use `c(x) <= 0`. Equalities use `h(x) = 0`.
-//! Each callback evaluates one design. See `constrained.md` for algorithms and numerical limits.
+//! Behavior: every method minimizes a scalar objective subject to inequalities `c(x) <= 0`,
+//! equalities `h(x) = 0`, and point bounds. Each callback evaluates one design, and one row budget
+//! covers objective and constraint rows together. Per-residual tolerances qualify feasibility;
+//! they do not move the constraint boundary. A method first applies its own stopping rule. A
+//! feasible convergence claim must then pass a shared first-order check, the feasible-direction
+//! linear program of [`verify_constrained_stationarity`], which explains its theory.
+//!
+//! The methods, and why each works:
+//!
+//! - Penalty and barrier continuation (`penalty_barrier`) minimizes `f + sum(P(c)) / r` (exterior,
+//!   default `max(c, 0)^2`) or `f + r * sum(B(c))` (interior, default `-log(-c)`), then halves `r`.
+//!   The minimizers approach the constrained minimum from outside or inside. Small `r` makes the
+//!   subproblems stiff, and a barrier needs a strictly feasible start for a gradient inner solver.
+//! - The augmented Lagrangian method minimizes the Powell-Hestenes-Rockafellar function
+//!   `f + mu.h + p |h|^2 / 2 + (|max(0, lambda + p c)|^2 - |lambda|^2) / (2 p)` and then updates
+//!   `lambda = max(0, lambda + p c)` and `mu = mu + p h`. The multiplier estimates let a finite
+//!   penalty `p` reach the constrained minimum, so the subproblems stay well conditioned. `p` grows
+//!   only when constraint progress is insufficient.
+//! - Sequential linear programming (SLP) solves an elastic exact-penalty LP inside a move box.
+//!   Nonnegative slack variables keep the LP feasible even when no feasible step exists, and the
+//!   ratio of actual to predicted merit reduction grows or shrinks the move box.
+//! - Sequential quadratic programming (SQP) solves a convex quadratic model of the Lagrangian with
+//!   hard linearized constraints and a merit line search. A diagonal shift or damped BFGS keeps the
+//!   model positive definite, so every quadratic program has a unique step.
+//! - The Method of Moving Asymptotes (MMA) replaces each function with a separable convex
+//!   approximation in `1 / (U - x)` and `1 / (x - L)`. The asymptotes `L` and `U` move closer
+//!   after oscillation and farther after steady motion. Artificial variables keep every subproblem
+//!   feasible, and a primal-dual interior-point method solves it.
+//! - Feasible-start recovery (`feasible_start`) minimizes the squared tolerance excess and evaluates
+//!   no objective.
+//!
+//! Limits: a merit or model minimum can violate a constraint; only the residuals decide
+//! feasibility. All checks give tolerance-limited first-order evidence, not a proof of a minimum,
+//! and failure to find a feasible design does not prove infeasibility.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -1179,6 +1211,8 @@ impl ConstrainedInnerResult {
 #[derive(Clone, Debug)]
 pub struct StationarityOptions {
     /// Verify a feasible convergence claim. Disabling it retains an unverified stopping claim.
+    /// A failed check turns `Converged` into `Stalled`; an incomplete check turns it into
+    /// `MaxEvaluations` (a denied probe) or `NumericalError`.
     pub verify: bool,
     /// Relative descent threshold. None uses max(sqrt(constraint tolerance),1e-6).
     pub tolerance: Option<f64>,
@@ -5046,7 +5080,8 @@ pub struct SequentialOptions {
     pub line_search_options: crate::line_search::LineSearchOptions,
 }
 impl Default for SequentialOptions {
-    /// Use the target SLP steering and SQP diagonal-shift defaults.
+    /// Use the target SLP steering and SQP diagonal-shift defaults: 100 outer iterations, a relative SLP move
+    /// limit 0.5 with update factor 0.5 and minimum 1e-6, and diagonal SQP curvature shifts without BFGS.
     fn default() -> Self {
         Self {
             common: ConstrainedOptions {
@@ -7292,6 +7327,8 @@ fn sqp_impl(
 /// Actual/predicted merit ratios adapt finite move boxes. A final feasible-direction LP qualifies convergence.
 /// Infinite global bounds are valid when relative moves or a custom callback produce a finite move box.
 /// A failed elastic LP returns NumericalError at the last accepted design.
+/// A zero step at an infeasible design returns `Infeasible` when the stopping rule passes, else
+/// `NoFeasibleStep`; this is a termination signal, not an infeasibility proof.
 /// Its finite move box bounds the minimum, and nonnegative slack variables ensure feasibility.
 /// The result's subproblem_failure retains the failed LP status and message, including independent work limits.
 pub fn sequential_linear_programming(
@@ -7325,6 +7362,9 @@ pub fn sequential_linear_programming(
 /// A native search evaluates its accepted step last, and that observation is the new design.
 /// A custom `line_search` endpoint is evaluated again.
 /// Explicit line-search rejection retains the design. A final feasible-direction LP qualifies a stopping claim.
+/// An infeasible QP linearization or a rejected line search returns `NoFeasibleStep`; another failed QP
+/// returns `NumericalError`, and `subproblem_failure` keeps it. A zero step at an infeasible design
+/// returns `Infeasible` when the stopping rule passes.
 pub fn sequential_quadratic_programming(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -7360,7 +7400,13 @@ pub struct MovingAsymptotesOptions {
     pub move_limit_fraction: f64,
     /// Positive ascending minimum and maximum pole distances in design widths.
     pub asymptote_distance_bounds: (f64, f64),
-    /// Nonnegative reciprocal regularization in objective/constraint units.
+    /// Nonnegative reciprocal regularization in objective/constraint units. Default `1e-2`.
+    ///
+    /// With width `w`, derivative `df`, and poles `L, U`, each row uses
+    /// `common = 0.001 |df| + raa0 / w`, `p = (max(df, 0) + common) (U - x)^2`, and
+    /// `q = (max(-df, 0) + common) (x - L)^2` (Svanberg 2007). `common` cancels in the first
+    /// derivative and adds curvature on both reciprocal sides, so the step stays conservative near a
+    /// stationary point. Tradeoff: a larger value gives shorter, safer steps and slower progress.
     pub raa0: f64,
     /// Positive artificial-variable linear cost.
     pub artificial_linear_cost: f64,
@@ -7372,7 +7418,9 @@ pub struct MovingAsymptotesOptions {
     pub subproblem_max_iterations: usize,
 }
 impl Default for MovingAsymptotesOptions {
-    /// Use the target's conservative interior-optimum defaults and 1000 outer iterations.
+    /// Use the target's conservative interior-optimum defaults and 1000 outer iterations: asymptote fraction 1,
+    /// asymptote update 0.7, move fraction 0.1, artificial costs 1000 (linear) and 1 (quadratic), and a
+    /// subproblem tolerance 1e-7 with at most 200 iterations.
     fn default() -> Self {
         Self {
             common: ConstrainedOptions {
@@ -7468,6 +7516,8 @@ pub struct MovingAsymptotesDiagnostics {
 /// Supply a finite initial design and finite bounds. Fixed coordinates are removed from reciprocal
 /// arithmetic. Return original physical values, optional approximation diagnostics, and final
 /// feasible-direction verification. Approximations need not preserve physical feasibility.
+/// An explicit subproblem failure returns `NumericalError` at the last accepted design. Rounded move
+/// bounds that collide with a pole or with each other return `NoRepresentableProgress`.
 pub fn method_of_moving_asymptotes(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,

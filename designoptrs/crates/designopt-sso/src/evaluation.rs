@@ -1,8 +1,68 @@
 //! Native prediction, multi-fidelity, and compensation evaluation adapters.
 //! Nonpositive deficits satisfy requirements. Positive infinity rejects model evidence.
 //! Negative infinity disables a requirement. Missing evidence is never a zero deficit.
-
-#![doc = include_str!("../evaluation.md")]
+//!
+//! Each adapter is a `DesignEvaluator`, so box and component runs use it as an ordinary model.
+//! Budgets count logical designs. Each adapter reports its own model rows in its diagnostics,
+//! which it also attaches to the returned evaluation as metadata.
+//!
+//! Prediction. `PredictionGroup` converts predicted response measures to deficits with the shared core
+//! `DeficitConversionPolicy`. Conversion scales must not depend on the current random batch, or the
+//! requirements of one design would change between batches. Observed-batch normalization is therefore
+//! rejected; estimate scales from fixed training data and supply them explicitly. A `PredictionRange`
+//! summarizes where training data exists. It does not prove accuracy between observations.
+//! A row outside the range gets positive infinity before prediction, which also overrides inactive requirements.
+//!
+//! Multi-fidelity. The approximate model evaluates every row. A decision callback selects the rows that
+//! need the detailed model, and any approximate rejection forces that replacement, because a rejected
+//! approximation is no estimate. `PhysicalFidelityPolicy` decides whether unselected rows keep their
+//! approximate physical deficits. `ScoreThresholdDecision` selects rows whose score falls in a calibrated band.
+//! An absence of observed calibration errors does not establish accuracy on untested designs.
+//!
+//! Compensation. The A-space holds the early-decision variables and the B-space the late-decision
+//! (compensation) variables. For each A-space row, `CompensationEvaluator` searches the B-space:
+//!
+//! 1. Build the enabled nearby, current, given, additional, and center B-space starts, in that order.
+//!    Remove identical deterministic starts.
+//! 2. Evaluate the starts at the current A-space design and keep the best as the incumbent.
+//!    Old deficits of another A-space design are never reused, because the model changes with the A-space.
+//! 3. Unless a valid start ends the row, refine the ranked starts with the optimizer, up to `maximum_optimizations`.
+//! 4. Evaluate each returned proposal with the base model. It replaces the incumbent only when it ranks better,
+//!    and the first valid proposal ends the row.
+//!
+//! Only evaluated starts and verified proposals can be selected. A solver trial point cannot, so a solver
+//! cannot substitute claimed deficits for real model evidence. Both selection policies rank validity first
+//! and physical feasibility second. A greedy nearest-neighbor path through the A-space rows makes earlier
+//! selected designs good warm starts for nearby rows. The default native optimizer is sequential quadratic
+//! programming with the physical deficits as inequality constraints. A returned violation means that the
+//! search found no valid design. It does not prove that compensation is impossible.
+//!
+//! ```rust
+//! use designopt_core::{DesignEvaluation, DesignEvaluator};
+//! use designopt_sso::evaluation::*;
+//! use ndarray::{Array2, ArrayView2, array};
+//!
+//! # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+//! // Performance is good when the B-space value nearly cancels the A-space value.
+//! let base = |x: ArrayView2<'_, f64>| {
+//!     let performance = Array2::from_shape_fn((x.nrows(), 1), |(row, _)| {
+//!         (x[(row, 0)] + x[(row, 1)]).abs() - 0.01
+//!     });
+//!     DesignEvaluation::new(performance, Array2::zeros((x.nrows(), 0)))
+//! };
+//! let space = CompensationSpace::new(vec![true, false], array![-2.0], array![2.0])?;
+//! let options = CompensationOptions {
+//!     retention: CompensationRetention { designs: true, ..CompensationRetention::default() },
+//!     ..CompensationOptions::default()
+//! };
+//! let mut model = CompensationEvaluator::new(base, space, options)?;
+//! let evaluation = model.evaluate(array![[1.0]].view())?;
+//! assert!(evaluation.performance_deficit()[(0, 0)] <= 0.0);
+//! let b: f64 = model.diagnostics().unwrap().samples[0].b_space_selected.as_ref().unwrap()[0];
+//! assert!((1.0 + b).abs() <= 0.01);
+//! # Ok(())
+//! # }
+//! ```
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -1289,6 +1349,10 @@ pub struct CompensationSolverEvidence {
 
 /// Native sequential quadratic programming adapter for bounded compensation with explicit physical constraints.
 /// It minimizes the configured actual performance score. Raw rejection and inactive requirements keep signed infinity.
+/// Positive physical weights scale the constraints. One more unweighted inequality excludes a model rejection in
+/// either group, so no finite objective placeholder can make rejected evidence feasible.
+/// The B-space bound widths must be finite and representable. Rescale the B-space coordinates when finite
+/// endpoints have an overflowing difference.
 #[derive(Default)]
 pub struct SequentialCompensationOptimizer {
     options: SequentialOptions,

@@ -409,7 +409,7 @@ class FamilyExecutionBehavior(unittest.TestCase):
         """An exhausted request budget closes the generator, and the result keeps only the checked start.
 
         A subproblem search stops two evaluations before its allowance, so the start check always runs
-        (designopt-sso CHANGELOG, commit 32320ee5a). With an allowance of one, the search admits no row,
+        (commit 32320ee5a). With an allowance of one, the search admits no row,
         the start check evaluates the box midpoint, and the result keeps that checked start.
         Regression: an unadmitted optimizer row or an unchecked reported proposal must never become the
         verified best design, and the generator must be closed.

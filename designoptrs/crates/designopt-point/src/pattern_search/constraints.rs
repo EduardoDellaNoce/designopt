@@ -390,6 +390,7 @@ fn improves(candidate: &Observation, current: &Observation, objective_tolerance:
 /// Supply a mutable objective, finite bounded start, public physical constraints, options, and optional progress callback.
 /// Constraint inequalities use c<=tolerance; equalities use abs(h)<=tolerance. Tolerances must be finite and nonnegative.
 /// NaN residuals and NaN/negative-infinite objectives return errors. Positive infinity rejects; negative-infinite inequalities are inactive.
+/// A summed violation that overflows from finite excesses returns `Numerical`, not a rejection or a feasibility verdict.
 /// Return actual retained objective/residual evidence, separate counts, geometric status, time, and optional history.
 /// Admit the objective row before the combined residual row. A later denial preserves charged objective work.
 /// A denied trial retains the preceding accepted witness. Errors propagate without replacement merits.

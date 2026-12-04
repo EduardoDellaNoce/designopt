@@ -898,7 +898,9 @@ fn serve_acquisition_requests<'py>(
 /// - `stop_callback(record) -> bool`: True stops the run with status "stopped".
 ///
 /// Result: `success` needs a feasible objective-threshold stop; `useful_completion` also accepts a finite
-/// feasible incumbent at the iteration limit. Actual residuals decide feasibility; surrogate predictions
+/// feasible incumbent at the iteration limit. The statuses "max_model_fits" and "max_acquisition_rows" report a
+/// surrogate work budget, independent of `max_evaluations`; neither is a success or a useful completion.
+/// Actual residuals decide feasibility; surrogate predictions
 /// never certify it. The first Python exception propagates unchanged. Native seeds do not reproduce NumPy.
 #[pyfunction(signature = (objective, bounds, *, initial_design=None, options=None, seed=0, vectorized=false, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, sampling_function=None, acquisition_function=None, acquisition_optimizer=None, exploration_update=None, model_trainer=None, stop_callback=None))]
 #[allow(

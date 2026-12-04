@@ -2,6 +2,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Bounded spreadsheet literals. The grammar reads data and never evaluates expressions.
+//!
+//! Grammar: a number (decimal syntax with an `e` or `d` exponent, `NaN`, or a signed infinity), a Boolean
+//! (`true` or `false` in any letter case), quoted text (single or double quotes; a doubled quote is one quote),
+//! a numeric matrix in brackets (spaces or commas between columns, semicolons between rows), or a cell array in
+//! braces (top-level commas and semicolons; nested values keep their shape). `[]` is a 0-by-0 matrix and `{}` an
+//! empty cell array. Other text stays text with its original white space; white-space-only text is empty text.
+//!
+//! Limits: a decimal overflow gives a signed infinity, as floating-point parsing does. This differs from the
+//! numerical CSV reader, which requires explicit infinity tokens. The writer cannot keep an empty matrix shape
+//! other than 0-by-0 or NaN payload bits; use a run archive for those. A raw blank cell and quoted empty text are
+//! different values; a caller that inherits blank configuration cells owns that rule.
 
 use crate::{Result, invalid};
 use ndarray::Array2;
@@ -44,7 +55,7 @@ impl Default for LiteralLimits {
 }
 
 /// Parse decimal/e/d-exponent numbers, Booleans, quoted strings, matrices, and nested cells.
-/// Square matrices use spaces/commas between columns and semicolons between rows.
+/// Numeric matrices use spaces/commas between columns and semicolons between rows.
 /// Cell arrays use top-level commas and semicolons. Doubled quotes escape a quote.
 /// Unknown plain text remains text. Malformed containers and exceeded limits return errors.
 /// Decimal overflow follows floating-point parsing and can produce signed infinity.

@@ -85,12 +85,22 @@ pub type InputProvider = Arc<dyn Fn() -> Result<InputSnapshot> + Send + Sync>;
 /// Matching known inputs does not verify undeclared state. Missing evidence is distinct from stale evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigurationStatus {
+    /// The evidence has a producing stamp. False means that no evidence exists, which is not stale evidence.
     pub producing_inputs_available: bool,
+    /// The producing numerical inputs, including the declared collaborator inputs, equal the current ones.
     pub inputs_match: bool,
+    /// A producing stamp exists and differs from the current inputs.
     pub inputs_changed: bool,
+    /// The match can be verified: the evaluator and any custom sampler have live, complete declarations, both now
+    /// and when the evidence was produced. Matching undeclared closures can stay current with this flag false.
+    /// For stored observations, it equals a producing stamp that matches.
     pub provenance_verifiable: bool,
+    /// The evaluator inputs have a live, complete declaration now and a complete one in the producing stamp.
     pub evaluator_inputs_verifiable: bool,
+    /// The built-in sampler produced the evidence and is still selected, or a custom sampler has a live, complete
+    /// declaration now and in the producing stamp.
     pub sampler_inputs_verifiable: bool,
+    /// A producing stamp exists and differs from the current inputs, so the evidence describes earlier inputs.
     pub results_are_stale: bool,
 }
 

@@ -1,4 +1,10 @@
 //! Enumerate set partitions and allowed complete sharing groups with an explicit search-state budget.
+//!
+//! The enumeration is a depth-first search over partial assignments. A search state is one partial
+//! assignment, counted when the search enters it. The budget stops the search before it would enter a
+//! state beyond the budget, keeps the assignments found, and reports that the enumeration is incomplete.
+//! With allowed patterns, a partial group survives only if an allowed complete pattern can extend it,
+//! so the search prunes whole subtrees that cannot give an allowed assignment.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

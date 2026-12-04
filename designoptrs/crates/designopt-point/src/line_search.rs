@@ -1,4 +1,20 @@
 //! Select finite nonnegative line steps with golden-section refinement or Armijo backtracking.
+//!
+//! Behavior: a search minimizes `phi(t) = f(x + t d)` over `0 <= t <= maximum_step`. Golden
+//! section, the default, expands or contracts trial steps until three samples bracket a local
+//! minimum, shrinks the bracket by golden-ratio comparisons, and then evaluates one guarded
+//! parabola through three samples. It accepts the parabola step only on a strict decrease.
+//! Armijo backtracking starts at `initial_step` and multiplies the step by the contraction factor
+//! until `phi(t) <= phi(0) + fraction * t * phi'(0)` holds (equality accepts).
+//!
+//! Theory: golden section needs no derivative and reduces the bracket by a fixed ratio per sample,
+//! but it assumes a unimodal line. Armijo needs the directional derivative and accepts any step
+//! with a fixed fraction of the predicted linear decrease, so it costs fewer samples. The policy
+//! changes the path and can change solution quality. Trial points are clipped to the bounds and
+//! snapped to a reached finite face, so an accepted trial is the stored endpoint and needs no
+//! second call. A `+inf` merit from an evaluator search ranks after every finite value, so the
+//! trial is rejected. The search result says whether the line search accepted a step; it does not
+//! certify stationarity.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

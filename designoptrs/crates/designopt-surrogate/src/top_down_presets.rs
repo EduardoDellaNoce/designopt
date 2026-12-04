@@ -1,30 +1,4 @@
 //! Top-down model-type presets: one value selects a matched default model and default regional selector.
-//!
-//! Behavior: [`TopDownModelType`] names one of two model families. [`TopDownModelType::default_model`] returns an
-//! unfitted model of that family. [`TopDownModelType::default_selector`] returns the regional selector that matches
-//! it. The caller installs one selector in each selector slot of [`crate::ScheduledTopDownStrategy`] and returns the
-//! model from the factory of `train_learning_workflow`. A model or selector that the caller supplies replaces only its
-//! own default. The presets do not change the schedule: [`crate::ScheduledTopDownStrategy::new`] keeps individual
-//! limits on every third round and exploration off, as the DesignOptPy top-down defaults do.
-//!
-//! | Model type | Default model | Limit requests | Exploration requests |
-//! | --- | --- | --- | --- |
-//! | `gaussian` | `GaussianProcessSurrogate::default()` | `sample_limit_optimal_acquisition`: 10 starts, exploration factor 0.5 | `sample_exploration_optimal_acquisition`: 10 starts, pure uncertainty under the region constraint |
-//! | `point-prediction` | `NeuralNetworkSurrogate::cascade_forward(None)` | `sample_limit_random`: random pool, maximin selection | `sample_exploration_random`: random pool, maximin selection |
-//!
-//! A random pool without an explicit size has `min(1_000_000, floor(53_687_091 / (3 d + 8)))` rows for design width `d`
-//! ([`crate::default_candidate_count`]).
-//!
-//! Theory: the optimal-acquisition samplers maximize an acquisition that weights the predictive deviation,
-//! so they need a model that predicts a deviation. A Gaussian process predicts one. A neural network predicts
-//! only a mean. Its random-pool samplers therefore read only predicted means. They draw a random pool and keep the
-//! rows whose predicted mean is near a limit (limit requests) or inside the requested region (exploration requests).
-//! Among these rows, they pick the row whose nearest training design is farthest away. This rule is maximin selection.
-//! Each preset pairs a model with samplers that read only what that model predicts.
-//!
-//! DesignOptPy selects the same pairs with `train_top_down_mapping(model_type=...)` and the same two exact names.
-//! The native optimizers and random generators differ from SciPy and NumPy, so seeded runs of the two libraries
-//! propose different designs. A preset is a starting choice. It does not certify the accuracy of the trained model.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -43,7 +17,48 @@ use rand::RngCore;
 /// Family of the default model and the default regional selectors of a top-down run.
 ///
 /// The interface names are `"gaussian"` and `"point-prediction"`, the DesignOptPy `model_type` values.
-/// See the module documentation for the table of models and samplers.
+/// Behavior: [`TopDownModelType`] names one of two model families. [`TopDownModelType::default_model`] returns an
+/// unfitted model of that family. [`TopDownModelType::default_selector`] returns the regional selector that matches
+/// it. The caller installs one selector in each selector slot of [`crate::ScheduledTopDownStrategy`] and returns the
+/// model from the factory of `train_learning_workflow`. A model or selector that the caller supplies replaces only its
+/// own default. The presets do not change the schedule: [`crate::ScheduledTopDownStrategy::new`] keeps individual
+/// limits on every third round and exploration off, as the DesignOptPy top-down defaults do.
+///
+/// | Model type | Default model | Limit requests | Exploration requests |
+/// | --- | --- | --- | --- |
+/// | `gaussian` | `GaussianProcessSurrogate::default()` | `sample_limit_optimal_acquisition`: 10 starts, exploration factor 0.5 | `sample_exploration_optimal_acquisition`: 10 starts, pure uncertainty under the region constraint |
+/// | `point-prediction` | `NeuralNetworkSurrogate::cascade_forward(None)` | `sample_limit_random`: random pool, maximin selection | `sample_exploration_random`: random pool, maximin selection |
+///
+/// A random pool without an explicit size has `min(1_000_000, floor(53_687_091 / (3 d + 8)))` rows for design width `d`
+/// ([`crate::default_candidate_count`]).
+///
+/// Theory: the optimal-acquisition samplers maximize an acquisition that weights the predictive deviation,
+/// so they need a model that predicts a deviation. A Gaussian process predicts one. A neural network predicts
+/// only a mean. Its random-pool samplers therefore read only predicted means. They draw a random pool and keep the
+/// rows whose predicted mean is near a limit (limit requests) or inside the requested region (exploration requests).
+/// Among these rows, they pick the row whose nearest training design is farthest away. This rule is maximin selection.
+/// Each preset pairs a model with samplers that read only what that model predicts.
+///
+/// DesignOptPy selects the same pairs with `train_top_down_mapping(model_type=...)` and the same two exact names.
+/// The native optimizers and random generators differ from SciPy and NumPy, so seeded runs of the two libraries
+/// propose different designs. A preset is a starting choice. It does not certify the accuracy of the trained model.
+///
+/// The caller installs the preset, so each defining choice stays visible:
+///
+/// ```
+/// use designopt_surrogate::*;
+///
+/// let model_type = TopDownModelType::PointPrediction;
+/// let mut limit = model_type.default_selector();
+/// let mut exploration = model_type.default_selector();
+/// let mut strategy = ScheduledTopDownStrategy::new(ResponseLimits::broadcast(0.2, 0.6, 1)?);
+/// strategy.limit_selector = Some(&mut limit);
+/// strategy.exploration_selector = Some(&mut exploration);
+/// // This closure is the model factory of `train_learning_workflow`.
+/// let factory = || -> Result<TopDownModel> { Ok(model_type.default_model()) };
+/// assert!(matches!(factory()?, TopDownModel::PointPrediction(_)));
+/// # Ok::<(), DesignOptError>(())
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TopDownModelType {

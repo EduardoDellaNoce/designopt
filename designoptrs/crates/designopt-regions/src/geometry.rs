@@ -2,6 +2,13 @@
 //!
 //! Convex comparisons use vertex-to-set linear programs in normalized domain coordinates.
 //! Corner comparisons use canonical exposed coordinate faces, including isolated boundary pieces.
+//! Box descriptions (also pending hull boxes and uncut planar boxes) compare rounded endpoints directly,
+//! without enumerating corners. Descriptions are rounded to `GeometryWorkPolicy::precision_digits`.
+//!
+//! The distance programs use Bland's pivot rule, whatever the public simplex default. Bland's rule
+//! prevents cycling on the degenerate models that vertex-to-set distances produce, but it can need more
+//! pivots. Work limits report `WorkLimit`; they never select a cheaper geometry rule. A positive explicit
+//! membership tolerance returns `MembershipTolerance` for nominal vertex comparisons.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

@@ -3,6 +3,14 @@
 //! Rejection output is independent uniform output from the region when the proposal box contains it.
 //! Hit-and-run output follows a Markov chain. Finite chains can remain correlated and are not independent draws.
 //! Corner chords retain every line interval; disconnected intervals are not silently discarded.
+//!
+//! Measures: undefined geometry returns `None` for the value, the standard error, the interval, and the
+//! inside count, with zero work; it never reports a measured zero. An exact measure returns a degenerate
+//! interval without membership work. A final underflow gives zero; a final overflow stays unavailable.
+//! A Monte Carlo estimate keeps the actual inside count and the binomial standard error. Its interval is
+//! the Wilson score interval, which stays nonzero at zero or full hits, where the standard error is zero.
+//! An immutable region caches inside counts by sample count and seed, so a new confidence level reuses
+//! them; evidence or geometry changes clear the cache.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -537,7 +545,8 @@ pub struct MeasureOptions {
     pub confidence_level: f64,
     /// Ignore a cached inside count when true. Default false.
     pub refresh: bool,
-    /// Positive uniform proposal count. None uses the region's evidence-derived default.
+    /// Positive uniform proposal count. None uses the region's default: for a cut region, its
+    /// `measure_samples` option or `measure_estimation_factor` rows per evidence row; otherwise 10000.
     pub number_samples: Option<usize>,
     /// Seed of the local generator. Caller random state is not used.
     pub seed: u64,

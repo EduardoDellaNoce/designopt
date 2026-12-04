@@ -499,6 +499,7 @@ fn pareto_iteration_to_python<'py>(
 /// Progress receives copied generation records and returns a Boolean stop request.
 /// Return finite nondominated archive rows, optional populations, exact counts,
 /// status, seed, and elapsed seconds. Archive stall does not prove front completeness.
+/// An archive stall reports `status` `converged` and keeps `solver_status` `archive_stall`.
 /// Dominance tolerance and archive change use raw objective units.
 /// With vectorized=True the objective receives one 2-D array of design rows per call and
 /// returns a 2-D array with one objective row per design; complete batches then form one call.

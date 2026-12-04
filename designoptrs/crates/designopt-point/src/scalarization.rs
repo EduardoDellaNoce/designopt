@@ -1,4 +1,25 @@
 //! Select weighted objective terms and aggregate finite sample-major response matrices.
+//!
+//! Behavior: each response column becomes one weighted term per sample row. The configured targets
+//! decide the term, before any arithmetic:
+//!
+//! - with a lower or upper limit: the weighted positive violation divided by the normalization
+//!   (both violations added when both limits exist);
+//! - otherwise, with a nominal target: the weighted absolute deviation from it;
+//! - otherwise: the weighted raw value.
+//!
+//! Linear aggregation sums the signed terms, quadratic aggregation sums their squares, and
+//! worst-case aggregation takes their signed maximum. The term-definition masks (`has_nominal`,
+//! `has_lower`, `has_upper` of `ObjectiveBaseTerms`) state this selection rule as data.
+//!
+//! Theory: a limit expresses "good enough", so a satisfied limit contributes zero and a violated
+//! limit dominates nominal and raw terms. Normalization puts violations of different units on a
+//! comparable scale. Every selected operation must stay inside finite
+//! `f64` arithmetic, or the call returns `Numerical`; no NaN or infinity becomes a score. Only the
+//! selected families are computed, so an overflow in an unused family cannot change the result.
+//! Response targets are not design bounds, and a scalar score certifies neither feasibility nor an
+//! optimum.
+
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -16,7 +37,8 @@ use ndarray::{Array1, Array2, ArrayView2};
 pub struct ScalarizationOptions {
     /// Optional finite signed weights, applied before quadratic aggregation.
     pub weights: Option<Array1<f64>>,
-    /// Optional positive finite divisors used only for limit violations.
+    /// Optional positive finite divisors used only for limit violations. An omitted divisor uses the
+    /// first positive finite value among the limit width, `|upper|`, `|lower|`, `|nominal|`, and one.
     pub normalization: Option<Array1<f64>>,
     /// Optional absolute-deviation targets. NaN omits a nominal target.
     pub nominal: Option<Array1<f64>>,

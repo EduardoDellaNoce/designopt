@@ -1,4 +1,17 @@
 //! Group witnessed subsets and retain explicit unresolved coverage and operation counts.
+//!
+//! Clique grouping records each pair of variants as witnessed, unresolved, or certified impossible.
+//! Pairwise feasibility does not prove that a larger group is feasible, so every accepted group needs a
+//! verified joint witness. Unresolved pairs stay eligible, because a search miss proves nothing.
+//! The clique methods differ in how they retry after a failed joint search. None certifies a minimum cover.
+//!
+//! Each call keeps a memo of conclusive subsets. A verified witness or a certified emptiness is reused,
+//! and a certified empty subset also rejects every superset, because a superset of an empty
+//! intersection is empty. Search misses are retried by default, because a retry can succeed.
+//!
+//! Random grouping samples the proposal envelope and counts which regions accept each row after the
+//! domain and physical filters. The pattern with the largest coverage wins. Commonality validation grows
+//! subsets in increasing cardinality, so certified failures prune their supersets before they are searched.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

@@ -4,6 +4,33 @@
 //! that method returns. Services own their native probe and accounting rules.
 //! `OwnerThreadCell` keeps host state on its creating thread behind a handle
 //! that native values, such as a frozen dynamic region, can carry across threads.
+//!
+//! Host callback protocol:
+//! - Every callback receives a positional list and a temporary native scope. The arguments are borrowed for that
+//!   invocation; clone a value before keeping it. Scope services take raw arguments without the operation envelope,
+//!   and they expire when the callback returns.
+//! - Objects and callbacks stay on their creating thread. A frozen dynamic region is the exception: native code can
+//!   move it to a worker thread, but a query there returns a region callback failure and runs no host code. A region
+//!   dropped on another thread releases its host state on the owner thread at the next region construction there.
+//! - A probe that the native ledger denies returns None, and the callback must then return None at once. The adapter
+//!   restores the native denial before it parses a derivative or a selected point.
+//! - With `vectorized=True`, a point objective receives one matrix with one design per row and returns one value per
+//!   row. The solver then sends each complete independent batch in one call (a population generation, a derivative
+//!   stencil, or a complete poll). The counted rows stay the same; `objective_batches` and `constraint_batches` count
+//!   the calls.
+//! - Plain-value callbacks: a distance function maps `[first, second]` to the distance matrix; a variant scorer
+//!   (`variant_good`, `variant_bad`) maps `[deficits, weights]` to one score per row; a truss modulus function maps
+//!   the modulus matrix to a matrix of the same shape; a `training_weight_function` maps
+//!   `[measures, lower_limits, upper_limits]` to one weight per fit row.
+//! - The custom method of moving asymptotes (MMA) solver receives the objective, the initial variables, the bounds,
+//!   and the constraints as four separate arguments.
+//! - Foreign family callbacks receive each supplied option channel as a separate appended record, in place of
+//!   Python keyword expansion.
+//! - Callback surrogates need explicit fit, predict, and snapshot providers. The snapshot provider must detach
+//!   mutable captures, because fitted models are retained.
+//! - A dynamic region takes a working copy of its provider for each query; by default the copy calls the host
+//!   snapshot callback. `stateless=true` promises that no provider callback keeps mutable state, so copies share the
+//!   callbacks without a host call. A wrong promise lets one query change the result of another.
 
 use crate::error::merge_details;
 use crate::{BridgeError, BridgeResult, ErrorKind, PlainValue, Value};

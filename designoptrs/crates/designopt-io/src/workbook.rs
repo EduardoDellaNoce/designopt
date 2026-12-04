@@ -9,6 +9,10 @@
 //! `read_workbook_with_cell_fills` reads the values and the fills of one sheet from one read of the file.
 //! Rows and columns use zero-based positions. Trailing blank rows and columns are omitted on reading.
 //! Reserved text markers preserve nonfinite numbers and typed dates/errors when this crate writes them.
+//! Excel cannot store NaN or infinity as a number, so the writer writes text that starts with `__designopt_io_v1__:`.
+//! Literal text with that prefix is escaped with a `text:` tag. NaN payloads and signed zero are not guaranteed to
+//! survive XLSX export; use a run archive for bit-exact storage. Dates from external files are the text that
+//! calamine supplies, and an Excel date can be a serial number. No date system is converted.
 //! An OpenDocument file passes the bounded preflight of the private `opendocument` module before calamine
 //! parses it: the archive checks, a streaming scan of `content.xml` that bounds every sheet, and the grid rule.
 
@@ -351,8 +355,8 @@ fn is_opendocument(path: &Path) -> bool {
 /// Inputs: the file path and the resource limits. Output: every sheet in workbook or document order.
 /// A path whose suffix is `.ods` in any letter case is an OpenDocument spreadsheet; every other path is an
 /// Office Open XML workbook. Formula cells return cached results. No formula, macro, or external link is executed.
-/// An `.ods` file passes the OpenDocument preflight first, which bounds every sheet (see the module documentation
-/// and `designopt-io/README.md`). Its error results read as `CellValue::Error`, and its empty text as `Empty`.
+/// An `.ods` file passes the OpenDocument preflight first, which bounds every sheet (see the module documentation).
+/// Its error results read as `CellValue::Error`, and its empty text as `Empty`.
 pub fn read_workbook(path: impl AsRef<Path>, limits: &WorkbookLimits) -> Result<WorkbookData> {
     read_workbook_without_sheets(path, limits, &[])
 }

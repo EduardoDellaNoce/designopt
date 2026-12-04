@@ -184,7 +184,7 @@ impl DynamicCutPayload for IntervalCut {
 }
 
 /// Interval `[0, upper]` whose proposal cuts at 0.5 in a trial and at 0.1 in the final update.
-/// `DYNAMIC_REGIONS.md` allows a provider to separate the two.
+/// The `DynamicRegionProvider` contract allows a provider to separate the two.
 #[derive(Clone)]
 struct TrialDiffersFromFinal {
     upper: f64,

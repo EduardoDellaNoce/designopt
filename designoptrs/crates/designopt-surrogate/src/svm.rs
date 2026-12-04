@@ -3,6 +3,16 @@
 //! Each fold computes its own weighted center and sample scale. Validation rows never set these values.
 //! The native dual solvers keep equality-preserving updates. Their convergence evidence comes from a certificate
 //! that widens the final gap by the rounding of the recomputed gradient and of the equality constraint.
+//!
+//! Class priors: by default each class receives half of the total observation weight, so a rare class is not
+//! ignored. The center and the sample variance use these weights, with the denominator `1 - sum(w^2)`.
+//!
+//! Search: the default draws 50 log-uniform pairs of box constraint and kernel scale in `[1e-3, 1e3]` and scores
+//! each pair by the average of the two pooled out-of-fold class recalls (balanced accuracy), which does not
+//! reward predicting the majority class. The first best pair is refitted on all rows. Each fit restarts its own
+//! seeded ChaCha8 stream, so the search does not consume the workflow sampling stream; NumPy draws other values,
+//! so seeded pairs can differ from DesignOptPy. A fixed fit (`hyperparameter_trials = None`) is cheaper but can
+//! classify worse.
 
 use crate::dual_certificate::{DualPoint, Verdict, certify, compensated_product};
 use crate::gaussian_process::transform;
@@ -33,7 +43,8 @@ pub struct SvmClassifierOptions {
     pub coefficient: f64,
     pub standardize: bool,
     pub balance_classes: bool,
-    /// Random `(C, kernel_scale)` trials. None selects one fixed fit. Each count must be positive.
+    /// Random log-uniform `(C, kernel_scale)` trials in `[1e-3, 1e3]`. Default 50. None selects one fixed fit.
+    /// Each count must be positive.
     pub hyperparameter_trials: Option<usize>,
     /// Seed for each fit's independent search stream. It does not consume the workflow sampling stream.
     pub search_seed: u64,

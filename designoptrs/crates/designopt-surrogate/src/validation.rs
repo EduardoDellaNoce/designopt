@@ -1,6 +1,53 @@
 //! Held-out prediction and model selection with observation-aligned scoring.
-
-#![doc = include_str!("../VALIDATION.md")]
+//!
+//! Behavior: [`cross_validate`] and [`select_model`] first remove paired rows with nonfinite values, once, and
+//! keep the original relative order of the accepted rows. Each fold fits a fresh model without its validation
+//! rows and predicts them; the predictions are placed back at their accepted-row positions before scoring, so
+//! fold order never reorders the scoring arrays. Selection scores every candidate on the same folds, keeps the
+//! first lowest finite loss, and fits that candidate on all accepted rows. The work is at most
+//! `candidates * folds + 1` fits; there is no fit cap. A numerical fit or prediction failure excludes its
+//! candidate with evidence; configuration and loss-callback errors propagate.
+//!
+//! Theory: a held-out prediction estimates how a model predicts data it has not seen, so comparing
+//! candidates on the same held-out rows ranks their predictive quality, not their fit to training data.
+//! Fitting weights (`training_weights`) and scoring weights (`diagnostic_weights`) are independent: one
+//! changes the fitted models, the other only the comparison. A quadratic matrix weight is `W` in `r^T W r`
+//! and is never inverted; for observation covariance `Sigma`, the usual choice is `Sigma^-1`, which the caller
+//! must supply. An explicit [`ValidationPlan`] may omit rows from a training set, for example correlated
+//! neighbors of the validation rows, to limit information leakage; that also reduces fitting data.
+//! The loss decides the winner: for truth `[0, 0, 0, 0]`, predictions `[0, 0, 0, 4]` have MSE 4 and mean
+//! absolute error 1, while `[1.5, 1.5, 1.5, 1.5]` have MSE 2.25 and mean absolute error 1.5. No score proves
+//! model validity outside the observed data.
+//!
+//! ```
+//! use designopt_surrogate::{
+//!     CrossValidationOptions, LinearSurrogate, ModelCandidate, ModelSelectionOptions,
+//!     PolynomialSurrogate, Result, select_model,
+//! };
+//! use ndarray::{ArrayView2, array};
+//!
+//! let samples = array![[0.0], [1.0], [2.0], [3.0], [4.0], [5.0]];
+//! let measures = samples.mapv(|x| x * x);
+//! let mut candidates = vec![
+//!     ModelCandidate::new("linear", || Box::new(LinearSurrogate::default())),
+//!     ModelCandidate::new("quadratic", || Box::new(PolynomialSurrogate::default())),
+//! ];
+//! let options = ModelSelectionOptions {
+//!     validation: CrossValidationOptions { folds: 2, ..Default::default() },
+//!     ..Default::default()
+//! };
+//! // A custom loss owns its weighting. It is first checked on (truth, truth) before any fit.
+//! let mut mean_absolute_error = |truth: ArrayView2<'_, f64>, predicted: ArrayView2<'_, f64>| -> Result<f64> {
+//!     Ok(truth.iter().zip(predicted.iter())
+//!         .map(|(actual, estimated)| (actual - estimated).abs()).sum::<f64>() / truth.len() as f64)
+//! };
+//! let selected = select_model(
+//!     &mut candidates, samples.view(), measures.view(), &options,
+//!     Some(&mut mean_absolute_error),
+//! )?;
+//! assert_eq!(selected.selected_index, 1);
+//! # Ok::<(), designopt_surrogate::DesignOptError>(())
+//! ```
 
 use crate::protocol::validate_weights;
 use crate::{
@@ -600,7 +647,8 @@ pub type ModelSelectionLoss<'a> = dyn for<'truth, 'prediction> FnMut(
 /// One complete plan is reused for every candidate. Training sets are never replaced by complements.
 /// Weights address raw input rows. Every fold receives its exact training vector or quadratic matrix block.
 /// The final fit receives every accepted row and the complete accepted training-weight block.
-/// Numerical failures exclude candidates with evidence. Configuration errors and callback errors propagate.
+/// Numerical failures exclude candidates with evidence; when every candidate fails, selection returns a numerical
+/// error. Configuration errors and callback errors propagate.
 /// Callback errors and nonfinite scalar losses are input/callback failures, not failed-model scores.
 /// `options.validation.refit_all_rows` must stay true, because the result always holds the all-rows model.
 /// The fits run on the calling thread in candidate and fold order, so `options.validation.workers` must be one;

@@ -35,8 +35,12 @@ pub enum LearningSnapshotMode {
 /// Positive one-based snapshot interval. Full-model mode requires cadence one and final retention.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LearningSnapshotPolicy {
+    /// Default `FullModels`. `MetricsOnly` copies no model.
     pub mode: LearningSnapshotMode,
+    /// Keep update one and every `cadence`-th productive update. Empty rounds do not advance it. Default 1.
     pub cadence: usize,
+    /// Also keep the final pre-update state. Off-cadence state is then held as one pending copy, which only
+    /// `final_checkpoint` receives. False avoids these copies. Default true.
     pub retain_final: bool,
 }
 

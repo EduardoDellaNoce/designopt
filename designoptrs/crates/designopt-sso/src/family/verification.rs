@@ -6,6 +6,9 @@
 //! The feasibility test of each check always evaluates its callbacks again. With the cost reuse of
 //! `VerificationModel::reuse_evaluated_costs`, a check takes its cost from an earlier cost evaluation
 //! of the same solve at the same design bits.
+//!
+//! The local solver needs finite rows, so at the solver boundary only an inactive `-inf` inequality becomes `-1` and a rejecting
+//! `+inf` becomes `+1`. The checks read the raw residuals, and an infinite equality rejects the design.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

@@ -1,4 +1,14 @@
 //! Linear and total-degree polynomial regression with weighted minimum-norm fitting.
+//!
+//! Generalized fitting minimizes `r^T W r` with the supplied matrix as a direct residual weight, not an inverse
+//! covariance. Only the symmetric part `(W + W^T) / 2` matters, because an antisymmetric part adds zero to the
+//! quadratic form. After scaling `W` by its largest magnitude, eigenvalues below `-n eps max|lambda|` mark a
+//! truly negative weight direction and fail; smaller negative values are roundoff and are clipped to zero.
+//! Minimum-norm singular value decomposition handles deficient rank.
+//!
+//! A polynomial fit or prediction block checks the term count, then the estimated feature bytes
+//! `8 ((2 rows + 3 dimensions + 2)(terms - 1) + rows)`, before it enumerates or allocates features. The estimate
+//! excludes the solver workspace, coefficients, and predictions, so it is not a process memory limit.
 
 use crate::linalg::{PREDICTION_BLOCK_ROWS, array, dense, least_squares, predict_in_blocks};
 use crate::protocol::{unfitted, validate_query};

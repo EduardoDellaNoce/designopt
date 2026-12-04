@@ -4,6 +4,49 @@
 //! `xᵀQx + cᵀx + constant`. Rows describe `Ax <= b` and `Ex = d`.
 //! Bounds can be infinite. All coefficients and right-hand sides must be finite.
 //! Dense arithmetic suits small and moderate models. Results retain numerical certificates.
+//!
+//! Behavior: [`solve_linear_program`] is a two-phase simplex method. It scales and shifts each
+//! coordinate so that its finite lower bound is the origin, adds slack and artificial variables,
+//! minimizes the artificial sum (Phase I) to find a feasible basis, and then minimizes the objective
+//! (Phase II). It needs no start. [`solve_quadratic_program`] is a convex active-set method. It
+//! repairs an infeasible start with the simplex solver, keeps the active constraints as a working
+//! set, steps to the minimum of the quadratic model in the tangent space of that set or to the
+//! first blocking inequality, and releases an inequality whose multiplier has a material negative
+//! sign. The callback routes ([`solve_linear_program_callbacks`] and its quadratic partner) first
+//! recover the coefficients from bounded probes (see the `coefficients` module), check them on
+//! independent designs, and solve the recovered model.
+//!
+//! Theory: a linear program attains its optimum at a vertex, and each simplex pivot moves to an
+//! adjacent vertex that does not increase the objective. A convex quadratic program is solved when
+//! the Karush-Kuhn-Tucker (KKT) conditions hold: feasibility, gradient balance, nonnegative
+//! inequality multipliers, and complementary slackness. A floating-point tableau cannot prove these
+//! facts by itself, so every status needs a certificate in caller units: `Optimal` needs feasibility,
+//! the KKT residuals, and a finite weak-duality bound; `Infeasible` needs a separating combination
+//! of rows; `Unbounded` needs a feasible origin and an improving ray with exact slope signs. When a
+//! certificate is uncertain, the status is `NumericalError`, never a false classification.
+//! Limits: no sparse factorization, presolve, or exact arithmetic; extreme magnitudes can give
+//! `NumericalError`. Callback certificates concern the recovered model, not the callback itself.
+//!
+//! ```rust
+//! use designopt_point::programming::{
+//!     LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, solve_linear_program,
+//! };
+//! use ndarray::{Array1, Array2, array};
+//!
+//! // Minimize -3 x0 - 2 x1 subject to x0 + x1 <= 4, x0 <= 2, and x >= 0.
+//! let mut program = LinearProgram::new(
+//!     array![-3.0, -2.0],
+//!     ProgramBounds::new(array![0.0, 0.0], array![f64::INFINITY, f64::INFINITY])?,
+//! )?;
+//! program.constraints = LinearConstraints::new(
+//!     array![[1.0, 1.0], [1.0, 0.0]], array![4.0, 2.0],
+//!     Array2::zeros((0, 2)), Array1::zeros(0),
+//! )?;
+//! let result = solve_linear_program(&program, &SimplexOptions::default())?;
+//! assert!(result.success);
+//! assert!((result.point[0] - 2.0).abs() < 1e-9 && (result.point[1] - 2.0).abs() < 1e-9);
+//! # Ok::<(), designopt_core::DesignOptError>(())
+//! ```
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -179,7 +222,7 @@ impl LinearProgram {
 
 /// Describe `xᵀQx + linearᵀx + constant` with numerically convex symmetric Q.
 ///
-/// The Hessian is `Q + Qᵀ`. The solver uses the symmetric part of Q.
+/// The Hessian is `Q + Qᵀ`, so pass half of a symmetric Hessian as Q. The solver uses the symmetric part of Q.
 /// Positive semidefinite means nonnegative curvature in every design direction.
 #[derive(Clone, Debug)]
 pub struct QuadraticProgram {
@@ -454,8 +497,8 @@ pub struct InfeasibilityCertificate {
 /// Describe one Phase-I multiplier candidate that the simplex built and tested for an infeasibility proof.
 ///
 /// The solver lists the candidates in build order: the plain basis dual, then the dual with a small coefficient margin.
-/// The multipliers are the ones that the verifier tested: the short-grid form (see `programming.md`, "Native two-phase
-/// simplex") for the plain candidate, the unrounded form for the margin candidate. So `contradiction` and
+/// The multipliers are the ones that the verifier tested: the short-grid form for the plain candidate, the unrounded
+/// form for the margin candidate. So `contradiction` and
 /// `stationarity_residual` can be recomputed from the listed multipliers alone. The short-grid form divides the
 /// unrounded multipliers by one positive scalar (the smallest significant magnitude), rounds each ratio to a multiple
 /// of `2^-20`, and sets each entry of magnitude at most `2^-30` of the largest one to zero. It is therefore close to

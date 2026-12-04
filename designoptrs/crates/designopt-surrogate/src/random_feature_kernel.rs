@@ -2,6 +2,15 @@
 //!
 //! This learner has a different loss from kernel ridge regression. Keep their names and fitted states distinct.
 //! Normalize relative observation weights, standardize by their unbiased sample spread, map features, then solve the bounded dual.
+//!
+//! Theory: the map `sqrt(2 / D) cos(W^T u + phase)`, with Gaussian frequencies of deviation `sqrt(2) / kernel_scale`
+//! and uniform phases, approximates the Gaussian kernel `exp(-||u - v||^2 / kernel_scale^2)` (random Fourier
+//! features). A linear model in these features then minimizes
+//! `lambda / 2 ||parameters||^2 + sum(w_i max(0, |residual_i| - epsilon))` after the response median is
+//! subtracted. Exact dual coordinate steps solve it; convergence is declared on the projected subgradient
+//! residual after a full sweep. The approximation trades accuracy for work. Exactly constant columns keep
+//! scale one, so rounding noise is not amplified. The native ChaCha stream differs from scikit-learn, so equal
+//! seeds give other features there.
 
 use crate::protocol::{normalized_observation_weights, unfitted, validate_query};
 use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData};
@@ -22,8 +31,9 @@ pub struct RandomFeatureKernelOptions {
     pub regularization: Option<f64>,
     /// None uses Hazen interquartile range/13.49, or 0.1 when that spread is zero.
     pub epsilon: Option<f64>,
+    /// Maximum dual sweeps. Default 1000. The limit keeps the last finite iterate and reports nonconvergence.
     pub maximum_iterations: usize,
-    /// Maximum projected dual coordinate optimality residual for declared convergence.
+    /// Maximum projected dual coordinate optimality residual for declared convergence. Default 1e-4.
     pub tolerance: f64,
     pub seed: u64,
     pub retain_history: bool,

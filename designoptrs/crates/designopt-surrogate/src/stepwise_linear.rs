@@ -1,12 +1,20 @@
 //! Independent hierarchical stepwise regression using partial F-tests.
 //!
 //! Start with an intercept. Add significant terms before considering removals.
-//! Fit on raw coordinates by weighted minimum-norm least squares. Interactions require both main effects.
+//! Fit on raw coordinates by weighted minimum-norm least squares. Interactions require both main effects,
+//! and a main effect cannot leave while an included interaction uses it.
 //!
 //! Each step scores every eligible candidate term by a partial F-test and then decides one move.
 //! The default screening fits every trial model by singular value decomposition (SVD).
 //! Projection screening scores the candidates from a QR basis of the current design and refits the best
 //! candidate by SVD, or the next ranked ones while a refit is untestable; see [`StepwiseScreening`].
+//!
+//! A nested-model test uses `F = ((SSE_small - SSE_large) / q) / (SSE_large / (n - rank_large))`, with `q` the
+//! rank increase and `n` the positive-weight observations. A test without positive `q` or residual degrees of
+//! freedom is undefined and changes nothing. The first term with the smallest p-value enters; when none
+//! qualifies, the first term with the largest p-value leaves. A return to an earlier term set, or a failed
+//! p-value calculation, returns a numerical error instead of cycling or changing the selection. Greedy F-tests
+//! do not guarantee the best subset.
 
 use crate::linalg::least_squares;
 use crate::protocol::{unfitted, validate_query};
@@ -80,7 +88,9 @@ pub enum StepwiseScreening {
 /// Strict entry/removal thresholds. Require `0 < p_enter < p_remove < 1`.
 #[derive(Debug, Clone)]
 pub struct StepwiseLinearOptions {
+    /// Add a term only when its p-value is strictly below this value. Default 0.05.
     pub p_enter: f64,
+    /// Remove a term only when its p-value is strictly above this value. Default 0.10.
     pub p_remove: f64,
     pub upper: StepwiseUpper,
     /// Retain accepted add/remove terms and their partial F-test p-values.

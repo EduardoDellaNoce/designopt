@@ -224,6 +224,35 @@ fn adapt_growth(
 /// Exploration grows before sampling. Consolidation repeats sampling/trimming without growth.
 /// The generator type must own its state (`'static`), so the run can record a `ChaCha8Rng` start state in
 /// `initial_rng_state`.
+///
+/// # Algorithm
+///
+/// 1. During exploration, move each face outward by the growth rate times its domain side length.
+/// 2. Sample the grown box uniformly and evaluate every requested row.
+/// 3. Score the deficits and label each row good, physically feasible, acceptable, and useful.
+/// 4. Keep the prior box when the sample cannot support a valid trim.
+/// 5. Trim the rejected rows (`trim_box`) and protect jointly acceptable and useful rows when possible.
+/// 6. Adapt the growth rate only when purity and the measured geometric increase support the calculation.
+/// 7. During consolidation, repeat sampling and trimming without growth.
+///
+/// Sampled purity is the acceptable fraction of the evaluated rows. It is evidence about evaluated designs,
+/// not a proof that every unsampled design in the box is acceptable. An iteration or evaluation limit does
+/// not imply convergence.
+///
+/// # Progress records
+///
+/// The run writes records through the `log` facade with the target `designopt_sso::workflow`. `PHASE` is
+/// `exploration` or `consolidation`, `N` is the one-based iteration of the phase, and numbers use
+/// `designopt_core::format_general` with six digits, the `%.6g` of DesignOptPy, so both implementations write
+/// the same text. The records change no decision, count, result, or seeded draw, and they do not depend on
+/// `retain_history`. The application selects them through its `log` backend; there is no per-run option.
+/// - `Debug`, after labeling: `box SSO PHASE iteration N counts: samples=S good=G physically_feasible=F acceptable=A useful=U joint=J`.
+/// - `Warn`, on a rollback: `box SSO PHASE iteration N kept the prior box because the sample was unsuitable for
+///   trimming`, with `; the growth rate is reduced to RATE` when the rate fell.
+/// - `Info`, after the iteration record: `box SSO PHASE iteration N: purity=P measure=M`, where `M` is the
+///   measure that the run keeps after the iteration.
+/// - `Warn`, once at the end of a `NoValidSample` run without any acceptable row: `box SSO found no acceptable
+///   sampled design in any iteration; check that the initial design satisfies the requirements`.
 pub fn optimize_box<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
     evaluator: &mut E,
     initial: &DesignBox,
