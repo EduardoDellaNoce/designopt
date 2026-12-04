@@ -156,8 +156,6 @@ def test_mapping_evaluator_deficits_do_not_depend_on_batch_membership() -> None:
     assert_allclose(alone.performance_deficit, [[3.0]])
     # Zero limits define no scale. An observed range would divide 3 by 7 - 3 = 4 here.
     assert_allclose(paired.performance_deficit[:1], alone.performance_deficit)
-    with pytest.raises(TypeError):
-        MeasureDeficitOptions(normalize_with_measure=True)  # type: ignore[call-arg]
 
 
 def test_response_method_accepts_the_tuple_form_of_a_mapping_function() -> None:

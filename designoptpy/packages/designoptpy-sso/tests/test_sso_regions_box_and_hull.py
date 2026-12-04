@@ -105,7 +105,6 @@ def test_bounding_box_fit_and_growth() -> None:
     # Growth by 0.2 moves each face and clips it to [0, 1].
     grown = region.expanded(0.2)
     assert grown.box is not None
-    assert grown.box is not None
     np.testing.assert_allclose(grown.box.as_array(), [[0, 0.1], [0.9, 1]])
 
 

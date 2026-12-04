@@ -1142,7 +1142,6 @@ def test_option_facade_binds_callback_payloads_and_independent_save_flags() -> N
         },
     )
     assert isinstance(options, BoxSsoOptions)
-    assert isinstance(options, BoxSsoOptions)
     assert options.measure is not None
     assert options.measure(Box(np.zeros(2), np.ones(2)), 0.5) == pytest.approx(1.5, abs=1e-12)
     assert options.save_design_score
@@ -1170,7 +1169,6 @@ def test_option_facade_applies_payloads_to_default_callbacks() -> None:
     assert box_options.measure(Box(np.zeros(2), np.array([2.0, 3.0])), 0.5) == pytest.approx(
         6.0, abs=1e-7
     )
-    assert box_options.trimmer is not None
     assert box_options.trimmer is not None
     trimmed, _ = box_options.trimmer(
         np.array([[0.0], [1.0]]),
@@ -1378,7 +1376,6 @@ def test_component_iteration_retains_each_geometry_field_independently() -> None
     )
     record = result.iterations[0]
     assert record.padding_samples is not None
-    assert record.padding_samples is not None
     assert record.padding_samples.shape == (0, 2)
     assert record.sampling_box_before_trim is not None
     assert record.sampling_box_after_trim is None
@@ -1453,7 +1450,6 @@ def test_component_padding_sampler_also_drives_the_candidate_sampler() -> None:
             "padding_sampler_options": {"offset": 0.25},
         },
     )
-    assert isinstance(options, ComponentSsoOptions)
     assert isinstance(options, ComponentSsoOptions)
     assert options.padding_sampler is not None
     np.testing.assert_allclose(

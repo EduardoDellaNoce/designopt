@@ -113,7 +113,7 @@ class AllBadEvaluator:
         )
 
 
-def test_box_optimizer_reproducible_and_typed() -> None:
+def test_box_optimizer_repeats_seeded_runs_and_aligns_saved_rows() -> None:
     """Seeded runs repeat, and saved designs, deficits, and labels align row by row."""
     domain = Box(np.full(2, -1.0), np.ones(2))
     options = BoxSsoOptions(

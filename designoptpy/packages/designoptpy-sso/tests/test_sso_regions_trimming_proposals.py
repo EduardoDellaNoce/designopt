@@ -454,6 +454,10 @@ def test_maximum_candidates_rejects_enumerations_above_the_cap(
         removal, cuts = propose(_CAP_SAMPLES, 3, keep, **settings)
         assert removal.shape == (4, proposals)
         assert len(cuts) == proposals
+
+
+def test_trimming_options_reject_a_boolean_or_negative_candidate_cap() -> None:
+    """The trimming options reject a Boolean or negative ``maximum_candidates``."""
     with pytest.raises(TypeError, match="maximum_candidates"):
         PlanarTrimmingOptions(maximum_candidates=True)
     with pytest.raises(ValueError, match="maximum_candidates"):

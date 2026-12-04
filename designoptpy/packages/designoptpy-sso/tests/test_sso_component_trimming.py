@@ -34,7 +34,6 @@ from designoptpy.sso import (
     PlanarRegion,
     PlanarTrimmingOptions,
     RegionClassification,
-    RegionDefinition,
     RegionQuery,
     TrimmingPasses,
     balanced_component_choice,
@@ -1179,16 +1178,6 @@ def test_bounded_trim_search_reports_incompleteness() -> None:
     assert not component.search_complete and component.residual_exclusions == 1
 
 
-def _defined(box: Box, cuts: tuple[PlanarCut, ...] = ()) -> PlanarRegion:
-    """Return a planar region whose definition holds the box endpoints as inside rows."""
-    return PlanarRegion(
-        box,
-        cuts=cuts,
-        sampling_bounds=box,
-        definition=RegionDefinition(box.as_array(), np.ones(2, dtype=bool)),
-    )
-
-
 class _UnavailableTrialRegion(PlanarRegion):
     """Controlled region with available proposal masks and unavailable individual trials."""
 
@@ -1643,7 +1632,6 @@ def test_no_safe_cut_applies_no_trimming() -> None:
     refreshed = trimmed[0]
     np.testing.assert_allclose(refreshed.bounds.as_array(), [[0.0], [1.0]], atol=1e-12)
     assert refreshed.definition is not None
-    assert refreshed.definition is not None
     for point in ([0.2], [0.5], [0.8]):
         matching = np.all(
             np.isclose(refreshed.definition.samples, point, rtol=0, atol=1e-12), axis=1
@@ -1739,7 +1727,6 @@ def test_empty_order_retains_observed_geometry_and_ingests_evidence() -> None:
     )
     refreshed = trimmed[0]
     np.testing.assert_allclose(refreshed.bounds.as_array(), [[0.0], [1.0]], atol=1e-12)
-    assert refreshed.definition is not None
     assert refreshed.definition is not None
     for point in ([0.2], [0.8]):
         matching = np.all(
