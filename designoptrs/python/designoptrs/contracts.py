@@ -4717,20 +4717,23 @@ class SupportVectorRegressionOptions(TypedDict, total=False):
     allow_nonconvergence: bool
     retain_history: bool
 
-class RegressionTreeOptions(TypedDict, total=False):
-    """Split and leaf options of the regression tree surrogate and of each tree of an ensemble."""
+class TreeGrowthOptions(TypedDict, total=False):
+    """Split and leaf options of one tree of the regression tree or tree ensemble surrogate."""
     maximum_depth: int | None
     minimum_samples_split: int
     minimum_samples_leaf: int
     maximum_features: int | None
     minimum_impurity_decrease: float
+
+class RegressionTreeOptions(TreeGrowthOptions, total=False):
+    """Options of the regression tree surrogate: the split and leaf options and the seed."""
     seed: int
 
 class EnsembleTreeOptions(TypedDict, total=False):
-    """Options of the tree ensemble surrogate."""
+    """Options of the tree ensemble surrogate. The trees draw from ``seed``."""
     trees: int
     bootstrap: bool
-    tree: RegressionTreeOptions
+    tree: TreeGrowthOptions
     seed: int
     streams: Literal['shared', 'per-tree']
     workers: int

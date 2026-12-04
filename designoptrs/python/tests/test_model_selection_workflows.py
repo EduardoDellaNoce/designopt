@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from designoptrs import CallbackSurrogate, Prediction, Surrogate, cross_validate, regression_metrics, select_model
-from designoptrs.contracts import CrossValidationOptions, CrossValidationResult, SurrogateKind, SurrogateOptions
+from designoptrs.contracts import CrossValidationOptions, CrossValidationResult, SurrogateKind, SurrogateOptions, TreeGrowthOptions
 
 FloatArray = NDArray[np.float64]
 
@@ -556,6 +556,9 @@ class ModelSelectionWorkflows(unittest.TestCase):
                 np.testing.assert_allclose(model.predict(samples).mean, prediction.mean)
         with self.assertRaises(TypeError):
             Surrogate("neural-network", options={"hidden_layer_sizes": [cast(int, True)]})
+        # A forest draws from its own seed, so its tree options have no seed.
+        with self.assertRaisesRegex(ValueError, "unknown ensemble_tree tree option: seed"):
+            Surrogate("ensemble-tree", options={"tree": cast(TreeGrowthOptions, {"seed": 1})})
 
     def test_cross_validation_aligns_filtered_rows_groups_and_zero_scoring_evidence(self) -> None:
         """One held-out fold has no scoring weight; its metrics remain None while aligned predictions and exact counts remain available."""

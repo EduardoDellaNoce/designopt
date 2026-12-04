@@ -88,7 +88,7 @@ fn forest_trees_on_three_workers_match_the_serial_forest() {
             seed: 5,
             streams,
             workers: workers(count),
-            tree: RegressionTreeOptions {
+            tree: TreeGrowthOptions {
                 maximum_features,
                 ..Default::default()
             },
