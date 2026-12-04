@@ -169,6 +169,20 @@ fn reason(result: &TrussMappingResult, sample: usize) -> Option<&str> {
 /// The four-bar and two-bar reference cases reproduce DesignOptPy, with fixed numbers as values and as functions.
 #[test]
 fn movable_node_bar_properties_match_the_reference_vector() {
+    // Case name, rejected row, and its reason. A row that only a material-function value rejects has its own reason.
+    let expected_reasons = [
+        (
+            "4-bar modulus outside the material table under reject",
+            0,
+            "a material function value is not positive and finite",
+        ),
+        (
+            "4-bar constant material",
+            2,
+            "a tube property is nonpositive or its wall exceeds its outer radius",
+        ),
+    ];
+    let mut checked = [false; 2];
     let vector = reference_vector("G282-movable-node-bar-properties.json");
     for case in vector["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
@@ -176,21 +190,16 @@ fn movable_node_bar_properties_match_the_reference_vector() {
             let result = run_case(case, as_function);
             assert_case(case, &result, &format!("{name} (functions: {as_function})"));
             let Ok(result) = result else { continue };
-            // A row that only a material-function value rejects has its own reason.
-            if name == "4-bar modulus outside the material table under reject" {
-                assert_eq!(
-                    reason(&result, 0),
-                    Some("a material function value is not positive and finite")
-                );
-            }
-            if name == "4-bar constant material" {
-                assert_eq!(
-                    reason(&result, 2),
-                    Some("a tube property is nonpositive or its wall exceeds its outer radius")
-                );
+            for (index, (case_name, sample, expected)) in expected_reasons.iter().enumerate() {
+                if name == *case_name {
+                    assert_eq!(reason(&result, *sample), Some(*expected), "{name}");
+                    checked[index] = true;
+                }
             }
         }
     }
+    // A renamed or removed case must not skip its reason check without a failure.
+    assert_eq!(checked, [true; 2], "every case with an expected reason must exist and succeed");
 }
 
 /// The one-bar and 12-bar reference cases give the local buckling ratios after the Euler ratios.
