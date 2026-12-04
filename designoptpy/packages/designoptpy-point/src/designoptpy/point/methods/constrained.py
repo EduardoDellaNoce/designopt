@@ -675,7 +675,12 @@ def _constrained_result(
         and feasible
         and stationarity is not None
     )
-    if claim_to_verify and not has_free_coordinate and current_constraints is not None:
+    if (
+        claim_to_verify
+        and not has_free_coordinate
+        and current_constraints is not None
+        and stationarity is not None
+    ):
         # Every coordinate is fixed, so the projected start gradient is zero and the scale
         # max(1, ||pg_0||_inf) is exactly one; the evidence needs no evaluation.
         evidence = _fixed_design_evidence(
