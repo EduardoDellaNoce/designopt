@@ -10,10 +10,10 @@ use ndarray::{Array1, Array2, ArrayView1};
 use std::rc::Rc;
 
 option_record!(LocalOptions, "local gradient" { max_iterations, max_evaluations,
-    objective_tolerance, gradient_tolerance, gradient_step, hessian_step, typical_x,
-    curvature_tolerance, normalize_direction, line_search, retain_history, retain_derivatives,
+    objective_tolerance, gradient_tolerance, gradient_step, typical_x,
+    normalize_direction, line_search, retain_history, retain_derivatives,
     retain_line_search, history_stride, history_limit,
-    objective_relative_tolerance, gradient_relative_points, hessian_relative_points, use_relative_step_size, evaluation_batch_size, retain_derivative_records });
+    objective_relative_tolerance, gradient_relative_points, use_relative_step_size, evaluation_batch_size, retain_derivative_records });
 value_name!(GradientMethod);
 value_record!(GradientIteration {
     iteration,
@@ -68,6 +68,76 @@ const GRADIENT_METHOD_NAMES: &[&str] = &[
     "quasi-newton",
 ];
 
+/// Option keys that one method alone reads, each with the canonical name of that method.
+const METHOD_KEYS: &[(&str, &str)] = &[
+    ("hessian_step", "modified-newton"),
+    ("hessian_relative_points", "modified-newton"),
+    ("curvature_tolerance", "quasi-newton"),
+];
+
+/// Read the options record of one local gradient method.
+///
+/// Input: the canonical method name and an optional record with the `LocalOptions` keys and the
+/// keys of `METHOD_KEYS` that belong to that method. Output: the native options of the method.
+/// Errors: a key of another method names the key and its method, so no key is silently unused;
+/// an unknown key or an invalid value is an error as for every option record.
+pub(super) fn method_options(
+    method: &str,
+    record: Option<&Value>,
+) -> BridgeResult<GradientMethodOptions> {
+    let entries = match record {
+        Some(value) if !matches!(value, Value::None) => value.as_record()?,
+        _ => &[],
+    };
+    let mut shared = Vec::new();
+    let mut own = Vec::new();
+    for (key, value) in entries {
+        match METHOD_KEYS.iter().find(|(name, _)| name == key) {
+            Some((_, owner)) if *owner == method => own.push((key.as_str(), value)),
+            Some((_, owner)) => {
+                return Err(BridgeError::invalid(format!(
+                    "{key} requires method={owner}"
+                )));
+            }
+            None => shared.push((key.clone(), value.clone())),
+        }
+    }
+    let local = LocalOptions::read(&Value::Record(shared))?;
+    Ok(match method {
+        "steepest-descent" => GradientMethodOptions::SteepestDescent(local),
+        "conjugate-gradient" => GradientMethodOptions::ConjugateGradient(local),
+        "quasi-newton" => {
+            let mut options = QuasiNewtonOptions {
+                local,
+                ..Default::default()
+            };
+            for (key, value) in own {
+                match key {
+                    "curvature_tolerance" => options.curvature_tolerance = FromValue::read(value)?,
+                    _ => unreachable!("quasi-Newton key of METHOD_KEYS"),
+                }
+            }
+            GradientMethodOptions::QuasiNewton(options)
+        }
+        _ => {
+            let mut options = ModifiedNewtonOptions {
+                local,
+                ..Default::default()
+            };
+            for (key, value) in own {
+                match key {
+                    "hessian_step" => options.hessian_step = FromValue::read(value)?,
+                    "hessian_relative_points" => {
+                        options.hessian_relative_points = FromValue::read(value)?
+                    }
+                    _ => unreachable!("modified-Newton key of METHOD_KEYS"),
+                }
+            }
+            GradientMethodOptions::ModifiedNewton(options)
+        }
+    })
+}
+
 /// Run the selected native method with optional derivative, line, conjugacy, and stop callbacks.
 /// Return native stationarity and diagnostic records without inferring convergence from progress.
 fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
@@ -117,11 +187,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let initial = Array1::read(args.required("initial_point")?)?;
     let (record, evaluation) = super::merit::split_evaluation(args.optional("options"))?;
     super::merit::require_constraints(args, evaluation.as_ref())?;
-    let settings = record
-        .as_ref()
-        .map(LocalOptions::read)
-        .transpose()?
-        .unwrap_or_default();
+    let settings = method_options(method, record.as_ref())?;
     let callbacks = Rc::new(Callbacks::new(context));
     let policy = super::merit::evaluation_options(evaluation.as_ref(), &callbacks)?;
     let constraint = args
@@ -210,22 +276,12 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let result = if let Some(nonlinear) = nonlinear.as_mut() {
         // With constraints, the native method minimizes the merit of the evaluation policy and qualifies
         // the returned design with the residuals.
-        let kind = match designopt_core::choice!(
-            method,
-            ["steepest-descent", "conjugate-gradient", "quasi-newton"]
-        ) {
-            Some("steepest-descent") => GradientMethod::SteepestDescent,
-            Some("conjugate-gradient") => GradientMethod::ConjugateGradient,
-            Some("quasi-newton") => GradientMethod::QuasiNewton,
-            _ => GradientMethod::ModifiedNewton,
-        };
         gradient_method_with_constraints(
-            kind,
+            &settings,
             &mut scalar,
             initial.view(),
             &domain,
             nonlinear,
-            &settings,
             &policy,
             hooks,
             GradientMethodHooks {
@@ -235,72 +291,63 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             },
         )
     } else if line.is_some() {
-        match designopt_core::choice!(
-            method,
-            ["steepest-descent", "conjugate-gradient", "quasi-newton"]
-        ) {
-            Some("steepest-descent") => steepest_descent_with_line_search(
+        match &settings {
+            GradientMethodOptions::SteepestDescent(options) => steepest_descent_with_line_search(
                 &mut scalar,
                 initial.view(),
                 &domain,
-                &settings,
+                options,
                 hooks,
                 &mut custom_line,
             ),
-            Some("conjugate-gradient") => conjugate_gradient_with_line_search(
+            GradientMethodOptions::ConjugateGradient(options) => {
+                conjugate_gradient_with_line_search(
+                    &mut scalar,
+                    initial.view(),
+                    &domain,
+                    options,
+                    hooks,
+                    coefficient,
+                    &mut custom_line,
+                )
+            }
+            GradientMethodOptions::QuasiNewton(options) => quasi_newton_with_line_search(
                 &mut scalar,
                 initial.view(),
                 &domain,
-                &settings,
+                options,
                 hooks,
-                coefficient,
                 &mut custom_line,
             ),
-            Some("quasi-newton") => quasi_newton_with_line_search(
+            GradientMethodOptions::ModifiedNewton(options) => modified_newton_with_line_search(
                 &mut scalar,
                 initial.view(),
                 &domain,
-                &settings,
-                hooks,
-                &mut custom_line,
-            ),
-            _ => modified_newton_with_line_search(
-                &mut scalar,
-                initial.view(),
-                &domain,
-                &settings,
+                options,
                 hooks,
                 second,
                 &mut custom_line,
             ),
         }
     } else {
-        match designopt_core::choice!(
-            method,
-            ["steepest-descent", "conjugate-gradient", "quasi-newton"]
-        ) {
-            Some("steepest-descent") => {
-                steepest_descent(&mut scalar, initial.view(), &domain, &settings, hooks)
+        match &settings {
+            GradientMethodOptions::SteepestDescent(options) => {
+                steepest_descent(&mut scalar, initial.view(), &domain, options, hooks)
             }
-            Some("conjugate-gradient") => conjugate_gradient(
+            GradientMethodOptions::ConjugateGradient(options) => conjugate_gradient(
                 &mut scalar,
                 initial.view(),
                 &domain,
-                &settings,
+                options,
                 hooks,
                 coefficient,
             ),
-            Some("quasi-newton") => {
-                quasi_newton(&mut scalar, initial.view(), &domain, &settings, hooks)
+            GradientMethodOptions::QuasiNewton(options) => {
+                quasi_newton(&mut scalar, initial.view(), &domain, options, hooks)
             }
-            _ => modified_newton(
-                &mut scalar,
-                initial.view(),
-                &domain,
-                &settings,
-                hooks,
-                second,
-            ),
+            GradientMethodOptions::ModifiedNewton(options) => {
+                modified_newton(&mut scalar, initial.view(), &domain, options, hooks, second)
+            }
         }
     };
     Ok(callbacks.finish(result)?.value())
@@ -331,7 +378,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("nonfinite_policy", K::Text, "error"),
             ]
         },
-        "Select steepest-descent, conjugate-gradient, quasi-newton, or modified-newton. Derivative and custom line scopes expose point.objective(vector)->real. Native verification owns stationarity and accepted observation reuse. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; derivative stencils then form one call. convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints=None} and returns a Boolean stop request. Options include objective_relative_tolerance, gradient_relative_points, hessian_relative_points, use_relative_step_size, evaluation_batch_size, and retain_derivative_records; iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals: feasible, success, status, and constraint_violation come from that qualification, and objective values report the merit. options.evaluation and tolerances without constraints fail.",
+        "Select steepest-descent, conjugate-gradient, quasi-newton, or modified-newton. Derivative and custom line scopes expose point.objective(vector)->real. Native verification owns stationarity and accepted observation reuse. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; derivative stencils then form one call. convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints=None} and returns a Boolean stop request. Options include objective_relative_tolerance, gradient_relative_points, use_relative_step_size, evaluation_batch_size, and retain_derivative_records. hessian_step and hessian_relative_points require method=modified-newton, and curvature_tolerance requires method=quasi-newton; another method rejects them. Iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals: feasible, success, status, and constraint_violation come from that qualification, and objective values report the merit. options.evaluation and tolerances without constraints fail.",
         solve,
     );
 }

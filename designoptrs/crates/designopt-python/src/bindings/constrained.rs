@@ -12,6 +12,7 @@ use designopt_point::constrained::{
     NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions, SequentialOptions,
     SqpCurvaturePolicy, StationarityOptions,
 };
+use designopt_point::gradient_methods::GradientMethodOptions;
 use designopt_point::merit::EvaluationOptions;
 use ndarray::{Array1, ArrayView1};
 use numpy::{IntoPyArray, PyArray1};
@@ -173,9 +174,16 @@ fn inner_solver(
                     settings, inner,
                 )?)
             }
-            ConstrainedInnerSolver::QuasiNewton(settings) => ConstrainedInnerSolver::QuasiNewton(
-                super::gradient::local_options_onto(Some(inner), settings)?,
-            ),
+            ConstrainedInnerSolver::QuasiNewton(settings) => {
+                let options = super::gradient::method_options_onto(
+                    Some(inner),
+                    GradientMethodOptions::QuasiNewton(settings),
+                )?;
+                let GradientMethodOptions::QuasiNewton(settings) = options else {
+                    unreachable!("the quasi-Newton options keep their variant")
+                };
+                ConstrainedInnerSolver::QuasiNewton(settings)
+            }
             ConstrainedInnerSolver::LimitedMemoryBfgs(settings) => {
                 ConstrainedInnerSolver::LimitedMemoryBfgs(super::point::options_from_python(
                     Some(inner),

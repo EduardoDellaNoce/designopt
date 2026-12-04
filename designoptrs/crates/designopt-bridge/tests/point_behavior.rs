@@ -677,6 +677,38 @@ fn convergence_callback_receives_one_state_record_with_both_designs() {
     assert!(matches!(required(state, "constraints"), Value::None));
 }
 
+/// A modified-Newton key is accepted only with `method="modified-newton"`.
+#[test]
+fn newton_option_requires_the_modified_newton_method() {
+    let registry = Registry::standard();
+    let run = |method: &str| {
+        let objective = CallbackCell::new(Objective {
+            calls: Rc::new(Cell::new(0)),
+            fail: false,
+        });
+        let options = record(vec![("hessian_step", Value::Real(1e-3))]);
+        registry.call(
+            "optimize_gradient",
+            &arguments(
+                vec![
+                    Value::Text(method.into()),
+                    Value::Callback(objective),
+                    vector(&[1.0]),
+                    domain(&registry),
+                ],
+                vec![("options", options)],
+            ),
+        )
+    };
+    assert!(run("modified-newton").is_ok());
+    let error = run("quasi-newton").unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert_eq!(
+        error.message,
+        "invalid input: hessian_step requires method=modified-newton"
+    );
+}
+
 /// Residuals `[0.5 - x]` of the constraint `x >= 0.5`, returned in the plain `[inequality, equality]` form.
 struct LowerLimit;
 impl HostCallback for LowerLimit {
@@ -1389,7 +1421,7 @@ fn constrained_square(
         .map(|output| output.value)
 }
 
-/// The inner quasi-Newton options of a constrained method take the `LocalOptions` derivative controls.
+/// The inner quasi-Newton options of a constrained method take the quasi-Newton derivative controls.
 #[test]
 fn inner_quasi_newton_options_take_the_derivative_controls() {
     let registry = Registry::standard();
@@ -1397,7 +1429,7 @@ fn inner_quasi_newton_options_take_the_derivative_controls() {
         let inner_options = record(vec![
             ("objective_relative_tolerance", Value::Real(1e-9)),
             ("gradient_relative_points", vector(&[-1.0, 1.0])),
-            ("hessian_relative_points", Value::None),
+            ("curvature_tolerance", Value::Real(1e-10)),
             ("use_relative_step_size", Value::Bool(false)),
             ("evaluation_batch_size", Value::UInt(batch_size)),
             ("retain_derivative_records", Value::Bool(true)),
