@@ -8,6 +8,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Added `SvmFitDiagnostics::training_score` (also in the Python binding and the bridge records): the balanced accuracy of a two-class fit on its training rows.
 - Changed `SvmFitDiagnostics::kernel_scale` from `Option<f64>` to `f64`, because every fit sets it.
 - Removed the `StepTolerance` and `IterationLimit` variants of `HyperparameterTermination` (and their `"step-tolerance"` and `"iteration-limit"` names in the Python binding and the bridge records). No fit reported them.
+- Renamed the trait `LimitSamplingAcquisition` to `OptimalSamplingAcquisition`, because optimal sampling also calls it for exploration requests.
 
 ## 0.1.0 - 2026-11-30
 
