@@ -85,6 +85,15 @@ def test_custom_linewidth_reaches_one_dimensional_box_artist() -> None:
     assert artists[0].get_linewidth() == pytest.approx(3)
 
 
+def test_one_dimensional_box_line_is_opaque_unless_alpha_is_given() -> None:
+    """A one-coordinate box line has no alpha by default and takes a supplied alpha."""
+    _, axis = plt.subplots()
+    (default_line,) = plot_box(axis, Box([0], [1]))
+    (faded_line,) = plot_box(axis, Box([0], [1]), alpha=0.4)
+    assert default_line.get_alpha() is None
+    assert faded_line.get_alpha() == pytest.approx(0.4)
+
+
 def test_one_dimensional_box_preserves_endpoints_and_supplied_height() -> None:
     """A one-dimensional box draws [2, 5] at the supplied height 3 on the supplied axes."""
     _figure, axes = plt.subplots()
@@ -220,6 +229,26 @@ def test_interval_plot_rejects_an_invalid_box_instead_of_drawing_nothing() -> No
     _figure, axes = plt.subplots()
     with pytest.raises(ValueError, match="ordered"):
         plot_intervals(axes, np.array([[1.0, 0.0], [0.0, 1.0]]))
+    assert not axes.lines
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"variable_labels": ["a", "b"]},
+        {"plot_corridor": True},
+        {"design_space_upper_bound": 2.0},
+        {"design_intervals_options": {"color": "cyan"}},
+    ],
+)
+def test_interval_plot_rejects_single_box_options_for_several_boxes(
+    option: dict[str, object],
+) -> None:
+    """An option of the single-box view raises for several boxes and draws nothing."""
+    _figure, axes = plt.subplots()
+    boxes = [np.array([[0.0, 0.0], [1.0, 1.0]]), np.array([[0.2, 0.2], [0.8, 0.8]])]
+    with pytest.raises(ValueError, match=f"{next(iter(option))} apply to the single-box view"):
+        plot_intervals(axes, boxes, **option)  # type: ignore[arg-type]
     assert not axes.lines
 
 

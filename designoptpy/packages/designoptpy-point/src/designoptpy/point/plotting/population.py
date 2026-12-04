@@ -376,8 +376,8 @@ def plot_population_progress(
     large populations take smaller markers. Two variables give one panel, the first variable
     across. More variables give the lower triangle of a scatterplot matrix (see the module
     docstring). A static figure zooms variables whose designs fill a small part of their axis
-    range, and its title says so. Without retained generation records, or for one variable, the
-    function returns the figure of :func:`plot_population`.
+    range, and its title says so. Without retained generation records, or for one variable, a
+    static call returns the figure of :func:`plot_population`.
 
     Parameters
     ----------
@@ -415,8 +415,8 @@ def plot_population_progress(
     landscape_grid : LandscapeGrid | None
         Prepared landscape of coordinates ``(0, 1)`` with values, from
         :func:`objective_landscape`, drawn instead of evaluating the objective. A panel with
-        variable 1 across uses its transpose. Only a two-variable problem uses it. None
-        evaluates the grids.
+        variable 1 across uses its transpose. It requires a two-variable problem. None evaluates
+        the grids.
     include_legend : bool
         True adds the legends.
     variable_names : tuple[str, ...] | None
@@ -468,7 +468,9 @@ def plot_population_progress(
         ``selected_variables`` holds a value that is not an integer (a Boolean is not one), an
         explicit stage does not match the record type, or a landscape keyword has the wrong type.
     ValueError
-        ``animate`` is True for one variable; ``stage`` or ``column`` is not a listed name;
+        ``animate`` is True for one variable or without retained generation records;
+        ``landscape_grid`` is given for other than two variables; ``stage`` or ``column`` is not
+        a listed name;
         ``"single"`` is requested for the generic view or the fallback; ``selected_variables``
         has fewer than two entries, repeats an index, holds an index outside the dimension, or
         comes with an algorithm stage or for the fallback, which would ignore it; the contours
@@ -485,8 +487,13 @@ def plot_population_progress(
     landscape = _landscape_settings(
         contour_resolution, max_landscape_evaluations, landscape_batch_size, landscape_grid
     )
+    if landscape_grid is not None and result.problem.bounds.dimension != 2:
+        # Only the panels of a two-variable problem draw a landscape, in every view.
+        raise ValueError("landscape_grid requires a two-variable problem.")
     selection = _selected_variables(selected_variables, result.problem.bounds.dimension)
     frames = _population_iterations(result)
+    if animate and not frames:
+        raise ValueError("animated population progress requires retained generation records.")
     if result.problem.bounds.dimension < 2 or not frames:
         if column != "full":
             raise ValueError(single_column_rejected)

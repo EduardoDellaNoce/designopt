@@ -82,7 +82,7 @@ def plot_box(
     box: object,
     *,
     color: str | None = None,
-    alpha: float = 0.0,
+    alpha: float | None = None,
     line_width: float = 2.0,
     dimensions: tuple[int, ...] | None = None,
     **kwargs: object,
@@ -101,8 +101,10 @@ def plot_box(
     color : str | None, default=None
         Matplotlib color of the edges and the fill. ``None`` selects the blue of the Paul
         Tol palette, the color of a computed result in the DesignOptPy figures.
-    alpha : float, default=0.0
-        Fill opacity in ``[0, 1]``; zero draws outlines only.
+    alpha : float | None, default=None
+        Opacity in ``[0, 1]``. For a rectangle or cuboid, it is the fill opacity, and zero or
+        ``None`` draws outlines only. For a one-coordinate line, it is the line opacity, and
+        ``None`` draws an opaque line.
     line_width : float, default=2.0
         Positive finite line width in points.
     dimensions : tuple[int, ...] | None, default=None
@@ -138,8 +140,9 @@ def plot_box(
         raise ValueError("dimensions must contain unique valid box indices")
     values = values[:, selected]
     dimension = values.shape[1]
-    if not np.isfinite(alpha) or not 0.0 <= alpha <= 1.0:
+    if alpha is not None and (not np.isfinite(alpha) or not 0.0 <= alpha <= 1.0):
         raise ValueError("alpha must be between zero and one")
+    fill_alpha = 0.0 if alpha is None else alpha
     if not np.isfinite(line_width) or line_width <= 0.0:
         raise ValueError("line_width must be finite and positive")
     selected_color = color or ITEM_COLORS[0]
@@ -153,15 +156,19 @@ def plot_box(
             or not np.isfinite(y_value)
         ):
             raise ValueError("y_value must be a finite scalar")
+        line_defaults: dict[str, Any] = {
+            "color": style.pop("c", selected_color),
+            "linewidth": line_width,
+        }
+        if alpha is not None:
+            line_defaults["alpha"] = alpha
         line = axes.plot(
-            values[:, 0],
-            np.full(2, float(y_value.item())),
-            **{"color": style.pop("c", selected_color), "linewidth": line_width, **style},
+            values[:, 0], np.full(2, float(y_value.item())), **{**line_defaults, **style}
         )[0]
         return (line,)
     if dimension == 2:
         defaults: dict[str, Any] = {
-            "facecolor": to_rgba(selected_color, alpha),
+            "facecolor": to_rgba(selected_color, fill_alpha),
             "edgecolor": selected_color,
             "linewidth": line_width,
         }
@@ -187,7 +194,7 @@ def plot_box(
             (1, 3, 7, 5),
         ]
         defaults = {
-            "facecolors": to_rgba(selected_color, alpha),
+            "facecolors": to_rgba(selected_color, fill_alpha),
             "edgecolors": selected_color,
             "linewidths": line_width,
         }
@@ -210,7 +217,7 @@ def plot_component_boxes(
     layout: ComponentLayout,
     *,
     color: str | None = None,
-    alpha: float = 0.0,
+    alpha: float | None = None,
     line_width: float = 2.0,
     **kwargs: object,
 ) -> tuple[tuple[Artist, ...], ...]:
@@ -236,8 +243,8 @@ def plot_component_boxes(
         variable (``require_complete=False``), so a subset of components can be plotted.
     color : str or None, default=None
         Edge and fill color of every box. None selects the Tol blue of :func:`plot_box`.
-    alpha : float, default=0.0
-        Fill opacity in ``[0, 1]``; zero draws outlines only.
+    alpha : float | None, default=None
+        Opacity in ``[0, 1]`` of every box, as in :func:`plot_box`.
     line_width : float, default=2.0
         Positive finite edge width in points.
     **kwargs : object
@@ -429,9 +436,10 @@ def plot_intervals(
     ------
     ValueError
         If ``boxes`` is neither one valid box nor a nonempty sequence of valid boxes, the boxes
-        and ``domain`` differ in dimension, ``labels`` is given for one box, a design-space
-        bound is invalid or does not contain the interval, or ``variable_labels`` has the wrong
-        length. An invalid input draws nothing.
+        and ``domain`` differ in dimension, ``labels`` is given for one box, an option of the
+        single-box view (from ``design_space_lower_bound`` to ``design_intervals_options``) is
+        given for several boxes, a design-space bound is invalid or does not contain the
+        interval, or ``variable_labels`` has the wrong length. An invalid input draws nothing.
     TypeError
         If ``boxes`` contains values that cannot be read as numbers, or ``text_formatting`` is
         neither ``None`` nor text.
@@ -476,6 +484,23 @@ def plot_intervals(
             design_intervals_options=design_intervals_options,
             extra_line_options=cast(dict[str, Any], kwargs),
         )
+    single_box_options = {
+        "design_space_lower_bound": design_space_lower_bound,
+        "design_space_upper_bound": design_space_upper_bound,
+        "variable_labels": variable_labels,
+        "label_options": label_options,
+        "text_formatting": text_formatting,
+        "text_options": text_options,
+        "plot_corridor": plot_corridor or None,
+        "line_options": line_options,
+        "corridor_options": corridor_options,
+        "design_space_options": design_space_options,
+        "design_intervals_options": design_intervals_options,
+    }
+    supplied = [name for name, value in single_box_options.items() if value is not None]
+    if supplied:
+        # The multi-box view takes its reference range from domain and draws no value texts.
+        raise ValueError(f"{', '.join(supplied)} apply to the single-box view only")
     scale_lower = (
         np.min(np.vstack([item[0] for item in arrays]), axis=0)
         if reference is None

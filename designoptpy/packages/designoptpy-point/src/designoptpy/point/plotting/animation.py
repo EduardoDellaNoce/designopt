@@ -607,14 +607,13 @@ def plot_create_gif_video_slider(
     figure.canvas.draw_idle()
     if configuration.individual_frames_path is not None:
         folder = Path(configuration.individual_frames_path)
-        # Selected frames are distinct (checked above); keep their selection order.
-        image_frames = tuple(dict.fromkeys(export_frames))
+        # Selected frames are distinct (checked above), so each frame has one destination.
         destinations = tuple(
-            folder / configuration.frame_filename.format(frame=frame) for frame in image_frames
+            folder / configuration.frame_filename.format(frame=frame) for frame in export_frames
         )
         # Stage every frame first, so a failed export replaces no previous frame file.
         with staged_output_files(destinations) as staged_frames:
-            for frame, staged in zip(image_frames, staged_frames, strict=True):
+            for frame, staged in zip(export_frames, staged_frames, strict=True):
                 # savefig renders the updated artists, so no redraw request is needed.
                 controller._show_frame(frame)
                 figure.savefig(

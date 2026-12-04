@@ -4,6 +4,17 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `activate_graphics_object` is renamed `request_redraw`, which states what it does.
+- `save_figure` returns each path once when a format repeats, as `save_print_figure` does.
+- `plot_population_progress` raises ValueError for `animate=True` without retained generation
+  records, instead of returning a static figure.
+- `plot_population_progress` and `plot_constraint_optimization_progress` reject a
+  `landscape_grid` for a problem of other than two variables. The constraint view also checks
+  `arrow_scale` for such a problem.
+- `plot_intervals` rejects the options of the single-box view, such as `variable_labels` or
+  `plot_corridor`, for several boxes, instead of ignoring them.
+- `plot_box` and `plot_component_boxes` default to `alpha=None`. A supplied `alpha` now sets the
+  opacity of a one-coordinate line; None keeps the line opaque.
 - `hartman3` uses the published weight 35 in row 4, column 3 (was 36). Its minimum is now -3.86278.
   Registered benchmark results that use Hartman (3D) change.
 - `michalewicz` rejects a `steepness` that is not a finite real scalar, or whose double is not finite.
