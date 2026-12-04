@@ -208,7 +208,7 @@ pub(super) fn register(registry: &mut Registry) {
                     o.with::<MappingResult<Value>, _>(|s| {
                         Ok(Value::Object(ObjectCell::new(
                             "MappingResponse",
-                            s.clone().into_response()?.0,
+                            s.clone().into_response().0,
                         )))
                     })
                 },

@@ -95,11 +95,7 @@ impl PyMappingResult {
     }
     /// Return a `MappingResponse` in which an absent group has zero columns; this result does not change.
     fn to_response(&self, py: Python<'_>) -> PyResult<PyMappingResponse> {
-        let (inner, _) = self
-            .copied(py)
-            .map_err(native_error)?
-            .into_response()
-            .map_err(native_error)?;
+        let (inner, _) = self.copied(py).map_err(native_error)?.into_response();
         Ok(PyMappingResponse { inner })
     }
 }
