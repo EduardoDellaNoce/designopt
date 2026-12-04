@@ -34,6 +34,30 @@ fn axial_definition(movable: bool) -> TrussApplicationDefinition {
     .unwrap()
 }
 
+/// The fixed-coordinate evaluators name their finite-coordinate rule for a definition with movable coordinates.
+#[test]
+fn fixed_coordinate_evaluators_reject_movable_definitions_with_their_rule() {
+    let definition = axial_definition(true);
+    let five = evaluate_truss_bar_properties(
+        array![[0.2, 0.05, 100.0, 3.0, 50.0]].view(),
+        &definition,
+        None,
+    );
+    let three = evaluate_truss_bar_properties_fixed_material(
+        array![[0.2, 0.05, 100.0]].view(),
+        &definition,
+        3.0,
+        50.0,
+        None,
+    );
+    for result in [five, three] {
+        let Err(TrussError::InvalidInput(message)) = result else {
+            panic!("a movable definition must be an input error");
+        };
+        assert!(message.contains("requires every node coordinate to be finite"), "{message}");
+    }
+}
+
 /// Verify area, inertia, mass, stress-to-yield demand, and exact solid-bar acceptance.
 #[test]
 fn tube_measures_follow_section_formulas_and_material_changes() {
