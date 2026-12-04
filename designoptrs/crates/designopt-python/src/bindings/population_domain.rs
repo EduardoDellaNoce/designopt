@@ -1062,6 +1062,7 @@ fn pareto_iteration_to_python<'py>(
 ///
 /// Raises:
 /// - `ValueError`: invalid inputs, an unknown option key, or tolerances without `constraints`.
+/// - `RuntimeError`: an objective vector with fewer than two entries or a changing length.
 ///
 /// The first exception of a Python callable is raised unchanged.
 #[pyfunction(signature = (objective, bounds, *, initial=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, violation_ties=None, sampling=None, progress=None, vectorized=false))]

@@ -797,6 +797,34 @@ fn pareto_stall_and_dimension_validation_provide_truthful_signals() {
         ),
         Err(DesignOptError::Evaluation(_))
     ));
+    // The domain route reports the same callback fault with the same error kind.
+    let mut one_column = |_x: ArrayView1<'_, f64>| -> Result<Array1<f64>> { Ok(array![0.0]) };
+    let mut problem = ParetoProblem::new(&mut one_column, &bounds);
+    assert!(matches!(
+        pareto_search_with_domain(
+            &mut problem,
+            Some(initial.view()),
+            &mut ChaCha8Rng::seed_from_u64(2),
+            &options,
+            &PopulationFeasibilityOptions::default(),
+            None
+        ),
+        Err(DesignOptError::Evaluation(_))
+    ));
+}
+
+/// ParetoSearchOptions::validate accepts the defaults and rejects a population of one.
+#[test]
+fn pareto_options_validate_without_a_box() {
+    assert!(ParetoSearchOptions::default().validate().is_ok());
+    let single = ParetoSearchOptions {
+        population_size: 1,
+        ..ParetoSearchOptions::default()
+    };
+    assert!(matches!(
+        single.validate(),
+        Err(DesignOptError::InvalidInput(_))
+    ));
 }
 
 /// Differential evolution has no default evaluation cap and runs past 100000 callback rows, as in DesignOptPy.

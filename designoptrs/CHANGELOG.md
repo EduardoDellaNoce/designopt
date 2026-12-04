@@ -16,6 +16,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - `BayesianIteration::acquisition_uncertainty_kind` has the new type
   `Option<AcquisitionUncertaintyKind>`, whose only value is `Latent`.
 - `BenchmarkDefinition::compensation_is_a_space` is renamed `a_space_mask`.
+- `ParetoSearchOptions::validate` checks the options without a box. `pareto_search` and
+  `pareto_search_with_domain` call it first.
+- `pareto_search_with_domain` returns `Evaluation` (was `InvalidInput`) for an objective vector
+  with fewer than two entries or a changing length, as `pareto_search` does. Python
+  `pareto_search_domain` raises RuntimeError (was ValueError) for it.
 
 ## 0.1.0 - 2026-11-30
 
