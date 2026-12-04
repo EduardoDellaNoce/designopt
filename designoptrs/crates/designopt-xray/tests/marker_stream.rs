@@ -10,16 +10,14 @@ use designopt_xray::{
 };
 use ndarray::{Array2, ArrayView2};
 
-/// Compute the projections of the three-variable demo domain with `criterion` and seed 11.
-///
-/// The model violates both performance quantities by 1 in every row, so every row is bad and
-/// both quantities are candidates of the Random criterion. Each pair has 20 samples.
+/// Compute the projections of the three-variable demo domain with `criterion`, seed 11, and an always-violating model.
 fn always_violated_run(criterion: MarkerCriterion) -> ProjectionResult {
     let mut config: XRayConfig = demo::configuration().unwrap();
     config.samples_per_pair = 20;
     config.batch_size = 20;
     config.marker_criterion = Some(criterion);
     let domain = XRayDomain::new(config).unwrap();
+    // Every row violates both quantities by 1, so both are candidates of the Random criterion.
     let mut model = |samples: ArrayView2<'_, f64>, _config: &XRayConfig| {
         designopt_xray::Result::Ok(XRayEvaluation::deficits(DesignEvaluation::new(
             Array2::ones((samples.nrows(), 2)),
@@ -29,16 +27,7 @@ fn always_violated_run(criterion: MarkerCriterion) -> ProjectionResult {
     compute_projections(&domain, &mut model, 11, &JobControl::new(30.0).unwrap()).unwrap()
 }
 
-/// With one seed, the Worst and the Random criteria give equal samples in every pair, and two runs
-/// with the Random criterion give equal markers.
-///
-/// Fixture: the demo domain (three variables, so several drawn pairs) with a model that violates
-/// both quantities in every row, seed 11. The Random markers must select both quantities, so the
-/// test shows that the criterion draws. Samples are compared exactly.
-///
-/// Regression: a marker draw on the sampling stream. Before, the Random criterion drew its
-/// markers from the sample stream after the samples of each pair, so the samples of every later
-/// pair differed from those of the Worst criterion.
+/// The Random marker criterion draws from its own stream, so its samples equal those of Worst and its markers repeat.
 #[test]
 fn random_markers_leave_the_projection_samples_unchanged() {
     let worst = always_violated_run(MarkerCriterion::Worst);
@@ -61,5 +50,6 @@ fn random_markers_leave_the_projection_samples_unchanged() {
             selected[marker.expect("every row is bad and marked")] = true;
         }
     }
+    // The Random markers select both quantities, so the criterion did draw.
     assert_eq!(selected, [true, true]);
 }

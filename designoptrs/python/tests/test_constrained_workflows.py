@@ -121,16 +121,9 @@ class NativeConstrainedBehavior(unittest.TestCase):
                 options={"common": {"inner_options": {"seed": 3}}})
 
     def test_penalty_and_barrier_keep_the_native_outer_iteration_limit(self) -> None:
-        """A partial common record keeps the 100 outer iterations of the native penalty default.
-
-        The penalty residual 0.5 is always violated, so the run never converges. The barrier residual
-        x - 1.9 stays inactive, and duality_gap_tolerance=0 rejects its positive duality gap. Both runs
-        therefore stop at the outer iteration limit.
-
-        Regression: the binding started the common record of penalty and barrier from the generic
-        constrained defaults, so both methods stopped after 50 outer iterations.
-        """
+        """A partial common record keeps the native limit of 100 outer iterations for penalty and barrier."""
         residuals: dict[ConstrainedMethod, Callable[[FloatArray], ConstraintResiduals]] = {
+            # The penalty residual is always violated, so the run never converges.
             "penalty": lambda x: ConstraintResiduals([0.5]),
             "barrier": lambda x: ConstraintResiduals([x[0] - 1.9]),
         }
@@ -139,6 +132,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
                 options: ConstrainedOptions = {"common": {"inner_solver": "quasi-newton",
                                                           "retain_inner_results": False}}
                 if method == "barrier":
+                    # The barrier residual stays inactive, and a zero tolerance rejects its positive duality gap.
                     options["duality_gap_tolerance"] = 0.0
                 result = optimize_constrained(method, lambda x: float(x[0] ** 2), residual, [1.0],
                     DesignBox([-2.0], [2.0]), options=options)
@@ -201,10 +195,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
         self.assertFalse(empty["success"] or empty["final_checked"])
 
     def test_raw_nonfinite_values_are_errors_unless_rejection_is_selected(self) -> None:
-        """A failed model evaluation stops the run by default, and `reject` keeps the accepted design.
-
-        This protects against bindings that always raise, or that silently treat infinity as a rejection.
-        """
+        """A failed model evaluation stops the run by default, and `reject` keeps the accepted design."""
         def scalar(point: FloatArray) -> float:
             """Return a quadratic with a failed evaluation below 0.6."""
             return float((point[0] - 1.0) ** 2) if point[0] >= 0.6 else float("inf")
@@ -224,10 +215,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
             optimize_constrained("sqp", scalar, residuals, [0.5], box, nonfinite_policy="ignore", **tolerances)
 
     def test_constraint_jacobian_step_is_separate_from_the_gradient_step(self) -> None:
-        """A Jacobian step option is accepted and reaches the same optimum.
-
-        This protects against bindings that reject `jacobian_step` and `hessian_step`.
-        """
+        """The `jacobian_step` and `hessian_step` options are accepted and reach the same optimum."""
         result = optimize_constrained("sqp", lambda x: float((x[0] - 1.0) ** 2), lambda x: ConstraintResiduals([x[0] - 0.5]),
             [0.2], DesignBox([0.0], [2.0]), inequality_tolerances=[1e-6],
             options={"common": {"gradient_step": 1e-7, "jacobian_step": 1e-5}, "hessian_step": 1e-3})
@@ -295,11 +283,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
         self.assertIs(context.exception, sentinel)
 
     def test_sqp_merit_search_and_observation_reuse_options_reach_the_optimum(self) -> None:
-        """Armijo merit search and observation reuse keep the optimum with fewer model rows.
-
-        Protects the line_search_options policy record of SQP and the reuse_observations switch
-        of the augmented Lagrangian: both reach the analytic optimum, and both save model rows.
-        """
+        """SQP Armijo merit search and augmented-Lagrangian observation reuse reach the optimum with fewer model rows."""
         bounds = PointBounds([-3.0, -3.0], [3.0, 3.0])
 
         def objective(point: FloatArray) -> float:
@@ -329,12 +313,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
         self.assertLess(reused["counts"]["constraints"], fresh["counts"]["constraints"])
 
     def test_standalone_stationarity_check_and_violation_measure_report_native_evidence(self) -> None:
-        """The standalone check and the recovery measure reach their native implementations.
-
-        Regression: verify_constrained_stationarity ignores an active constraint, does not pass its derivative
-        controls (use_relative_step_size, typical_x, evaluation_batch_size) or providers, or
-        nonlinear_constraint_violation drops the equality weight or turns a rejecting residual into a finite value.
-        """
+        """The standalone stationarity check and the constraint violation measure pass their options to the native code."""
         def objective(point: FloatArray) -> float:
             """Return a scalar whose descent direction points into the constraint."""
             return float((point[0] - 1.0) ** 2)

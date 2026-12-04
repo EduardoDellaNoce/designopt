@@ -22,7 +22,7 @@ fn initialization_denies_the_whole_batch_before_any_callback() {
     assert!(ledger.exhausted());
 }
 
-/// Failed callbacks consume their own rows. Unstarted reserved callbacks consume no work.
+/// A failed callback consumes only its invoked rows, and unstarted reserved callbacks consume no work.
 #[test]
 fn failed_callback_counts_only_invoked_rows_and_releases_unstarted_rows() {
     let ledger = EvaluationLedger::new(EvaluationBudget { total: Some(5) });

@@ -32,9 +32,6 @@ fn disk(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
 }
 
 /// The built-in volume policies reproduce the DesignOptPy policy functions for several minimum exponents.
-/// Tolerance: relative `1e-12`.
-///
-/// Regression: the built-in volume policies ignore the minimum exponent and always use `1`.
 #[test]
 fn growth_multiplier_matches_the_python_reference_vectors() -> Result<()> {
     let vector = reference_vector("G000-growth-rate-adaptation.json");
@@ -62,12 +59,10 @@ fn growth_multiplier_matches_the_python_reference_vectors() -> Result<()> {
 }
 
 /// The component rate update uses the minimum exponent of its options.
-/// Hand derivation: `f = (2 * 0.8 - 1) / (2 - 1) = 0.6`. The factors `1.4696...` (`m = 1`) and `1.3093...`
-/// (`m = 2`) lie inside `[0.2, 1.5]`, and the rates lie inside `[0, 0.2]`. Tolerance: absolute `1e-12`.
-///
-/// Regression: the option does not reach the component growth update.
 #[test]
 fn minimum_growth_exponent_changes_the_component_rate_update() -> Result<()> {
+    // f = (2 * 0.8 - 1) / (2 - 1) = 0.6. The factors 1.4696... (m = 1) and 1.3093... (m = 2) lie inside
+    // [0.2, 1.5], so the rates 0.1 * factor lie inside [0, 0.2].
     let default_rate =
         adapt_component_growth(0.1, 0.8, 2.0, 1.0, 2, &ComponentSsoOptions::default())?;
     assert!((default_rate - 0.146_961_064_817_905_1).abs() <= 1e-12);
@@ -80,11 +75,7 @@ fn minimum_growth_exponent_changes_the_component_rate_update() -> Result<()> {
     Ok(())
 }
 
-/// A seeded box run with `minimum_growth_exponent = n = 2` uses the fixed exponent `2` in every adapted update.
-/// The next exploration rate equals `clip(rate * clip(((0.3 * p) / ((1 - p) * 0.7)) ** 0.5, 0.2, 1.5), 0, 0.2)`
-/// with `p = clip(purity, 0.001, 0.999)`. Tolerance: relative `1e-12`.
-///
-/// Regression: the box workflow ignores the option.
+/// A seeded box run with `minimum_growth_exponent = 2` uses the exponent 2 in every adapted update.
 #[test]
 fn box_runs_apply_the_minimum_growth_exponent() -> Result<()> {
     let domain = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
@@ -124,8 +115,6 @@ fn box_runs_apply_the_minimum_growth_exponent() -> Result<()> {
 }
 
 /// Both option records and the public multiplier reject a minimum exponent that is not finite and positive.
-///
-/// Regression: a zero, negative, or nonfinite exponent reaches the growth update.
 #[test]
 fn minimum_growth_exponent_must_be_finite_and_positive() {
     let message = "minimum_growth_exponent must be finite and positive";

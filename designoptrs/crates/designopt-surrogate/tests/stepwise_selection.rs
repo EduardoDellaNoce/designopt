@@ -1,4 +1,4 @@
-//! Protect hierarchical partial F-test decisions, rank handling, relative observation counts, and fitted-state ownership.
+//! Stepwise linear selection: partial F-tests, hierarchy, rank, observation counts, and projection screening.
 
 use designopt_surrogate::*;
 use ndarray::{Array2, array};
@@ -66,7 +66,7 @@ fn partial_f_tests_select_independent_affine_terms() {
     );
 }
 
-/// An interaction enters after both parents. Restricting the upper model prevents its entry.
+/// An interaction enters only after both parents and only when the upper model holds it.
 #[test]
 fn interactions_follow_main_effect_hierarchy() {
     let (x, y) = grid(true);
@@ -105,7 +105,7 @@ fn interactions_follow_main_effect_hierarchy() {
     );
 }
 
-/// Duplicate columns add no rank. Zero-weight rows cannot supply residual degrees of freedom.
+/// Duplicate columns add no rank, and zero-weight rows supply no residual degrees of freedom.
 #[test]
 fn rank_and_positive_observation_counts_control_estimability() {
     let x = array![[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]];
@@ -136,7 +136,7 @@ fn rank_and_positive_observation_counts_control_estimability() {
     assert_eq!(model.predict(x.view()).unwrap(), previous);
 }
 
-/// Constant and tiny real responses remain valid raw-coordinate least-squares fits. Empty updates preserve prior state.
+/// Constant and tiny responses keep finite least-squares predictions, and empty updates keep the previous state.
 #[test]
 fn constant_and_tiny_responses_keep_finite_predictions_and_transactional_updates() {
     let x = Array2::from_shape_fn((17, 1), |(i, _)| i as f64);
@@ -163,8 +163,8 @@ fn constant_and_tiny_responses_keep_finite_predictions_and_transactional_updates
 }
 
 /// Return 40 rows of three coordinates and two responses with an interaction and a fixed deterministic noise.
-/// The noise keeps every partial F-test away from the rounding of an exact fit.
 fn noisy_fixture() -> (Array2<f64>, Array2<f64>) {
+    // The noise keeps every partial F-test away from the rounding of an exact fit.
     let x = Array2::from_shape_fn((40, 3), |(i, j)| ((i * (2 * j + 3) + j) % 40) as f64 / 39.0);
     let y = Array2::from_shape_fn((40, 2), |(i, j)| {
         let noise = 0.05 * (7.0 * i as f64).cos();
@@ -177,9 +177,7 @@ fn noisy_fixture() -> (Array2<f64>, Array2<f64>) {
     (x, y)
 }
 
-/// Projection screening selects the refit terms with the same SVD evidence, from fewer least-squares fits.
-/// Protects against screened scores that change a clear selection, a move accepted without its SVD refit,
-/// and screening work that is counted as least-squares fits or not counted at all.
+/// Projection screening selects the refit terms with the same SVD evidence from fewer, separately counted fits.
 #[test]
 fn projection_screening_keeps_the_refit_selection_with_fewer_least_squares_fits() {
     let (x, y) = noisy_fixture();
@@ -228,9 +226,9 @@ fn projection_screening_keeps_the_refit_selection_with_fewer_least_squares_fits(
 }
 
 /// Projection screening fits a duplicate column by SVD, so the duplicate stays untestable and is not selected.
-/// Protects against a projection score of a dependent column, whose orthogonal part is only rounding.
 #[test]
 fn projection_screening_fits_a_nearly_dependent_candidate_by_svd() {
+    // The orthogonal part of the duplicate column is only rounding, so a projection score of it is meaningless.
     let x = array![[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]];
     let y = array![[1.0], [3.0], [5.0], [7.0]];
     let mut model = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
@@ -259,15 +257,14 @@ fn projection_screening_fits_a_nearly_dependent_candidate_by_svd() {
 }
 
 /// Return 32 rows where a huge first column hides the intercept from the SVD rank of every model that holds it.
-///
-/// The sign vectors `a`, `b`, `c` and the intercept are orthogonal. The first column `1e20 a` is independent of the
-/// intercept, but its singular value `1e20 sqrt(32)` sets the SVD rank cutoff `EPSILON * 32 * 1e20 sqrt(32)`,
-/// about 4e6. That cutoff discards the directions of the intercept and of `b` (singular values `sqrt(32)`), so each
-/// model with the first column has rank one, no more than the model without it, and its partial F-test is
-/// untestable. The second column `b`
-/// reduces the squared error from 160.32 to 128.32, a partial F statistic of about 7.48 on 1 and 30 degrees of
-/// freedom (p about 0.01). A projection score ranks the first column first, with an F statistic of about 118.8.
 fn huge_column_fixture() -> (Array2<f64>, Array2<f64>) {
+    // The sign vectors `a`, `b`, `c` and the intercept are orthogonal. The first column `1e20 a` is independent of
+    // the intercept, but its singular value `1e20 sqrt(32)` sets the SVD rank cutoff `EPSILON * 32 * 1e20 sqrt(32)`,
+    // about 4e6. That cutoff discards the directions of the intercept and of `b` (singular values `sqrt(32)`), so
+    // each model with the first column has rank one, no more than the model without it, and its partial F-test is
+    // untestable. The second column `b` reduces the squared error from 160.32 to 128.32, a partial F statistic of
+    // about 7.48 on 1 and 30 degrees of freedom (p about 0.01). A projection score ranks the first column first,
+    // with an F statistic of about 118.8.
     let sign = |negative: bool| if negative { -1.0 } else { 1.0 };
     let a = |i: usize| sign(i % 8 < 4);
     let b = |i: usize| sign(i % 4 < 2);
@@ -278,8 +275,6 @@ fn huge_column_fixture() -> (Array2<f64>, Array2<f64>) {
 }
 
 /// Projection screening refits the next ranked candidate when the refit of the best one is untestable.
-/// Protects against a projection step that stops at the intercept because the screening assumed a rank increase
-/// that the SVD fit of a huge column does not have, while Refit mode accepts the next significant addition.
 #[test]
 fn projection_screening_refits_the_next_candidate_when_the_best_refit_is_untestable() {
     let (x, y) = huge_column_fixture();

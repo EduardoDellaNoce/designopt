@@ -12,9 +12,7 @@ use designopt_plotting::{
 use serde_json::Value;
 use std::path::Path;
 
-/// Return a five-iteration history (three exploration, two consolidation iterations) with the
-/// given measures, purity, and sample counts; the normalized measure is a quarter of the measure
-/// after trimming.
+/// Return a five-iteration history, three exploration and two consolidation, with the given series.
 fn run(
     kind: SsoRunKind,
     before: [f64; 5],
@@ -52,9 +50,7 @@ fn run(
     }
 }
 
-/// Return the runs of a comparison: two box runs and one component run. With `varying`, box run
-/// 1 changes its sample count between iterations; otherwise every run has 20 samples in every
-/// iteration. Box run 2 ends at purity 0.95 and has a measure ratio of 7/3 above the break of 2.
+/// Return two box runs and one component run; `varying` changes the sample counts of box run 1.
 fn runs(varying: bool) -> (Vec<SsoComparisonRun>, Vec<SsoComparisonRun>) {
     let shared_before = [100.0, 2.0, 2.4, 1.6, 1.5];
     let shared_after = [1.0, 1.5, 1.8, 1.5, 1.5];
@@ -70,6 +66,7 @@ fn runs(varying: bool) -> (Vec<SsoComparisonRun>, Vec<SsoComparisonRun>) {
     };
     (
         vec![
+            // Box run 2 ends at purity 0.95 with a measure ratio of 7/3, above the break of 2.
             wrap(run(
                 SsoRunKind::Box,
                 shared_before,
@@ -104,10 +101,7 @@ fn names(box_runs: &[SsoComparisonRun], component_runs: &[SsoComparisonRun]) -> 
         .collect()
 }
 
-/// With sample counts that vary between iterations, the comparison gives all nine views in the
-/// documented order. Fixture: [`runs`] with `varying`.
-///
-/// Regression: a lost or reordered view.
+/// Sample counts that vary give all nine comparison views in the documented order.
 #[test]
 fn comparison_gives_nine_views_when_counts_vary() {
     let (boxes, components) = runs(true);
@@ -127,10 +121,7 @@ fn comparison_gives_nine_views_when_counts_vary() {
     );
 }
 
-/// When every run keeps 20 samples in every iteration, the flat sample views are left out and
-/// the time view names the count. Fixture: [`runs`] without `varying`.
-///
-/// Regression: flat duplicate views.
+/// Constant sample counts drop the flat sample views, and the time view names the count.
 #[test]
 fn constant_counts_drop_the_flat_views() {
     let (boxes, components) = runs(false);
@@ -158,11 +149,7 @@ fn constant_counts_drop_the_flat_views() {
     assert!(time.contains("all runs: 20 samples in every iteration"));
 }
 
-/// No run is an input error; runs without iterations give no figure, after the style
-/// validation, which still rejects an invalid dash pattern.
-///
-/// Regression: an empty figure set reported as success, empty figures drawn from runs without
-/// iterations, or validation skipped for such runs.
+/// No run is an input error, and runs without iterations give no figure after style validation.
 #[test]
 fn comparison_without_evidence_draws_no_figure() {
     let options = SsoComparisonOptions::default();
@@ -202,19 +189,14 @@ fn view_svg(
         .svg
 }
 
-/// A logarithmic measure axis starts below the smallest positive value, so a run whose history
-/// starts at zero keeps its positive values on the axis. Fixture: two box runs with the measures
-/// `[0, 1e-6, 1e-6, 1e-6, 1e-6]` and `1e-2` in every iteration; their last values lie four
-/// decades apart, which selects the logarithmic scale.
-///
-/// Regression: the zero entry moved the lower limit to the default 1e-3, so the 1e-6 values fell
-/// below the axis and no tick reached them.
+/// A logarithmic measure axis keeps the positive values of a run that starts at zero.
 #[test]
 fn log_measure_axis_keeps_the_positive_values_of_a_zero_start() {
     let wrap = |measure: [f64; 5]| SsoComparisonRun {
         history: run(SsoRunKind::Box, measure, measure, [1.0; 5], [20; 5]),
         ..SsoComparisonRun::default()
     };
+    // The last values lie four decades apart, which selects the logarithmic scale.
     let svg = view_svg(
         &[wrap([0.0, 1e-6, 1e-6, 1e-6, 1e-6]), wrap([1e-2; 5])],
         &[],
@@ -226,14 +208,7 @@ fn log_measure_axis_keeps_the_positive_values_of_a_zero_start() {
     );
 }
 
-/// The grey band of the other method follows only the drawn segments of its runs: a run without
-/// two neighboring values adds nothing, and an iteration that no run of the other method records
-/// splits the band. Fixture: four box runs with the measures `[2.0, 2.2, 2.4, 2.3, 2.2]` shifted
-/// by 0.1 per run (five runs split the views into method blocks), and one or two component runs
-/// with unavailable (NaN) measures.
-///
-/// Regression: the band joined values across unavailable entries, so it showed a range where no
-/// component line exists.
+/// The grey band of the other method leaves iterations without drawn segments open.
 #[test]
 fn method_band_leaves_unavailable_iterations_open() {
     let wrap = |kind: SsoRunKind, measure: [f64; 5]| SsoComparisonRun {
@@ -265,23 +240,14 @@ fn method_band_leaves_unavailable_iterations_open() {
     assert_eq!(bands(&gapped), 3);
 }
 
-/// Return the value of the attribute `name` in one SVG element, such as `y` in `<text y="8.50">`,
-/// or `None` when the element lacks it.
+/// Return the value of attribute `name` in one SVG element, or `None` when it is missing.
 fn attribute(element: &str, name: &str) -> Option<f64> {
     let start = element.find(&format!(" {name}=\""))? + name.len() + 3;
     let end = start + element[start..].find('"')?;
     element[start..end].parse().ok()
 }
 
-/// Every end name stays inside the saved image when many runs end close together: the name stack
-/// is bounded to its panel. The check reads every run name with its own font size (the end names
-/// and the legend entries); a name occupies one font size above its baseline and a quarter font
-/// size below it (the ascent and descent of the sans-serif face). Fixture: eight box runs
-/// `run1` to `run8` with the measures `[20, 18, 17, 17.5, 17.5]` before and after trimming, unit
-/// purity, and default options.
-///
-/// Regression: the names were spread only upward from their line ends, so in the fitted
-/// 640 x 396 frame the stack passed the top of the image.
+/// End names stay inside the saved image when many runs end close together.
 #[test]
 fn end_names_stay_inside_the_image() {
     let measure = [20.0, 18.0, 17.0, 17.5, 17.5];
@@ -306,6 +272,7 @@ fn end_names_stay_inside_the_image() {
                 continue;
             }
             assert!(
+                // A name takes one font size above its baseline and a quarter below it.
                 y - size >= 0.0 && y + 0.25 * size <= height,
                 "{}: a run name at y = {y} leaves the {height}-pixel image",
                 view.name
@@ -314,25 +281,14 @@ fn end_names_stay_inside_the_image() {
     }
 }
 
-/// Return the box `[left, top, right, bottom]` in pixels of a text of `chars` characters with its
-/// baseline at `(x, y)` in `size`-pixel type, anchored at its start or, with `middle`, at its
-/// middle: 0.6 font sizes per character, one font size above the baseline, and a quarter font size
-/// below it.
+/// Return the box `[left, top, right, bottom]` of a text at 0.6 font sizes per character.
 fn text_box(x: f64, y: f64, chars: usize, size: f64, middle: bool) -> [f64; 4] {
     let width = 0.6 * size * chars as f64;
     let left = if middle { x - width / 2.0 } else { x };
     [left, y - size, left + width, y + 0.25 * size]
 }
 
-/// In a view that keeps its row heights, a row grows to the height of its end-name stack: no end
-/// name overlaps an iteration tick label, and every name stays inside the saved image. Text boxes
-/// come from [`text_box`]. Fixture: eight box runs `run1` to `run8` over 100 exploration
-/// iterations with unit purity, 20 evaluations per iteration, and the measures `[0.1, 1, ..., 1]`
-/// before and after trimming, in a single column, so `MeasureRatioPurity` has an axis-break strip
-/// and three rows.
-///
-/// Regression: the three-row view kept its 85-pixel purity row for a 113-pixel stack, so the name
-/// `run1 (box)` overlapped the tick label 100.
+/// A row grows to its end-name stack, so no end name overlaps a tick label or leaves the image.
 #[test]
 fn end_names_clear_the_tick_labels_of_a_three_row_view() {
     let n = 100;
@@ -358,6 +314,7 @@ fn end_names_clear_the_tick_labels_of_a_three_row_view() {
             ..SsoComparisonRun::default()
         })
         .collect();
+    // A single column gives `MeasureRatioPurity` an axis-break strip and three rows.
     let options = SsoComparisonOptions {
         column: FigureColumn::Single,
         ..SsoComparisonOptions::default()
@@ -415,10 +372,7 @@ fn end_names_clear_the_tick_labels_of_a_three_row_view() {
     }
 }
 
-/// `ComparisonFinal` names every run and writes "unavailable" for a run without a normalized
-/// measure. Fixture: [`runs`] with box run 2 lacking its normalized measure.
-///
-/// Regression: a run missing from the end-value table.
+/// `ComparisonFinal` names every run and writes "unavailable" for a missing normalized measure.
 #[test]
 fn final_rows_name_every_run() {
     let (mut boxes, components) = runs(true);
@@ -435,12 +389,7 @@ fn final_rows_name_every_run() {
     }
 }
 
-/// The view names of both count cases, the axis-break caption of `Measure`, the edge-arrow note
-/// and value of `MeasureRatioPurity`, the samples note, and the `ComparisonFinal` row texts equal
-/// those of DesignOptPy (`G016-comparison-views.json`). Names and texts compare exactly; the
-/// break and final values enter through their texts (three significant digits).
-///
-/// Regression: a different break value, skip decision, or final value than DesignOptPy.
+/// The view names, captions, notes, and final rows match DesignOptPy.
 #[test]
 fn comparison_views_match_the_reference_vectors() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

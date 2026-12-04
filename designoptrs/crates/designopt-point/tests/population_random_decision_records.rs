@@ -32,8 +32,7 @@ fn population(size: usize, algorithm_details: bool) -> PopulationOptions {
     }
 }
 
-/// Run plain or domain differential evolution on the fixture with seed 4 and population 6.
-/// Output: the retained details of every generation.
+/// Run plain or domain differential evolution on the fixture and return the details of every generation.
 fn differential_details(crossover: DifferentialCrossover, domain: bool) -> Vec<PopulationDetails> {
     let bounds = fixture_box();
     let options = DifferentialEvolutionOptions {
@@ -70,17 +69,6 @@ fn differential_details(crossover: DifferentialCrossover, domain: bool) -> Vec<P
 
 #[test]
 /// Each differential-evolution record explains its crossover and mutation decisions.
-///
-/// Fixture: the sphere on `[-2, 2]^3`, population 6, three generations, `ChaCha8Rng` seed 4,
-/// `mutation_factor` 0.8, `crossover_probability` 0.5, for binomial and whole-vector crossover in
-/// the plain and the domain route. For every target: each draw lies in `[0, 1)`; under binomial
-/// crossover the draw is NaN exactly at the forced coordinate, and a coordinate takes the donor
-/// when its draw is below 0.5 or it is forced; under whole-vector crossover every coordinate holds
-/// the one row draw, which decides the whole row; the base vector is the starting row `r1`, the
-/// difference vector is `x_r2 - x_r3`, and the donor is the clipped `base + 0.8 * difference`.
-/// All comparisons are exact.
-///
-/// Regression: the draws or the vectors stop explaining the recorded decisions.
 fn differential_evolution_records_explain_crossover_and_mutation() {
     let bounds = fixture_box();
     for crossover in [
@@ -138,9 +126,7 @@ fn differential_evolution_records_explain_crossover_and_mutation() {
 /// Result summary of a seeded run: the point, the objective, and the objective rows.
 type RunSummary = (Option<Vec<f64>>, Option<f64>, usize);
 
-/// Run plain or domain genetic search on the fixture with seed 9, population 7, crossover rate
-/// 0.6, and mutation rate 0.5. `algorithm_details` selects the record details. Output: the result
-/// summary and the retained details.
+/// Run plain or domain genetic search on the fixture and return the result summary and the details.
 fn genetic_run(domain: bool, algorithm_details: bool) -> (RunSummary, Vec<PopulationDetails>) {
     let bounds = fixture_box();
     let options = GeneticAlgorithmOptions {
@@ -194,16 +180,9 @@ fn genetic_run(domain: bool, algorithm_details: bool) -> (RunSummary, Vec<Popula
 
 #[test]
 /// Each genetic record explains its crossover and mutation decisions with its draws.
-///
-/// Fixture: the sphere on `[-2, 2]^3`, population 7 (an odd count, so the last row has no
-/// partner), three generations, `ChaCha8Rng` seed 9, crossover rate 0.6, and mutation rate 0.5, in
-/// the plain and the domain route. Pair `p` sets `crossed` of rows `2p` and `2p + 1` exactly when
-/// its draw is below 0.6, and row `i` mutates exactly when its draw is below 0.5. Every draw lies
-/// in `[0, 1)`. All comparisons are exact.
-///
-/// Regression: the records lose the draws, or a draw does not explain its decision.
 fn genetic_records_explain_crossover_and_mutation() {
     for domain in [false, true] {
+        // Population 7 is odd, so the last row has no crossover partner.
         let (_, details) = genetic_run(domain, true);
         assert_eq!(details.len(), 3);
         for record in &details {
@@ -234,14 +213,7 @@ fn genetic_records_explain_crossover_and_mutation() {
 }
 
 #[test]
-/// Recording the draws adds no draw: a seeded run with and without algorithm details gives the
-/// same point, objective, and objective rows.
-///
-/// Fixture: the genetic fixture of `genetic_records_explain_crossover_and_mutation`, and the
-/// differential-evolution fixture of `differential_evolution_records_explain_crossover_and_mutation`
-/// with binomial crossover, both in the plain and the domain route. Comparisons are exact.
-///
-/// Regression: the records add, remove, or reorder a random draw, so a seeded run changes.
+/// Recording the draws adds no draw, so a seeded run gives the same result with and without details.
 fn recorded_draws_do_not_change_seeded_runs() {
     for domain in [false, true] {
         assert_eq!(genetic_run(domain, true).0, genetic_run(domain, false).0);

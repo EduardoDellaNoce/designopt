@@ -42,8 +42,7 @@ fn physical_column(_: ArrayView2<'_, f64>, q: ArrayView2<'_, f64>) -> Result<Arr
     Ok(q.to_owned())
 }
 
-/// Return the three-variable fixture: `p = (x0 - 1)^2 + (x2 - 2)^2 + step * k` on the `k`-th
-/// call (one-based), `+inf` for every design when `reject`, and `q = x0 + x2 - 2`.
+/// Return the three-variable fixture mapping, with an objective that grows by `step` on each call and an optional rejection.
 fn three_variable_mapping<'a>(
     calls: &'a Calls,
     reject: bool,
@@ -67,8 +66,7 @@ fn three_variable_mapping<'a>(
     }
 }
 
-/// Run the three-variable fixture from `[0, 0.5, 0]` on `[-5, 5]^2` with `x1` fixed and a
-/// Bayesian solver that evaluates only its initial batch: the start row and two sampled rows.
+/// Run the three-variable fixture with a Bayesian solver that evaluates only its initial batch of three rows.
 fn run_initial_batch(mapping: &mut dyn BottomUpMapping, noisy: bool) -> MappedOptimizationResult {
     let solver = bayesian(BayesianOptions {
         initial_evaluations: 3,
@@ -104,13 +102,7 @@ fn run_initial_batch(mapping: &mut dyn BottomUpMapping, noisy: bool) -> MappedOp
     .unwrap()
 }
 
-/// The solver name `bayesian` reaches the native Bayesian solver, inside the solve budget.
-///
-/// `(x - 1)^2` on `[-2, 2]` without a start row and with a budget of 20 rows. The result holds
-/// `SolverDetails::Bayesian`; its counts, design, and status are those of the envelope. An
-/// infinite upper bound is an input error before any objective call.
-/// Regression: the `bayesian` name does not reach the Bayesian solver, the solve budget does not
-/// reach it, or its result is mapped into the wrong envelope fields.
+/// The solver name `bayesian` reaches the native Bayesian solver inside the solve budget.
 #[test]
 fn workflow_solve_dispatches_the_bayesian_solver_by_name() {
     let named = PointSolver::from_name("bayesian").unwrap();
@@ -157,16 +149,7 @@ fn workflow_solve_dispatches_the_bayesian_solver_by_name() {
     assert_eq!(calls.get(), 0);
 }
 
-/// A deterministic mapped run qualifies a Bayesian result by its selected observation, with no
-/// mapping call of its own.
-///
-/// One variable in `[0, 1]`, start `[0.3]`, performance `(x - 0.3)^2`, physical `0.2 - x`, and a
-/// Bayesian run with three initial rows, one iteration, and surrogate constraints (the acquisition
-/// search uses no constraint row). The start is the feasible unique minimizer, so the start row of
-/// the initial batch is selected, and novelty excludes it as a candidate. No request is the
-/// one-row matrix `[[0.3]]`, and each observation row is mapped once.
-/// Regression: the mapped workflow observes a Bayesian design once more (one more model row and a
-/// `final_evaluation`).
+/// A deterministic mapped run qualifies a Bayesian result by its selected observation, with no mapping call of its own.
 #[test]
 fn mapped_workflow_qualifies_a_bayesian_result_without_a_mapping_call() {
     let requests = Calls::default();
@@ -219,15 +202,6 @@ fn mapped_workflow_qualifies_a_bayesian_result_without_a_mapping_call() {
 }
 
 /// A Bayesian design that fails the mapped qualification loses its useful completion.
-///
-/// The performance score of one variable in `[0, 1]` from `[0.3]` with the Bayesian solver of the
-/// previous test. The performance deficit `(x - 0.3)^2 - 1` is good on the whole box, so the score
-/// equals the deficit; the physical deficit is `1e-9` everywhere. The solver accepts it within
-/// its tolerance `1e-6`, so its own `useful_completion` is true, but the score requires the raw
-/// deficit `<= 0`. The objective `-1.0` stays (tolerance `1e-12`). With the deficit `0.0` the
-/// same run keeps its status and its useful completion.
-/// Regression: a Bayesian design that fails the mapped qualification still reports a useful
-/// completion.
 #[test]
 fn mapped_workflow_withdraws_useful_completion_of_a_bayesian_design_that_fails_qualification() {
     let solver = bayesian(BayesianOptions {
@@ -257,6 +231,7 @@ fn mapped_workflow_withdraws_useful_completion_of_a_bayesian_design_that_fails_q
         .unwrap()
     };
 
+    // The solver accepts the physical deficit `1e-9` within its tolerance, but the score requires a deficit `<= 0`.
     let result = run(1e-9);
     let record = bayesian_record(&result);
     assert_eq!(
@@ -276,14 +251,7 @@ fn mapped_workflow_withdraws_useful_completion_of_a_bayesian_design_that_fails_q
     assert!(record.useful_completion);
 }
 
-/// A rejected selected observation of a deterministic Bayesian run gives `RejectedDesign` without
-/// a mapping call of its own.
-///
-/// The fixture rejects every design, so every row has the objective placeholder `1.0` and the
-/// rejection entry `+1`. The initial batch is one objective request of three rows; the identical
-/// constraint request is a cache hit.
-/// Regression: the mapped workflow observes the returned Bayesian design once more (4 model rows
-/// and a `final_evaluation`) instead of qualifying the selected observation by its index.
+/// A rejected selected observation of a deterministic Bayesian run gives `RejectedDesign` without a mapping call of its own.
 #[test]
 fn bayesian_mapped_run_qualifies_its_selected_observation_without_a_mapping_call() {
     let calls = Calls::default();
@@ -303,18 +271,12 @@ fn bayesian_mapped_run_qualifies_its_selected_observation_without_a_mapping_call
     assert_eq!(result.optimization.solver_status, record.solver_status);
 }
 
-/// A noisy Bayesian run keeps the objective of its selected observation in `optimization`, and
-/// reports the fresh observation in `objective`.
-///
-/// The fixture adds `0.01 * k` to `p` on its `k`-th call. Calls 1 and 2 are the objective and the
-/// constraint requests of the initial batch (noisy mode never reuses a response); call 3 is the
-/// fresh final observation. Tolerance `1e-12` for the fresh objective `p(design) + 0.03`.
-/// Regression: the fresh value replaces the objective of the selected observation in
-/// `optimization`, or the mapped `objective` ignores the fresh observation.
+/// A noisy Bayesian run keeps the selected observation objective in `optimization` and reports the fresh value in `objective`.
 #[test]
 fn noisy_bayesian_mapped_run_keeps_the_selected_observation_objective() {
     let calls = Calls::default();
     let mut mapping = three_variable_mapping(&calls, false, 0.01);
+    // Calls 1 and 2 are the initial objective and constraint requests; call 3 is the fresh final observation.
     let result = run_initial_batch(&mut mapping, true);
     let record = bayesian_record(&result);
     assert_eq!(result.number_of_evaluations, 7);

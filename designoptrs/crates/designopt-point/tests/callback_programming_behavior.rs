@@ -192,9 +192,7 @@ fn callback_candidate_qualification_rejects_a_false_model_optimum_and_counts_its
     }
 }
 
-/// Apply the same coordinate-scale allowance to the recovered linear model and the real affine callback.
-/// Input is the zero objective with 49*x=1 on [0,1000], using a 1e-18 feasibility tolerance.
-/// Return no value. Assertions require agreement despite a nonzero represented equation residual.
+/// Final callback feasibility uses the same coordinate-scale allowance as the simplex solver.
 #[test]
 fn linear_callback_final_feasibility_matches_simplex_coordinate_scale() {
     let mut objective = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
@@ -228,6 +226,7 @@ fn linear_callback_final_feasibility_matches_simplex_coordinate_scale() {
     .unwrap();
     let solution = result.solver_result.unwrap();
     let qualification = result.final_qualification.unwrap();
+    // The represented solution of `49 x = 1` has a residual above the absolute tolerance `1e-18`.
     assert!(qualification.equality[0].abs() > options.feasibility_tolerance);
     assert!(qualification.feasible, "{qualification:?}");
     assert!(
@@ -240,10 +239,7 @@ fn linear_callback_final_feasibility_matches_simplex_coordinate_scale() {
     assert_eq!(qualification.counts.batches, 1);
 }
 
-/// Reject a material callback residual when an unrelated coordinate has extreme finite bounds.
-/// Input uses x0 in [-MAX,MAX], x1 in [0,1e-8], and the recovered equation 1e8*x1=0.5.
-/// A quadratic callback term vanishes at the recovery probes and adds 1e-8 at the model solution.
-/// Return no value. Assertions require the final callback check to withdraw success and feasibility.
+/// Extreme finite bounds of an unrelated coordinate cannot hide a material linear callback violation.
 #[test]
 fn unrelated_extreme_bounds_cannot_hide_a_linear_callback_violation() {
     let width = 1e-8;
@@ -254,6 +250,7 @@ fn unrelated_extreme_bounds_cannot_hide_a_linear_callback_violation() {
         ))))
     };
     let mut constraints = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
+        // The quadratic departure vanishes at the recovery probes and adds `1e-8` at the model solution.
         let equality = Array2::from_shape_fn((points.nrows(), 1), |(i, _)| {
             let coordinate = points[(i, 1)] / width;
             let departure = (coordinate - 0.125) * (coordinate - 0.25) / (0.375 * 0.25);
@@ -517,14 +514,7 @@ fn constraint_group_widths_remain_fixed_between_recovery_and_validation() {
     }
 }
 
-/// Callback program recovery checks the 4 rows of each validation against `max_evaluations` before any callback.
-///
-/// One variable on `[0, 1]` with `probes.max_evaluations = Some(3)`. `recover_linear_program` (objective `x + 5`)
-/// and `recover_quadratic_program` (objective `(x - 0.25)^2`) with `validate_model = true` return `InvalidInput`
-/// with the validation text, and the objective callback receives no row. With `validate_model = false`, both
-/// recoveries fit the cap and use 2 and 3 objective rows. The comparison of counts and the message is exact.
-///
-/// Regression: program validation exceeds the cap, or the cap fails only after recovery callbacks ran.
+/// Callback program recovery checks the rows of each validation against `max_evaluations` before any callback.
 #[test]
 fn callback_programs_check_the_validation_rows_before_any_callback() {
     let bounds = ProgramBounds::new(array![0.0], array![1.0]).unwrap();
@@ -544,6 +534,7 @@ fn callback_programs_check_the_validation_rows_before_any_callback() {
             let options = CallbackProgramOptions {
                 validate_model,
                 probes: CoefficientProbeOptions {
+                    // Each validation needs 4 rows, so this cap rejects it; recovery alone needs 2 or 3 rows.
                     max_evaluations: Some(3),
                     ..Default::default()
                 },

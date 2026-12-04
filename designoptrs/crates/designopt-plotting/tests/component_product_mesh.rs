@@ -9,9 +9,7 @@ use ndarray::{Array1, Array2, array};
 use serde_json::Value;
 use std::path::Path;
 
-/// Read a reference-vector file of this crate.
-///
-/// Input: the file name in `tests/data/reference-vectors`. Output: the parsed JSON document.
+/// Read a reference-vector JSON file of `tests/data/reference-vectors`.
 fn reference_vectors(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors")
@@ -19,11 +17,7 @@ fn reference_vectors(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// Decode a nested row list as a matrix with a known column count.
-///
-/// Inputs: `value`, a JSON list of rows (an empty matrix is `[]`); `columns`, the column count,
-/// which the file does not store for an empty matrix; `entry`, the conversion of one JSON entry.
-/// Output: a `(rows, columns)` matrix, also `(0, columns)` for `[]`.
+/// Decode a JSON row list as a matrix with `columns` columns; `[]` gives a `(0, columns)` matrix.
 fn matrix<T>(value: &Value, columns: usize, entry: impl Fn(&Value) -> T) -> Array2<T> {
     let rows = value.as_array().unwrap();
     let mut data = Vec::with_capacity(rows.len() * columns);
@@ -53,17 +47,7 @@ fn bits(values: &Array2<f64>) -> (Vec<usize>, Vec<u64>) {
     )
 }
 
-/// Every case of `G252-component-product-mesh.json` (written by DesignOptPy
-/// `component_product_mesh`) gives the same vertices, faces in the same order, projection flags,
-/// definition, and product dimension. Vertices compare by their bit patterns: exact, sign of zero
-/// included; tolerance 0. Faces, flags, and dimensions compare with `==`.
-///
-/// Fixture: the eleven reference cases, among them the rejected outliers of `rectangle`, the
-/// lower-dimensional `point`, `line`, and `plane`, the one-sided `xy-only` and `z-only`, the
-/// overflowing `overflow`, and `signed-zero-duplicate`, where `-0.0` and `0.0` are one point.
-///
-/// Regression: a port that orders, orients, or counts faces differently from DesignOptPy, that
-/// loses the sign of a copied zero, or that separates `-0.0` from `0.0` in the hull.
+/// Every case of `G252-component-product-mesh.json` gives the DesignOptPy mesh exactly.
 #[test]
 fn component_product_mesh_matches_designoptpy_reference_vectors() {
     let vectors = reference_vectors("G252-component-product-mesh.json");
@@ -101,6 +85,7 @@ fn component_product_mesh_matches_designoptpy_reference_vectors() {
             );
         }
 
+        // Bit patterns keep the sign of a copied zero.
         assert_eq!(bits(&mesh.vertices), bits(&vertices), "{name}: vertices");
         assert_eq!(mesh.faces, faces, "{name}: faces");
         assert_eq!(
@@ -120,15 +105,7 @@ fn component_product_mesh_matches_designoptpy_reference_vectors() {
     }
 }
 
-/// Malformed samples and label counts return `InvalidInput` with the texts that DesignOptPy
-/// raises: a three-column xy matrix, an xy label count mismatch, a two-column z matrix, a z label
-/// count mismatch, and a NaN in a rejected xy row.
-///
-/// Fixture: small inline matrices; the well-formed parts are one accepted xy row and one
-/// accepted z row.
-///
-/// Regression: malformed evidence accepted silently, or an error text that differs from
-/// DesignOptPy.
+/// Malformed samples and label counts return `InvalidInput` with the DesignOptPy texts.
 #[test]
 fn component_product_mesh_rejects_malformed_samples() {
     let xy = array![[0.0, 0.0]];

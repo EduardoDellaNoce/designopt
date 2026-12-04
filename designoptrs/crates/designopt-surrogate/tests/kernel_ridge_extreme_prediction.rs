@@ -1,4 +1,4 @@
-//! Public behavior proposed for the surrogate component's integration-test folder.
+//! Kernel ridge prediction at extreme radial-basis scales.
 
 use designopt_surrogate::{
     KernelRidgeOptions, KernelRidgeSurrogate, PredictionModel, RegressionKernel, Result,
@@ -6,8 +6,7 @@ use designopt_surrogate::{
 };
 use ndarray::Array2;
 
-/// Large gamma preserves a one-center radial prediction when coordinate squares are subnormal.
-/// The one-point response 1 with alpha 1 has coefficient 1/2. Compare with the stable public kernel.
+/// A large gamma keeps an accurate one-center radial prediction when the coordinate squares are subnormal.
 #[test]
 fn radial_prediction_retains_accuracy_for_subnormal_coordinate_squares() -> Result<()> {
     let width = 32768;
@@ -31,6 +30,7 @@ fn radial_prediction_retains_accuracy_for_subnormal_coordinate_squares() -> Resu
         3,
         1.0,
     )?[[0, 0]];
+    // The one-point response 1 with alpha 1 has coefficient 1/2, so the mean is half the stable public kernel.
     // One fitted term and response scale 1 give the approved absolute mean budget 16384*EPSILON.
     assert!((actual - 0.5 * stable).abs() <= 16384.0 * f64::EPSILON);
     Ok(())

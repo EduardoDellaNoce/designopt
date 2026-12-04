@@ -1,8 +1,9 @@
-//! Literal GP review regression fixtures. Included only by the owning private module.
+//! Gaussian-process posterior conditioning, family scoring, and provider results.
+//! Included only by the owning private module.
 
 use super::*;
 
-/// Fixed settings isolate posterior arithmetic from covariance optimization and default family search.
+/// Return fixed options that isolate posterior arithmetic from covariance optimization and family search.
 fn fixed_fixture_options() -> GaussianProcessOptions {
     GaussianProcessOptions {
         kernel_candidates: None,

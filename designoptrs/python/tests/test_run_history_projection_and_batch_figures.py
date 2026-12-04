@@ -63,12 +63,7 @@ class RunHistoryViewBehavior(unittest.TestCase):
     """Keep the SSO run-history views truthful about the recorded evidence of each run."""
 
     def test_single_run_views_follow_the_recorded_evidence(self) -> None:
-        """Protect `sso_metric_views` and its `SsoRunHistory` reader.
-
-        The views come back as `NamedPlot` records in the native order; a recorded `box_bounds` adds `IntervalBounds`,
-        None keeps an optional series unrecorded, a NaN measure is counted as skipped, and an unknown key, an unknown
-        stage, a component field on a box history, and a target given to a run without adaptation raise ValueError.
-        """
+        """`sso_metric_views` draws the recorded evidence of one run and rejects invalid keys and stages."""
         history = box_history([1.0, float("nan"), 3.0], [10, 20, 30])
         history["normalized_measure"] = None
         history["stage_times"] = {"generate": [0.1, 0.1, 0.2], "trim": [0.2, 0.3, 0.1]}
@@ -98,11 +93,7 @@ class RunHistoryViewBehavior(unittest.TestCase):
             sso_metric_views(history, options={"width": 640})  # type: ignore[typeddict-unknown-key]
 
     def test_comparison_views_keep_one_style_per_run(self) -> None:
-        """Protect `sso_comparison_views` and its run style keys.
-
-        A box run and a component run give the shared views with `ComparisonFinal` last, a marker name and a dash
-        pattern reach the native style, and a history of the wrong kind and an unknown marker name raise ValueError.
-        """
+        """`sso_comparison_views` draws the shared views with one style per run."""
         box_run = {"history": box_history([1.0, 2.0, 3.0], [10, 20, 30]), "label": "box", "marker": "triangle-up",
                    "line_dash": [2.0, 1.0]}
         component_run = {"history": component_history([0.5, 1.5, 2.0]), "color": [0x22, 0x88, 0x33]}
@@ -130,13 +121,7 @@ class RegionAndBoxFigureBehavior(unittest.TestCase):
         return score <= 0.0, score
 
     def test_evolution_figures_draw_supplied_regions_and_classes(self) -> None:
-        """Protect `component_evolution_svg`, `component_evolution_scene`, and the panel, region, and legend readers.
-
-        A two-coordinate panel counts its finite sample rows and skips a NaN row, the legend names the supplied
-        classes, a three-coordinate panel becomes a scene with the panel limits and title, and a wrong coordinate
-        count and an unknown sample class raise ValueError. The 3D ball slice reports `closed_surface`, and its
-        figure reports the culled back faces in `hidden_back_faces` (regression: diagnostics missing from Python).
-        """
+        """The component evolution figure and scene draw the supplied regions, samples, and classes."""
         plane = DesignBox([0.0, 0.0], [1.0, 1.0])
         disk = candidate_slice(plane, plane, [0, 1], [np.nan, np.nan], self.inside_ball, step_size=0.25)
         panel: EvolutionPanel = {
@@ -173,11 +158,7 @@ class RegionAndBoxFigureBehavior(unittest.TestCase):
             component_evolution_svg(solid)
 
     def test_box_scene_builds_edges_and_optional_faces(self) -> None:
-        """Protect `box_scene` and its style keys.
-
-        A box gives twelve edges in the default blue, an opacity above zero adds two triangles per face, the selected
-        coordinates set the corners, and an unknown style key and repeated coordinates raise ValueError.
-        """
+        """`box_scene` builds twelve edges and, with a positive opacity, two triangles per face."""
         edges = box_scene([0.0, 0.0, 0.0, 5.0], [1.0, 2.0, 3.0, 6.0]).definition
         self.assertEqual((len(edges["lines"]), len(edges["triangles"])), (12, 0))
         self.assertEqual(edges["lines"][0]["width"], 2.0)
@@ -211,13 +192,7 @@ class ProjectionStyleBehavior(unittest.TestCase):
     """Keep the projection style records complete, in points, and checked before drawing."""
 
     def test_projection_style_sizes_are_points_and_override_the_plot_options(self) -> None:
-        """Protect `projection_svg` and the `ProjectionStyle`, `MarkerOptions`, `LineOptions`, `TextOptions`, and
-        `LegendOptions` readers.
-
-        A guide width of 1.8 points draws 2.50 pixels, a legend size of 18 points draws 25 pixels in place of the plot
-        option size, an empty marker label drops the legend entry, None keeps a layer default, and unknown keys and an
-        unknown marker name raise ValueError.
-        """
+        """`projection_svg` style sizes are points and override the plot options."""
         default = projection_svg(projection_data())
         self.assertEqual((default.plotted, default.skipped), (4, 0))
         self.assertIn("valid design (1)", default.svg)
@@ -227,6 +202,7 @@ class ProjectionStyleBehavior(unittest.TestCase):
         style: ProjectionStyle = {"interval_options": interval, "legend_options": legend, "axis_label_options": text,
                                   "valid_options": {"label": "", "shape": "square", "edge_width": None}}
         styled = projection_svg(projection_data(), style=style, options={"legend_font_size": 10.0})
+        # Both point sizes scale by the same factor: 1.8 points draw 2.50 pixels, and 18 points draw 25.
         self.assertIn('stroke-width="2.50"', styled.svg)
         self.assertRegex(styled.svg, r'font-size="25(\.0+)?"')
         self.assertNotIn("valid design (1)", styled.svg)
@@ -240,12 +216,7 @@ class ProjectionStyleBehavior(unittest.TestCase):
             projection_svg({**projection_data(), "labels": []})  # type: ignore[typeddict-unknown-key]
 
     def test_session_projection_style_round_trips_into_the_styled_projection(self) -> None:
-        """Protect `XRaySession.projection_style` and `XRaySession.projection_svg_with_style`.
-
-        The style holds every field with None for unset overrides, the display line width reaches the guides in
-        points, the returned style draws the same figure when passed back, a stale session raises RuntimeError, and a
-        window-only display option raises ValueError.
-        """
+        """`XRaySession.projection_style` round-trips into `projection_svg_with_style` and draws the same figure."""
         session = XRaySession(styled_domain({"plot_options_intervals": {"linewidth": 2.88}}))
         style = session.projection_style()
         self.assertEqual(set(style), set(ProjectionStyle.__annotations__))
@@ -289,12 +260,7 @@ class BatchFigureBehavior(unittest.TestCase):
     """Keep the batch figures, their measure scale, and the case-ID rules equal to the native records."""
 
     def test_batch_comparison_and_sensitivity_views_draw_the_supplied_runs(self) -> None:
-        """Protect `batch_comparison_svgs`, `batch_sensitivity_svg`, and `batch_measure_scale_relative`.
-
-        Runs with distinct totals give the evaluation, cost, and final views, equal totals drop the cost view, the
-        relative scale holds every `BatchMeasureScale` field and draws its guide name, a sensitivity view counts a NaN
-        point as skipped, and an unknown value source and an unknown scale key raise ValueError.
-        """
+        """The batch comparison and sensitivity views draw the supplied runs and reject unknown keys."""
         runs: list[BatchFigureRun] = [
             {"id": "ref", "family": "ref", "history": box_history([1.0, 2.0], [10, 20]), "is_reference": True},
             {"id": "c^2", "family": "ref", "history": box_history([1.5, 2.5], [10, 40]), "is_reference": False},
@@ -331,12 +297,7 @@ class BatchFigureBehavior(unittest.TestCase):
             batch_sensitivity_svg({**view, "value_source": "run"})  # type: ignore[arg-type]
 
     def test_case_ids_become_portable_folder_names_and_typed_figure_text(self) -> None:
-        """Protect `export_component` and `identifier`.
-
-        A dot is percent-encoded, an empty name and a Windows device name get their marker prefixes, a long name keeps
-        a 180-character limit with its digest, a control character becomes a question mark, and a power keeps its
-        caret through a word joiner.
-        """
+        """`export_component` gives portable folder names, and `identifier` gives safe figure text."""
         self.assertEqual(export_component("a.b"), "a%2Eb")
         self.assertEqual(export_component(""), "%45")
         self.assertEqual(export_component("con"), "%52con")

@@ -8,18 +8,10 @@ use designopt_sso::batch::{BatchTableOptions, prepare_box_batch_cases, read_batc
 use designopt_sso::{BoxSsoOptions, LeannessPolicy};
 use std::path::Path;
 
-/// One expected case: ID, reference ID, `number_samples`, `growth_rate`, `consolidation_purity`, and
-/// `maximum_iterations`.
+/// One expected case: ID, reference ID, samples, growth rate, purity, and maximum iterations.
 type ExpectedCase = (&'static str, Option<&'static str>, usize, f64, f64, usize);
 
-/// The packaged workbook holds the cases S001 to S006 in order, S001 without a reference and the others with the
-/// reference S001. Over the fixed option `adaptive_growth: false` of the lesson, each case prepares to its declared
-/// `number_samples`, `growth_rate`, `consolidation_purity`, and `maximum_iterations`, with the leanness policy
-/// `never` from the quoted text cell `"never"`. Values compare exactly, because each cell holds a short decimal
-/// that the reader parses to the nearest `f64`, as the literals here do.
-///
-/// Regression: the native reader rejects or misreads the packaged workbook (for example the quoted leanness
-/// text), or a case of the packaged study is lost, renamed, or edited.
+/// The packaged workbook prepares the six sphere cases S001 to S006 with their declared box SSO options.
 #[test]
 fn packaged_batch_workbook_prepares_six_box_cases() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/batch_tutorial_sphere.xlsx");
@@ -32,6 +24,8 @@ fn packaged_batch_workbook_prepares_six_box_cases() {
         },
     )
     .unwrap();
+    // Values compare exactly: each cell holds a short decimal that parses to the nearest `f64`,
+    // as these literals do.
     let expected: [ExpectedCase; 6] = [
         ("S001", None, 200, 0.2, 1.0, 40),
         ("S002", Some("S001"), 100, 0.2, 1.0, 40),
@@ -51,6 +45,7 @@ fn packaged_batch_workbook_prepares_six_box_cases() {
         assert_eq!(options.growth_rate, growth, "{id}");
         assert_eq!(options.consolidation_purity, purity, "{id}");
         assert_eq!(options.maximum_iterations, Some(iterations), "{id}");
+        // The quoted text cell `"never"` gives this policy.
         assert_eq!(options.apply_leanness, LeannessPolicy::Never, "{id}");
         assert!(!options.adaptive_growth, "{id}");
     }

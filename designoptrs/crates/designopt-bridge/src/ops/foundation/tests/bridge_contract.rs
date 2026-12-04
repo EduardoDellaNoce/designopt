@@ -1,4 +1,4 @@
-//! Focused behavior checks for the safe bridge. Root runs these after integration.
+//! Behavior of the safe bridge: value transfer, argument binding, host callbacks, and native objects.
 
 use crate::{
     Args, BridgeError, BridgeResult, CallContext, CallScope, CallbackCell, Class, ErrorKind,
@@ -114,7 +114,7 @@ struct FailingHost {
 }
 
 impl HostCallback for FailingHost {
-    /// Count this invocation and fail. No numerical arguments are needed.
+    /// Count this invocation and fail.
     fn call(&self, _args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         self.calls.set(self.calls.get() + 1);
         Err(HostFailure::new("original host failure"))

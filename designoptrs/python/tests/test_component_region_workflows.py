@@ -61,10 +61,7 @@ class ComponentRegionBehavior(unittest.TestCase):
         self.assertEqual(empty["score"].dtype, np.dtype(np.float64))
 
     def test_incremental_planar_vertices_give_the_enumerated_geometry_change(self) -> None:
-        """Both planar vertex methods give the same convex change, and an unknown method name is rejected.
-
-        Regression: the bindings did not accept the native `planar_vertex_method` geometry option.
-        """
+        """Both planar vertex methods give the same convex change, and an unknown method name is rejected."""
         domain = DesignBox([0.0, 0.0], [1.0, 1.0])
         first = CandidateRegion.planar(domain, [([0.5, 0.0], [1.0, 1.0], [1.0, 1.0])])
         second = CandidateRegion.planar(domain, [([0.6, 0.0], [1.0, 1.0], [1.0, 1.0])])
@@ -77,10 +74,7 @@ class ComponentRegionBehavior(unittest.TestCase):
             first.geometry_change(second, geometry_work=cast(GeometryWorkPolicy, {"planar_vertex_method": "random"}))
 
     def test_common_bounds_intersect_regions_or_certify_no_shared_design(self) -> None:
-        """Common bounds are the intersection of the membership boxes, and None when it is empty.
-
-        Regression: the extension had no common_bounds, although native Rust and Python have it.
-        """
+        """Common bounds are the intersection of the membership boxes, and None when it is empty."""
         domain = DesignBox([-1.0], [2.0])
         first = CandidateRegion.box_region(domain, DesignBox([-1.0], [1.0]))
         second = CandidateRegion.box_region(domain, DesignBox([-0.9], [1.1]))
@@ -102,10 +96,7 @@ class ComponentRegionBehavior(unittest.TestCase):
             ComponentLayout([[cast(int, True)]], 1)
 
     def test_hull_trial_workers_keep_the_serial_trim(self) -> None:
-        """Three workers for hull trials give the trim of one worker, and zero workers raise ValueError.
-
-        Protects `ComponentTrimmingOptions.workers` against changed regions, counts, or statuses.
-        """
+        """Three workers for hull trials give the trim of one worker, and zero workers raise ValueError."""
         layout = ComponentLayout([[0, 1], [2, 3]], 4)
         domain = DesignBox(np.zeros(4), np.ones(4))
         regions = initialize_component_regions(domain, domain, layout, ["convex-hull", "convex-hull"])
@@ -143,13 +134,7 @@ class ComponentRegionBehavior(unittest.TestCase):
         self.assertEqual(sample["termination"], "complete")
 
     def test_custom_base_sampler_draws_the_component_proposals(self) -> None:
-        """Protect the sampler keyword of sample_individual_feasible and sample_all_feasible.
-
-        A base sampler that returns the midpoint of each proposal box decides every proposal, so every sample is
-        that midpoint. It receives a DesignBox, the count, and an integer seed. A row outside the box raises
-        ValueError, and the sampler exception keeps its identity. Regression: the keyword is ignored, or the
-        proposals bypass the native containment check.
-        """
+        """A custom base sampler draws the component proposals, and the native containment check still applies."""
         from designoptrs import sample_all_feasible
 
         layout = ComponentLayout([[0], [1]], 2)
@@ -163,6 +148,7 @@ class ComponentRegionBehavior(unittest.TestCase):
             requests.append((len(bounds.lower), count))
             return np.tile((bounds.lower + bounds.upper) / 2.0, (count, 1))
 
+        # The midpoint sampler decides every proposal, so every sample is the midpoint.
         individual = sample_individual_feasible(regions, layout, 3, seed=1, sampler=midpoint)
         np.testing.assert_array_equal(individual["samples"], np.tile([0.5, 11.0], (3, 1)))
         self.assertTrue(requests and all(width == 1 for width, _ in requests))
@@ -447,10 +433,7 @@ class DynamicRegionBehavior(unittest.TestCase):
     """Check frozen snapshots, truthful certificates, original callback failures, and explicit native restoration."""
 
     def test_immutable_providers_classify_alike_without_snapshot_calls(self) -> None:
-        """A declared immutable provider skips snapshot calls; the default keeps one detached copy per query.
-
-        Regression: the opt-in declaration must not change membership or scores, and must not become the default.
-        """
+        """A declared immutable provider skips snapshot calls without changing membership or scores."""
         calls: list[str] = []
 
         class CountingProvider(DetachedBoxProvider):

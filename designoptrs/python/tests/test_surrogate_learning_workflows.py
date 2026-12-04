@@ -532,15 +532,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
             expected_improvement(prediction, cast(int, True), 2.0)
 
     def test_acquisition_search_keeps_one_trial_record_per_start(self) -> None:
-        """optimize_acquisition reports the evidence of each start in trials, in start order.
-
-        Fixture: the acquisition `1 - (x - 0.7)^2` on `[0, 1]` from the starts 0.1 and 0.9. Each record holds the
-        final row of its start and the negative final score; the record rows and iterations sum to the combined
-        counters. With `refined_starts=1`, the unrefined start reports `not_refined`, no convergence, one row, and
-        zero iterations.
-        Regression: the key `trials` is missing, the records are not in start order, or their work does not add
-        up to the combined counters.
-        """
+        """optimize_acquisition reports one trial record per start, in start order, whose work sums to the counters."""
         def acquisition(samples: FloatArray) -> FloatArray:
             """Return one parabola value per row, largest at 0.7."""
             return 1.0 - (samples[:, 0] - 0.7) ** 2
@@ -559,6 +551,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         self.assertEqual(sum(trial["iterations"] or 0 for trial in trials), result["optimizer_iterations"])
         reduced = optimize_acquisition(acquisition, DesignBox([0.0], [1.0]), [[0.1], [0.9]],
                                        options={"refined_starts": 1})
+        # With refined_starts=1, the first start is evaluated once and not refined.
         unrefined = reduced["trials"][0]
         self.assertEqual(unrefined["termination"], "not_refined")
         self.assertIsNone(unrefined["converged"])
@@ -566,13 +559,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         self.assertEqual(unrefined["iterations"], 0)
 
     def test_classifier_learning_counts_the_rounds_that_requested_proposals(self) -> None:
-        """train_classifier_active reports proposal_rounds, with and without a retained history.
-
-        Fixture: a logistic classifier on `[0, 1]` with the limit `x <= 0.5` and two resumed observations.
-        Three rounds without a stop give three proposal rounds, the history length. A budget of one evaluation
-        lets one round evaluate and prevents the next one, so that run reports one proposal round.
-        Regression: the key `proposal_rounds` is missing, or it counts a round that the budget prevented.
-        """
+        """train_classifier_active counts only the rounds that requested proposals."""
         def evaluate(samples: FloatArray) -> FloatArray:
             """Return the design as its response."""
             return np.array(samples, dtype=float)
@@ -588,34 +575,26 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         self.assertEqual(complete["proposal_rounds"], 3)
         self.assertEqual(complete["proposal_rounds"], len(complete["history"]))
         self.assertEqual(complete["completed_rounds"], 3)
+        # One evaluation lets one round evaluate and prevents the next one.
         budget = run({"iterations": 3, "max_evaluations": 1, "retain_history": False})
         self.assertEqual(budget["stop_reason"], "evaluation-budget")
         self.assertEqual(budget["proposal_rounds"], 1)
         self.assertEqual(budget["completed_rounds"], 1)
 
     def test_boundary_band_selection_widens_to_the_minimum_and_checks_controls_first(self) -> None:
-        """select_boundary_band returns the native record for column, vector, several-column, and empty deficits.
-
-        Fixture: five one-column deficits with the absolute values 0.05, 0.2, 0.08, 0.1, and 0.4. The inclusive band
-        0.1 holds three rows; a minimum of four widens the selection by the stable order of the absolute values. A
-        vector input is one column, and several columns use the absolute largest deficit of each row. Zero rows give
-        an empty mask and None. On a 64-bit platform, a count of 2**63 fits the native count. Invalid inputs raise
-        in the DesignOptPy order (band, then minimum_count, then the deficits) with its exception types and texts.
-        Regression: the function is missing, a keyword or a record key is lost at the binding, a vector input is
-        rejected or read as one row, the empty selection reports a number, a count above the int64 range is
-        rejected, a Boolean array is read as deficits, a minimum_count error hides a band error, or an error type
-        or text differs from DesignOptPy.
-        """
+        """select_boundary_band widens to the minimum count and checks its inputs in the DesignOptPy order."""
         deficits = np.array([[-0.05], [0.2], [-0.08], [0.1], [-0.4]])
         band = select_boundary_band(deficits, band=0.1, minimum_count=2)
         self.assertEqual(set(band), {"band", "minimum_count", "absolute_deficit", "is_selected", "design_count",
                                      "largest_deficit", "is_widened"})
         np.testing.assert_array_equal(band["absolute_deficit"], [0.05, 0.2, 0.08, 0.1, 0.4])
         self.assertEqual(band["is_selected"].dtype, np.bool_)
+        # The inclusive band 0.1 holds the absolute deficits 0.05, 0.08, and 0.1.
         np.testing.assert_array_equal(band["is_selected"], [True, False, True, True, False])
         self.assertEqual((band["band"], band["minimum_count"], band["design_count"]), (0.1, 2, 3))
         self.assertEqual(band["largest_deficit"], 0.1)
         self.assertIs(band["is_widened"], False)
+        # A vector is one column, and a minimum of four adds the next smallest absolute deficit, 0.2.
         widened = select_boundary_band(deficits[:, 0], band=0.1, minimum_count=4)
         np.testing.assert_array_equal(widened["is_selected"], [True, True, True, True, False])
         self.assertEqual((widened["design_count"], widened["largest_deficit"]), (4, 0.2))
@@ -627,8 +606,10 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         self.assertEqual((empty["is_selected"].shape, empty["design_count"]), ((0,), 0))
         self.assertIsNone(empty["largest_deficit"])
         self.assertIs(empty["is_widened"], True)
+        # On a 64-bit platform, 2**63 fits the native count.
         large = select_boundary_band([0.0], minimum_count=2**63)
         self.assertEqual((large["minimum_count"], large["design_count"]), (2**63, 1))
+        # The band is checked before minimum_count, and both before the deficits.
         for arguments, error, message in [
             ({"band": 0.0}, ValueError, "^band must be positive and finite$"),
             ({"band": 0.0, "minimum_count": -1}, ValueError, "^band must be positive and finite$"),
@@ -694,10 +675,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
                          options={"max_evaluations": 0, "retain_history": False})
 
     def test_bayesian_uncertainty_learning_rejects_batch_size_before_evaluation(self) -> None:
-        """Bayesian uncertainty evaluates one proposal per output, so ``batch_size`` raises instead of being ignored.
-
-        This protects against a silently ignored row cap on the extension ``train_active`` route.
-        """
+        """Bayesian uncertainty learning rejects ``batch_size`` before any evaluation instead of ignoring it."""
         def evaluate(samples: FloatArray) -> FloatArray:
             """Reject physical work, because the option check precedes initialization."""
             raise AssertionError("a rejected option must prevent evaluation")
@@ -707,12 +685,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
                          options={"batch_size": 2})
 
     def test_limit_learning_defaults_to_zero_exploration_factor(self) -> None:
-        """The default limit strategy ranks boundary proximity alone, as Python ``train_active`` does.
-
-        The model deviation ``10 x`` makes an exploration factor of one prefer designs near x = 1.
-        The default must select the design of an explicit factor of zero, near the limit x = 0.2.
-        This protects against the former extension default of one.
-        """
+        """The default limit strategy uses an exploration factor of zero, as Python ``train_active`` does."""
         class WideRightModel:
             """Predict the mean ``x`` with a latent deviation that grows to the right."""
 
@@ -738,6 +711,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
             assert history is not None
             return float(history[0]["selection"]["designs"][0, 0])
 
+        # The deviation 10 x makes a factor of one prefer x near 1; a factor of zero selects near the limit 0.2.
         default = selected({})
         self.assertEqual(default, selected({"exploration_factor": 0.0}))
         self.assertLess(abs(default - 0.2), 0.1)
@@ -812,14 +786,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         self.assertIsNone(search["history"])
 
     def test_uncertainty_search_reports_strata_settings_and_accepts_hooks(self) -> None:
-        """Protect the new options, result keys, and hooks of find_uncertainty_score.
-
-        Two checks of five candidates take the ranks 0 and 4, and two strata partition the pool. The record echoes the
-        requested settings and the generator state, and each batch record has its iteration and measure groups.
-        A sampler, a good-row scorer, a deficit weight, the mapping form of evaluate, the physical measure choice,
-        and the training-derived region reach the native search. Regression: a key is lost, a hook is ignored, or
-        the selected measure group is wrong.
-        """
+        """find_uncertainty_score reports its strata and settings and passes its hooks to the native search."""
         from designoptrs import LearningEvaluation
 
         model = Surrogate()
@@ -833,6 +800,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
                                                   "evaluation_batch_size": 1}
         search = find_uncertainty_score(model, evaluate, DesignBox([0.0], [1.0]), conversion={"upper_limit": 0.75},
                                         options=options, seed=2)
+        # Two checks of five candidates take the ranks 0 and 4, and two strata partition the pool.
         self.assertEqual(search["checked_indices"], [0, 4])
         self.assertEqual(search["score_strata"].shape, (2, 2))
         self.assertIsNone(search["nearest_error_score"])
@@ -881,12 +849,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
             find_uncertainty_score(model, evaluate, None, options={"measure_choice": cast(Literal["performance"], "solution")})
 
     def test_top_down_model_type_installs_the_matching_preset_selectors(self) -> None:
-        """Protect the model_type strategy option of scheduled top-down learning.
-
-        "point-prediction" installs random regional pools and "gaussian" installs optimal acquisition on both
-        selector slots. The option applies to scheduled top-down learning only. Regression: the option is ignored,
-        so the built-in selection runs, or it is accepted silently by another strategy.
-        """
+        """The model_type option installs its preset selectors in scheduled top-down learning only."""
         from designoptrs import train_learning_workflow
 
         model = Surrogate("gaussian-process", options={"basis": "zero", "standardize": False,
@@ -919,13 +882,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
                                     strategy_options={"model_type": cast(Literal["gaussian"], "kriging")})
 
     def test_training_weights_reach_every_fit_and_need_a_weighted_model(self) -> None:
-        """Protect the training_weight_function callback of scheduled top-down learning.
-
-        The function receives the fit responses and the response limits and returns one weight per row. A model
-        without weight support raises ValueError before any evaluation, and a custom fitter conflicts with it.
-        Regression: the weights never reach the fit, a weightless model spends evaluations, or the model weight
-        capability is not forwarded through the binding model.
-        """
+        """training_weight_function reaches every top-down learning fit and needs a model with weight support."""
         from designoptrs import train_learning_workflow
 
         received: list[tuple[tuple[int, ...], FloatArray, FloatArray]] = []
@@ -967,14 +924,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
                                                               "fitter": lambda model, samples, measures, stage: None})
 
     def test_mapping_training_weights_reach_every_fit_and_need_a_weighted_model(self) -> None:
-        """Protect the training_weight_function callback of the scheduled top-down mapping workflow.
-
-        The function receives the selected responses of each fit and the response limits, as in
-        `train_learning_workflow`. A model without weight support raises ValueError before any evaluation, and a
-        custom fitter conflicts with the function.
-        Regression: `train_mapping_workflow` rejects the callback as an unknown lifecycle callback, or the
-        weights never reach the fit.
-        """
+        """training_weight_function reaches every top-down mapping fit and needs a model with weight support."""
         from designoptrs import LearningEvaluation, train_mapping_workflow
 
         received: list[tuple[tuple[int, ...], FloatArray, FloatArray]] = []

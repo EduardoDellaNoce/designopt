@@ -70,10 +70,7 @@ fn disk_components() -> Result<(DesignBox, ComponentLayout, Vec<Region>)> {
     Ok((domain, layout, regions))
 }
 
-/// The box effective options equal the DesignOptPy effective options for every case of the G001 vector, and
-/// resolving them again gives the same record. Tolerance: exact; the growth rates are copies or clip bounds.
-///
-/// Regression: the run record cannot state the executed phase limits, schedules, and initial growth rate.
+/// The box effective options equal the DesignOptPy effective options of the G001 vector, and resolving them again changes nothing.
 #[test]
 fn effective_options_match_the_python_reference_vectors() -> Result<()> {
     let vector = reference_vector("G001-effective-options.json");
@@ -146,12 +143,9 @@ fn effective_options_match_the_python_reference_vectors() -> Result<()> {
 }
 
 /// Box and component results keep the requested options unchanged and the effective options of the request.
-/// The options lack `PartialEq`, so the test compares their serialized records exactly.
-///
-/// Regression: a result replaces the requested options, or holds effective options that differ from
-/// `effective_options()` of the request.
 #[test]
 fn run_records_keep_requested_and_effective_options() -> Result<()> {
+    // The options lack `PartialEq`, so compare their serialized records.
     let (domain, seed) = disk_boxes()?;
     let options = BoxSsoOptions {
         maximum_iterations: Some(4),
@@ -218,11 +212,9 @@ impl DesignEvaluator for CountingDisk {
 }
 
 /// Box and component runs take the evaluator snapshot before their first batch, and a closure gives none.
-/// The snapshot of the counting evaluator therefore reads zero calls, while the run evaluates batches.
-///
-/// Regression: no snapshot reaches the run record, or the run takes it after a batch.
 #[test]
 fn evaluator_snapshot_is_taken_before_the_first_batch() -> Result<()> {
+    // The snapshot of the counting evaluator therefore reads zero calls.
     let (domain, seed) = disk_boxes()?;
     let options = BoxSsoOptions {
         maximum_iterations: Some(2),

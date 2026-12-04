@@ -1,4 +1,4 @@
-//! Box updates preserve labeled history. Cheap trials preserve the exact full-update geometry.
+//! Box updates preserve labeled history, and cheap trials give the exact full-update geometry.
 
 use designopt_core::DesignBox;
 use designopt_regions::*;
@@ -18,7 +18,7 @@ fn interval_evidence() -> Region {
     )
 }
 
-/// Return a valid one-dimensional plane description. Box update labels, rather than this plane, define the refit.
+/// Return a valid one-dimensional plane description; the box update labels, not this plane, define the refit.
 fn interval_description() -> RegionCut {
     RegionCut::Planar(PlanarCut::new(array![0.9], array![-1.0], array![1.0]).unwrap())
 }
@@ -206,7 +206,7 @@ fn cheap_box_trials_match_full_updates() {
     );
 }
 
-/// Signed zeros identify one coordinate. Zero-bound trials refit the merged evidence to preserve bound bits.
+/// Signed zeros identify one coordinate, and zero-bound trials refit the merged evidence to keep the bound bits.
 #[test]
 fn signed_zero_equality_and_zero_bound_trial_fallback_preserve_full_results() {
     let original = Region::BoundingBox(
@@ -275,7 +275,7 @@ fn signed_zero_equality_and_zero_bound_trial_fallback_preserve_full_results() {
     assert_eq!(definition.samples()[[zero, 0]].to_bits(), 0.0_f64.to_bits());
 }
 
-/// Unrelated corner extrema cannot support a face. The first tied projected row remains the support.
+/// Box face support ignores unrelated corner extrema and keeps the first tied projected row.
 #[test]
 fn box_face_support_uses_projection_and_first_distance_ties() {
     let region = BoundingBoxRegion::fit(
@@ -305,7 +305,7 @@ struct QueryGuard {
 }
 
 impl DynamicRegionProvider for QueryGuard {
-    /// Return a detached fixture before blocking. Later clone attempts return the original callback error.
+    /// Return a detached copy until the guard blocks, and a callback error after that.
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
         if self.blocked.load(Ordering::Relaxed) {
             return Err(RegionError::CallbackFailure {
@@ -316,7 +316,7 @@ impl DynamicRegionProvider for QueryGuard {
         Ok(Box::new(self.clone()))
     }
 
-    /// Describe the unit interval before blocking. Later metadata requests are forbidden.
+    /// Describe the unit interval until the guard blocks, and return a callback error after that.
     fn config_snapshot(&self) -> RegionResult<DynamicRegionSnapshot> {
         if self.blocked.load(Ordering::Relaxed) {
             return Err(RegionError::CallbackFailure {
@@ -335,7 +335,7 @@ impl DynamicRegionProvider for QueryGuard {
         )
     }
 
-    /// Reject every classification request. This fixture provides no membership shortcut.
+    /// Reject every classification request, so the fixture gives no membership shortcut.
     fn classify(&mut self, _samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         Err(RegionError::CallbackFailure {
             operation: "unexpected classification".into(),
@@ -344,7 +344,7 @@ impl DynamicRegionProvider for QueryGuard {
     }
 }
 
-/// Other variants return fallback before validation or provider work. Native box errors still propagate.
+/// Non-box variants return the fallback before validation or provider work, and box input errors still propagate.
 #[test]
 fn trial_membership_fallback_does_not_query_other_regions_or_hide_box_input_errors() {
     let blocked = Arc::new(AtomicBool::new(false));

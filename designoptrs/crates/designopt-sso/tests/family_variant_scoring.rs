@@ -18,9 +18,7 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 
-/// One-dimensional threshold region on `[0, 10]`: score `direction * (x - limit)`, inside iff the score is
-/// at most zero. Direction 1 accepts `x <= limit`, and direction -1 accepts `x >= limit`.
-/// `calls` counts the `classify` calls of every region that shares it.
+/// A threshold region on `[0, 10]`, inside where `direction * (x - limit) <= 0`, whose shared `calls` counts `classify` calls.
 #[derive(Clone)]
 struct ThresholdRegion {
     bounds: DesignBox,
@@ -150,15 +148,9 @@ fn assert_relative(actual: f64, expected: f64, label: &str) {
 }
 
 /// The membership-signed variant score and the family coverage columns equal the DesignOptPy values.
-///
-/// Each cumulative-score case of `G053-variant-score-policy.json` builds one threshold region per region
-/// score, evaluated at the design `x = 0`, so each region returns its score of the case. The family case
-/// gives one coverage column per group with the weights of the group members.
-/// Tolerance: relative `1e-12`, as the file states.
-/// Regression: weights or rules ignored, a rule that changes the membership sign, or a group that uses
-/// the first weights of the call instead of the weights of its members.
 #[test]
 fn variant_score_policy_matches_reference_vectors() {
+    // Each region is evaluated at `x = 0`, so it returns its score of the case.
     let file = reference_vectors("G053-variant-score-policy.json");
     let calls = Rc::new(Cell::new(0));
     for (index, case) in file["cases"].as_array().unwrap().iter().enumerate() {
@@ -228,16 +220,11 @@ fn variant_score_policy_matches_reference_vectors() {
     }
 }
 
-/// A subset search of a grouping call scores its regions with the weights of its members.
-///
-/// Region 0 accepts `x >= 0` and region 2 accepts `x <= 4`; region 1 is not in the checked pattern. The
-/// known designs 3 and 1 lie in both regions, and the cumulative ranking keeps the deeper one. With the
-/// member weights `[1, 100]` of the variants 0 and 2, region 2 dominates the geometric mean, so `x = 1`
-/// ranks first (score about -2.97 against -1.01). The first two weights `[1, 0.01]` would select `x = 3`,
-/// and unit weights tie, so the first known design, `x = 3`, would stay.
-/// Regression: a subset search that ignores the weights or reads them by position instead of by member.
+/// A subset search of a grouping call scores its regions with the weights of its members, not by position.
 #[test]
 fn group_searches_use_the_weights_of_their_members() {
+    // With the member weights `[1, 100]`, region 2 dominates the geometric mean, so `x = 1` ranks first (about
+    // -2.97 against -1.01). The first two weights `[1, 0.01]` would select `x = 3`, and unit weights keep `x = 3`.
     let calls = Rc::new(Cell::new(0));
     let regions = [
         ThresholdRegion::new(0.0, -1.0, &calls),
@@ -270,12 +257,6 @@ fn group_searches_use_the_weights_of_their_members() {
 }
 
 /// A variant-score input that its call would not use is an input error before any region classification.
-///
-/// The cases: weights or a callback with `use_variant_score` false; a rule with a custom common-design
-/// score; a weight vector of another width or with a zero weight; a nested family setting; box geometry,
-/// also in the box exhaustive wrapper with no component; and a grouping call whose weights do not have one
-/// entry per product variant.
-/// Regression: a silently ignored scoring input, or a check that runs after model work.
 #[test]
 fn unused_variant_scoring_inputs_are_input_errors() {
     let calls = Rc::new(Cell::new(0));

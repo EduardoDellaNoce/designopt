@@ -4,10 +4,10 @@ use designopt_core::DesignBox;
 use designopt_regions::*;
 use ndarray::{Array1, array};
 
-/// Return a chamfered unit cube: each corner `s` keeps `s · (x - 0.5) <= 1.25`, and with `edges` each
-/// edge keeps `s_i (x_i - 0.5) + s_j (x_j - 0.5) <= 0.875`. With `moved` the cut of the corner `(1, 1, 1)`
-/// keeps `<= 1.125` instead. All values are binary fractions, so the vertices are exact in binary64.
+/// Return a chamfered unit cube, with edge chamfers if `edges` and a moved `(1, 1, 1)` cut if `moved`.
 fn chamfered_cube(edges: bool, moved: bool) -> Region {
+    // Each corner `s` keeps `s · (x - 0.5) <= 1.25`, each edge keeps `s_i (x_i - 0.5) + s_j (x_j - 0.5) <= 0.875`,
+    // and the moved corner keeps `<= 1.125`. All values are binary fractions, so the vertices are exact in binary64.
     let domain = DesignBox::new(Array1::zeros(3), Array1::ones(3)).unwrap();
     let mut cuts = Vec::new();
     for corner in 0..8 {
@@ -45,10 +45,7 @@ fn policy(method: PlanarVertexMethod, maximum_combinations: Option<usize>) -> Ge
     }
 }
 
-/// The incremental method returns the vertices of the enumeration, so comparisons give the same change
-/// and the same containment answers.
-/// Protects against an incremental construction that loses or adds a vertex, or that reuses vertices of
-/// the other method from the comparison cache.
+/// The incremental method returns the enumerated vertices, so comparisons give the same change and containment answers.
 #[test]
 fn incremental_vertices_give_the_enumerated_comparison() {
     let first = chamfered_cube(false, false);
@@ -74,10 +71,7 @@ fn incremental_vertices_give_the_enumerated_comparison() {
     );
 }
 
-/// The combination cap admits the work of the selected method: the enumeration plans every row choice
-/// before any work and stops, while the incremental method needs fewer work units and completes.
-/// Protects the documented contract of the opt-in method: it can complete where the enumeration reports
-/// `WorkLimit`, and the default keeps the enumeration limit.
+/// Under one combination cap, the enumeration reports `WorkLimit` while the opt-in incremental method completes.
 #[test]
 fn incremental_vertices_complete_below_the_enumeration_cap() {
     let first = chamfered_cube(true, false);

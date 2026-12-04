@@ -54,13 +54,10 @@ fn assert_box(actual: &DesignBox, expected: &Value, context: &str) {
     }
 }
 
-/// Trimming from the strict box of all rows and leanness from the relaxed box of the kept rows reproduce the
-/// DesignOptPy results without a start box: the default boxes, the trimmed box, its measure, its pass count,
-/// its completion, its residual count, and the lean box. Tolerance: absolute `1e-12`; counts compare exactly.
-///
-/// Regression: Rust callers cannot reproduce the DesignOptPy default start boxes.
+/// Trimming and leanness without a start box reproduce the DesignOptPy default boxes and their results.
 #[test]
 fn default_start_boxes_match_the_python_reference_vectors() -> Result<()> {
+    // Trimming starts from the strict box of all rows; leanness starts from the relaxed box of the kept rows.
     let vector = reference_vector("G009-default-start-boxes.json");
     let cases = vector["cases"].as_array().expect("cases");
     assert!(!cases.is_empty());
@@ -136,8 +133,6 @@ fn default_start_boxes_match_the_python_reference_vectors() -> Result<()> {
 }
 
 /// Leanness without a start box needs a kept row, because the relaxed box grows from the kept rows.
-///
-/// Regression: an all-false keep mask gives a start box instead of an input error.
 #[test]
 fn leanness_bounding_box_needs_a_kept_row() {
     let samples = array![[0.0, 0.0], [1.0, 1.0]];

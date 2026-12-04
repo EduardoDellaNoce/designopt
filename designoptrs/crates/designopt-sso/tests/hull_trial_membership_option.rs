@@ -1,7 +1,5 @@
-//! Check the `fast_trial_membership` hull option: off by default with exact trials, and the same regions when on.
-//!
-//! An exact trial fits the kept rows in trial order before it fits the merged rows. The option can skip that fit,
-//! but not its rank test: a rank-deficient trial is rejected in both modes.
+//! Check the `fast_trial_membership` hull option: off by default, the same regions when on, and a rank
+//! test that rejects rank-deficient trials in both modes.
 
 use designopt_core::{DesignBox, DesignEvaluation};
 use designopt_regions::{
@@ -27,12 +25,10 @@ fn with_fast_trials(hull: ConvexHullRegion, fast: bool) -> ConvexHullRegion {
 }
 
 /// Trim one bad corner row from a box component and a 3D hull component of nearly flat kept rows.
-///
-/// The seven kept rows differ by about 1e-14 in their last coordinate. In this row order, the preliminary fit of
-/// a full hull trial fails its rank test, so the trial is rank-deficient. The single fit of the same rows in sorted
-/// order passes that test. The prior hull holds every row, so the hull proposals must remove the bad row by a trial.
-/// The box component removes the bad row without a hull trial. The input came from a seeded random search of such rows.
 fn trim_nearly_flat_hull(fast: bool) -> ComponentTrimResult {
+    // The seven kept rows differ by about 1e-14 in their last coordinate. In this order, the preliminary fit of
+    // a full hull trial fails its rank test; the single fit of the sorted rows passes it. The prior hull holds
+    // every row, so the hull must remove the bad row by a trial. A seeded random search found these rows.
     let rows = array![
         [0.776079673458083, 0.23875379557428375, 0.5000000000000084],
         [0.3635461587984048, 0.47582218273438864, 0.5000000000000018],
@@ -85,14 +81,10 @@ fn trim_nearly_flat_hull(fast: bool) -> ComponentTrimResult {
     .unwrap()
 }
 
-/// Both modes reject the trial whose preliminary fit fails its rank test, and both searches stay complete.
-///
-/// Exact trials are the default. Their preliminary fit sees the kept rows in trial order, fails the rank test,
-/// and makes the trial rank-deficient. The single-fit shortcut must run the same test, so it gives no membership.
-/// Protects against a single-fit shortcut that gives a membership to a rank-deficient trial (its sorted rows pass
-/// the rank test), and against an exact search that records that trial as unavailable and reports an incomplete search.
+/// Both modes reject a trial whose preliminary fit fails its rank test, and both searches stay complete.
 #[test]
 fn hull_trials_with_a_rank_deficient_preliminary_fit_are_rejected_in_both_modes() {
+    // The single-fit shortcut sees sorted rows that pass the rank test, so it must run the exact test too.
     assert!(!HullRegionOptions::default().fast_trial_membership);
     let exact = trim_nearly_flat_hull(false);
     let fast = trim_nearly_flat_hull(true);
@@ -122,11 +114,9 @@ fn ellipsoid_deficits(samples: ArrayView2<'_, f64>) -> designopt_core::Result<De
     DesignEvaluation::new(deficits, Array2::zeros((samples.nrows(), 0)))
 }
 
-/// Run the settings of the `component_hull_4d` benchmark case for one seed and a number of iterations per phase.
-///
-/// The case has two 2D hulls, 64 samples, and 4 iterations per phase. A debug run of the full case is long,
-/// so the test runs fewer iterations. The release probe of the benchmark compares all of them.
+/// Run the `component_hull_4d` benchmark settings for one seed with a given number of iterations per phase.
 fn hull_benchmark_run(seed: u64, iterations: usize, fast: bool) -> ComponentOptimizationResult {
+    // The full case (4 iterations per phase) is long in a debug build; the release benchmark probe runs it.
     let domain = DesignBox::new(Array1::from_elem(4, -1.0), Array1::from_elem(4, 1.0)).unwrap();
     let initial = DesignBox::new(Array1::from_elem(4, -0.5), Array1::from_elem(4, 0.5)).unwrap();
     let layout = ComponentLayout::new(vec![vec![0, 1], vec![2, 3]], 4).unwrap();
@@ -174,13 +164,10 @@ fn hull_benchmark_run(seed: u64, iterations: usize, fast: bool) -> ComponentOpti
     .unwrap()
 }
 
-/// On the first seed of the `component_hull_4d` benchmark, the option keeps the regions and counts its shortcut trials.
-///
-/// One exploration and one consolidation iteration keep the debug run short. The first trim has most shortcut trials.
-/// Protects against a shortcut that changes the selected hulls on well-scaled 2D evidence,
-/// and against a shortcut count that stays zero when the shortcuts run.
+/// On the first `component_hull_4d` seed, the option keeps the selected hulls and counts its shortcut trials.
 #[test]
 fn fast_hull_trials_keep_the_benchmark_regions() {
+    // The first trim has most shortcut trials, so one iteration per phase suffices.
     let seed = 0;
     let exact = hull_benchmark_run(seed, 1, false);
     let fast = hull_benchmark_run(seed, 1, true);

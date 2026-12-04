@@ -1,9 +1,5 @@
-//! Protect the movable-node truss studies: the requirement limits, the combined margin score, the
-//! view angles and the rotation schedule agree with DesignOptPy; the optimization lesson reports
-//! the model responses of its designs and starts the combined problem at the displacement design;
-//! the solution-space study runs the enabled studies and methods; the results-file objects of both
-//! studies hold their records; a spatial figure has a scene; the camera turn of a spatial figure
-//! is one GIF file at half the figure size, plus SVG frames for a figure without region layers.
+//! Protect the movable-node truss studies: requirement limits, the combined score, view angles,
+//! the optimization and solution-space studies, their results files, and the spatial figures.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -81,8 +77,7 @@ fn sorted_keys(value: &serde_json::Value) -> Vec<&str> {
     keys
 }
 
-/// Return whether two values agree within a relative tolerance; infinities and zeros compare
-/// exactly.
+/// Return whether two values agree within a relative tolerance; infinities and zeros compare exactly.
 fn close(actual: f64, expected: f64, relative: f64) -> bool {
     if !expected.is_finite() || expected == 0.0 {
         actual == expected
@@ -91,18 +86,7 @@ fn close(actual: f64, expected: f64, relative: f64) -> bool {
     }
 }
 
-/// The initial responses and the limits of the three study kinds agree with DesignOptPy for
-/// `2-coordinate-planar`, `16-coordinate-planar`, and `9-coordinate-spatial`, and the layout of
-/// `2-coordinate-planar` is the one component `[0, 1]`.
-///
-/// Fixture: `G248-movable-node-requirement-limits.json`. Tolerances: the initial displacement and
-/// mass relative `1e-10`, the stresses `1e-10` of the largest stress (a bar without force has a
-/// stress of rounding size, about `1e-13` MPa, whose digits differ between the two sparse solvers);
-/// the response names and the initial design exactly; each limit exactly
-/// relative to the computed initial performance (a finite nonzero limit equals the computed
-/// response, and the vector's limit equals the vector's response); zeros and infinities exactly.
-///
-/// Regression: a limit rule, column order, or model mapping that differs from DesignOptPy.
+/// The initial responses and the limits of the three study kinds agree with DesignOptPy.
 #[test]
 fn requirement_limits_match_the_reference_vector() {
     let vectors = reference_vector("G248-movable-node-requirement-limits.json");
@@ -120,8 +104,8 @@ fn requirement_limits_match_the_reference_vector() {
         let computed = response.performance_measure().row(0).to_owned();
         let expected = numbers(&case["initial_performance"]);
         assert_eq!(computed.len(), expected.len(), "{name}");
-        // A bar without force has a stress of rounding size, which no relative tolerance can
-        // compare, so the stresses compare relative to the largest stress of the truss.
+        // A bar without force has a stress of rounding size (about 1e-13 MPa) whose digits differ
+        // between the two sparse solvers, so the stresses compare relative to the largest stress.
         let stress_scale = expected[2..].iter().fold(0.0_f64, |m, v| m.max(v.abs()));
         for (index, (actual, wanted)) in computed.iter().zip(&expected).enumerate() {
             let agrees = if index < 2 {
@@ -152,6 +136,7 @@ fn requirement_limits_match_the_reference_vector() {
             let limits = &case["limits"][kind.name()];
             for (actual, vector) in [(&lower, &limits["lower"]), (&upper, &limits["upper"])] {
                 for (index, (value, wanted)) in actual.iter().zip(numbers(vector)).enumerate() {
+                    // A finite nonzero limit equals the response, computed here and in the vector.
                     if wanted.is_finite() && wanted != 0.0 {
                         assert_eq!(*value, computed[index], "{name} {}", kind.name());
                         assert_eq!(wanted, expected[index], "{name} {}", kind.name());
@@ -166,16 +151,7 @@ fn requirement_limits_match_the_reference_vector() {
     assert_eq!(movable_node_layout(&study).unwrap().indices(), [vec![0, 1]]);
 }
 
-/// The combined evaluator gives the DesignOptPy responses, deficits, labels, and default scores of
-/// five designs of `4-coordinate-planar`: the start, a design with both margins positive, one
-/// with each limit violated, and a rejected design with node 1 on node 0.
-///
-/// Fixture: `G249-movable-node-combined-score.json`; the limits come from the computed initial
-/// responses (`displacement-and-mass`), and `score_deficits(deficits, None)` labels and scores the
-/// performance deficits. Tolerances: responses, deficits, and scores relative `1e-9`; zeros,
-/// infinities, and labels exactly.
-///
-/// Regression: a normalization or score rule that differs from DesignOptPy.
+/// The combined evaluator gives the DesignOptPy responses, deficits, labels, and default scores.
 #[test]
 fn combined_score_matches_the_reference_vector() {
     let vectors = reference_vector("G249-movable-node-combined-score.json");
@@ -239,22 +215,7 @@ fn combined_score_matches_the_reference_vector() {
     }
 }
 
-/// The displacement and mass objectives equal the model responses at the returned designs, every
-/// design lies in its design space, and the combined problem starts at the displacement design and
-/// reports the margin score of its responses. The results-file objects hold the three problems.
-///
-/// Fixture: `4-coordinate-planar` with SQP and at most 10 iterations per problem. Tolerances:
-/// objectives relative `1e-10`; bounds `1e-10`; the score relative `1e-10`, absolute `1e-15` for
-/// a zero score. The margins are `1 - y / y0`; the score is `-sqrt(product of the margins)` when
-/// both margins are nonnegative, else the norm of the positive deficits. The test first asserts
-/// `y >= y0 / 2`, the range where the relative deficit is `y / y0 - 1`. Results file: the
-/// `problems` have the kinds displacement, mass, displacement-and-mass in order and the objectives
-/// of the record exactly, and `run_results_document` accepts the document with the six setting
-/// keys.
-///
-/// Regression: an objective from another design or column, or a combined solve that restarts at
-/// the kink of the score at the initial truss or uses another score rule; in the results file, a
-/// lost or reordered problem, or a `null`.
+/// The objectives equal the model responses, and the combined problem starts at the displacement design.
 #[test]
 fn optimization_reports_model_responses_and_starts_the_combined_problem_at_the_displacement_design()
 {
@@ -289,6 +250,8 @@ fn optimization_reports_model_responses_and_starts_the_combined_problem_at_the_d
     assert_eq!(lesson.combined_start_design, lesson.displacement.design);
     let initial = &lesson.initial_performance;
     let performance = &lesson.combined_performance;
+    // In the range `y >= y0 / 2`, the relative deficit is `y / y0 - 1`. The score is
+    // `-sqrt(product of the margins)` for nonnegative margins, else the norm of the positive deficits.
     assert!(performance[0] >= initial[0] / 2.0 && performance[1] >= initial[1] / 2.0);
     let margins: Array1<f64> = (0..2).map(|i| 1.0 - performance[i] / initial[i]).collect();
     let expected = if margins.iter().all(|m| *m >= 0.0) {
@@ -334,26 +297,10 @@ fn optimization_reports_model_responses_and_starts_the_combined_problem_at_the_d
     );
 }
 
-/// The study runs the enabled studies in order with the box and the planar method, one component
-/// per movable node, and the limits of the initial truss.
-///
-/// Fixture (the DesignOptPy integration case without reference searches): `2-coordinate-planar`,
-/// studies displacement and mass, 10 samples, 1 iteration per phase, 10 to 100 padding rows, one
-/// sampled truss, no iteration lines. Expected: the kinds displacement and mass; each study has a
-/// box search with a 2-variable box, a planar search with one region, and no corner search; the
-/// layout `[[0, 1]]`; the initial displacement and mass of the catalogue entry (relative
-/// `1e-12`); the displacement limits `[0, 0, -inf, ...]` and `[d0, +inf, ...]`; one sampled truss
-/// from the planar region. Results file (the read-back of the DesignOptPy run-folder test): the
-/// record without sampled trusses gives the study kinds and, in each study, the search methods of
-/// the record in order; the box `normalized_measure` equals the record exactly; `sampled_method`
-/// is unavailable, and only the box object has `box`; a slice of another length is an input
-/// error; and `run_results_document` accepts the document with the 18 setting keys.
-///
-/// Regression: a study, method, or limit that is missing or misplaced; in the results file, a lost
-/// or reordered study or method, a value that differs from the record, a `null`, or a
-/// one-language setting.
+/// The study runs the enabled studies in order with their methods and limits; the results file holds them.
 #[test]
 fn movable_node_study_runs_the_enabled_studies_and_methods() {
+    // The DesignOptPy integration case without reference searches.
     let options = MovableNodeStudyOptions {
         topology: MovableNodeTrussStudyName::TwoCoordinatePlanar,
         studies: vec![
@@ -509,14 +456,7 @@ fn movable_node_study_runs_the_enabled_studies_and_methods() {
     );
 }
 
-/// The static view angles of the spatial entries and the rotation schedule agree with
-/// DesignOptPy: 150 frames from the azimuth 10 degrees in steps of 2.4 degrees.
-///
-/// Fixture: `G250-movable-node-view-angles.json`; the rotation of a one-segment scene with the
-/// lesson constants. Tolerance: `1e-12` degrees; frame azimuths compare after wrapping the vector
-/// values into `[0, 360)`; an unavailable view is `None`.
-///
-/// Regression: a view from a wrong target or formula, or another rotation start, step, or count.
+/// The static view angles of the spatial entries and the rotation schedule agree with DesignOptPy.
 #[test]
 fn view_angles_match_the_reference_vector() {
     let vectors = reference_vector("G250-movable-node-view-angles.json");
@@ -572,14 +512,7 @@ fn view_angles_match_the_reference_vector() {
     }
 }
 
-/// A spatial figure returns its static view, the scene of its rotation, and the camera of the
-/// catalogue view, at the figure size of the entry.
-///
-/// Fixture: `9-coordinate-spatial` (size multiplier 2) with the initial design only. Expected: an
-/// SVG plot, a scene with the member lines, and a camera at the view angles of the entry with the
-/// millimetre axis labels; the figure options are twice `PANEL_SIZE`, the size that truss drawings keep.
-///
-/// Regression: a spatial figure without its rotation scene, or a rotation from another view.
+/// A spatial figure returns its static view, its rotation scene, and the catalogue camera at the entry size.
 #[test]
 fn spatial_figure_has_a_scene_and_a_camera() {
     let study = movable_node_truss_study(MovableNodeTrussStudyName::NineCoordinateSpatial);
@@ -630,23 +563,7 @@ impl Drop for ScratchFolder {
     }
 }
 
-/// The camera turn of a spatial figure is one GIF file of all 150 frames at half the figure size.
-/// A figure without region layers also writes its 150 SVG frames; a figure with region layers
-/// writes no SVG frame.
-///
-/// Fixture: `9-coordinate-spatial` with the initial design, once alone (`Plain`, no region layer)
-/// and once with its displacement design space as the box layer (`Region`), drawn at 480 by 360
-/// pixels so that the frames render fast, saved into one temporary run folder that shows nothing.
-/// The run keeps the log threshold of the test process. Expected with the feature `gif-export` (a
-/// default feature): `Plain.gif` and `Region.gif` with the logical screen size 240 by 180 pixels in
-/// their headers and the console lines `GIF: <path> (150 frames, 240x180 pixels)`; the frame
-/// sequence `Plain-rotation/` with 150 frames; no `Region-rotation/` folder; and an `index.html`
-/// that shows both GIF files and the frame sequence. Expected without the feature: the frame
-/// sequence of `Plain` only, and no GIF file.
-///
-/// Regression: a figure with region layers that writes SVG frames again (each frame holds every
-/// region triangle, so the frames can take gigabytes), a figure without region layers that loses
-/// its frames or its GIF, a GIF at the full figure size, or a turn with another frame count.
+/// A camera turn is one half-size GIF, plus SVG frames only for a figure without region layers.
 #[test]
 fn spatial_figure_rotation_is_a_half_size_gif_plus_frames_without_regions() {
     let study = movable_node_truss_study(MovableNodeTrussStudyName::NineCoordinateSpatial);
@@ -675,6 +592,7 @@ fn spatial_figure_rotation_is_a_half_size_gif_plus_frames_without_regions() {
         )
         .unwrap();
         assert_eq!(figure.has_region_layers, box_layer.is_some());
+        // A small figure renders the frames fast.
         figure.options.width = 480;
         figure.options.height = 360;
         write_movable_node_figure(&out, stem, &figure, true).unwrap();
@@ -690,6 +608,7 @@ fn spatial_figure_rotation_is_a_half_size_gif_plus_frames_without_regions() {
         })
         .count();
     assert_eq!(frames, 150);
+    // Each frame would hold every region triangle, so region frames could take gigabytes.
     assert!(!folder.join("Region-rotation").exists());
     for stem in ["Plain", "Region"] {
         let gif = folder.join(format!("{stem}.gif"));

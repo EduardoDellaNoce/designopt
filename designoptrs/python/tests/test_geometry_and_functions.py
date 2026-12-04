@@ -31,10 +31,7 @@ class NativeGeometryAndFunctionsBehavior(unittest.TestCase):
             pairwise_distances([[0.0, 0.0]], [[1.0, 1.0]], metric="mahalanobis", inverse_covariance=[[1.0, 0.0], [0.0, 0.0]])
 
     def test_pairwise_distance_threads_keep_every_value(self) -> None:
-        """Three native threads give the serial distances bit for bit; zero workers raise ValueError.
-
-        Regression: a dropped workers keyword, or threaded row blocks written into the wrong rows.
-        """
+        """Three native threads give the serial pairwise distances bit for bit, and zero workers raise ValueError."""
         generator = np.random.default_rng(3)
         first = generator.uniform(-1.0, 1.0, (600, 6))
         second = generator.uniform(-1.0, 1.0, (300, 6))

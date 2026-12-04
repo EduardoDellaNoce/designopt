@@ -14,8 +14,7 @@ use ndarray::{ArrayView1, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Run one plain population method: differential evolution (0), particle swarm (1), or the
-/// genetic algorithm (2), with the shared controls `population` and a seeded generator.
+/// Run differential evolution (0), particle swarm (1), or the genetic algorithm (2) with a seeded generator.
 fn run_plain(
     method: usize,
     objective: &mut dyn Objective,
@@ -71,13 +70,7 @@ fn threshold_options(size: usize, threshold: Option<f64>) -> PopulationOptions {
     }
 }
 
-/// A plain run stops at the first best objective at or below the threshold.
-///
-/// Fixture: minimize `x0^2 + x1^2` on `[-5, 5]^2` with 8 members (seed 3) and the threshold `1.5`.
-/// Each method reports `ObjectiveThreshold`, success, a best objective at or below the threshold,
-/// and at least one but fewer generations than the limit (the seed misses the threshold at
-/// initialization, so the generation test stops the run). Regression: the threshold is ignored,
-/// or the stop is not a qualified success.
+/// A plain population run stops at the first best objective at or below the threshold.
 #[test]
 fn population_objective_threshold_stops_the_plain_methods() {
     let bounds = DesignBox::new(array![-5.0, -5.0], array![5.0, 5.0]).unwrap();
@@ -105,10 +98,6 @@ fn population_objective_threshold_stops_the_plain_methods() {
 }
 
 /// An infinite threshold stops every method after the initial population, and NaN is rejected.
-///
-/// `Some(+inf)` accepts the first finite best member, so `n_iterations == 0`. A NaN threshold is
-/// an input error with the documented text before any objective call. Regression: the initial
-/// population is not tested, or a NaN target runs the model.
 #[test]
 fn infinite_threshold_stops_after_initialization_and_nan_is_rejected() {
     let bounds = DesignBox::new(array![-5.0, -5.0], array![5.0, 5.0]).unwrap();
@@ -151,14 +140,7 @@ fn infinite_threshold_stops_after_initialization_and_nan_is_rejected() {
     }
 }
 
-/// A domain run stops only at a physically feasible incumbent.
-///
-/// Fixture: minimize `x0^2 + x1^2` on `[-5, 5]^2` subject to `1 - x0 <= 0` (minimum 1 at
-/// `(1, 0)`), domain differential evolution with 12 members, seed 5, and the threshold `1.5`.
-/// Under feasible-first ranking the run stops with `ObjectiveThreshold`, success, and a feasible
-/// design with objective at most `1.5`. Under scalar-merit ranking without merit terms, the
-/// rank-first member is an infeasible member with a low objective, so the threshold never stops
-/// the run. Regression: a stop at an infeasible incumbent.
+/// A domain population run stops at the threshold only at a physically feasible incumbent.
 #[test]
 fn domain_threshold_requires_a_feasible_member() {
     let bounds = DesignBox::new(array![-5.0, -5.0], array![5.0, 5.0]).unwrap();
@@ -203,6 +185,7 @@ fn domain_threshold_requires_a_feasible_member() {
                 assert!(result.objective_value.unwrap() <= 1.5);
                 assert!(result.n_iterations < 50);
             }
+            // Without merit terms, the rank-first member is infeasible with a low objective.
             ConstraintSelection::ScalarMerit => {
                 assert_ne!(result.status, FeasiblePopulationStop::ObjectiveThreshold);
             }

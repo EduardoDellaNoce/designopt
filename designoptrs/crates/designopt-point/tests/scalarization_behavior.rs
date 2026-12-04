@@ -67,7 +67,7 @@ fn signed_weights_and_raw_terms_keep_their_aggregation_meaning() -> Result<()> {
     Ok(())
 }
 
-/// Limits override nominal/raw terms, including outward infinite zero limits; NaN omits targets.
+/// Limits override nominal and raw terms, also for outward infinite zero limits, and NaN omits a target.
 #[test]
 fn target_configuration_controls_selection_without_computed_nan_fallbacks() -> Result<()> {
     let values = array![[3.0, 2.0, 7.0, 11.0]];
@@ -294,7 +294,7 @@ fn tagged_matrix(value: &serde_json::Value) -> Array2<f64> {
     Array2::from_shape_fn((rows.len(), rows[0].len()), |(i, j)| rows[i][j])
 }
 
-/// Assert relative agreement within `1e-15` of the larger magnitude; NaN matches only NaN.
+/// Assert relative agreement within `1e-15` of the larger magnitude, where NaN matches only NaN.
 fn assert_terms_close(actual: &Array2<f64>, expected: &Array2<f64>, name: &str) {
     assert_eq!(actual.dim(), expected.dim(), "{name}");
     for (a, e) in actual.iter().zip(expected) {
@@ -310,13 +310,7 @@ fn assert_terms_close(actual: &Array2<f64>, expected: &Array2<f64>, name: &str) 
     }
 }
 
-/// The term-definition masks mark the defined targets of each column, and selection follows them.
-///
-/// The cases come from the DesignOptPy reference vector `G109-objective-base-terms.json`: case 1
-/// mixes undefined (NaN) and infinite targets; case 2 has a zero weight whose unweighted nominal
-/// deviation would overflow. Tolerance: the four term matrices and the linear scalarization with
-/// relative tolerance `1e-15` (NaN matches NaN), the masks exactly.
-/// Regression: masks follow NaN term values instead of the declared targets, or selection changes.
+/// The term-definition masks mark the declared targets of each column, and selection follows them.
 #[test]
 fn objective_base_terms_mark_the_defined_targets() -> Result<()> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

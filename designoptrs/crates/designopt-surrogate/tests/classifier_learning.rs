@@ -1,4 +1,4 @@
-//! Behavioral qualification of boundary selection, one-class initialization, and physical work accounting.
+//! Classifier learning: boundary selection, one-class initialization, and physical work accounting.
 
 use designopt_core::{DesignBox, Result};
 use designopt_surrogate::*;
@@ -82,8 +82,7 @@ fn svm_learning_obeys_physical_and_proposal_budgets() {
     assert_eq!(result.completed_rounds, 0);
 }
 
-/// Opt-in search reuse refits with the pair of the last search and reports no search work for those fits.
-/// It protects the default (a search at every fit) and the diagnostics of a reused fit.
+/// Opt-in search reuse refits with the last searched pair and no search work, while the default searches at every fit.
 #[test]
 fn svm_learning_reuses_the_searched_pair_only_when_requested() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -133,7 +132,7 @@ fn svm_learning_reuses_the_searched_pair_only_when_requested() {
     assert!(default.search_trials > 0);
 }
 
-/// An analytic classifier exposes the learning workflow's margin ranking independently of numerical boundary fitting.
+/// An analytic classifier that isolates the margin ranking of the learning workflow from boundary fitting.
 struct KnownBoundary;
 
 impl ClassifierModel for KnownBoundary {
@@ -248,18 +247,7 @@ fn fixed_domain_initializes_once_then_exhausts_classifier_retry() {
     assert!(result.model.is_some());
 }
 
-/// The classifier result counts every round that requested proposals, also a final round without a novel
-/// candidate, independently of the retained history; a round that the budget prevents is not counted.
-///
-/// Fixtures: the SVM trainer on `[0, 1]` with the response `x - 0.5`, the initial designs `[0]` and `[1]`, one
-/// design per round, and pools of 20 rows: three rounds without stop give `proposal_rounds == 3` with and
-/// without a retained history; `max_evaluations` equal to the two initial rows gives `proposal_rounds == 0`.
-/// The fixed domain `[0.5, 0.5]` of `fixed_domain_initializes_once_then_exhausts_classifier_retry`: every pool
-/// row equals the evaluated initial design, so the pool and the retry pool hold only known rows, and the run
-/// gives `proposal_rounds == 1`, `completed_rounds == 0`, and `candidate_pools == 2`.
-///
-/// Regression: the counter is missing, skips the empty round, counts retry pools as rounds, counts a
-/// budget-prevented round, or depends on history retention.
+/// The classifier counts every requesting round, also one without a novel candidate, but no budget-prevented round.
 #[test]
 fn classifier_result_counts_proposal_rounds() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -297,10 +285,13 @@ fn classifier_result_counts_proposal_rounds() {
             assert_eq!(history.len(), result.proposal_rounds);
         }
     }
+    // A budget equal to the two initial rows prevents every round.
     let prevented = run(true, Some(2));
     assert_eq!(prevented.proposal_rounds, 0);
     assert_eq!(prevented.stop_reason, LearningStopReason::EvaluationBudget);
 
+    // Every pool row of the fixed domain equals the evaluated initial design, so the pool and the retry pool
+    // hold only known rows: one requesting round, no completed round, and two pools.
     let fixed = DesignBox::new(array![0.5], array![0.5]).unwrap();
     let exhausted = train_svm_active(
         |x| Ok(x.to_owned()),

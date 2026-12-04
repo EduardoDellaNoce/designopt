@@ -72,7 +72,6 @@ fn vectorized_ray_strategies_retain_endpoint_states_and_actual_callback_work() {
 }
 
 /// The optional batched initial ladder keeps every bracket and stop reason while making fewer criterion calls.
-/// Protects the documented tradeoff: the same results for a row-independent criterion, fewer calls, more rows.
 #[test]
 fn batched_initial_ladder_keeps_brackets_with_fewer_criterion_calls() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
@@ -124,7 +123,7 @@ fn batched_initial_ladder_keeps_brackets_with_fewer_criterion_calls() {
     }
 }
 
-/// Nonfinite face differences fail explicitly. Iteration and precision stops retain their distinct signals.
+/// Nonfinite face differences fail explicitly, and iteration and precision stops keep their distinct signals.
 #[test]
 fn ray_limits_report_work_caps_and_reject_nonfinite_face_differences() {
     let huge = DesignBox::new(array![-1e308], array![1e308]).unwrap();

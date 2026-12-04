@@ -1,4 +1,4 @@
-//! Protect the combined bar-property and movable-node evaluator, its material functions, and its local buckling ratio.
+//! Combined bar-property and movable-node evaluator: material functions and local buckling ratio.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,8 +32,7 @@ const TABLE_YIELD_STRENGTH: [f64; 4] = [200e6, 110e6, 1200e6, 250e6];
 /// Poisson ratios of the material table.
 const TABLE_POISSON_RATIO: [f64; 4] = [0.35, 0.33, 0.32, 0.30];
 
-/// Interpolate `values` linearly over `moduli` for every entry of the modulus matrix.
-/// A modulus outside the table gives NaN. A modulus at a table point gives the table value exactly.
+/// Interpolate `values` linearly over `moduli`; a modulus outside the table gives NaN.
 fn table_values(moduli: &[f64], values: &[f64], modulus: ArrayView2<'_, f64>) -> Array2<f64> {
     let last = moduli.len() - 1;
     modulus.mapv(|modulus| {
@@ -52,8 +51,7 @@ fn table_values(moduli: &[f64], values: &[f64], modulus: ArrayView2<'_, f64>) ->
     })
 }
 
-/// Return the function form of a reference material value: a constant for a number, the table
-/// relation for `{"table": ...}`, or `None` for `null` (no Poisson ratio).
+/// Return the function of a reference material value: constant, table relation, or `None` for `null`.
 fn function_of(value: &Value) -> Option<Box<dyn ModulusFunction>> {
     if value.is_null() {
         return None;
@@ -74,8 +72,7 @@ fn function_of(value: &Value) -> Option<Box<dyn ModulusFunction>> {
     ))
 }
 
-/// Return the material property of a reference value: the fixed number unless `as_function`, else
-/// the function of `function_of`. `None` when the value is absent.
+/// Return the material property of a reference value, as a function when `as_function` is true.
 fn property<'a>(
     value: &Value,
     function: &'a mut Option<Box<dyn ModulusFunction>>,
@@ -103,7 +100,7 @@ fn case_definition(case: &Value) -> TrussApplicationDefinition {
     .unwrap()
 }
 
-/// Run a reference case with diagnostics. `as_function` passes fixed numbers as constant functions.
+/// Run a reference case with diagnostics, as functions when `as_function` is true.
 fn run_case(case: &Value, as_function: bool) -> TrussAnalysisResult<TrussMappingResult> {
     let definition = case_definition(case);
     let designs = matrix(&case["designs"]);
@@ -134,7 +131,6 @@ fn run_case(case: &Value, as_function: bool) -> TrussAnalysisResult<TrussMapping
 }
 
 /// Assert that a reference case gives its stored outputs, or an input error for an error case.
-/// Tolerance: relative `1e-9` and absolute `1e-15` for finite values; infinities exact.
 fn assert_case(case: &Value, result: &TrussAnalysisResult<TrussMappingResult>, context: &str) {
     if case.get("error").is_some() {
         assert!(
@@ -170,15 +166,7 @@ fn reason(result: &TrussMappingResult, sample: usize) -> Option<&str> {
     result.diagnostics.as_ref().unwrap().rejection_reasons[sample].as_deref()
 }
 
-/// The reference cases of the four-bar truss and the two-bar truss reproduce the DesignOptPy
-/// outputs, with fixed numbers both as fixed values and as constant functions: evaluated rows,
-/// rejected walls and radii, the interpolated material table, a modulus outside the table under
-/// `Reject` (rejected) and under `Raise` (input error), a mechanism row, and fixed geometry without
-/// a Poisson ratio. A row that only a material-function value rejects has its own reason.
-/// Tolerance: relative `1e-9`, absolute `1e-15`; infinities exact.
-///
-/// Regression: wrong column order, wrong coordinate fill order, a rejected row that is solved, an
-/// undefined material that passes silently, or a NaN material value that is solved and then fails.
+/// The four-bar and two-bar reference cases reproduce DesignOptPy, with fixed numbers as values and as functions.
 #[test]
 fn movable_node_bar_properties_match_the_reference_vector() {
     let vector = reference_vector("G282-movable-node-bar-properties.json");
@@ -188,6 +176,7 @@ fn movable_node_bar_properties_match_the_reference_vector() {
             let result = run_case(case, as_function);
             assert_case(case, &result, &format!("{name} (functions: {as_function})"));
             let Ok(result) = result else { continue };
+            // A row that only a material-function value rejects has its own reason.
             if name == "4-bar modulus outside the material table under reject" {
                 assert_eq!(
                     reason(&result, 0),
@@ -204,15 +193,11 @@ fn movable_node_bar_properties_match_the_reference_vector() {
     }
 }
 
-/// The one-bar cases in compression and tension and the 12-bar spatial truss at its start give the
-/// reference local buckling ratios `max(-stress, 0)/(E/sqrt(3*(1-nu*nu))*(t/r))` after the Euler
-/// ratios. For the one bar, the local critical stress is `100/sqrt(3*0.75)*0.1 = 20/3`.
-/// Tolerance: relative `1e-9`, absolute `1e-15`.
-///
-/// Regression: the mean instead of the outer radius, a missing square root, tension counted as
-/// demand, or the names out of step with the columns.
+/// The one-bar and 12-bar reference cases give the local buckling ratios after the Euler ratios.
 #[test]
 fn local_buckling_matches_the_reference_vector() {
+    // Ratio `max(-stress, 0)/(E/sqrt(3*(1-nu*nu))*(t/r))`, with the outer radius `r`.
+    // For the one bar, the local critical stress is `100/sqrt(3*0.75)*0.1 = 20/3`.
     let vector = reference_vector("G281-local-buckling-ratio.json");
     for case in vector["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
@@ -223,15 +208,11 @@ fn local_buckling_matches_the_reference_vector() {
     }
 }
 
-/// Without movable coordinates, fixed density and yield strength, and no Poisson ratio, the combined
-/// evaluator returns exactly the result of the fixed-material tube evaluator: performance, physical
-/// feasibility, names, and rejection reasons. A third row with a wall thicker than its radius checks
-/// the rejected-row output.
-///
-/// Regression: the two tube evaluators drifting apart.
+/// Without movable coordinates or a Poisson ratio, the combined evaluator equals the fixed-material evaluator.
 #[test]
 fn fixed_geometry_equals_the_fixed_material_evaluator() {
     let definition = two_bar_definition(-60_000.0).unwrap();
+    // The third row has a wall thicker than its radius, so it checks the rejected-row output.
     let designs = array![
         [0.03, 0.003, 210e9, 0.03, 0.003, 210e9],
         [0.05, 0.004, 70e9, 0.02, 0.002, 200e9],
@@ -267,8 +248,7 @@ fn fixed_geometry_equals_the_fixed_material_evaluator() {
     );
 }
 
-/// Return the reference rows 0 (evaluated) and 2 (wall thicker than its radius in bar 1) of the
-/// four-bar truss: steel tubes and the movable node at (1, 0.5).
+/// Return the four-bar rows 0 (evaluated) and 2 (bar 1 wall thicker than its radius).
 fn four_bar_rows() -> (Vec<f64>, Vec<f64>) {
     let tube = [0.03, 0.003, 210e9];
     let row_0: Vec<f64> = tube.repeat(4).into_iter().chain([1.0, 0.5]).collect();
@@ -286,15 +266,12 @@ fn rows(rows: &[&[f64]], columns: usize) -> Array2<f64> {
     .unwrap()
 }
 
-/// With node 1 at (1.5, 1.0), bars 1 and 2 lie on one line through node 2, so the geometry is a
-/// mechanism. Only that row is rejected, with the reason of its rejected solve; row 0 keeps its
-/// evaluated responses.
-///
-/// Regression: one mechanism aborting the batch of a solution space study.
+/// A mechanism row is rejected alone with its solve reason, and the other rows keep their responses.
 #[test]
 fn mechanism_rows_are_rejected_alone() {
     let definition = truss_topology(TrussTopologyName::FourBarPlanar).definition;
     let (row_0, _) = four_bar_rows();
+    // Node 1 at (1.5, 1.0) puts bars 1 and 2 on one line through node 2: a mechanism.
     let mut mechanism = row_0.clone();
     mechanism[12..].copy_from_slice(&[1.5, 1.0]);
     let mut material = TubeMaterial::new(7850.0, 250e6);
@@ -332,16 +309,13 @@ fn mechanism_rows_are_rejected_alone() {
     assert!(!mechanism_reason.contains("material function") && !mechanism_reason.contains("tube"));
 }
 
-/// A fixed Poisson ratio of one is an invalid model parameter, so it is an input error even for an
-/// empty batch. A Poisson-ratio function that returns one is an input error for a row that reaches the
-/// local buckling check, and is not checked for a row that its wall rejects.
-///
-/// Regression: a Poisson check that aborts batches of rejected rows, or a missing check.
+/// A Poisson ratio of one is an input error when fixed or in an evaluated row, but not in a rejected row.
 #[test]
 fn invalid_poisson_ratio_is_an_input_error_only_for_evaluated_rows() {
     let definition = truss_topology(TrussTopologyName::FourBarPlanar).definition;
     let mut material = TubeMaterial::new(7850.0, 250e6);
     material.poisson_ratio = Some(MaterialProperty::from(1.0));
+    // A fixed value is a model parameter, so it fails even for an empty batch.
     assert!(matches!(
         evaluate_truss_bar_properties_movable_nodes(
             Array2::zeros((0, 14)).view(),
@@ -366,6 +340,7 @@ fn invalid_poisson_ratio_is_an_input_error_only_for_evaluated_rows() {
         ),
         Err(TrussError::InvalidInput(ref message)) if message.contains("poisson_ratio")
     ));
+    // The wall of row 2 rejects the row before the local buckling check.
     let rejected = evaluate_truss_bar_properties_movable_nodes(
         rows(&[&row_2], 14).view(),
         &definition,
@@ -408,13 +383,7 @@ impl MaterialFeasibilityEstimator for CountingBatch {
     }
 }
 
-/// An empty batch calls no material function and no estimator, with and without movable
-/// coordinates: the four-bar truss (14 design columns) and the two-bar truss (6 design columns).
-/// The result keeps the widths of the layout: `2 + 3n` performance columns with a Poisson ratio and
-/// `n` geometry, `n` material, and one structural physical feasibility column.
-///
-/// Regression: a callback called with a `(0, n)` matrix, or the material-score columns lost from
-/// an empty result.
+/// An empty batch calls no material callback and keeps the column widths, with and without movable nodes.
 #[test]
 fn empty_batch_calls_no_material_callback() {
     for (definition, elements, columns) in [
@@ -447,18 +416,14 @@ fn empty_batch_calls_no_material_callback() {
         .unwrap();
         assert_eq!(*calls.borrow(), 0);
         assert_eq!(estimator.calls, 0);
+        // `2 + 3n` performance columns with a Poisson ratio; `n` geometry, `n` material, and one
+        // structural physical feasibility column.
         assert_eq!(result.performance.dim(), (0, 2 + 3 * elements));
         assert_eq!(result.physical_feasibility.dim(), (0, 2 * elements + 1));
     }
 }
 
-/// The three table relations are called once each per nonempty batch, in the order density, yield
-/// strength, Poisson ratio. Under `Raise`, a zero modulus rejects its row by itself, so its NaN
-/// material values raise nothing; a modulus of 30e9 below the table in a row with valid design
-/// values is an input error.
-///
-/// Regression: per-row calls, a zero modulus bound that aborts the batch, or an undefined material
-/// that passes silently.
+/// Each material function is called once per nonempty batch, and an undefined value is an error only in a valid row.
 #[test]
 fn material_functions_are_called_once_per_nonempty_batch() {
     let definition = truss_topology(TrussTopologyName::FourBarPlanar).definition;
@@ -499,10 +464,12 @@ fn material_functions_are_called_once_per_nonempty_batch() {
         *calls.borrow(),
         ["density", "yield_strength", "poisson_ratio"]
     );
+    // Under `Raise`, the zero modulus rejects its row by itself, so its NaN material values raise nothing.
     assert_eq!(
         result.physical_feasibility.column(4).to_vec(),
         [f64::NEG_INFINITY, f64::INFINITY]
     );
+    // A modulus of 30e9 is below the table, in a row with valid design values.
     assert!(matches!(
         evaluate_truss_bar_properties_movable_nodes(
             rows(&[&row_116, &row_30], 14).view(),

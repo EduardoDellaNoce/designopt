@@ -1,4 +1,4 @@
-//! Point bridge behavior contracts. Root runs these only after applying qualified Wave 1 sources.
+//! Behavior of the point optimization operations through the bridge.
 
 use designopt_bridge::{
     BridgeError, CallScope, CallbackCell, ErrorKind, HostCallback, HostFailure, Registry, Value,
@@ -262,8 +262,7 @@ impl HostCallback for ConstantResidual {
     }
 }
 
-/// Protect the host default: omitted tolerances accept a residual up to `DEFAULT_CONSTRAINT_TOLERANCE`.
-/// Protect against an uncounted row probe: the callback count equals the reported count, and a zero budget makes no call.
+/// Omitted tolerances accept residuals up to `DEFAULT_CONSTRAINT_TOLERANCE`; counts match host calls.
 #[test]
 fn omitted_tolerances_use_the_default_on_every_row() {
     let registry = Registry::standard();
@@ -297,6 +296,7 @@ fn omitted_tolerances_use_the_default_on_every_row() {
     assert!(calls >= 1);
     let (feasible, _) = run(5e-6, vec![]);
     assert!(!matches!(feasible, Value::Bool(true)));
+    // A zero budget makes no host call.
     let budget = Value::Record(vec![("max_evaluations".into(), Value::UInt(0))]);
     let (_, calls) = run(5e-7, vec![("options", budget)]);
     assert_eq!(calls, 0);
@@ -318,8 +318,7 @@ impl HostCallback for PlainResidual {
     }
 }
 
-/// Protect the plain reply forms: a list or record reply gives the same result as the object reply,
-/// and a list without two families fails with a named error.
+/// List and record residual replies match the object reply, and a list without two families fails.
 #[test]
 fn plain_residual_replies_match_the_object_reply() {
     let registry = Registry::standard();
@@ -361,7 +360,7 @@ fn plain_residual_replies_match_the_object_reply() {
     );
 }
 
-/// Protect the option rule: controls of an inner solver need a named solver.
+/// Controls of an inner solver need a named inner solver.
 #[test]
 fn inner_options_need_a_named_inner_solver() {
     let registry = Registry::standard();
@@ -549,10 +548,7 @@ impl HostCallback for RowObjective {
     }
 }
 
-/// A vectorized objective receives one matrix per generation and gives the scalar search result.
-///
-/// Protects the `vectorized` switch of `optimize_population`: one host call per complete batch,
-/// one counted objective batch per call, and the same designs and values as the scalar host.
+/// A vectorized objective gets one matrix per generation and gives the scalar-host designs and values.
 #[test]
 fn vectorized_population_objective_receives_one_matrix_per_generation() {
     let registry = Registry::standard();
@@ -633,10 +629,7 @@ impl HostCallback for StopRecorder {
     }
 }
 
-/// Host convergence callbacks of the gradient methods receive one state record with both designs.
-///
-/// Regression: the bridge passes the older `(previous, next, iteration)` scalars again, so a host rule
-/// cannot test the design displacement that the native `ConvergenceState` provides.
+/// Gradient convergence callbacks receive one state record with both designs, not the older scalars.
 #[test]
 fn convergence_callback_receives_one_state_record_with_both_designs() {
     let registry = Registry::standard();
@@ -694,11 +687,7 @@ impl HostCallback for LowerLimit {
     }
 }
 
-/// The gradient operation takes a constraints callback and qualifies its design with the residuals.
-///
-/// Regression: the bridge drops the `constraints` keyword or the `evaluation` policy key of G071, so C,
-/// C++, and Julia callers cannot run the constrained gradient methods, or a policy without constraints is
-/// silently ignored.
+/// The gradient operation qualifies its design with a constraints callback, and a policy needs one.
 #[test]
 fn gradient_constraints_qualify_the_design_and_need_a_callback_for_a_policy() {
     let registry = Registry::standard();
@@ -802,11 +791,7 @@ impl HostCallback for StopAfterFirst {
     }
 }
 
-/// Bayesian optimization runs through the bridge with a host acquisition that queries the scope model,
-/// a host stop request, and retained models that predict as objects; an unknown built-in name fails.
-///
-/// Regression: C, C++, and Julia callers cannot run the native Bayesian workflow, cannot reach the
-/// model inside a custom acquisition, or lose the stop signal or the fitted models.
+/// Bayesian optimization takes a host acquisition and stop request, keeps models, and rejects unknown names.
 #[test]
 fn bayesian_optimization_serves_host_acquisition_stop_and_models() {
     let registry = Registry::standard();
@@ -951,11 +936,7 @@ fn record(entries: Vec<(&str, Value)>) -> Value {
     )
 }
 
-/// `solve` runs every kind of native solver by its exact name, reads the options record of the variant,
-/// and reports the native record in `details`; unknown names and keys fail before any callback.
-///
-/// Regression: C, C++, and Julia callers cannot reach the native workflow, a solver name or an options
-/// layout differs from the native variant, or the native record of the solver is lost.
+/// `solve` runs each native solver with its options record, reports `details`, and rejects unknown names.
 #[test]
 fn solve_runs_each_native_solver_kind_with_its_options_record() {
     let registry = Registry::standard();
@@ -1051,10 +1032,7 @@ fn solve_runs_each_native_solver_kind_with_its_options_record() {
     );
 }
 
-/// The workflow keywords of `solve` reach the native policies: a refinement phase, the evaluation logs,
-/// a feasible-start recovery, and the returned-design tolerance on a constrained problem.
-///
-/// Regression: a workflow keyword is ignored, or the two-phase and recovery records do not reach hosts.
+/// The workflow keywords of `solve` reach the refinement, log, recovery, and tolerance policies.
 #[test]
 fn solve_workflow_keywords_reach_the_native_policies() {
     let registry = Registry::standard();
@@ -1185,12 +1163,7 @@ impl HostCallback for CombinedHalf {
     }
 }
 
-/// The mapped workflows run through the bridge: the combined constraint mapper bounds the scalar
-/// optimum, the Pareto workflow returns two objective columns, and a combined mapper together with a
-/// separate one fails before any model call.
-///
-/// Regression: C, C++, and Julia callers cannot run the mapped workflows, the combined mapper is
-/// ignored, or the mixing rule does not reach hosts.
+/// Mapped workflows take host mappings and the combined mapper, and reject combined plus separate mappers.
 #[test]
 fn mapped_workflows_take_host_mappings_and_the_combined_mapper() {
     let registry = Registry::standard();
@@ -1309,11 +1282,7 @@ impl HostCallback for QuarterDeficit {
     }
 }
 
-/// The performance-score workflow minimizes the deficit score of a host evaluator and rejects an
-/// unknown rule name. `geometric mean` keeps its space under the choice-name rule, so it names no rule.
-///
-/// Regression: C, C++, and Julia callers cannot run `optimize_performance_score`, or a near miss of a
-/// rule name is accepted.
+/// The performance-score workflow minimizes a host evaluator deficit and rejects an unknown rule name.
 #[test]
 fn performance_score_workflow_runs_a_host_evaluator() {
     let registry = Registry::standard();
@@ -1337,15 +1306,12 @@ fn performance_score_workflow_runs_a_host_evaluator() {
     let (_, design) = required(&result, "design").as_real_array().unwrap();
     assert!(design[0] < 1.0, "{design:?}");
     assert!(matches!(required(&result, "objective"), Value::Real(_)));
+    // `geometric mean` keeps its space under the choice-name rule, so it names no rule.
     let error = run(vec![("score_good", Value::Text("geometric mean".into()))]).unwrap_err();
     assert_eq!(error.kind, ErrorKind::InvalidInput);
 }
 
-/// With constraints and a merit record, both standalone line searches minimize the evaluator merit and
-/// keep the decomposition record of the accepted design; without them the record stays None.
-///
-/// Regression: C, C++, and Julia callers cannot run the evaluator form of the line searches, or the
-/// accepted decomposition record is lost.
+/// With constraints and a merit record, both line searches keep the accepted decomposition record.
 #[test]
 fn line_searches_take_an_evaluator_form_with_the_accepted_record() {
     let registry = Registry::standard();
@@ -1396,8 +1362,7 @@ fn line_searches_take_an_evaluator_form_with_the_accepted_record() {
     }
 }
 
-/// Run one constrained method on the squared norm over `[-2, 2]` from `x = 1` with the given
-/// constraints callback and keywords. Return the result record, or the error of the call.
+/// Run one constrained method on the squared norm over `[-2, 2]` from `x = 1`.
 fn constrained_square(
     registry: &Registry,
     method: &str,
@@ -1424,14 +1389,7 @@ fn constrained_square(
         .map(|output| output.value)
 }
 
-/// The inner quasi-Newton options of a constrained method take the derivative controls of the
-/// standalone gradient options, and the values reach the native inner settings: a run with valid
-/// values succeeds, and a zero row cap fails with the native validation message.
-///
-/// Regression: the inner quasi-Newton reader rejects the `LocalOptions` keys `objective_relative_tolerance`,
-/// `gradient_relative_points`, `hessian_relative_points`, `use_relative_step_size`, `evaluation_batch_size`,
-/// and `retain_derivative_records` as unknown options, so C, C++, and Julia callers cannot set them for
-/// the inner solve of the augmented Lagrangian method.
+/// The inner quasi-Newton options of a constrained method take the `LocalOptions` derivative controls.
 #[test]
 fn inner_quasi_newton_options_take_the_derivative_controls() {
     let registry = Registry::standard();
@@ -1483,13 +1441,7 @@ impl HostCallback for HalfEquality {
     }
 }
 
-/// An explicit None for a penalty or barrier function keeps the native formula: `penalty_function`
-/// (squared exterior penalty) and `equality_penalty_function` (squared equality penalty) of the
-/// penalty method, and `barrier_function` (natural-log barrier) and `equality_penalty_function` of the
-/// barrier method. Each result equals the result with the key omitted.
-///
-/// Regression: the reader converts None as a callback, so the call fails with "expected a callback"
-/// instead of selecting the default formula.
+/// An explicit None for a penalty or barrier function selects the native formula, as an omitted key does.
 #[test]
 fn penalty_methods_take_none_for_the_native_penalty_formulas() {
     let registry = Registry::standard();
@@ -1535,24 +1487,19 @@ fn penalty_methods_take_none_for_the_native_penalty_formulas() {
     }
 }
 
-/// Penalty and barrier start their `common` controls from `PenaltyOptions::default()`, so a partial
-/// `common` record keeps 100 outer iterations. The penalty run has the constant violated residual
-/// `0.5`, so it is never feasible and never converges. The barrier run has the inactive residual
-/// `x - 1.9` and `duality_gap_tolerance = 0`, so its positive duality gap never passes. Both runs
-/// therefore stop at the outer iteration limit.
-///
-/// Regression: the bridge starts the `common` record of penalty and barrier from the generic
-/// `ConstrainedOptions::default()`, so both methods stop after 50 outer iterations.
+/// Penalty and barrier keep their native 100 outer iterations beside a partial `common` record.
 #[test]
 fn penalty_and_barrier_keep_the_native_outer_iteration_limit() {
     let registry = Registry::standard();
     for (method, constraints, keywords) in [
         (
+            // The constant residual 0.5 is always violated, so the penalty run never converges.
             "penalty",
             Value::Callback(CallbackCell::new(PlainResidual { record: false })),
             vec![],
         ),
         (
+            // The residual `x - 1.9` is inactive and the zero gap tolerance never passes.
             "barrier",
             Value::Callback(CallbackCell::new(InactiveLimit)),
             vec![("duality_gap_tolerance", Value::Real(0.0))],
@@ -1573,6 +1520,7 @@ fn penalty_and_barrier_keep_the_native_outer_iteration_limit() {
             vec![("options", record(entries))],
         )
         .unwrap_or_else(|error| panic!("{method}: {}", error.message));
+        // `PenaltyOptions::default()` gives 100; the generic `ConstrainedOptions::default()` gives 50.
         assert_eq!(
             required(&result, "n_iterations").as_uint().unwrap(),
             100,
@@ -1586,8 +1534,7 @@ fn penalty_and_barrier_keep_the_native_outer_iteration_limit() {
     }
 }
 
-/// Host linear solver that forwards each SLP program to the native simplex solve with the options it
-/// receives, or returns the native result of the infeasible program `x <= -1`, `x >= 1` on `[-2, 2]`.
+/// Host SLP linear solver that returns the native simplex result, or the result of the infeasible `x <= -1`, `x >= 1`.
 struct ForwardingLinearSolver {
     infeasible: bool,
 }
@@ -1630,11 +1577,7 @@ impl HostCallback for ForwardingLinearSolver {
     }
 }
 
-/// A host linear solver of SLP that returns native simplex records keeps their evidence: the pivot
-/// tableaus of a retained program result and the Phase-I candidates of a failed program.
-///
-/// Regression: the program-result reader replaces a supplied `tableau` with None and supplied
-/// `infeasibility_candidates` with an empty list, so a host solver loses the evidence that it reports.
+/// SLP keeps the pivot tableaus and Phase-I candidates of native simplex records from a host solver.
 #[test]
 fn host_linear_solver_results_keep_the_tableaus_and_the_infeasibility_candidates() {
     let registry = Registry::standard();
@@ -1693,8 +1636,7 @@ fn host_linear_solver_results_keep_the_tableaus_and_the_infeasibility_candidates
     }
 }
 
-/// Host linear solver that records the tolerances of the simplex options it receives and forwards each
-/// SLP program to the native simplex solve with those options.
+/// Host SLP linear solver that records the simplex tolerances it receives and solves natively.
 struct RecordingLinearSolver {
     tolerances: Rc<std::cell::RefCell<Vec<(f64, f64)>>>,
 }
@@ -1717,12 +1659,7 @@ impl HostCallback for RecordingLinearSolver {
     }
 }
 
-/// A supplied SLP `simplex_options` record keeps the sequential simplex defaults for its omitted keys:
-/// with only `retain_history`, each elastic program still receives the tolerances 1e-6 of
-/// `SequentialOptions::default()`.
-///
-/// Regression: the bridge reads a supplied `simplex_options` record over the generic
-/// `SimplexOptions::default()`, so the programs receive the tolerances 1e-10 instead.
+/// A partial SLP `simplex_options` record keeps the sequential simplex defaults for its omitted keys.
 #[test]
 fn a_partial_simplex_record_keeps_the_sequential_simplex_defaults() {
     let registry = Registry::standard();
@@ -1749,6 +1686,7 @@ fn a_partial_simplex_record_keeps_the_sequential_simplex_defaults() {
     .unwrap();
     let tolerances = tolerances.borrow();
     assert!(!tolerances.is_empty(), "SLP solves at least one program");
+    // `SequentialOptions::default()` gives 1e-6; the generic `SimplexOptions::default()` gives 1e-10.
     assert!(
         tolerances.iter().all(|&pair| pair == (1e-6, 1e-6)),
         "{tolerances:?}"
@@ -1769,8 +1707,7 @@ impl HostCallback for RecordedPower {
     }
 }
 
-/// Residual `[x - 1.9]` of the constraint `x <= 1.9`. It stays inactive on the path from `x = 1` to
-/// the minimum `x = 0` of `x^4`.
+/// Residual `[x - 1.9]` of `x <= 1.9`, inactive on the path from `x = 1` to the minimum `x = 0` of `x^4`.
 struct InactiveLimit;
 impl HostCallback for InactiveLimit {
     /// Return one inequality residual and no equality.
@@ -1780,16 +1717,7 @@ impl HostCallback for InactiveLimit {
     }
 }
 
-/// In `solve`, a partial `common` record of a constrained method keeps the other common defaults of
-/// that method. With only `objective_tolerance = 0`, the minimization of `x^4` from `x = 1` never meets
-/// the objective test: SQP runs its default 100 outer iterations, and MMA (default 1000) passes 50
-/// iterations until the evaluation budget stops it. The augmented Lagrangian method with only
-/// `retain_inner_results = false` calls the objective at the same points as without a record, so it
-/// keeps its 1e-6 derivative steps.
-///
-/// Regression: the `solve` reader starts a supplied `common` record from the generic constrained
-/// defaults, so SQP, SLP, and MMA stop after 50 outer iterations and the augmented Lagrangian method
-/// takes the generic derivative step.
+/// In `solve`, a partial `common` record of a constrained method keeps the other defaults of that method.
 #[test]
 fn solve_keeps_the_method_defaults_beside_a_partial_common_record() {
     let registry = Registry::standard();
@@ -1821,6 +1749,8 @@ fn solve_keeps_the_method_defaults_beside_a_partial_common_record() {
     let iterations = |result: &Value| required(result, "n_iterations").as_uint().unwrap();
     let exact = || Some(record(vec![("objective_tolerance", Value::Real(0.0))]));
 
+    // With `objective_tolerance = 0`, minimizing `x^4` from `x = 1` never meets the objective test.
+    // SQP runs its default 100 outer iterations; the generic constrained default is 50.
     let (sqp, _) = run("sqp", 4, exact(), vec![]);
     assert_eq!(iterations(&sqp), 100);
     assert_eq!(
@@ -1834,6 +1764,7 @@ fn solve_keeps_the_method_defaults_beside_a_partial_common_record() {
             Value::Callback(CallbackCell::new(InactiveLimit)),
         )
     };
+    // MMA (default 1000 iterations) passes 50 iterations before the evaluation budget stops it.
     let (mma, _) = run(
         "mma",
         4,
@@ -1848,6 +1779,7 @@ fn solve_keeps_the_method_defaults_beside_a_partial_common_record() {
             Value::Callback(CallbackCell::new(LowerLimit)),
         )
     };
+    // Equal objective points show that the augmented Lagrangian method keeps its 1e-6 derivative steps.
     let (_, omitted) = run("augmented-lagrangian", 2, None, vec![active()]);
     let (_, partial) = run(
         "augmented-lagrangian",
@@ -1858,12 +1790,7 @@ fn solve_keeps_the_method_defaults_beside_a_partial_common_record() {
     assert_eq!(partial, omitted);
 }
 
-/// A constrained result that keeps quasi-Newton inner results is a valid record: the default
-/// augmented Lagrangian run and a penalty run with the quasi-Newton inner solver return each retained
-/// inner result with one `method` key, `quasi-newton`.
-///
-/// Regression: the inner-result record adds a second `method` key to the quasi-Newton record, which
-/// already names its direction method, so these calls fail with `duplicate record key: method`.
+/// Retained quasi-Newton inner results of a constrained run have one `method` key, `quasi-newton`.
 #[test]
 fn retained_quasi_newton_inner_results_have_one_method_key() {
     let registry = Registry::standard();
@@ -1899,8 +1826,7 @@ fn retained_quasi_newton_inner_results_have_one_method_key() {
     }
 }
 
-/// Run `bayesian_optimization` on the squared norm over `[-1, 2]` with the constraint `x >= 0.5` and modeled
-/// feasibility, a small budget, and extra option entries.
+/// Run `bayesian_optimization` on the squared norm over `[-1, 2]` with modeled feasibility of `x >= 0.5`.
 fn modeled_feasibility_run(
     registry: &Registry,
     extra: Vec<(&str, Value)>,
@@ -1935,17 +1861,7 @@ fn modeled_feasibility_run(
         .map(|output| output.value)
 }
 
-/// Modeled feasibility runs through the bridge: each record names its score kind and keeps the probability of
-/// feasibility of its candidates and a `FeasibilityModel` object whose `probability` gives the same values; the
-/// result counts model fits and acquisition rows; and each work budget stops the run with its own status,
-/// which is not a success.
-///
-/// Fixture: one inequality column, two candidates per iteration, two iterations; the budgets are one model fit
-/// (the initial fit uses it, so the first iteration cannot fit its feasibility model) and one acquisition row
-/// (the first acquisition search needs more).
-/// Regression: C, C++, and Julia callers cannot set the study options, lose `acquisition_kind`,
-/// `predicted_feasibility`, `previous_feasibility_model`, `model_fits`, or `acquisition_rows`, or receive
-/// another status than the native budget stop.
+/// Modeled feasibility reports score kinds, feasibility, and work counts; each budget stops without success.
 #[test]
 fn bayesian_modeled_feasibility_reports_kinds_feasibility_and_work_budgets() {
     let registry = Registry::standard();
@@ -1999,6 +1915,7 @@ fn bayesian_modeled_feasibility_reports_kinds_feasibility_and_work_budgets() {
     }
     assert!(required(&output, "model_fits").as_uint().unwrap() > 0);
     assert!(required(&output, "acquisition_rows").as_uint().unwrap() > 0);
+    // The initial fit uses the one model fit, and the first acquisition search needs more than one row.
     for name in ["max_model_fits", "max_acquisition_rows"] {
         let output = modeled_feasibility_run(&registry, vec![(name, Value::UInt(1))])
             .unwrap_or_else(|error| panic!("{name}: {}", error.message));
@@ -2028,12 +1945,7 @@ impl HostCallback for FixedStatusInner {
     }
 }
 
-/// A host inner optimizer may report the surrogate work-budget statuses `max_model_fits` and
-/// `max_acquisition_rows`: the retained custom inner result keeps them, and an unknown name is an input error
-/// that lists the canonical status names.
-///
-/// Regression: the bridge status parser of host solver records lacks the two statuses of the Bayesian work
-/// budgets, so a C, C++, or Julia solver that reports them fails with `unknown native optimization status`.
+/// Custom inner results keep the surrogate budget statuses, and an unknown status name is an input error.
 #[test]
 fn custom_inner_results_keep_the_surrogate_budget_statuses() {
     let registry = Registry::standard();

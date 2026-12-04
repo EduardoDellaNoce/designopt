@@ -53,18 +53,7 @@ fn reference_vector(name: &str) -> Value {
     serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// The helpers build the document of the DesignOptPy writer for the inputs of the G218 vector.
-///
-/// Fixture: `G218-run-results-encoding.json`, the document that `designoptpy.core.io.write_run_results`
-/// writes for `run_name = "reference-vector"`, `elapsed_seconds = 0.5`, a settings object with an integer
-/// seed, a float, and a missing value, and a results object with NaN, both infinities, Booleans, a matrix,
-/// text, an integer count, and a missing value. The seed and the count are built as JSON integers, the
-/// other numbers with `number`, `numbers`, and `matrix`. Tolerance: exact equality of `serde_json::Value`
-/// (the parser has `float_roundtrip`), except `implementation`, which must be `"DesignOptRs"`.
-/// The test also checks that a `null` in `results` is an input error.
-///
-/// Regression: a tag spelling, a key, or an integer/float kind that differs from DesignOptPy, or a NaN
-/// silently written as `null`.
+/// The helpers build the DesignOptPy results document of the G218 vector, and a `null` is an input error.
 #[test]
 fn run_results_encoding_matches_the_reference_vector() {
     let vector = reference_vector("G218-run-results-encoding.json");
@@ -80,6 +69,7 @@ fn run_results_encoding_matches_the_reference_vector() {
         "nested": {"space": "Omega2", "count": 3, "missing": optional_number(None)},
     });
     let document = run_results_document("reference-vector", 0.5, settings, results).unwrap();
+    // Exact `serde_json::Value` equality holds, because the parser has `float_roundtrip`.
     let mut expected = vector["document"].clone();
     expected["implementation"] = Value::from("DesignOptRs");
     assert_eq!(document, expected);
@@ -103,11 +93,6 @@ fn run_results_encoding_matches_the_reference_vector() {
 }
 
 /// `write_results` writes nothing under `--no-save` and a complete file into a run folder.
-///
-/// Fixture: a text-only run with `--no-save`, then a run with `--output <scratch folder>`. Both write the
-/// settings `{"seed": 4}` and the results `{"value": number(1.5)}`.
-///
-/// Regression: a file written under `--no-save`, or a written file that misses an envelope key.
 #[test]
 fn run_results_file_is_written_only_into_a_run_folder() {
     let parent = ScratchFolder::new("write");
@@ -157,14 +142,7 @@ fn run_results_file_is_written_only_into_a_run_folder() {
     );
 }
 
-/// `write_results_as` writes a plain `.json` file name into the run folder and rejects every other name before it
-/// writes anything.
-///
-/// Fixture: a run with `--output <scratch folder>`. The names `a/b.json`, `a\b.json`, `D:b.json` (a drive-relative
-/// path on Windows), `ab:c.json` (an alternate data stream on Windows), `.json`, and `b.txt` give `InvalidInput`, and the
-/// run folder holds no file afterward; `checkpoint-product-1.json` writes that file and leaves no temporary file.
-///
-/// Regression: a name that leaves the run folder or writes a data stream, or a rejected name that writes a file.
+/// `write_results_as` writes a plain `.json` file name into the run folder and rejects every other name first.
 #[test]
 fn write_results_as_accepts_only_plain_json_file_names() {
     let parent = ScratchFolder::new("names");
@@ -187,6 +165,7 @@ fn write_results_as_accepts_only_plain_json_file_names() {
     for name in [
         "a/b.json",
         "a\\b.json",
+        // A drive-relative path and an alternate data stream on Windows.
         "D:b.json",
         "ab:c.json",
         ".json",
@@ -211,14 +190,6 @@ fn write_results_as_accepts_only_plain_json_file_names() {
 }
 
 /// The reader accepts a written results file and rejects foreign files with the texts of the DesignOptPy reader.
-///
-/// Fixture: one file per case in a scratch folder: a valid document; another schema `"other/1"`; the bare token `NaN`;
-/// a `null` in `results`; an object with the key `state` that is no tag; a document without `results`; and a JSON
-/// array. Expected: the valid document reads back equal; every other case is `InvalidInput` whose message names the
-/// rule (`unsupported run results schema: other/1`, `is not strict JSON`, `holds null at results.value`,
-/// `holds an unknown tag at results.value`, `lacks the key results`, `must hold one JSON object`).
-///
-/// Regression: a file of another format, a bare nonfinite token, or a missing value read as run results.
 #[test]
 fn read_run_results_rejects_foreign_files() {
     let folder = ScratchFolder::new("read");

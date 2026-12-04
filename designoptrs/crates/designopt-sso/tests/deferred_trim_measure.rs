@@ -8,12 +8,10 @@ use designopt_regions::{CandidateRegion, GeometryWorkPolicy, MeasureOptions};
 use designopt_sso::components::*;
 use ndarray::{Array2, ArrayView2, array};
 
-/// Run one exploration iteration of planar components whose measure cap admits the lean regions only.
-///
-/// The trimming rows hold 200 padding rows besides the 20 evaluated rows, so the default Monte Carlo count
-/// of the trimmed regions (10 rows per evidence row) exceeds the cap of 800 membership rows. The lean
-/// regions hold only the evaluated rows, so their count fits under the cap.
+/// Run one exploration iteration of planar components whose measure cap admits only the lean regions.
 fn capped_run(retain_trimming: bool) -> Result<ComponentOptimizationResult> {
+    // The 200 padding rows raise the Monte Carlo count of the trimmed regions (10 rows per evidence row) above
+    // the cap of 800 membership rows. The lean regions hold only the 20 evaluated rows.
     let domain = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;
     let layout = ComponentLayout::new(vec![vec![0], vec![1]], 2)?;
     let initial = DesignBox::new(array![0.2, 0.2], array![0.6, 0.6])?;
@@ -52,10 +50,7 @@ fn capped_run(retain_trimming: bool) -> Result<ComponentOptimizationResult> {
     optimize_components_seeded(&mut evaluator, &regions, &domain, &layout, &options, 3)
 }
 
-/// Protects the deferred trim measure of the component run. With leanness after every trim and no
-/// retained trim record, the trim is not measured first, so a measure cap that only the trimmed regions
-/// exceed no longer rejects the iteration: the measurable lean regions are accepted. A retained trim
-/// record keeps its measure, so there the capped trim measure still rejects the iteration.
+/// A deferred trim measure accepts measurable lean regions under a cap that only the trimmed regions exceed, unless the trim record is retained.
 #[test]
 fn deferred_trim_measure_accepts_measurable_lean_regions() -> Result<()> {
     let deferred = capped_run(false)?;

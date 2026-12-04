@@ -1,8 +1,4 @@
-//! Plane and facet membership labels follow the exact side of the plane in every dimension.
-//!
-//! The automatic rounding allowance is `K * eps` times the projection magnitude, with
-//! `K = max(10, d + 2)` for `d` coordinates. These tests protect against a fixed factor that is too
-//! small for many coordinates, and against labels that depend on the batch that holds a row.
+//! Plane and facet membership labels follow the exact side of the plane in every dimension and batch.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,12 +18,6 @@ fn single_row_labels(region: &Region, rows: &Array2<f64>) -> (Vec<bool>, Vec<f64
 }
 
 /// A point exactly on a plane is retained in 3 and in 100 coordinates.
-///
-/// The 100-coordinate point makes the left-to-right projection sum round up: the first term is 1,
-/// 98 terms of `-2^-54` each round back to 1 (a tie to even), and the last term cancels the exact
-/// sum to zero. The computed projection is `49 * 2^-53` with a magnitude near 2. A fixed factor
-/// `10 * eps` allows only `40 * 2^-53`, so it put this point on the removed side.
-/// It protects against a return to an allowance that does not grow with the coordinate count.
 #[test]
 fn planar_labels_follow_the_exact_plane_side() {
     // Three coordinates: dyadic data make the exact and the computed projection zero.
@@ -43,6 +33,9 @@ fn planar_labels_follow_the_exact_plane_side() {
     assert!(cut.deficit(removed.view(), None).unwrap() > 0.0);
 
     // One hundred coordinates: an exact zero projection whose computed sum rounds up.
+    // The first term is 1, and 98 terms of `-2^-54` each round back to 1 (a tie to even).
+    // The computed projection is `49 * 2^-53` with a magnitude near 2. A fixed factor `10 * eps`
+    // allows only `40 * 2^-53`, so the allowance must grow with the coordinate count.
     let dimension = 100;
     let tiny = 2.0_f64.powi(-54);
     let mut point = Array1::from_elem(dimension, tiny);
@@ -84,9 +77,6 @@ fn planar_labels_follow_the_exact_plane_side() {
 }
 
 /// Vertices and dyadic points on simplex facets are inside in 3 and 40 coordinates, alone or in a batch.
-///
-/// It protects against hull labels that reject a point on a facet, and against labels or scores
-/// that depend on the other rows of the batch.
 #[test]
 fn hull_labels_follow_the_exact_facet_side() {
     for dimension in [3, 40] {

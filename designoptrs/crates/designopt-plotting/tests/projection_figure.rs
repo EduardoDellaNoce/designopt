@@ -11,9 +11,7 @@ use designopt_plotting::{
 use ndarray::{Array2, array};
 use std::path::Path;
 
-/// Six rows: valid; physically infeasible only; violates requirement 0; violates requirement 1
-/// and is infeasible; model rejected; violates requirement 2. Design space `[0, 1]^2`, solution
-/// box `[0.2, 0.7] x [0.25, 0.75]`.
+/// Six projection rows that cover every layer: valid, infeasible, violations, and model rejected.
 struct Fixture {
     points: Array2<f64>,
     good: [bool; 6],
@@ -70,10 +68,7 @@ fn hex(color: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2])
 }
 
-/// The layers follow the order infeasible, requirements, rejected, valid; the legend names each
-/// with its row count; every row with finite coordinates counts once. Fixture: [`fixture`].
-///
-/// Regression: a hidden or merged layer.
+/// The layers follow the order infeasible, requirements, rejected, valid, with their row counts.
 #[test]
 fn projection_layers_follow_the_reference_order() {
     let plot = draw(&fixture(), &two_colors()).unwrap();
@@ -103,14 +98,10 @@ fn projection_layers_follow_the_reference_order() {
     }
 }
 
-/// `plot_intervals` draws the four dashed guides and names them; without it, none. The default
-/// widths are points, as in DesignOptPy, drawn at 100/72 pixels per point: guides of 1.2 points
-/// (1.67 pixels) and a box of 1.8 points (2.50 pixels) on a white 3.6-point (5-pixel) under-stroke.
-///
-/// Regression: guides drawn although switched off, or lost; and default widths drawn in pixels
-/// (guides 1.20, box 1.80 pixels), 0.72 times the DesignOptPy widths.
+/// `plot_intervals` switches the four dashed guides, whose default widths are in points.
 #[test]
 fn interval_guides_follow_plot_intervals() {
+    // Points convert at 100/72 pixels per point: 1.2 points are 1.67 pixels, 1.8 points 2.50.
     let with = draw(&fixture(), &two_colors()).unwrap();
     assert!(with.svg.contains("box intervals"));
     assert_eq!(
@@ -152,13 +143,7 @@ fn interval_guides_follow_plot_intervals() {
     assert!(!without.svg.contains("stroke=\"#888888\""));
 }
 
-/// A marker area, an edge width, and an opacity replace the layer defaults, and a line opacity
-/// fades the guides. Fixture: [`fixture`] with infeasible rings of area 144 square points (radius
-/// 8.33 pixels), edge width 2.16 points (3 pixels), and opacity 0.35; valid circles with an edge
-/// width of 1.8 points (2.5 pixels); guides at opacity 0.4.
-///
-/// Regression: the figure ignores these overrides, or a filled mark draws no outline for an
-/// explicit edge width.
+/// Marker area, edge width, and opacity overrides replace the layer defaults.
 #[test]
 fn marker_and_line_overrides_set_area_edge_width_and_opacity() {
     use designopt_plotting::style::MarkerShape;
@@ -182,6 +167,7 @@ fn marker_and_line_overrides_set_area_edge_width_and_opacity() {
         ..two_colors()
     };
     let plot = draw(&fixture(), &style).unwrap();
+    // An area of 144 square points is a radius of 8.33 pixels; 2.16 points are 3 pixels.
     let ring = format!(
         "r=\"8.33\" fill=\"#ffffff\" stroke=\"{}\" stroke-width=\"3.00\" opacity=\"0.35\"",
         hex(darker_color(BAD_COLOR, 0.75))
@@ -199,13 +185,7 @@ fn marker_and_line_overrides_set_area_edge_width_and_opacity() {
     );
 }
 
-/// An open shape or a stroke shape of zero edge width draws nothing, in the plot and in the legend
-/// key, as Matplotlib draws a mark without face color and line width. The legend text and the
-/// counts stay. Fixture: [`fixture`] with `edge_width` 0 for the open infeasible rings and for
-/// every bad layer (a cross, an open triangle, an open square, and a plus sign).
-///
-/// Regression: a zero-width open mark draws an opaque white shape that covers the marks below it,
-/// or a legend key of at least one pixel shows a mark that the plot does not draw.
+/// An open or stroke mark of zero edge width draws nothing, in the plot and the legend key.
 #[test]
 fn zero_width_open_and_stroke_marks_draw_nothing() {
     use designopt_plotting::MarkerOptions;
@@ -236,14 +216,7 @@ fn zero_width_open_and_stroke_marks_draw_nothing() {
     assert!(plot.svg.contains(&hex(GOOD_COLOR)), "the valid dot stays");
 }
 
-/// A plus or cross takes the face paint: with the caller face `none` (`filled: Some(false)`), the
-/// cross of requirement 1 and the plus of the rejected row draw no stroke, in the plot and in the
-/// legend key, while the fillable shapes draw open outlines in the caller color. The legend texts
-/// and counts stay. Fixture: [`fixture`] with `bad_options` of color `#0099cc` and
-/// `filled: Some(false)`.
-///
-/// Regression: a stroke drawn in the edge color of an open mark, where Matplotlib draws a stroke
-/// marker in its face color only and so draws nothing.
+/// A plus or cross takes the face paint, so an unfilled one draws no stroke.
 #[test]
 fn stroke_marks_take_the_face_paint() {
     use designopt_plotting::MarkerOptions;
@@ -275,13 +248,7 @@ fn stroke_marks_take_the_face_paint() {
     assert_eq!(plot.svg.matches(&open).count(), 4, "open shapes");
 }
 
-/// The text options set the axis-label size and color and the legend entry size in points, at
-/// 100/72 pixels per point: axis labels of 18 points in `#123456` are 25 pixels, and legend
-/// entries of 12 points are 16.67 pixels. Without them, the axis labels keep 15 pixels in the
-/// figure text color and the legend entries keep the 14 pixels of the frame. Fixture: [`fixture`]
-/// with the axis labels "first" and "second".
-///
-/// Regression: style text keys without effect, or a default that changes the figure text.
+/// The text options set the axis-label and legend sizes in points.
 #[test]
 fn text_options_set_the_axis_label_and_legend_sizes() {
     use designopt_plotting::{LegendOptions, TextOptions};
@@ -303,6 +270,7 @@ fn text_options_set_the_axis_label_and_legend_sizes() {
         },
     )
     .unwrap();
+    // 18 points are 25 pixels and 12 points 16.67 pixels at 100/72 pixels per point.
     for label in ["first", "second"] {
         let text = format!("font-size=\"25\" fill=\"#123456\">{label}</text>");
         assert!(styled.svg.contains(&text), "no {text}");
@@ -337,8 +305,6 @@ fn text_options_set_the_axis_label_and_legend_sizes() {
 }
 
 /// An empty requirement palette is an input error.
-///
-/// Regression: a violated row drawn without a color.
 #[test]
 fn empty_requirement_colors_are_an_input_error() {
     let error = draw(
@@ -355,11 +321,7 @@ fn empty_requirement_colors_are_an_input_error() {
     );
 }
 
-/// The projection draws linear axes only, so a logarithmic scale in `PlotOptions` is an input
-/// error, as in every plot that does not honor the scales. Fixture: [`fixture`] with
-/// `y_scale = AxisScale::Log`.
-///
-/// Regression: the figure ignores a requested scale silently.
+/// The projection rejects a scale that is not linear.
 #[test]
 fn projection_rejects_a_scale_that_is_not_linear() {
     let fixture = fixture();
@@ -386,10 +348,7 @@ fn projection_rejects_a_scale_that_is_not_linear() {
     );
 }
 
-/// The layers, their rows, and their labels equal those of DesignOptPy `plot_projection`
-/// (`G022-projection-layers.json`); colors agree within 1 per channel. Fixture: [`fixture`].
-///
-/// Regression: a layer, row, or color that differs from DesignOptPy.
+/// The layers, rows, and labels match DesignOptPy `plot_projection`; colors agree within 1.
 #[test]
 fn projection_layers_match_the_reference_vectors() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

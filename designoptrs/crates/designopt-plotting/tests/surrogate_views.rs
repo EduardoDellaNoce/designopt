@@ -1,7 +1,4 @@
-//! Protect the section figure of a model: its queries, its validation, its band, and its prediction check.
-//! Protect the classifier training figures: the positive-class groups, their legend texts, and the support
-//! vectors. Protect the cross-validation figure: its fold partition, its metric titles, its counts, and its
-//! marker budget.
+//! Model section, classifier training, and cross-validation figures.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -49,8 +46,7 @@ fn matrix(value: &Value) -> Array2<f64> {
     Array2::from_shape_vec((rows.len(), columns), rows.concat()).expect("rectangular matrix")
 }
 
-/// Convert a JSON list of number lists into a matrix with `columns` columns. The files write a matrix
-/// without rows as `[]`, which becomes a `(0, columns)` matrix.
+/// Convert a JSON list of rows into a matrix with `columns` columns; `[]` gives zero rows.
 fn matrix_with_columns(value: &Value, columns: usize) -> Array2<f64> {
     let rows = matrix(value);
     if rows.nrows() == 0 {
@@ -89,16 +85,11 @@ fn affine(query: ArrayView2<'_, f64>, measures: usize) -> SectionPrediction {
     }
 }
 
-/// The section queries equal the queries that DesignOptPy sends to a recording model: one call per selected
-/// variable in column order, the training mean in every other column, and equally spaced values from the
-/// training minimum to the training maximum in the varied column. The fixture has a mean that differs from the
-/// midpoint of the range, and the cases select every variable and only the second one.
-/// Tolerance: absolute `1e-12`; call counts compare exactly.
-///
-/// Regression: a wrong center, a wrong section range, a wrong point count, or a call for an unselected variable.
+/// The section queries equal the queries that DesignOptPy sends to a recording model.
 #[test]
 fn section_queries_match_the_reference_vector() -> Result<()> {
     let vector = reference_vector("G149-section-queries.json");
+    // The training mean differs from the midpoint of the range, so a wrong center shows.
     let designs = matrix(&vector["training_designs"]);
     let measures = matrix(&vector["training_measures"]);
     let points = vector["interpolation_points"].as_u64().expect("count") as usize;
@@ -139,11 +130,7 @@ fn section_queries_match_the_reference_vector() -> Result<()> {
     Ok(())
 }
 
-/// Invalid options return `InvalidInput` with the shared texts before the first prediction call: one
-/// interpolation point, an empty selection, an index equal to the column count, and a wrong name count.
-/// The fixture has four training designs with two variables and one measure.
-///
-/// Regression: validation that runs after the first model call or that accepts these options.
+/// Invalid section options are input errors before the first prediction call.
 #[test]
 fn section_options_are_validated_before_prediction() {
     let designs = array![[0.0, 0.0], [1.0, 0.0], [0.0, 2.0], [3.0, 2.5]];
@@ -208,12 +195,7 @@ fn section_options_are_validated_before_prediction() {
     }
 }
 
-/// With one design variable and one measure, a prediction with deviations draws the band: the legend names
-/// `prediction ±2 standard deviations` and the note states that the band includes observation noise. The same
-/// prediction without deviations draws neither. Both figures parse, count the four training points, and end
-/// with the matching count note.
-///
-/// Regression: a band drawn without deviations, a missing band, or a wrong uncertainty-kind statement.
+/// A section draws the uncertainty band only for a prediction with deviations.
 #[test]
 fn section_band_appears_only_with_deviations() -> Result<()> {
     let designs = array![[0.0], [1.0], [2.0], [3.0]];
@@ -247,15 +229,12 @@ fn section_band_appears_only_with_deviations() -> Result<()> {
     Ok(())
 }
 
-/// The narrow-band note follows the band width also when the span of the vertical axis exceeds the largest
-/// `f64`. The training measures `-1e308` and `1e308` give a span near `2e308`. A deviation of `1e307` gives a
-/// band of about 19 % of that span, which is not narrow. A deviation of `1e305` gives about 0.2 %, which is.
-///
-/// Regression: an axis span that overflows to infinity and marks every band as narrower than 2 %.
+/// The narrow-band note follows the band width when the vertical axis span overflows.
 #[test]
 fn narrow_band_note_holds_when_the_axis_span_overflows() -> Result<()> {
     let designs = array![[0.0], [1.0]];
     let measures = array![[-1e308], [1e308]];
+    // The span is near 2e308: 1e307 gives a band of about 19 %, and 1e305 about 0.2 %.
     for (deviation, narrow) in [(1e307, false), (1e305, true)] {
         let mut predict = |query: ArrayView2<'_, f64>| {
             Ok(SectionPrediction {
@@ -280,10 +259,7 @@ fn narrow_band_note_holds_when_the_axis_span_overflows() -> Result<()> {
     Ok(())
 }
 
-/// A prediction with a wrong column count or a nonfinite mean returns `Evaluation` with the shared text
-/// instead of drawing a panel from the wrong columns.
-///
-/// Regression: a figure that reads past the predicted columns or draws a nonfinite section.
+/// A prediction with a wrong column count or a nonfinite mean is an evaluation error.
 #[test]
 fn malformed_section_predictions_are_evaluation_errors() {
     let designs = array![[0.0, 0.0], [1.0, 0.0], [0.0, 2.0], [3.0, 2.5]];
@@ -315,14 +291,7 @@ fn malformed_section_predictions_are_evaluation_errors() {
     assert!(matches!(result, Err(DesignOptError::Evaluation(_))));
 }
 
-/// The accepted and the rejected groups of the classifier training scene and their legend texts equal those of
-/// DesignOptPy `plot_classifier_training_data_2d` for every case of the reference vector: Boolean, numeric, and
-/// text labels, with the default and with an explicit positive class, and numeric labels without rows. The
-/// two-column rows of the file get a zero third coordinate.
-/// Tolerance: exact (positions, row order, and texts).
-///
-/// Regression: every nonzero or nonempty label drawn as accepted, a wrong default class, a wrong rejected text,
-/// or an empty training set that fails in the default-class step.
+/// The positive-class partition and legend texts match DesignOptPy for every reference case.
 #[test]
 fn positive_class_partition_matches_the_reference_vector() -> Result<()> {
     let vector = reference_vector("G152-positive-class.json");
@@ -398,11 +367,7 @@ fn positive_class_partition_matches_the_reference_vector() -> Result<()> {
     Ok(())
 }
 
-/// The two-dimensional training figure names both groups and the support vectors in its legend and counts the
-/// training rows only. Without support vectors, the legend has no support-vector key. Fixture: three samples with
-/// Boolean labels and one support vector at a training row.
-///
-/// Regression: a missing support-vector overlay or key, or support vectors counted as training samples.
+/// The training figure names groups and support vectors and counts only training rows.
 #[test]
 fn training_svg_names_groups_and_support_vectors() -> Result<()> {
     let samples = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
@@ -428,10 +393,7 @@ fn training_svg_names_groups_and_support_vectors() -> Result<()> {
     Ok(())
 }
 
-/// Labels and positive classes outside the contract return `InvalidInput` with the shared texts: a text class
-/// that equals no label, a NaN label, and a label count other than the row count.
-///
-/// Regression: silent empty groups or labels assigned to the wrong rows.
+/// Invalid labels and positive classes are input errors with the shared texts.
 #[test]
 fn positive_class_errors_use_the_shared_texts() {
     let samples = array![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
@@ -506,8 +468,7 @@ fn panels(svg: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Write a value with three significant digits, as the panel titles do for the values of the fixtures
-/// (magnitudes from 0.001 to below 100000; a minus sign is U+2212).
+/// Write a value with three significant digits and a U+2212 minus, as the panel titles do.
 fn three_digits(value: f64) -> String {
     let decimals = (2 - value.abs().log10().floor() as i32).max(0) as usize;
     let text = format!("{value:.decimals$}");
@@ -519,13 +480,7 @@ fn three_digits(value: f64) -> String {
     text.replace('-', "\u{2212}")
 }
 
-/// The per-fold figure of the reference vector draws one panel per fold, in fold order, with the rows of that
-/// fold and the metrics of that fold in its title: `fold k: R² = <r>, RMSE = <e>`, where the NaN coefficient of
-/// fold 2 reads `unavailable`. A missing fold record reads `unavailable` for both metrics.
-/// Tolerance: exact counts; the metric texts are the file values with three significant digits.
-///
-/// Regression: folds pooled into one panel, rows of another fold in a panel, or a title with the metrics of
-/// another fold or of the pooled result.
+/// The per-fold figure draws one panel per fold with that fold's rows and metrics.
 #[test]
 fn per_fold_panels_match_the_reference_vector() -> Result<()> {
     let vector = reference_vector("G150-fold-panels.json");
@@ -610,10 +565,7 @@ fn per_fold_panels_match_the_reference_vector() -> Result<()> {
     Ok(())
 }
 
-/// With metric titles, the per-fold layout needs one metric record per fold: two records for three folds are
-/// an input error with the shared text. Without metric titles, the same data draw.
-///
-/// Regression: titles indexed past the fold metrics, or a title with the metrics of another fold.
+/// Metric titles need one metric record per fold.
 #[test]
 fn fold_metric_count_must_match_folds() -> Result<()> {
     let truth = array![[0.0], [1.0], [2.0]];
@@ -652,12 +604,7 @@ fn fold_metric_count_must_match_folds() -> Result<()> {
     Ok(())
 }
 
-/// The default pooled layout draws one panel per measure with all rows and the pooled metrics in its title.
-/// With residual panels, each row counts once in its comparison panel and once in its residual panel, and a
-/// residual that overflows `f64` (prediction `-1e308` against observation `1e308`) is omitted and counted.
-///
-/// Regression: a changed default layout, fold metrics in a pooled title, residual markers left out of the
-/// counts, or an overflowing residual drawn at an infinite position.
+/// The pooled layout draws one panel per measure and omits and counts an overflowing residual.
 #[test]
 fn pooled_layout_draws_one_panel_per_measure() -> Result<()> {
     let truth = array![[0.0, 1.0], [1.0, 2.0], [2.0, 1e308]];
@@ -711,12 +658,7 @@ fn pooled_layout_draws_one_panel_per_measure() -> Result<()> {
     Ok(())
 }
 
-/// `max_points` bounds the drawn markers, the count that `plotted` reports. Fixture: one measure with residual
-/// panels and two rows; the first row (observation `1e308`, prediction `-1e308`) draws its comparison marker
-/// but omits its residual, because the error overflows `f64`, and the second row draws both markers. So
-/// `max_points = 3` draws the figure and `max_points = 2` is an input error with the shared text.
-///
-/// Regression: a budget that counted the omitted residual marker and rejected a figure within `max_points`.
+/// `max_points` bounds the drawn markers, not the omitted ones.
 #[test]
 fn cross_validation_budget_counts_drawn_markers() -> Result<()> {
     let truth = array![[1e308], [0.0]];
@@ -740,6 +682,7 @@ fn cross_validation_budget_counts_drawn_markers() -> Result<()> {
         ..Default::default()
     };
     let plot = cross_validation_svg(&data, &options(3))?;
+    // The first row draws its comparison marker but omits its residual, whose error overflows.
     assert_eq!((plot.plotted, plot.skipped), (3, 1));
     let result = cross_validation_svg(&data, &options(2));
     assert!(

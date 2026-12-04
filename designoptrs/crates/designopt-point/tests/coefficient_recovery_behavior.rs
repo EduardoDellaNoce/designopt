@@ -337,11 +337,7 @@ fn unrepresentable_nonzero_quadratic_products_return_numerical_errors() {
     ));
 }
 
-/// Recover the affine model of `3 x0 + 2 x1 + 7`, or the quadratic model of `x0^2 + x0 x1 + x1^2`, in two variables.
-///
-/// Inputs: the model kind and the probe options. Output: the recovery evidence and every coefficient of the one
-/// model in one flat list (quadratic terms first, then linear terms and the constant), so that two recoveries can
-/// be compared exactly. The callback asserts that it receives two columns.
+/// Recover the affine or quadratic model of a two-variable fixture and return its evidence and coefficients.
 fn recover_two_variable_fixture(
     quadratic: bool,
     options: &CoefficientProbeOptions,
@@ -385,16 +381,6 @@ fn recover_two_variable_fixture(
 }
 
 /// Recovery evidence reports the declared probe domain, and that geometry reproduces the probes of the recovery.
-///
-/// Probe bounds `[2, 0]` to `[2, 4]` give `bounds.lower == [2, 0]` and `bounds.upper == [2, 4]`. No probe bounds
-/// give negative and positive infinity. For both domains and both extractors, every retained probe row lies inside
-/// the reported bounds. A second recovery with the reported bounds, center, and scale submits the same probe rows
-/// and returns the same coefficients; the comparison is exact. An absent callback with `max_evaluations: Some(0)`
-/// returns `Ok`, does no callback work, and reports the same domain, because it returns before the row-cap check.
-///
-/// Regression: the evidence omits the declared domain, so callers cannot place independent designs in it, or an
-/// absent callback fails the cap check, or the reported geometry does not reproduce the probes that the callback
-/// received.
 #[test]
 fn recovery_evidence_reports_the_declared_probe_domain() {
     let bounded = ProgramBounds::new(array![2.0, 0.0], array![2.0, 4.0]).unwrap();
@@ -446,10 +432,7 @@ fn recovery_evidence_reports_the_declared_probe_domain() {
     }
 }
 
-/// Read the `cases` list of one reference vector file in `tests/data/reference-vectors`.
-///
-/// Input: the file name. Output: the nonempty list of case records. The function panics when the file is missing,
-/// is not strict JSON, or holds no case.
+/// Read the nonempty `cases` list of one reference vector file in `tests/data/reference-vectors`.
 fn reference_cases(name: &str) -> Vec<Value> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors")
@@ -461,9 +444,7 @@ fn reference_cases(name: &str) -> Vec<Value> {
     cases
 }
 
-/// Decode one reference value: a JSON number, or the tag `{"state": "nonfinite", "value": NAME}`.
-///
-/// The names are `negative_infinity`, `positive_infinity`, and `nan`. Any other value panics.
+/// Decode one reference value: a JSON number, or a `nonfinite` tag named `negative_infinity`, `positive_infinity`, or `nan`.
 fn reference_value(value: &Value) -> f64 {
     if let Some(number) = value.as_f64() {
         return number;
@@ -487,9 +468,7 @@ fn reference_vector(value: &Value) -> Array1<f64> {
         .collect()
 }
 
-/// Build probe options from the `options` record of a case. Each of `bounds`, `center`, and `scale` is optional.
-///
-/// `bounds` holds `lower` and `upper` lists with nonfinite tags for absent bounds. The other fields keep their defaults.
+/// Build probe options from the optional `bounds`, `center`, and `scale` of a case record.
 fn reference_options(case: &Value) -> CoefficientProbeOptions {
     let options = &case["options"];
     let optional_vector =
@@ -509,15 +488,9 @@ fn reference_options(case: &Value) -> CoefficientProbeOptions {
 }
 
 /// The resolved geometry and the probe rows of both extractors equal the DesignOptPy reference vectors.
-///
-/// The cases come from `tests/data/reference-vectors/G180-probe-geometry.json`, which DesignOptPy wrote. Each case
-/// runs `extract_affine_coefficients` and `extract_quadratic_coefficients` with the callback `sum(x)`. The test
-/// compares `center`, `scale`, `free_coordinates`, and `bounds` (with infinities for absent bounds), and
-/// `counts.rows` with the affine and quadratic probe rows. All inputs are dyadic, so the comparison is exact.
-///
-/// Regression: the native geometry or probe count diverges from DesignOptPy.
 #[test]
 fn probe_geometry_matches_the_reference_vectors() {
+    // All inputs are dyadic, so every comparison is exact.
     for case in reference_cases("G180-probe-geometry.json") {
         let name = case["name"].as_str().expect("case name");
         let dimension = usize::try_from(case["n_dimension"].as_u64().unwrap()).unwrap();
@@ -572,17 +545,6 @@ fn probe_geometry_matches_the_reference_vectors() {
 }
 
 /// The row cap accepts or rejects each recovery and validation case of the DesignOptPy reference vectors.
-///
-/// The cases come from `tests/data/reference-vectors/G180-max-evaluations.json`. Every case uses `batch_size: 2`
-/// and a callback that returns one group with two affine columns; the vector files hold no batch size, and the
-/// required rows do not depend on it. Recovery routes call the extractor with the cap. The `validation` route
-/// recovers an affine model without a cap, then calls `validate_affine_coefficients` with the cap. A rejected case
-/// returns `InvalidInput` with the exact message, and the callback receives no row during that operation.
-/// An accepted case reports `counts.rows == required_rows`, and the callback receives exactly those rows.
-/// The comparison of counts and messages is exact.
-///
-/// Regression: the cap counts the wrong rows (fixed coordinates, batches, or output columns), uses another
-/// message, or rejects after a callback.
 #[test]
 fn max_evaluations_matches_the_reference_vectors() {
     for case in reference_cases("G180-max-evaluations.json") {
@@ -592,6 +554,7 @@ fn max_evaluations_matches_the_reference_vectors() {
         let accepted = case["accepted"].as_bool().unwrap();
         let message = case["message"].as_str();
         let capped = CoefficientProbeOptions {
+            // The vector files hold no batch size; the required rows do not depend on it.
             batch_size: 2,
             max_evaluations: case["max_evaluations"]
                 .as_u64()

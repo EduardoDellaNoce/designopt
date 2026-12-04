@@ -5,7 +5,7 @@ use ndarray::{Array2, ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Box boundaries include faces and fixed coordinates. Random draws stay finite.
+/// Box boundaries include faces and fixed coordinates, and random draws stay finite.
 #[test]
 fn box_boundaries_fixed_coordinates_and_extreme_sampling() {
     let bounds = DesignBox::new(array![-1e308, 2.0], array![1e308, 2.0]).unwrap();

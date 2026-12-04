@@ -1,4 +1,4 @@
-//! Boxed-model contracts for direct quadratic observation weights.
+//! Quadratic observation weights through boxed models.
 
 use designopt_surrogate::{
     DesignOptError, LinearOptions, LinearSurrogate, PolynomialOptions, PolynomialSurrogate,
@@ -6,7 +6,7 @@ use designopt_surrogate::{
 };
 use ndarray::{Array2, array};
 
-/// Boxed linear fitting uses the retained quadratic matrix directly and preserves a fit after invalid replacement weights.
+/// Boxed linear fitting uses the quadratic weight matrix directly and keeps its fit after invalid replacement weights.
 #[test]
 fn boxed_linear_quadratic_weights_filter_both_axes_and_preserve_ridge_scale() {
     let samples = array![[1.0], [f64::NAN], [2.0]];
@@ -39,7 +39,7 @@ fn boxed_linear_quadratic_weights_filter_both_axes_and_preserve_ridge_scale() {
     assert_eq!(model.predict(query.view()).unwrap(), fitted);
 }
 
-/// Models without matrix-weight support reject boxed calls and retain their preceding predictions.
+/// Models without matrix-weight support reject boxed calls and keep their previous predictions.
 #[test]
 fn boxed_unsupported_quadratic_weights_return_input_error_without_refitting() {
     let samples = array![[0.0], [1.0], [2.0]];

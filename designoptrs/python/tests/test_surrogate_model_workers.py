@@ -20,12 +20,7 @@ class NativeModelWorkers(unittest.TestCase):
     """Each `workers` option is off by default and keeps every value, count, and selection of one worker."""
 
     def test_surrogate_workers_keep_predictions_and_evidence(self) -> None:
-        """Factory, forest, and stepwise fits on three workers return the one-worker predictions and evidence.
-
-        Regression: a worker count that changed a factory selection, a forest, or a stepwise term would make the
-        fitted model depend on the machine. A zero worker count and an ordered forest stream with feature
-        subsampling on several workers are input errors, not silent serial fits.
-        """
+        """Factory, forest, and stepwise fits on three workers return the one-worker predictions and evidence."""
         rows = np.arange(24.0)
         x = np.column_stack([rows / 23.0, np.sin(rows), np.cos(2.0 * rows)])
         y = np.column_stack([1.0 + 2.0 * x[:, 0] - x[:, 1] + 3.0 * x[:, 0] * x[:, 2], np.sin(3.0 * x[:, 0])])
@@ -49,11 +44,7 @@ class NativeModelWorkers(unittest.TestCase):
             ordered.fit(x, y)
 
     def test_svm_search_workers_keep_the_selected_pair(self) -> None:
-        """An SVM search on three workers selects the one-worker pair with the same counts and margins.
-
-        Regression: parallel trials that skipped other folds or kept another first best trial would change the
-        classifier and its search evidence.
-        """
+        """An SVM search on three workers selects the one-worker pair with the same counts and margins."""
         t = np.linspace(0.0, 1.0, 30)
         x = np.column_stack([t, np.sin(7.0 * t)])
         labels = (t > 0.3) & (t < 0.7)

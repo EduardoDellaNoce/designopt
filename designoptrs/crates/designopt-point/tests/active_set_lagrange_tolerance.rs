@@ -23,15 +23,6 @@ fn numbers(value: &Value) -> Array1<f64> {
 }
 
 /// A stated `lagrange_tolerance` decides whether the solver releases an active bound with a negative multiplier.
-///
-/// The cases come from `tests/data/reference-vectors/G077-lagrange-tolerance.json`, which DesignOptPy wrote.
-/// The program is `min x^2 - 2 x` on `[0, 4]` from `x = 0`. The lower bound starts active with severity `0.5`.
-/// A tolerance of `1e-10` releases it and reaches `optimal` at `x = 1`. A tolerance of `1` keeps it, and the
-/// final certificate of `x = 0` fails with `numerical_error`. The status must match exactly, and the point
-/// within the absolute tolerance `1e-12`.
-///
-/// Regression: the multiplier-sign test ignores its own tolerance, so a caller cannot keep a slightly
-/// negative multiplier.
 #[test]
 fn lagrange_tolerance_decides_the_release_of_a_negative_multiplier() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -55,6 +46,8 @@ fn lagrange_tolerance_decides_the_release_of_a_negative_multiplier() {
     .unwrap();
     program.constant = model["constant"].as_f64().expect("constant");
     let start = numbers(&model["initial_point"]);
+    // DesignOptPy wrote the cases: `min x^2 - 2 x` on `[0, 4]` from the active lower bound `x = 0`.
+    // A tolerance of `1e-10` releases the bound (`optimal` at `x = 1`); a tolerance of `1` keeps it (`numerical_error`).
     let cases = document["cases"].as_array().expect("cases");
     assert_eq!(cases.len(), 2);
     for case in cases {
@@ -82,8 +75,6 @@ fn lagrange_tolerance_decides_the_release_of_a_negative_multiplier() {
 }
 
 /// The solver rejects a zero, negative, or nonfinite `lagrange_tolerance` before it solves.
-///
-/// Regression: an invalid tolerance reaches the solve.
 #[test]
 fn lagrange_tolerance_must_be_finite_and_positive() {
     let program = QuadraticProgram::new(

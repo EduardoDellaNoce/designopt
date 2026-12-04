@@ -1,6 +1,5 @@
-//! Behavior tests of the two-ellipse requirement-space model: its measures and defaults agree with DesignOptPy,
-//! each ellipse center has measure zero, degenerate ellipses or wrong design shapes are input errors, the
-//! outline points lie on the ellipse, and the component groups of the lesson options parse as specified.
+//! Behavior tests of the two-ellipse requirement-space model: measures, defaults, input checks, outlines,
+//! and the component groups of the lesson options.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -36,14 +35,7 @@ fn ellipse(value: &serde_json::Value) -> EllipseDefinition {
     EllipseDefinition::from_row(floats(value).try_into().unwrap()).unwrap()
 }
 
-/// The measures of both ellipses equal the DesignOptPy values for the default and for two custom ellipses.
-///
-/// Fixture: `G241-two-ellipses-requirement-space.json`, six designs (both default centers, `[0, 0]`, `[10, 6]`,
-/// `[14, 12]`, `[-2, 12]`), once with the defaults and once with the rows `[0, 0, 2, 1, 0.5]` and
-/// `[1, -1, 3, 0.5, -1.2]`. The default case also checks that [`TwoEllipses::default`] holds the rows of the
-/// DesignOptPy defaults. Tolerance: `1e-12` relative plus `1e-14` absolute per measure; shapes compare exactly.
-///
-/// Regression: a different rotation sense, axis order, column order, or default ellipse than DesignOptPy.
+/// The measures and the default ellipses equal the DesignOptPy values for the default and custom ellipses.
 #[test]
 fn two_ellipse_measures_match_the_reference_vectors() {
     let vectors = reference_vector("G241-two-ellipses-requirement-space.json");
@@ -88,13 +80,6 @@ fn two_ellipse_measures_match_the_reference_vectors() {
 }
 
 /// Each default ellipse center has measure zero in its own column, and invalid inputs are input errors.
-///
-/// Fixture: the default ellipses with centers `[11, 5]` (performance) and `[5, 6]` (physical feasibility);
-/// a performance ellipse with a zero semi-axis, both as a row and as a struct literal; a three-column design matrix.
-/// Tolerance: the center measures compare with `1e-14` absolute.
-///
-/// Regression: accepted degenerate ellipses, accepted designs of a wrong width, or a measure that is not zero at
-/// the center of its own ellipse.
 #[test]
 fn each_ellipse_center_has_measure_zero_and_invalid_ellipses_are_rejected() {
     let ellipses = TwoEllipses::default();
@@ -126,13 +111,7 @@ fn each_ellipse_center_has_measure_zero_and_invalid_ellipses_are_rejected() {
     ));
 }
 
-/// Every outline point of an ellipse lies on its boundary, and the outline is closed.
-///
-/// Fixture: the default performance ellipse `[11, 5, 7, 2, 1.8]` with 361 points. Tolerance: each
-/// measure within `1e-12` of one; the last point equals the first point.
-///
-/// Regression: an outline in another rotation sense or axis order than the measure, which would draw the
-/// ellipse in the wrong place.
+/// Every outline point lies on the ellipse boundary of the measure, and the outline is closed.
 #[test]
 fn ellipse_outline_points_lie_on_the_boundary() {
     let ellipses = TwoEllipses::default();
@@ -151,12 +130,7 @@ fn ellipse_outline_points_lie_on_the_boundary() {
     ));
 }
 
-/// The comma and plus spellings of the component lesson give the specified groups.
-///
-/// Fixture: `"0,1"`, `"0+1"`, `"1+0"`, and the invalid texts `"0"`, `"0,0"`, `"0+2"`, and `""`, for two
-/// design variables.
-///
-/// Regression: a wrong component layout from the command line.
+/// The comma and plus spellings of the component lesson give the specified groups, and invalid texts fail.
 #[test]
 fn component_groups_parse_plus_and_comma_spellings() {
     assert_eq!(

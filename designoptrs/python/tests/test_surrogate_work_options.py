@@ -96,11 +96,7 @@ class SurrogateWorkOptions(unittest.TestCase):
             self.assertEqual(evidence["outputs"][0]["validation_fits"], 0 if reused else 9)
 
     def test_append_update_workflow_keeps_the_factory_search_interval(self) -> None:
-        """An append-update learning workflow reaches the factory's own update and its search interval.
-
-        Regression: the Python model adapters used the protocol's append-and-fit update, so every
-        workflow update searched again although search_interval=2 asks to reuse the selection.
-        """
+        """An append-update learning workflow uses the factory update and keeps its search interval."""
         from designoptrs import train_learning_workflow
 
         model = Surrogate("regression-factory", options={"trials": 3, "folds": 3, "search_interval": 2})

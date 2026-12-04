@@ -1,5 +1,4 @@
-//! Gaussian prediction behavior for public native interfaces.
-//! Finite arrays store one design or response per row. No test asserts elapsed time.
+//! Gaussian-process prediction through the public native interfaces.
 
 use designopt_surrogate::{
     DesignOptError, GaussianBasis, GaussianKernel, GaussianProcessOptions,
@@ -13,8 +12,7 @@ use std::{
     rc::Rc,
 };
 
-/// Check means and latent/response variances against the one-observation conditioning formula.
-/// Strided 130-by-1 queries include training coordinates, nearby coordinates, and repeated block-boundary rows.
+/// Strided multi-output predictions match the one-observation conditioning formula for latent and response variances.
 #[test]
 fn strided_multi_output_predictions_keep_training_variance_and_observation_noise() {
     let noise = 0.25;
@@ -34,6 +32,7 @@ fn strided_multi_output_predictions_keep_training_variance_and_observation_noise
     model
         .fit(array![[0.0]].view(), array![[2.0, -3.0]].view())
         .unwrap();
+    // Strided 130-by-1 queries hold training coordinates, nearby coordinates, and repeated block-boundary rows.
     let mut storage =
         Array2::from_shape_fn((260, 2), |(row, _)| ((row / 2) % 65) as f64 * 0.05 - 1.6);
     storage[[0, 0]] = 0.0;
@@ -100,8 +99,7 @@ fn strided_multi_output_predictions_keep_training_variance_and_observation_noise
     }
 }
 
-/// Keep the public custom-callback sequence and failure identity for finite two-coordinate queries.
-/// Zero-row predictions and zero-output selections must call neither custom component.
+/// Custom prediction callbacks keep their call sequence and error, and empty requests call neither callback.
 #[test]
 fn custom_prediction_callbacks_keep_row_shapes_order_and_errors() {
     let trace = Rc::new(RefCell::new(Vec::new()));
@@ -183,8 +181,7 @@ fn custom_prediction_callbacks_keep_row_shapes_order_and_errors() {
     }
 }
 
-/// Keep duplicate designs exactly tied in uncertainty, boundary-margin, and expected-improvement scores.
-/// Finite six-coordinate query rows repeat across full and partial prediction blocks.
+/// Repeated query rows stay exactly tied in uncertainty, boundary-margin, and expected-improvement scores.
 #[test]
 fn repeated_query_rows_keep_exact_acquisition_ties_across_prediction_blocks() {
     let samples = Array2::from_shape_fn((33, 6), |(row, column)| {
@@ -206,6 +203,7 @@ fn repeated_query_rows_keep_exact_acquisition_ties_across_prediction_blocks() {
     let mut queries = Array2::from_shape_fn((130, 6), |(row, column)| {
         ((row * 11 + column * 3) as f64 * 0.19).cos()
     });
+    // Row 0 repeats in a full and in a partial prediction block.
     let repeated = queries.row(0).to_owned();
     for row in [64, 129] {
         queries.row_mut(row).assign(&repeated);
@@ -227,8 +225,7 @@ fn repeated_query_rows_keep_exact_acquisition_ties_across_prediction_blocks() {
     }
 }
 
-/// Preserve the analytic variance and first uncertainty winner for widely separated observations and zero/tiny responses.
-/// Exactly symmetric queries form a tie. Small representable offsets also check nearby unequal uncertainty values.
+/// Widely separated observations keep the analytic variance and the first uncertainty winner, also for tiny responses.
 #[test]
 fn large_training_spread_preserves_variance_and_symmetric_or_nearby_uncertainty_winners() {
     let h = 257.0 / 2048.0;
@@ -240,6 +237,7 @@ fn large_training_spread_preserves_variance_and_symmetric_or_nearby_uncertainty_
         } else {
             2.0_f64.powi(-10)
         };
+        // A zero shift gives exactly symmetric queries that tie. The other shifts give nearby unequal values.
         for near_shift in [-step, 0.0, step] {
             let samples = array![[offset], [offset + 65_536.0]];
             let queries = Array2::from_shape_fn((16, 1), |(row, _)| match row {
@@ -312,8 +310,7 @@ fn large_training_spread_preserves_variance_and_symmetric_or_nearby_uncertainty_
     }
 }
 
-/// Protect approved mean accuracy and original first winners at large noise, including distinct near ties and tiny responses.
-/// Single-query predictions supply the unchanged scalar reference without custom covariance or trend callbacks.
+/// Large noise keeps the mean accuracy and the first uncertainty winner, including near ties and tiny responses.
 #[test]
 fn large_noise_preserves_mean_accuracy_and_exact_or_near_uncertainty_winners() {
     let samples = array![[0.0], [65_536.0]];
@@ -348,6 +345,7 @@ fn large_noise_preserves_mean_accuracy_and_exact_or_near_uncertainty_winners() {
                 let scores = maximum_uncertainty(&batch).unwrap();
                 let mut expected_scores = Vec::new();
                 for row in 0..queries.nrows() {
+                    // A single-query prediction is the scalar reference.
                     let scalar = model
                         .predict_with_uncertainty(
                             queries.slice_axis(Axis(0), Slice::from(row..row + 1)),
@@ -393,8 +391,7 @@ fn large_noise_preserves_mean_accuracy_and_exact_or_near_uncertainty_winners() {
     }
 }
 
-/// Keep exact duplicate uncertainties and eligible-winner order when an extreme finite query extends a padded batch.
-/// The appended row has the full-batch maximum. Selection among the original 65 eligible duplicates must retain row zero.
+/// An appended extreme query keeps the exact duplicate uncertainties of a batch and its first eligible winner.
 #[test]
 fn unrelated_extreme_query_keeps_duplicate_batch_values_and_first_eligible_winner() {
     let h = 32_781.0 / 8_192.0;
@@ -417,6 +414,7 @@ fn unrelated_extreme_query_keeps_duplicate_batch_values_and_first_eligible_winne
             array![[0.0], [0.0]].view(),
         )
         .unwrap();
+    // The appended row 65 has the full-batch maximum. Among the 65 eligible duplicates, row 0 must win.
     let queries = Array2::from_shape_fn(
         (66, 1),
         |(row, _)| if row < 65 { 65_536.0 - h } else { 1e101 },

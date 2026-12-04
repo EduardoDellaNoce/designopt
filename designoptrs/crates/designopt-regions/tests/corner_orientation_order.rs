@@ -5,9 +5,7 @@ use ndarray::{Array1, Array2};
 use serde_json::Value;
 use std::path::Path;
 
-/// Read one reference vector of this crate.
-///
-/// Input: the file name in `tests/data/reference-vectors`. Output: the parsed JSON value.
+/// Read and parse one JSON file of `tests/data/reference-vectors`.
 fn reference_vector(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors")
@@ -35,10 +33,7 @@ fn booleans(value: &Value) -> Vec<bool> {
         .collect()
 }
 
-/// Compare proposals with the expected proposals of the vector, in order.
-///
-/// Inputs: the native proposals and the JSON list of expected proposals. Orientations and masks must be equal;
-/// anchors must agree within `1e-12` absolute.
+/// Compare proposals with the expected vector proposals in order: masks exactly, anchors within `1e-12` absolute.
 fn assert_proposals_match(proposals: &[TrimmingProposal], expected: &Value) {
     let expected = expected.as_array().unwrap();
     assert_eq!(proposals.len(), expected.len());
@@ -65,16 +60,10 @@ fn assert_proposals_match(proposals: &[TrimmingProposal], expected: &Value) {
     }
 }
 
-/// Complete corner searches return the proposals in the DesignOptPy order, last coordinate fastest,
-/// and the one-orientation search is unchanged.
-///
-/// The vector `G324-corner-orientation-order.json` comes from DesignOptPy `corner_removal_candidates`
-/// with the default options. Orientations and masks are compared exactly, anchors within `1e-12` absolute.
-///
-/// Regression: corner proposals came first-coordinate-fastest, so the first-tie rule of component trimming
-/// could select another corner than DesignOptPy for the same input.
+/// Complete corner searches return the proposals in the DesignOptPy order, last coordinate fastest.
 #[test]
 fn corner_proposals_follow_the_reference_orientation_order() {
+    // DesignOptPy `corner_removal_candidates` with the default options made this vector.
     let vector = reference_vector("G324-corner-orientation-order.json");
     let rows: Vec<Vec<f64>> = vector["samples"]
         .as_array()

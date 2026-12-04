@@ -27,7 +27,7 @@ impl AnalyticalScoreProvider for DiskScore {
     }
 }
 
-/// Make a real nonlinear score region. Box intersection and proposal bounds have independent meanings.
+/// Make a nonlinear disk score region whose box intersection and proposal bounds are independent.
 fn disk(radius: f64, boxed: bool) -> Region {
     let domain = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0]).unwrap();
     let proposal = DesignBox::new(array![-0.75, -0.75], array![0.75, 0.75]).unwrap();

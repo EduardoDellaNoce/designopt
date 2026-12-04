@@ -53,11 +53,7 @@ class SolveWorkflowBehavior(unittest.TestCase):
     """Keep every native solver name, its options record, and the workflow policies reachable from Python."""
 
     def test_every_solver_name_runs_its_native_variant_and_keeps_the_native_record(self) -> None:
-        """Each of the 18 names dispatches to its native solver and returns that solver's record in details.
-
-        Regression: a name that reaches the wrong native variant, a wrapper record that loses its options,
-        or a SolveResult without its native details or the constraint_violation evidence.
-        """
+        """Each of the 18 solver names runs its native solver and returns that solver's record in details."""
         bounds = PointBounds([-1.0, -1.0], [1.0, 1.0])
         options: dict[SolverName, BayesianSolverOptions] = {
             "bayesian": {"options": {"max_iterations": 2, "initial_evaluations": 3, "trial_batch_size": 2}, "seed": 1},
@@ -81,11 +77,7 @@ class SolveWorkflowBehavior(unittest.TestCase):
         self.assertIs(local["success"], True)
 
     def test_wrapper_records_reach_the_native_options_and_unknown_names_raise(self) -> None:
-        """Wrapper keys carry the seed and options; unknown solvers, keys, and orphan refinement options raise.
-
-        Regression: a silently ignored wrapper key, a seed that does not reach the native stream, or a
-        refinement_options record without a refinement solver that would be an unused input.
-        """
+        """Wrapper keys carry the seed and options, and unknown names or orphan refinement options raise."""
         box = DesignBox([-1.0, -1.0], [1.0, 1.0])
         record: PopulationSolverOptions = {"options": {"population": {"population_size": 6, "max_iterations": 4}}, "seed": 7}
         first = solve(shifted_bowl, np.empty((0, 2)), box, solver="differential-evolution", options=record)
@@ -101,11 +93,7 @@ class SolveWorkflowBehavior(unittest.TestCase):
             solve(shifted_bowl, [0.5, 0.5], box, refinement_options={})
 
     def test_workflow_keywords_reach_the_native_logs_refinement_recovery_and_backoff(self) -> None:
-        """Logs count every call, refinement keeps both phases, recovery starts feasible, and back-off tightens.
-
-        Regression: a workflow keyword that the binding drops (the native default would run instead), a log
-        that disagrees with the counts, or a recovery record that does not reach feasibility_result.
-        """
+        """The workflow keywords reach the native logs, refinement, recovery, and back-off."""
         bounds = PointBounds([0.0], [1.0])
         logged = solve(lambda x: float(x[0]), [0.9], bounds, constraints=lower_half_cut, log_evaluations=True)
         objective_log, constraint_log = logged["objective_log"], logged["constraint_log"]

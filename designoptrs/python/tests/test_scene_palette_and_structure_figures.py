@@ -29,11 +29,7 @@ class SceneAndPaletteBehavior(unittest.TestCase):
     """Keep supplied hull geometry, palette selections, and turn frames truthful and checked."""
 
     def test_convex_hull_figures_draw_the_supplied_facets(self) -> None:
-        """Protect `convex_hull_svg` and `convex_hull_scene`.
-
-        The figure counts one item per supplied facet in one and two coordinates, the scene holds one translucent
-        triangle per facet, and a wrong coordinate count or ragged facet rows raise ValueError instead of a repair.
-        """
+        """`convex_hull_svg` and `convex_hull_scene` draw each supplied facet and reject malformed facets."""
         square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
         plane = convex_hull_svg(square, [[0, 1], [1, 2], [2, 3], [3, 0]])
         self.assertEqual(ElementTree.fromstring(plane.svg).tag, SVG)
@@ -51,11 +47,7 @@ class SceneAndPaletteBehavior(unittest.TestCase):
             convex_hull_svg(square, [[0, 1], [2]])
 
     def test_palettes_select_rows_in_request_order(self) -> None:
-        """Protect the three palette functions and their request rules.
-
-        Indices and names select byte colors divided by 255 in request order, Tol indices wrap cyclically, and a
-        Boolean index, a case-folded palette name, and a name on a palette without names raise ValueError.
-        """
+        """The palette functions select colors in request order and reject invalid requests."""
         ibm = color_palette_ibm()
         self.assertEqual(ibm.shape, (5, 3))
         np.testing.assert_array_equal(ibm[0], np.array([0x64, 0x8F, 0xFF]) / 255.0)
@@ -76,11 +68,7 @@ class SceneAndPaletteBehavior(unittest.TestCase):
             color_palette_tol("blue", palette_type="sunset")
 
     def test_azimuth_turn_frames_share_one_size_and_write_a_gif(self) -> None:
-        """Protect `azimuth_rotation_frame_count`, `azimuth_rotation_frame`, and `azimuth_rotation_gif`.
-
-        Four frames turn the camera by 90 degrees each and have one SVG size, a frame outside the turn raises
-        ValueError, and the GIF keys `loop` and `duration` reach the written file summary.
-        """
+        """Azimuth rotation frames share one size, and the GIF options reach the written file."""
         scene = Scene3d(lines=[{"points": [[0.0, 0.0, 0.0], [1.0, 1.0, 0.5]]}])
         rotation = {"duration": 1.0, "frames_per_second": 4.0, "initial_azimuth": 10.0, "elevation": 20.0}
         self.assertEqual(azimuth_rotation_frame_count(rotation), 4)
@@ -105,12 +93,7 @@ class SceneAndPaletteBehavior(unittest.TestCase):
                 azimuth_rotation_gif(scene, None, Path(directory) / "other.gif", gif_options={"fps": 4})  # type: ignore[typeddict-unknown-key]
 
     def test_gif_thread_count_keeps_the_file_bytes(self) -> None:
-        """Protect the `workers` keyword of `write_gif` and the `workers` GIF option of `azimuth_rotation_gif`.
-
-        A six-frame turn written with `workers=1` has the bytes of the default export on every available thread,
-        through both functions, and `workers=0` raises ValueError. Regression: a thread count that changes the file,
-        or a `workers` value that does not reach the native writer.
-        """
+        """The GIF `workers` count does not change the file bytes, and zero workers raise ValueError."""
         scene = Scene3d(lines=[{"points": [[0.0, 0.0, 0.0], [1.0, 1.0, 0.5]]}])
         rotation = {"duration": 1.0, "frames_per_second": 6.0}
         options = {"width": 240, "height": 200}
@@ -134,11 +117,7 @@ class StructureAndComponentFigureBehavior(unittest.TestCase):
     """Keep supplied truss designs and component layouts explicit in the structure and component figures."""
 
     def test_truss_structure_figure_draws_each_supplied_truss(self) -> None:
-        """Protect `truss_structure_svg`, its `style` keys, and `movable_node_positions`.
-
-        One design fills the movable coordinate, each drawn truss counts its members, the legend names the drawn
-        groups, and missing designs, unknown deformation keys, and a flat sample displacement raise ValueError.
-        """
+        """`truss_structure_svg` draws each supplied truss and rejects missing designs and unknown keys."""
         nodes = [[0.0, 0.0], [0.0, 1.0], [1.0, np.nan]]
         members = [[0, 2], [1, 2]]
         forces = [[0.0, 0.0], [0.0, 0.0], [0.0, -1.0]]
@@ -166,11 +145,7 @@ class StructureAndComponentFigureBehavior(unittest.TestCase):
             movable_node_positions([[0.5, 1.0]], definition)
 
     def test_component_figures_draw_each_component_in_its_own_coordinates(self) -> None:
-        """Protect `component_boxes_svg`, `component_regions_svg`, and their `style` keys.
-
-        Tiles count one item per component, an overlay counts its boxes, and an overlay of mixed coordinate counts and
-        an unknown style key raise ValueError instead of a silent layout.
-        """
+        """The component figures draw each component in its own coordinates and reject a mixed overlay."""
         lower, upper = [0.0, 0.0, 0.0, 0.0], [1.0, 2.0, 3.0, 4.0]
         tiles = component_boxes_svg(lower, upper, [[0, 1], [2]], variable_names=["a", "b", "c", "d"])
         self.assertEqual(ElementTree.fromstring(tiles.svg).tag, SVG)

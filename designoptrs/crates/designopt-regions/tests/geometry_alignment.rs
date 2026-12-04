@@ -9,7 +9,7 @@ fn square() -> DesignBox {
     DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap()
 }
 
-/// An uninitialized cut region has no observed measure. Its first evidence refresh infers the retained envelope.
+/// An uninitialized cut region has no observed measure, and its first evidence refresh infers the retained envelope.
 #[test]
 fn initial_evidence_defines_an_envelope_without_replacing_explicit_seeds() {
     let domain = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -82,7 +82,7 @@ fn planar_pruning_preserves_distinct_normals_and_growth_uses_unit_plane_distance
     assert!((grown.cuts()[0].anchor()[1] - (0.5 - 0.1 / 101.0_f64.sqrt())).abs() < 1e-12);
 }
 
-/// A union proof removes a cut covered by several cuts. Strict opposing boundaries remain necessary.
+/// A union proof removes a cut covered by several cuts, and strict opposing boundaries remain necessary.
 #[test]
 fn corner_union_proofs_obey_caps_and_update_cadence() {
     let cuts = vec![
@@ -197,7 +197,7 @@ fn pending_hulls_preserve_box_seeds_and_enforce_first_fit_corner_limits() {
     ));
 }
 
-/// Explicit zero uses fitted outward support offsets. Optional weights change ranking while retaining labels.
+/// Explicit zero uses fitted outward support offsets, and optional weights change the ranking but keep the labels.
 #[test]
 fn hull_tolerance_and_weights_preserve_generators_and_membership_labels() {
     let points = array![[0.1, 0.1], [0.9, 0.2], [0.3, 0.9], [0.4, 0.4]];
@@ -253,7 +253,7 @@ fn hull_tolerance_and_weights_preserve_generators_and_membership_labels() {
     );
 }
 
-/// Wilson intervals keep positive uncertainty at zero or full hits. Cached estimates avoid new membership work.
+/// Wilson intervals keep positive uncertainty at zero or full hits, and cached estimates avoid new membership work.
 #[test]
 fn wilson_intervals_and_measure_cache_retain_truthful_evidence() {
     let zero = wilson_interval(0, 20, 0.95).unwrap();

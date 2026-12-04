@@ -158,11 +158,7 @@ class NativeWorkflowBehavior(unittest.TestCase):
         self.assertTrue(result["candidate_box"].contains([[0.0]])[0])
 
     def test_trimming_workers_keep_the_serial_results(self) -> None:
-        """Three native workers give the box trim and the planar proposals of one worker.
-
-        Protects the `workers` options of `trim_box` and of planar proposals against changed results,
-        a zero count, and a Python measure callback that would have to run on a worker thread.
-        """
+        """Three native workers give the box trim and the planar proposals of one worker."""
         rows = np.arange(300)
         samples = np.column_stack([((rows * (11 + 4 * j) + 3 * j) % 307) / 307.0 for j in range(3)])
         viable = rows % 3 != 0

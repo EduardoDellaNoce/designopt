@@ -85,7 +85,7 @@ fn combined_derivatives_share_known_center_and_bounded_probes() -> Result<()> {
     Ok(())
 }
 
-/// A narrow interval does not require a normal squared step. Distorted nominal probes fail before callbacks.
+/// A representable tiny stencil works on a narrow interval, and distorted nominal probes fail before any callback.
 #[test]
 fn representable_tiny_stencils_work_and_distorted_stencils_preflight() -> Result<()> {
     let tiny = PointBounds::new(array![0.0], array![1e-160])?;
@@ -207,7 +207,7 @@ fn conjugate_gradient_restarts_when_a_coordinate_becomes_blocked() -> Result<()>
     Ok(())
 }
 
-/// Newton shifts an indefinite reduced Hessian. A progress-callback stop runs before endpoint derivative verification.
+/// Newton records the shift of an indefinite reduced Hessian before a progress-callback stop ends the run.
 #[test]
 fn shifted_newton_records_its_shift_before_a_requested_stop() -> Result<()> {
     let bounds = PointBounds::new(array![-1.0], array![1.0])?;
@@ -370,7 +370,7 @@ fn relative_stationarity_uses_the_initial_gradient_scale() -> Result<()> {
     Ok(())
 }
 
-/// Protect the default first-derivative step against a hard-coded literal that differs from `cbrt(EPSILON)`.
+/// The default first-derivative step equals `cbrt(EPSILON)`.
 #[test]
 fn default_gradient_step_is_the_cube_root_of_machine_epsilon() {
     assert_eq!(DEFAULT_GRADIENT_STEP, f64::EPSILON.cbrt());

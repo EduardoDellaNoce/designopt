@@ -18,8 +18,7 @@ fn reference_vector(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// Return the archive bytes of the given member texts: `mimetype` first and stored, then the other members with
-/// deflate. A `None` member is not written.
+/// Return the archive bytes of the given members, with `mimetype` first and stored; a `None` member is not written.
 fn archive(mimetype: &str, manifest: Option<&str>, content: &str, styles: Option<&str>) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let stored =
@@ -67,8 +66,7 @@ fn number(value: &Value) -> f64 {
     }
 }
 
-/// Return whether one native cell equals one vector cell of the layout of `G332-opendocument-cells.json`.
-/// Numbers compare exactly, and NaN equals NaN.
+/// Return whether a native cell equals a vector cell: numbers exactly, with NaN equal to NaN.
 fn cell_matches(cell: &CellValue, expected: &Value) -> bool {
     match (expected["kind"].as_str().unwrap(), cell) {
         ("empty", CellValue::Empty) => true,
@@ -102,14 +100,7 @@ fn rgb(text: &str) -> [u8; 3] {
     [channel(1), channel(3), channel(5)]
 }
 
-/// Every case of `G332-opendocument-cells.json` reads as DesignOptPy reads it, from a temporary `.ods` file with
-/// the default limits. A valid case gives the parser grid of each sheet from A1 (cell kinds, numbers exact, error
-/// cells as `CellValue::Error` with their text) and, for each existing sheet of `fill_worksheets`, the fills of
-/// `read_cell_fills`; a fill sheet without a sheet (`Absent`) is an error, as for XLSX. An error case returns
-/// `InvalidInput` with its shared message, and the parser case (`whitespace-in-row`) returns
-/// `Io("parse ODS workbook: ...")`.
-/// Regression: the Rust reader differs from DesignOptPy in a value, an error cell, an uncached formula, a fill, or a
-/// format check.
+/// Every case of `G332-opendocument-cells.json` gives the values, error cells, fills, and format errors of DesignOptPy.
 #[test]
 fn opendocument_cells_follow_the_python_reference_vector() {
     let folder = tempfile::tempdir().unwrap();
@@ -120,6 +111,7 @@ fn opendocument_cells_follow_the_python_reference_vector() {
         let path = write_case(folder.path(), case);
         let result = read_workbook(&path, &limits);
         if let Some(error) = case.get("error") {
+            // A format error has a message shared with DesignOptPy. The parser case `whitespace-in-row` has none.
             match (error.get("message"), result) {
                 (Some(message), Err(DesignOptError::InvalidInput(text))) => {
                     assert_eq!(text, message.as_str().unwrap(), "{name}");
@@ -160,6 +152,7 @@ fn opendocument_cells_follow_the_python_reference_vector() {
                 assert_eq!(fills, expected_fills, "{name}");
             }
         }
+        // A fill sheet that the workbook does not have (`Absent`) is an error, as for XLSX.
         for fill in fill_worksheets {
             let fill = fill.as_str().unwrap();
             if !data.sheets.iter().any(|sheet| sheet.name == fill) {
@@ -200,14 +193,7 @@ fn number_cell(attributes: &str) -> String {
     format!("<table:table-cell office:value-type=\"float\" office:value=\"1\" {attributes}/>")
 }
 
-/// The archives of the DesignOptPy preflight test re-created with the Rust limit names each return `InvalidInput`
-/// with the Rust message of the limit, before the parser runs. With `max_columns` 8, `max_cells` 40, and
-/// `max_text_bytes` 16: a value repeated over 9 columns; a row of 6 values repeated 7 times (42 cells, which Rust
-/// bounds by the sum rule, because it has no per-sheet rectangle limit); two sheets of 5 by 6 values (60 cells
-/// together); and a `text:s` with `text:c="20"`. With `max_text_bytes` 1,000 and `zip.max_total_bytes` 50,000: a
-/// 1,000-byte text repeated over 10 columns and 10 rows (100,000 bytes from a small archive). With `max_columns`
-/// 16,384 and `max_cells` 50,000: a value repeated over 20,000 columns gives the grid message.
-/// Regression: a short file expands beyond the limits, or the parser truncates a sheet without an error.
+/// Repeats and text that expand a short file beyond the workbook limits return the limit message before parsing.
 #[test]
 fn opendocument_preflight_bounds_repeats_and_text_before_parsing() {
     let folder = tempfile::tempdir().unwrap();
@@ -229,6 +215,7 @@ fn opendocument_preflight_bounds_repeats_and_text_before_parsing() {
     };
     let six = number_cell("").repeat(6);
     let long_text = "x".repeat(1_000);
+    // The archives of the DesignOptPy preflight test, re-created with the Rust limit names.
     let cases = [
         (
             sheet(
@@ -238,11 +225,13 @@ fn opendocument_preflight_bounds_repeats_and_text_before_parsing() {
             &small,
             "worksheet dimensions exceed workbook limits",
         ),
+        // 42 cells. Rust bounds them by the sum rule, because it has no per-sheet rectangle limit.
         (
             sheet("Tall", &row(&six, "table:number-rows-repeated=\"7\"")),
             &small,
             "workbook sheets exceed max_cells together",
         ),
+        // Two sheets of 5 by 6 values: 60 cells together.
         (
             ["First", "Second"]
                 .map(|name| sheet(name, &row(&six, "table:number-rows-repeated=\"5\"")))
@@ -262,6 +251,7 @@ fn opendocument_preflight_bounds_repeats_and_text_before_parsing() {
             &small,
             "workbook text exceeds its byte limit",
         ),
+        // A 1,000-byte text repeated over 10 by 10 cells: 100,000 bytes from a small archive.
         (
             sheet(
                 "Text",
@@ -307,9 +297,7 @@ fn opendocument_preflight_bounds_repeats_and_text_before_parsing() {
     }
 }
 
-/// An `.ods` file whose bytes are not a readable ZIP archive returns `InvalidInput` with the message shared with
-/// DesignOptPy: plain text, and a valid archive cut short. A missing file stays an `Io` error.
-/// Regression: a damaged `.ods` file fails with a ZIP library text instead of the shared message.
+/// A damaged `.ods` file returns the message shared with DesignOptPy, and a missing file stays an `Io` error.
 #[test]
 fn unreadable_opendocument_archive_gives_the_shared_message() {
     let folder = tempfile::tempdir().unwrap();
@@ -345,17 +333,7 @@ fn unreadable_opendocument_archive_gives_the_shared_message() {
     ));
 }
 
-/// A parsed XML part that is not well-formed returns `InvalidInput` with the message shared with DesignOptPy, which
-/// names the member: a second root element after `content.xml` or after the manifest, text after the root element,
-/// an XML declaration after white space, and, on a cell attribute that the scan does not read, an undefined entity,
-/// a raw `<`, a repeated name, and a control character. In the manifest: an invalid element name and attribute name,
-/// a name that only the fifth edition of XML 1.0 allows (U+0221), `--` in a comment, `]]>` in text, two attributes
-/// without white space between them, `&#1;` in an attribute and in text, `<?xml?>` without a version, and a
-/// declared encoding other than UTF-8. White space, a comment, and a processing instruction after the root element,
-/// a non-ASCII name of XML 1.0 Appendix B, a name with two colons, and a prefix without a namespace declaration stay
-/// valid, because DesignOptPy parses without namespace processing.
-/// Regression: the preflight accepts a part that DesignOptPy rejects as not well-formed XML, or rejects one that
-/// DesignOptPy accepts.
+/// The preflight rejects exactly the XML parts that DesignOptPy rejects as not well-formed, with the shared message.
 #[test]
 fn malformed_opendocument_xml_gives_the_shared_message() {
     let folder = tempfile::tempdir().unwrap();
@@ -368,6 +346,7 @@ fn malformed_opendocument_xml_gives_the_shared_message() {
         format!("{valid}<extra/>"),
         format!("{valid}text"),
         format!(" {valid}"),
+        // Errors on a cell attribute that the scan does not read.
         with_cell("table:unread=\"&unknown;\""),
         with_cell("table:unread=\"<\""),
         with_cell("table:unread=\"1\" table:unread=\"2\""),
@@ -377,6 +356,7 @@ fn malformed_opendocument_xml_gives_the_shared_message() {
         format!("{manifest}<extra/>"),
         "<manifest:manifest><1bad/></manifest:manifest>".to_owned(),
         "<manifest:manifest 1bad=\"x\"/>".to_owned(),
+        // U+0221 is a name character only in the fifth edition of XML 1.0.
         "<manifest:manifest><\u{221}/></manifest:manifest>".to_owned(),
         "<manifest:manifest><!-- a -- b --></manifest:manifest>".to_owned(),
         "<manifest:manifest>x]]>y</manifest:manifest>".to_owned(),
@@ -406,6 +386,8 @@ fn malformed_opendocument_xml_gives_the_shared_message() {
             other => panic!("{index}: unexpected result {other:?}"),
         }
     }
+    // These stay valid: `é` is a name character of XML 1.0 Appendix B, and DesignOptPy parses without namespace
+    // processing, so it accepts two colons and an undeclared prefix.
     let trailing = format!("{valid}\n<!-- note --><?note text?>\n");
     let names = "<manifest:manifest><\u{e9}l\u{e9}ment a:b:c=\"&#x41;\"/></manifest:manifest>";
     for (index, (manifest, content)) in [(manifest, trailing.as_str()), (names, valid.as_str())]
@@ -418,14 +400,7 @@ fn malformed_opendocument_xml_gives_the_shared_message() {
     }
 }
 
-/// A part of ASCII bytes may declare an ASCII-compatible encoding that DesignOptPy knows, such as `UTF8`, `US-ASCII`,
-/// `latin1`, `Windows-1252`, or a Python alias such as `csisolatin2` or `macintosh`, also with repeated separators
-/// (`UTF--8`), because it reads as the same text in both readers. A part with a byte above 127 must
-/// declare `UTF-8`: DesignOptPy rejects it under `UTF8` or `US-ASCII` and decodes it to other characters under
-/// `ISO-8859-1`. An encoding that DesignOptPy does not know or cannot read (`foo`, EBCDIC `cp037`, a zero-padded
-/// number such as `latin01`, or a dotted module name such as `iso8859.2`) fails, and so do `hz`, which reads `~` as an
-/// escape, and the Windows-only `mbcs`.
-/// Regression: the preflight rejects an ASCII part with a `UTF8` or `US-ASCII` declaration, which DesignOptPy reads.
+/// An ASCII part may declare an ASCII-compatible encoding known to DesignOptPy; a non-ASCII part must declare UTF-8.
 #[test]
 fn ascii_parts_may_declare_an_ascii_compatible_encoding() {
     let folder = tempfile::tempdir().unwrap();
@@ -442,6 +417,7 @@ fn ascii_parts_may_declare_an_ascii_compatible_encoding() {
         std::fs::write(&path, archive(mimetype, Some(manifest), &content, None)).unwrap();
         read_workbook(&path, &limits)
     };
+    // Python aliases and repeated separators name known encodings. ASCII bytes read as the same text in both readers.
     let accepted = [
         "UTF8",
         "US-ASCII",
@@ -463,6 +439,9 @@ fn ascii_parts_may_declare_an_ascii_compatible_encoding() {
     .map(|encoding| declared(encoding, ascii))
     .into_iter()
     .chain([declared("UTF-8", accented)]);
+    // DesignOptPy rejects a non-ASCII part under `UTF8` or `US-ASCII` and decodes it to other characters under
+    // `ISO-8859-1`. It does not know or cannot read the other encodings: EBCDIC `cp037`, zero-padded numbers,
+    // dotted module names, `hz` (which reads `~` as an escape), and the Windows-only `mbcs`.
     let rejected = [
         declared("UTF8", accented),
         declared("US-ASCII", accented),
@@ -490,13 +469,7 @@ fn ascii_parts_may_declare_an_ascii_compatible_encoding() {
     }
 }
 
-/// Error cells (`calcext:value-type="error"`) that do not hold text read as `CellValue::Error` with the text that
-/// DesignOptPy writes for the parser value with Python `str`: the numbers `1.0`, `1e+16`, and `1e-05`; the Booleans
-/// `True` and `False`; the date `2024-01-02`; the date and time `2024-01-02T03:04:05` as `2024-01-02 03:04:05`; the
-/// time `03:04:05.25` as `03:04:05.250000`; the duration `PT03H04M05S` as `03:04:05`; and the ISO text of a date
-/// that its month does not have (`2024-02-30`) and of a duration of 36 hours, which python-calamine keeps as text.
-/// Regression: a nontext error cell reads as the Rust text of its value, such as `1`, `true`, or
-/// `2024-01-02T03:04:05`.
+/// A nontext error cell reads as the Python `str` text of its value that DesignOptPy writes, not as the Rust text.
 #[test]
 fn nontext_opendocument_error_cells_read_as_the_python_text() {
     let folder = tempfile::tempdir().unwrap();
@@ -526,6 +499,7 @@ fn nontext_opendocument_error_cells_read_as_the_python_text() {
     );
     std::fs::write(&path, bytes).unwrap();
     let data = read_workbook(&path, &WorkbookLimits::default()).unwrap();
+    // python-calamine keeps an impossible date (`2024-02-30`) and a 36-hour duration as ISO text.
     let expected = [
         "1.0",
         "1e+16",
@@ -544,10 +518,7 @@ fn nontext_opendocument_error_cells_read_as_the_python_text() {
     assert_eq!(data.sheets[0].rows, vec![expected]);
 }
 
-/// The `model-data` case of `G332-opendocument-readers.json` read with `read_workbook_model_data`, quantity column 1,
-/// and a header, gives the design and measure matrices and the names of DesignOptPy. A text cell and a blank cell
-/// read as NaN. Comparison: exact, NaN equals NaN.
-/// Regression: the model data of an `.ods` workbook differ between the languages.
+/// The `model-data` case of `G332-opendocument-readers.json` gives the model data and names of DesignOptPy.
 #[test]
 fn opendocument_model_workbook_follows_the_python_reference_vector() {
     let folder = tempfile::tempdir().unwrap();
@@ -584,6 +555,7 @@ fn opendocument_model_workbook_follows_the_python_reference_vector() {
             assert_eq!(values.len(), expected_row.len(), "{key}");
             for (value, expected_value) in values.iter().zip(expected_row) {
                 let expected_value = number(expected_value);
+                // Exact comparison. Text and blank cells read as NaN, and NaN equals NaN.
                 assert!(
                     *value == expected_value || (value.is_nan() && expected_value.is_nan()),
                     "{key}: {value} {expected_value}"

@@ -1,6 +1,4 @@
-//! Behavior tests of the batch comparison and sensitivity figures and of the export folder names:
-//! view set, run names, roles, value source, clipped growth rates, tied fronts, logarithmic axis
-//! limits at the ends of the `f64` range, and the DesignOptPy reference vector of the folder names.
+//! Batch comparison and sensitivity figures and the export folder names.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -13,8 +11,7 @@ use designopt_plotting::{DesignOptError, SsoPhase, SsoRunHistory, SsoRunKind};
 use serde_json::Value;
 use std::path::Path;
 
-/// Return a one-iteration box history with the given total evaluations, purity, and measure;
-/// every per-iteration series has one value (the history contract).
+/// Return a one-iteration box history with the given total evaluations, purity, and measure.
 fn one_iteration(cost: usize, purity: f64, measure: f64) -> SsoRunHistory {
     SsoRunHistory {
         kind: SsoRunKind::Box,
@@ -56,8 +53,7 @@ fn parsed(svg: &str) -> &str {
     svg
 }
 
-/// Return a box history with the given measures, 10 evaluations per iteration, and purity 1; every
-/// per-iteration series has one value per measure (the history contract).
+/// Return a box history with the given measures, 10 evaluations per iteration, and purity 1.
 fn history(measures: &[f64]) -> SsoRunHistory {
     let n = measures.len();
     SsoRunHistory {
@@ -74,11 +70,9 @@ fn history(measures: &[f64]) -> SsoRunHistory {
     }
 }
 
-/// Return the number of circle markers of panel `index` of an SVG view whose center lies inside
-/// the data rectangle of that panel (its clip rectangle), with a tolerance of 0.01 pixel for the
-/// rounding of the SVG coordinates. A panel can draw a marker outside its rectangle; the clip path
-/// then hides it.
+/// Count the circle markers of panel `index` whose center lies inside its data clip rectangle.
 fn circles_inside(svg: &str, index: usize) -> usize {
+    // The clip path hides a marker outside the rectangle. The 0.01-pixel margin covers rounding.
     let number = |tag: &str, name: &str| -> f64 {
         let value = tag.split(&format!(" {name}=\"")).nth(1).expect(name);
         value.split('"').next().unwrap().parse().expect(name)
@@ -112,13 +106,7 @@ fn has_nonfinite_text(svg: &str) -> bool {
         .any(|word| word == "NaN" || word == "inf")
 }
 
-/// Three runs with costs 9, 9, and 12 give the three comparison views; with costs 9, 9, and 9 the
-/// cost view is left out. Every run ID is a row name of the final-value view, and the ID `c^2`
-/// is drawn as typed, without a superscript. Fixture: one-iteration histories with purity 1 and
-/// measures 1, 2, 3.
-///
-/// Regression: a cost view of one column of points, a run that loses its name, or an ID drawn as
-/// a superscript.
+/// Comparison views name every run as typed and leave out the cost view when all costs are equal.
 #[test]
 fn comparison_views_name_every_run_and_skip_a_single_cost() {
     let ids = ["a", "b", "c^2"];
@@ -175,14 +163,11 @@ fn comparison_views_name_every_run_and_skip_a_single_cost() {
     }
 }
 
-/// Seven runs `a` to `g`: `a` and `b` have the same total evaluations and the same largest last
-/// measure, and the five others have more evaluations and less measure. With more than six runs,
-/// the non-dominated runs keep a color, so the evaluation view legend holds `a (non-dominated)`
-/// and `b (non-dominated)` and no such entry for `c` to `g`. Fixture: one-iteration histories.
-///
-/// Regression: only the first of two exactly tied runs is shown as non-dominated.
+/// Two exactly tied runs are both marked as non-dominated.
 #[test]
 fn tied_runs_are_both_non_dominated() {
+    // Runs a and b tie in cost and measure.
+    // With more than six runs, only the non-dominated runs keep a color.
     let ids = ["a", "b", "c", "d", "e", "f", "g"];
     let histories: Vec<SsoRunHistory> = (0..7)
         .map(|i| {
@@ -223,13 +208,7 @@ fn point(value: f64, measure: f64, evaluations: f64, purity: f64) -> Sensitivity
     }
 }
 
-/// A view with the reference `base` (`gain` 1), the individual run `gain` 2, one other run, and
-/// one other run with an infinite total draws the three roles and names the value source:
-/// `(executed)` or `(declared)` ends the axis label, and `requested` is an input error. The
-/// infinite total draws nothing, counts in `skipped`, and keeps every axis finite.
-///
-/// Regression: lost roles, a wrong source label, or a nonfinite axis limit from an unavailable
-/// total.
+/// The sensitivity view draws the three roles, names the value source, and skips an infinite total.
 #[test]
 fn sensitivity_view_draws_roles_and_the_value_source() {
     let reference = point(1.0, 2.0, 40.0, 1.0);
@@ -264,13 +243,7 @@ fn sensitivity_view_draws_roles_and_the_value_source() {
     ));
 }
 
-/// A `growth_rate` view with the reference `base` (option value 0.1, started rate 0.1) and the
-/// individual run `high` (option value 0.3, started rate `0.3 * (1 - 1e-7)`): one tolerance
-/// (relative `1e-9`, absolute `1e-12`) finds the clipped run for the line rule and the marks, so
-/// the axis label ends with `(declared, before clipping)` and the caption names the clipped rate.
-///
-/// Regression: a run that is marked as clipped but keeps its line, so the label and the caption
-/// disagree.
+/// One tolerance decides both the line and the mark of a clipped growth rate.
 #[test]
 fn one_tolerance_decides_the_line_and_the_mark_of_a_clipped_growth_rate() {
     let base = SensitivityPoint {
@@ -278,6 +251,7 @@ fn one_tolerance_decides_the_line_and_the_mark_of_a_clipped_growth_rate() {
         ..point(0.1, 1.0, 40.0, 1.0)
     };
     let high = SensitivityPoint {
+        // The started rate differs from the option value 0.3 only within the clipping tolerance.
         started_rate: Some(0.3 * (1.0 - 1e-7)),
         ..point(0.3, 1.2, 40.0, 1.0)
     };
@@ -301,17 +275,10 @@ fn one_tolerance_decides_the_line_and_the_mark_of_a_clipped_growth_rate() {
     assert!(svg.contains("clipped rate"));
 }
 
-/// The logarithmic axes of the final-value view and of the sensitivity view hold two values whose
-/// ratio `1e400` exceeds the `f64` range: the last measures `1e-200` and `1e200` of the runs `a`
-/// and `b`, and the option values `1e-200` (reference) and `1e200` (individual run). The widened
-/// limits (about `1e-240` to `1e240`, and `1e-224` to `1e224`) exist, so every circle marker of the
-/// measure panel (2) and of the top sensitivity panel (2 grey and 2 blue) lies inside its panel.
-///
-/// Regression: the margin factor `(high / low)^m` overflowed to infinity, so the axis took the
-/// default range `0.001` to `0.01`, and the markers lay outside the panel although they counted as
-/// plotted.
+/// Logarithmic axes hold two values whose ratio `1e400` exceeds the `f64` range.
 #[test]
 fn logarithmic_axes_hold_values_whose_ratio_overflows() {
+    // The axis margin factor (high / low)^m overflowed and gave the default range 0.001 to 0.01.
     let histories = [history(&[1e-200]), history(&[1e200])];
     let views = batch_comparison_svgs(
         &batch(&["a", "b"], &histories),
@@ -345,18 +312,7 @@ fn logarithmic_axes_hold_values_whose_ratio_overflows() {
     assert_eq!(circles_inside(parsed(&plot.svg), 0), 4);
 }
 
-/// The logarithmic measure axes of the evaluation view hold values above the largest `f64`
-/// divided by 1.3, the padding factor of their upper limit. (1) Main axis: run `a` has the
-/// measures `1` and `1.5e308`, run `b` the measures `1` and `1`; the last values span more than a
-/// factor of 100, so the axis is logarithmic, and both circle markers of `a` lie inside the
-/// measure panel. (2) Upper panel of an axis break: run `a` starts with `1e300` and `1.5e308`,
-/// then has eight measures `1`; run `b` has ten measures `1`. The two start values lie above the
-/// break and more than a factor of 10 apart, so the upper panel is logarithmic, and both of their
-/// circle markers lie inside it.
-///
-/// Regression: the upper limit `largest * 1.3` overflowed to infinity, so the axis took a default
-/// range of one decade above its lower limit, and the largest value lay outside the panel although
-/// it counted as plotted.
+/// Logarithmic measure axes hold values above `f64::MAX / 1.3`, 1.3 being the upper padding factor.
 #[test]
 fn history_log_axes_hold_values_near_the_largest_f64() {
     let evaluation_view = |histories: &[SsoRunHistory]| {
@@ -371,9 +327,11 @@ fn history_log_axes_hold_values_near_the_largest_f64() {
         .plot
         .svg
     };
+    // The last values span more than a factor of 100, so the main axis is logarithmic.
     let main = evaluation_view(&[history(&[1.0, 1.5e308]), history(&[1.0, 1.0])]);
     assert_eq!(circles_inside(parsed(&main), 0), 2, "main panel");
 
+    // The two start values lie above the break, a factor of 10 apart: a logarithmic upper panel.
     let mut peaks = vec![1.0; 10];
     peaks[..2].copy_from_slice(&[1e300, 1.5e308]);
     let strip = evaluation_view(&[history(&peaks), history(&[1.0; 10])]);
@@ -381,12 +339,7 @@ fn history_log_axes_hold_values_near_the_largest_f64() {
     assert_eq!(circles_inside(parsed(&strip), 0), 2, "upper panel");
 }
 
-/// `export_component` equals DesignOptPy `_export_component` on every case of
-/// `G040-export-component.json`: spaces, dots, slashes, Windows device names in both letter
-/// cases, the empty name, `ß`, kept characters, and a long name shortened with its SHA-256 digest.
-/// Texts compare exactly.
-///
-/// Regression: export folders that differ from DesignOptPy.
+/// `export_component` matches DesignOptPy `_export_component` on every reference case.
 #[test]
 fn export_component_matches_the_reference_vector() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

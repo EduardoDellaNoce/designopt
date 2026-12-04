@@ -1,4 +1,4 @@
-//! Protect the public tube section formulas and their range errors with the DesignOptPy reference vector.
+//! Public tube section formulas and their range errors, checked with the DesignOptPy reference vector.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,15 +10,10 @@ use designopt_truss::{TrussError, TubeSectionProperties, tube_section_properties
 use ndarray::{Array1, Dimension, arr0};
 use reference_vectors::{assert_values_close, number, numbers, reference_vector};
 
-/// Twelve sections give the reference area, second moment of area, and wall deficit, as one axis and
-/// as a `(3, 4)` array. The cases hold thin, solid, and too-thick walls, and zero, negative, NaN, and
-/// infinite dimensions. Tolerance: relative `1e-15` for finite values; NaN positions and infinities
-/// compare exactly.
-///
-/// Regression: formula drift between DesignOptPy and DesignOptRs, a rejected solid bar, numbers
-/// reported for invalid entries, a finite deficit for an invalid dimension, or a lost array shape.
+/// Twelve sections give the reference area, second moment, and wall deficit as one axis and as a `(3, 4)` array.
 #[test]
 fn tube_sections_match_the_reference_vectors() {
+    // The cases hold thin, solid, and too-thick walls, and zero, negative, NaN, and infinite dimensions.
     let vector = reference_vector("G183-tube-section-properties.json");
     let radius = Array1::from(numbers(&vector["radius"]));
     let thickness = Array1::from(numbers(&vector["thickness"]));
@@ -36,8 +31,7 @@ fn tube_sections_match_the_reference_vectors() {
     }
 }
 
-/// Return one array of a section record in logical (row-major) order, so a `(3, 4)` result reads
-/// like the list of the reference vector.
+/// Return one array of a section record in row-major order, the order of the reference list.
 fn field<D: Dimension>(sections: &TubeSectionProperties<D>, key: &str) -> Vec<f64> {
     let values = match key {
         "area" => &sections.area,
@@ -47,13 +41,10 @@ fn field<D: Dimension>(sections: &TubeSectionProperties<D>, key: &str) -> Vec<f6
     values.iter().copied().collect()
 }
 
-/// A finite area with an overflowing second moment of area (`r = 1e155`, `t = 1e-155`) is a
-/// numerical error that names the quantity. It is never an infinite property.
-///
-/// Regression: an infinite second moment of area passing as a valid value. It would give a
-/// compressed bar zero buckling demand.
+/// An overflowing second moment of area is a numerical error that names the quantity, not an infinite value.
 #[test]
 fn tube_section_overflow_is_a_numerical_error() {
+    // An infinite second moment would give a compressed bar zero buckling demand.
     let vector = reference_vector("G183-tube-section-properties.json");
     let overflow = &vector["overflow"];
     let quantity = overflow["quantity"].as_str().unwrap();

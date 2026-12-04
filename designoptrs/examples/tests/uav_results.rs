@@ -1,6 +1,5 @@
-//! Protect the saved figure data of the UAV product-family study: the JSON form shared with DesignOptPy, the figures
-//! that it draws, and the checks that reject a malformed file before a redraw creates its run folder. Also protect the
-//! settings record of the study files.
+//! Protect the saved figure data of the UAV (unmanned aerial vehicle) product-family study: the JSON
+//! form shared with DesignOptPy, its figures, the malformed-file checks, and the settings record.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -41,21 +40,14 @@ fn count_figures(data: &UavFigureData, selection: FigureSelection) -> FigureCoun
 }
 
 /// The figure data of DesignOptPy decode, encode to the same JSON value, and draw every figure of the contract.
-///
-/// Fixture: `G345-uav-figure-data.json`, the `figure_data` value that the DesignOptPy encoder writes for synthetic data:
-/// five products, unit squares (one face) and unit cubes (six faces), per component a box family with one searched and
-/// one unsearched assignment and a component family with one searched assignment, one nonfinite cost, and no
-/// compensation, metaheuristic, or run histories. Tolerance: exact `serde_json::Value` equality (the parser has
-/// `float_roundtrip`). Expected figures: `FigureCount { summary: 10, case: 0 }` (two summary figures per component), and
-/// with assignment figures ten case figures, one per searched assignment.
-///
-/// Regression: a key, a kind, or a tag that differs from DesignOptPy, or a figure that the figure data cannot reach.
 #[test]
 fn figure_data_matches_the_designoptpy_reference_vector() {
     let value = vector_figure_data();
     let data = UavFigureData::from_json(&value).unwrap();
+    // Exact `serde_json::Value` equality holds, because the parser has `float_roundtrip`.
     assert_eq!(data.to_json(), value);
     assert_eq!(UavFigureData::from_json(&data.to_json()).unwrap(), data);
+    // Two summary figures for each of the five components.
     assert_eq!(
         count_figures(&data, FigureSelection::default()),
         FigureCount {
@@ -70,6 +62,7 @@ fn figure_data_matches_the_designoptpy_reference_vector() {
             search_metric_figures: true,
         },
     );
+    // One case figure per searched assignment: two per component.
     assert_eq!(searched.case, 10);
 }
 
@@ -80,18 +73,7 @@ fn changed(change: impl FnOnce(&mut Value)) -> Value {
     value
 }
 
-/// Malformed figure data fail at the key path of the first malformed value, and more products than product colors
-/// fail at `products`.
-///
-/// Fixture: the G345 vector with one change each: no product spaces of the frame component; a box bound with one
-/// coordinate; a component-family assignment without its second group bounds; a 2D catalogue hull without a face; and
-/// six products (a sixth name, a copy of the last product space in every component, and the last group label repeated
-/// in every assignment). Expected: `InvalidInput("the figure data of the results file is malformed at <path>")` with the
-/// paths `figure_data.components[1].spaces`, `figure_data.components[1].spaces[0].box.lower`,
-/// `figure_data.components[1].families[1].assignments[0].group_bounds`, `figure_data.components[1].catalogue_hull.faces`,
-/// and `figure_data.products`.
-///
-/// Regression: such a file decodes and fails later in the drawing, after a redraw created its run folder.
+/// Malformed figure data fail at decoding with the key path of the first malformed value.
 #[test]
 fn malformed_figure_data_fail_at_their_key_path() {
     let cases = [
@@ -154,13 +136,6 @@ fn malformed_figure_data_fail_at_their_key_path() {
 }
 
 /// The cost figures read the finite costs alone, not the saved design coordinates.
-///
-/// Fixture: the G345 vector, and a copy in which the `design` of every assignment is the unavailable tag. Each
-/// component has two assignments with a finite cost and one with an infinite cost. Expected: both records draw the five
-/// `cost-vs-number-of-designs` figures with the same SVG text.
-///
-/// Regression: an assignment with a finite cost but no saved design (a file of DesignOptPy can hold one) leaves the
-/// cost figure, so a redraw loses saved costs.
 #[test]
 fn cost_figures_do_not_need_the_saved_designs() {
     let cost_figures = |value: &Value| -> Vec<String> {
@@ -181,6 +156,7 @@ fn cost_figures_do_not_need_the_saved_designs() {
         .unwrap();
         figures
     };
+    // A DesignOptPy file can hold an assignment with a finite cost but no saved design.
     let without_designs = changed(|value| {
         for component in value["components"].as_array_mut().unwrap() {
             for family in component["families"].as_array_mut().unwrap() {
@@ -196,14 +172,6 @@ fn cost_figures_do_not_need_the_saved_designs() {
 }
 
 /// The settings record keeps the effective seed-repair controls, with the nested solver and line-search records.
-///
-/// Fixture: `UavStudyOptions::default()`, and a copy with `seed_repair.solver.use_bfgs = false` and
-/// `seed_repair.line_search.sufficient_decrease_fraction = 0.25`. Expected: the default settings hold
-/// `seed_repair.solver.use_bfgs = true`, `seed_repair.solver.common.max_iterations = 60` (the study default), and
-/// `seed_repair.line_search.sufficient_decrease_fraction = 1e-4`; the changed settings hold `false` and `0.25`.
-///
-/// Regression: a settings record that keeps only the repair controls of the binary options, so two runs with other
-/// repair solver controls save the same settings.
 #[test]
 fn settings_record_the_nested_seed_repair_controls() {
     let defaults = UavStudyOptions::default();

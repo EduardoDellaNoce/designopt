@@ -1,6 +1,4 @@
 //! Protect request admission, raw projection evidence, mandatory physical feasibility, and exact work diagnostics.
-//!
-//! Small native fixtures exercise the target decisions without sampling oversized studies or opening a GUI.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

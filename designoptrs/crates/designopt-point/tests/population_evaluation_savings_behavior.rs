@@ -1,7 +1,4 @@
-//! Verify the options that save model calls in the domain population solvers.
-//!
-//! Each option is off by default. These tests protect the saved calls and the evidence that the
-//! options report: skipped objectives, reused observations, and a skipped final archive check.
+//! Verify the options that save model calls in the domain population solvers, and the evidence they report.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -31,10 +28,7 @@ fn evolution_options() -> DifferentialEvolutionOptions {
     }
 }
 
-/// Under `Skip`, the constraints run first and only designs that meet them call the objective.
-/// Infeasible candidates report a skipped objective. The genetic algorithm rejects the option.
-/// It protects against an objective call at a violating design, and against a skipped objective
-/// that looks like an invalid observation.
+/// Under `Skip`, only designs that meet the constraints call the objective, and the genetic algorithm rejects the option.
 #[test]
 fn constraints_first_skips_the_objective_at_violating_designs() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
@@ -130,10 +124,7 @@ fn constraints_first_skips_the_objective_at_violating_designs() {
     );
 }
 
-/// On an integer lattice, equal projected designs reuse their first observation. The search
-/// itself does not change, because evaluation draws no random numbers and the models are
-/// deterministic: the reused and the fresh observations together equal the default calls.
-/// It protects against a reused design that changes the search or is charged to the budget.
+/// On an integer lattice, equal projected designs reuse their first observation without changing the search.
 #[test]
 fn equal_designs_reuse_their_first_observation() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![3.0, 3.0]).unwrap();
@@ -156,6 +147,7 @@ fn equal_designs_reuse_their_first_observation() {
         )
         .unwrap()
     };
+    // Evaluation draws no random numbers and the models are deterministic, so reuse cannot change the search.
     let fresh = run(false);
     let reused = run(true);
     assert_eq!(fresh.reused_evaluations, 0);
@@ -225,9 +217,7 @@ fn equal_designs_reuse_their_first_observation() {
     assert_eq!(reused.status, fresh.status);
 }
 
-/// Without the final archive check, the result keeps the observed archive and its search value,
-/// saves one constraint call per archive row, and says that no final check took place.
-/// It protects the explicit signal of the skipped check and the success of a reached target.
+/// Without the final archive check, Pareto search keeps the observed archive and reports that no check took place.
 #[test]
 fn skipped_final_check_keeps_the_observed_archive() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -282,11 +272,7 @@ fn skipped_final_check_keeps_the_observed_archive() {
     );
 }
 
-/// The scalar genetic algorithm reuses every earlier observation under `reuse_equal_designs`.
-///
-/// Variable-exchange crossover without mutation only recombines the integer start coordinates, so
-/// designs repeat after they leave the population. It protects against a reuse that changes the
-/// search path or the result, that saves no call, or that leaves reused rows unmarked.
+/// The scalar genetic algorithm reuses every earlier observation under `reuse_equal_designs` and keeps its path.
 #[test]
 fn scalar_genetic_reuse_keeps_the_path_with_fewer_calls() {
     let bounds = DesignBox::new(Array1::zeros(3), Array1::from_elem(3, 3.0)).unwrap();
@@ -303,6 +289,7 @@ fn scalar_genetic_reuse_keeps_the_path_with_fewer_calls() {
                 population_tolerance: None,
                 ..PopulationOptions::default()
             },
+            // Variable exchange without mutation only recombines the integer start coordinates, so designs repeat.
             mutation_rate: 0.0,
             crossover: GeneticCrossover::VariableExchange,
             selection: GeneticSelection::Tournament { size: 2 },

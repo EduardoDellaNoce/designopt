@@ -1,6 +1,4 @@
-//! Bayesian progress frames: band, numerically-zero test, acquisition limit, and texts against
-//! the DesignOptPy reference vector; vertical range, frame size, and band domain. Bayesian
-//! history view: points, gaps, title, and objective-axis scale against the reference vector.
+//! Bayesian progress frames and the Bayesian history view against DesignOptPy reference vectors.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -47,8 +45,7 @@ fn pairs(value: &Value) -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// Return a number of a reference vector; the tag `{"state": "nonfinite", "value": "nan"}`
-/// stands for NaN.
+/// Return a reference-vector number; the tag `{"state": "nonfinite", "value": "nan"}` is NaN.
 fn tagged_number(value: &Value) -> f64 {
     match value.get("value").and_then(Value::as_str) {
         Some("nan") => f64::NAN,
@@ -99,10 +96,7 @@ fn assert_close(actual: &[f64], expected: &[f64], what: &str) {
     }
 }
 
-/// Return a two-point frame: design `[0, 1]`, mean `[0, 1]`, the given deviation at both
-/// points, the objective curve `[0, 0]`, `[1, 1]`, the earlier design `[0.25, 0.5]`, and the new
-/// design `[0.75, 0.5]`. `acquisition` `None` gives the initial frame; values give an iteration
-/// frame with expected improvement and its zero test against the objective range 1.
+/// Return a two-point frame: `None` acquisition gives the initial frame, values an iteration frame.
 fn small_frame(standard_deviation: f64, acquisition: Option<Vec<f64>>) -> BayesianFrame {
     BayesianFrame {
         title: "Bayesian optimization".into(),
@@ -140,15 +134,7 @@ fn path_of(svg: &str, class: &str) -> String {
     svg[start..start + svg[start..].find('"').expect("closing quote")].to_string()
 }
 
-/// A curve point or a design that the frame omits for a nonfinite coordinate does not set the
-/// vertical range of the prediction panel.
-///
-/// Fixture: the two-point frame without legend; each case adds one pair `[NaN, 1e9]` as an
-/// earlier design, as a new design, or as an objective-curve point. The mean line keeps its
-/// screen path, and the frame counts the pair as omitted.
-///
-/// Regression: an omitted pair whose finite objective coordinate stretches the vertical axis and
-/// flattens every drawn curve.
+/// A pair omitted for a nonfinite coordinate does not set the vertical range of the prediction.
 #[test]
 fn omitted_pairs_do_not_set_the_prediction_range() {
     let plot = PlotOptions::default();
@@ -157,6 +143,7 @@ fn omitted_pairs_do_not_set_the_prediction_range() {
     };
     let base = small_frame(0.1, Some(vec![0.1, 0.2]));
     let reference = bayesian_frame_svg(&base, &options, &plot).unwrap();
+    // The finite 1e9 would stretch the vertical axis and change the mean path if it set the range.
     let omitted = [f64::NAN, 1e9];
     for what in ["earlier design", "new design", "objective-curve point"] {
         let mut frame = base.clone();
@@ -177,13 +164,6 @@ fn omitted_pairs_do_not_set_the_prediction_range() {
 }
 
 /// The initial frame and an iteration frame drawn with one `PlotOptions` have one size.
-///
-/// Fixture: the two-point frame with legend, as the initial frame (no acquisition values, the
-/// one-line panel title `acquisition`) and as an iteration frame (acquisition values, the
-/// two-line panel title). The width and height of the two SVG documents agree.
-///
-/// Regression: a title band sized to the number of panel-title lines, so that the initial frame
-/// is shorter than the iteration frames and an animation of the frames jumps.
 #[test]
 fn initial_and_iteration_frames_have_one_size() {
     let plot = PlotOptions::default();
@@ -192,23 +172,18 @@ fn initial_and_iteration_frames_have_one_size() {
     let initial = bayesian_frame_svg(&small_frame(0.1, None), &options, &plot).unwrap();
     let iteration =
         bayesian_frame_svg(&small_frame(0.1, Some(vec![0.1, 0.2])), &options, &plot).unwrap();
+    // The initial panel title has one line and the iteration title two.
     assert!(initial.svg.contains(">acquisition<"));
     assert!(iteration.svg.contains(">dotted line: selected design<"));
     assert_eq!(root(&initial.svg), root(&iteration.svg));
 }
 
-/// A band edge `mean ± 1.96 standard_deviation` that overflows to an infinity is an input error;
-/// the widest band with finite edges still draws.
-///
-/// Fixture: the two-point frame with the finite deviation `1e308` (1.96 times it exceeds the
-/// largest `f64`) and with `9e307` (band edges about `±1.76e308`).
-///
-/// Regression: finite deviations whose band overflows return a figure with a band path that
-/// does not start with a move command, so the uncertainty band cannot render.
+/// A band edge `mean ± 1.96 standard_deviation` that overflows is an input error.
 #[test]
 fn an_overflowing_band_is_an_input_error() {
     let plot = PlotOptions::default();
     let options = BayesianFigureOptions::default();
+    // 1.96 times 1e308 exceeds `f64::MAX`; 9e307 gives finite band edges of about ±1.76e308.
     let result = bayesian_frame_svg(&small_frame(1e308, None), &options, &plot);
     assert!(
         matches!(result, Err(DesignOptError::InvalidInput(_))),
@@ -220,20 +195,7 @@ fn an_overflowing_band_is_an_input_error() {
     assert!(!band.contains("inf") && !band.contains("NaN"), "{band}");
 }
 
-/// The 95 % band, the numerically-zero decision, the acquisition limit, and the frame texts
-/// follow DesignOptPy.
-///
-/// Fixture: `G103-bayesian-frames.json`: the initial frame and two iteration frames of a
-/// one-variable run on a five-point grid, with a model of zero mean and unit deviation (positive
-/// expected improvement), with a model of mean 10 and deviation `1e-3` (expected improvement
-/// exactly zero), and with a model of mean `-0.1305` and deviation `1e-3` (a tiny positive expected
-/// improvement below `1e-12` times the objective range in iteration 1). Band edges and limits
-/// compare with absolute tolerance `1e-12`; the zero flag and the texts exactly. The SVG holds the
-/// legend texts, the initial-frame note, the acquisition panel title, and the first and last lines
-/// of the zero note (the number line uses the crate number text and is not compared).
-///
-/// Regression: a one-sigma band, a rounding-noise curve scaled up to fill the panel, a lost
-/// initial-frame note, or legend and panel texts that differ from DesignOptPy.
+/// The 95 % band, the zero decision, the acquisition limit, and the texts follow DesignOptPy.
 #[test]
 fn frame_band_and_acquisition_decisions_match_the_reference_vector() {
     let plot = PlotOptions::default();
@@ -306,6 +268,7 @@ fn frame_band_and_acquisition_decisions_match_the_reference_vector() {
             for line in text(&expected["acquisition_title"]).split('\n') {
                 assert!(svg.contains(&format!(">{line}<")), "{what}: title {line}");
             }
+            // The number line of a zero note uses the crate number text, so it is not compared.
             let notes = expected["acquisition_notes"].as_array().expect("notes");
             for note in notes {
                 let lines: Vec<&str> = note.as_str().expect("note").split('\n').collect();
@@ -321,20 +284,7 @@ fn frame_band_and_acquisition_decisions_match_the_reference_vector() {
     }
 }
 
-/// The history view has the points, line segments, title, and objective-axis scale of
-/// DesignOptPy `plot_bayesian_history`, and a wide positive history is drawn on a logarithmic axis.
-///
-/// Fixture: `G104-bayesian-history.json`: a dense history (iterations 1 to 3), a sparse one
-/// (1, 3, 4), an empty one, one with a record without candidates, and a wide positive one (1000,
-/// 10, 0.5). Points compare with absolute tolerance `1e-12` (NaN matches NaN); segments, the
-/// title, and the flags exactly. Each panel path has one move command per segment of at least two
-/// points, so no line crosses a gap. The note `no retained acquisition iteration` appears exactly
-/// for the empty history. In the wide case the three objective markers are spaced by decades: the
-/// screen distance from 10 to 0.5 is `log10(20) / 2` times the distance from 1000 to 10, within
-/// 0.02 pixel (centers carry two decimals); on a linear axis the ratio would be about 0.01.
-///
-/// Regression: lines across retention gaps, a zero instead of an unavailable largest value, or an
-/// objective axis scale that differs from DesignOptPy.
+/// The history view matches the DesignOptPy points, gaps, title, and objective-axis scale.
 #[test]
 fn history_points_and_gaps_match_the_reference_vector() {
     for case in vector("G104-bayesian-history.json")["cases"]
@@ -414,6 +364,8 @@ fn history_points_and_gaps_match_the_reference_vector() {
                 "{name}: {class}"
             );
         }
+        // Values 1000, 10, 0.5: the 10-to-0.5 distance is log10(20) / 2 times the first.
+        // On a linear axis this ratio would be about 0.01. Centers carry two decimals.
         if history.objective_axis_is_logarithmic() {
             let markers = group_circles(&svg, "best-objective");
             assert_eq!(markers.len(), 3, "{name}");
@@ -427,13 +379,7 @@ fn history_points_and_gaps_match_the_reference_vector() {
     }
 }
 
-/// The history view chooses its own axis scales, so a caller scale that is not linear is an
-/// input error.
-///
-/// Fixture: an initial value and one record with two candidate scores, drawn with `y_scale`
-/// `Log` and with the default options. The default drawing shows three points and omits none.
-///
-/// Regression: a caller scale that the view silently ignores or applies to both panels.
+/// The history view rejects a caller axis scale that is not linear, because it chooses its own.
 #[test]
 fn history_view_rejects_a_caller_axis_scale() {
     let history = BayesianHistory {
@@ -460,20 +406,6 @@ fn history_view_rejects_a_caller_axis_scale() {
 }
 
 /// Under modeled feasibility, the frame and history views name the plotted score by its kind.
-///
-/// Fixture: the two-point frame of `small_frame` with the panel kinds `FeasibilityWeighted` (expected
-/// improvement, `EI`) and `Feasibility`, and a history whose two records have the kinds `Feasibility`
-/// (iteration 1) and `FeasibilityWeighted` (iteration 2), the kinds of the DesignOptPy label test. The
-/// frames hold the texts of the table "Texts of the P23 views by score kind": the vertical label
-/// `EI × PF` or `probability of` / `feasibility`, the first title line of the kind, and the second line
-/// `of the previous models; dotted line: selected design`. The history holds the vertical label
-/// `largest` / `search score`, the panel title line `diamonds: acquisition × PF; squares: PF alone; PF:
-/// probability of feasibility`, and the two legend labels. `acquisition_series` gives one series of one
-/// point per kind in the kind order (feasibility weighted, then feasibility), and neither series draws a
-/// line, so no line joins the two kinds.
-///
-/// Regression: a feasibility-weighted score labeled as plain expected improvement, or a history line that
-/// joins scores of different kinds.
 #[test]
 fn modeled_feasibility_texts_follow_the_score_kind() {
     use designopt_plotting::BayesianScoreKind;

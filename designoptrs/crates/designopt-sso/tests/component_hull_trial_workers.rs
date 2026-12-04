@@ -23,8 +23,7 @@ fn without_times(value: impl serde::Serialize) -> serde_json::Value {
     value
 }
 
-/// Component trimming and leanness of two hull components give the same results with one and three workers.
-/// Protects against parallel hull trials that change a selected cut, a count, a status, or a record.
+/// Trimming and leanness of two hull components give the same cuts, counts, statuses, and records with one and three workers.
 #[test]
 fn hull_trials_give_the_serial_results_for_three_workers() {
     let layout = ComponentLayout::new(vec![vec![0, 1], vec![2, 3]], 4).unwrap();

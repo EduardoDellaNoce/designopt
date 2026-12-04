@@ -16,8 +16,7 @@ use ndarray::{Array1, Array2, ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// All accepted draws give a finite Wilson lower bound; a zero request calls no evaluator.
-/// It protects against a zero-width interval for an all-valid sample and against evaluator calls without draws.
+/// All accepted draws give a finite Wilson lower bound with a nonzero interval width, and a zero request calls no evaluator.
 #[test]
 fn purity_counts_and_wilson_interval_keep_unavailable_cases_explicit() -> Result<()> {
     let bounds = DesignBox::new(array![0.0], array![1.0])?;
@@ -48,9 +47,6 @@ fn purity_counts_and_wilson_interval_keep_unavailable_cases_explicit() -> Result
 }
 
 /// Every draw of a component product lies inside every component, and every method gets all its draws.
-///
-/// It protects against draws from a box around the regions, which put only a share of the draws
-/// inside a planar region and evaluate a different number of rows for each method.
 #[test]
 fn component_purity_draws_every_row_inside_every_component() -> Result<()> {
     let unit = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;
@@ -119,8 +115,7 @@ fn component_purity_draws_every_row_inside_every_component() -> Result<()> {
     Ok(())
 }
 
-/// A component region without volume cannot be filled within the sampler limit, so the estimate is unavailable.
-/// It protects against a purity reported from fewer draws than requested.
+/// A component region without volume gives no draws within the sampler limit, so the purity estimate is unavailable.
 #[test]
 fn unsampleable_component_gives_no_draws_and_no_purity() -> Result<()> {
     let unit = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;
@@ -159,9 +154,7 @@ fn unsampleable_component_gives_no_draws_and_no_purity() -> Result<()> {
     Ok(())
 }
 
-/// A caller-set proposal cap stops the sampling of an unsampleable component at that cap.
-/// It protects against purity validation that ignores the caller's sampler limits and tests
-/// `1000 * sample_count` rows before it reports the unavailable estimate.
+/// A caller-set proposal cap stops the purity sampling of an unsampleable component at that cap.
 #[test]
 fn caller_proposal_cap_bounds_component_purity_sampling() -> Result<()> {
     let unit = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;

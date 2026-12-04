@@ -66,7 +66,7 @@ fn accepted_simplex_vertex_retains_its_original_nonfinite_constraint_witness() -
     Ok(())
 }
 
-/// A missing complete initial observation has unknown feasibility. A rejecting accepted witness defeats geometric success.
+/// A missing complete initial observation leaves feasibility unknown, and a rejecting accepted witness defeats geometric success.
 #[test]
 fn complete_design_capacity_and_retained_constraint_evidence_control_qualification() -> Result<()> {
     use designopt_point::constrained::{
@@ -293,8 +293,7 @@ fn degenerate_simplex_rebuilds_inward_coordinate_vertices() -> Result<()> {
     Ok(())
 }
 
-/// Protect against deferred constraints that still evaluate trial residuals or lose the final witness.
-/// The search path must stay the same, because the search reads only objective values.
+/// Deferred constraints evaluate only the returned vertex and keep the search path and the final witness.
 #[test]
 fn deferred_constraints_evaluate_only_the_returned_vertex() -> Result<()> {
     use designopt_point::constrained::{
@@ -341,7 +340,7 @@ fn deferred_constraints_evaluate_only_the_returned_vertex() -> Result<()> {
     Ok(())
 }
 
-/// Protect against a rank-check interval that stops convergence or accepts a zero interval.
+/// Sparse rank checks still converge, and a zero rank-check interval is rejected.
 #[test]
 fn sparse_rank_checks_still_converge_and_reject_a_zero_interval() -> Result<()> {
     let bounds = PointBounds::new(array![-2.0, -2.0, -2.0], array![2.0, 2.0, 2.0])?;
@@ -397,17 +396,7 @@ fn assert_relative(actual: f64, expected: f64, name: &str) {
     );
 }
 
-/// The initial-simplex records hold the completely observed vertices in construction order.
-///
-/// Fixture: the DesignOptPy reference vector `G340-nelder-mead-initial-simplex.json`:
-/// `(x0 - 0.3)^2 + 2 * (x1 - 1)^2` on `[0, 1] x [0, 4]` from `[0.25, 3.0]`, the inequality
-/// `x0 + x1 - 3 <= 0` (tolerance `1e-6`), no update, and `retain_evaluations`, with row caps of
-/// 10000 (three vertices), 4 (two designs of two rows), and 1 (no design). Tolerance: the rows
-/// exactly; the values and the record sums with relative tolerance `1e-15`; the statuses exactly.
-/// Without `retain_evaluations` the three fields are `None`, and the point, objective, and counts
-/// are those of the retained run.
-/// Regression: the records lose the construction order, include a vertex without a complete
-/// observation, or change the run.
+/// The initial-simplex records hold the completely observed vertices in construction order, as in DesignOptPy.
 #[test]
 fn initial_simplex_records_follow_the_evaluation_order() -> Result<()> {
     use designopt_point::constrained::{

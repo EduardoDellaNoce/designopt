@@ -17,9 +17,7 @@ use ndarray::Array2;
 /// The longest acceptability rule of a legend title (the rule of requirement space Omega3).
 const RULE: &str = "acceptable (the label that drives trimming): meets every performance requirement, or is infeasible";
 
-/// Return a panel of `d` coordinates in `phase` with the region states `states` and one sample of
-/// each class. The slices are empty, so a single figure merges the keys of its equal drawings and
-/// writes the longest region keys.
+/// Return a panel of `d` coordinates with the given states, one sample per class, and no slices.
 fn panel(d: usize, phase: SsoPhase, states: &[RegionState]) -> EvolutionPanel {
     let slice = CandidateSliceData {
         dimensions: (0..d).collect(),
@@ -81,9 +79,7 @@ fn single_legend() -> EvolutionLegend {
     }
 }
 
-/// Return the start-anchored text elements `<text x=".." y="..">`, optionally with a
-/// `font-size`, without other attributes (the legend lines and the panel titles), as
-/// `(x, size, markup)`. A text without its own size has the 14-pixel size of the root group.
+/// Return the start-anchored legend and title texts as `(x, size, markup)`.
 fn start_texts(svg: &str) -> Vec<(f64, f64, String)> {
     svg.split("<text x=\"")
         .skip(1)
@@ -104,9 +100,7 @@ fn start_texts(svg: &str) -> Vec<(f64, f64, String)> {
         .collect()
 }
 
-/// Assert that every start-anchored text of `svg` lies inside `[0, width]` by the crate's text
-/// width estimate at its drawn size (14 pixels at the default options), and that each line of
-/// `expected` is one of these texts (a scene point entry may end with its count, such as " (1)").
+/// Assert that every start-anchored text lies inside `[0, width]` and each expected line is drawn.
 fn assert_inside(svg: &str, width: f64, expected: &[&str], case: &str) {
     let texts = start_texts(svg);
     for (x, size, markup) in &texts {
@@ -136,15 +130,7 @@ fn class_labels() -> Vec<&'static str> {
         .collect()
 }
 
-/// The series panels keep every legend line inside them: the 305-pixel panel of two coordinates,
-/// the 760-pixel panel of one coordinate, and the 380-pixel scene of three coordinates, each with
-/// every region state, every sample class, and the longest title. A series names the grown and
-/// the before-trim state with one key "region before trimming", and a one-coordinate legend names
-/// only the sample classes. Fixture: [`panel`]; heights that hold the whole legend.
-///
-/// Regression: the label "not acceptable, inside the trimmed region, excluded by another
-/// component" was one line wider than the panel. It started at x = 24 and ended near x = 489 in
-/// the 305-pixel panel, and it started at x = -43.78 in the 380-pixel scene.
+/// The series panels keep every legend line inside them.
 #[test]
 fn series_legend_lines_stay_inside_their_panels() {
     use RegionState::{BeforeTrim, Grown, Initial, Trimmed};
@@ -196,12 +182,7 @@ fn series_legend_lines_stay_inside_their_panels() {
     assert_inside(&figure.svg, 380.0, &expected[1..], "3D series");
 }
 
-/// The single figures keep every legend line inside them, also with the merged keys of equal
-/// drawings: 660 x 660 pixels for two coordinates (exploration and consolidation), 780 x 490 for
-/// one, and an 800 x 440 scene for three. Fixture: [`panel`] with empty slices, so the region
-/// keys merge.
-///
-/// Regression: a legend line that leaves a single figure.
+/// The single figures keep every legend line inside them, also with merged keys.
 #[test]
 fn single_figure_legend_lines_stay_inside_their_figures() {
     use RegionState::{BeforeTrim, Grown, Initial, Trimmed};

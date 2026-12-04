@@ -1,8 +1,5 @@
-//! Private tests of the room for the box text of a 3D scene view: the axis names stay inside the
-//! figure in both directions, keep off the color key, and cross no tick label and no other axis
-//! name, measured with the text boxes of the crate (its text width estimate and the em box of
-//! each line), also when they take two lines and a smaller box; making that room never enlarges
-//! the box.
+//! Room for the axis names of a 3D scene: inside the figure, off the color key, and apart.
+//! Making that room never enlarges the box.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,12 +23,10 @@ const LONGER_NAMES: [&str; 3] = [
     "Mass of all four propellers [g]",
 ];
 
-/// The figure sizes that the project draws 3D views at: the square figure, the two UAV grid
-/// panels, and the landscape figure.
+/// The figure sizes of the project's 3D views: square, two UAV grid panels, and landscape.
 const PROJECT_SIZES: [(u32, u32); 4] = [(480, 480), (420, 460), (420, 360), (640, 396)];
 
-/// Return the eight corners of the box [5, 15] x [2, 12] x [30, 260], corner `c` taking the high
-/// end of axis `i` when bit `i` of `c` is set.
+/// Return the corners of [5, 15] x [2, 12] x [30, 260]; bit `i` of `c` picks the high end of `i`.
 fn corners() -> Vec<[f64; 3]> {
     (0..8)
         .map(|corner| {
@@ -61,8 +56,7 @@ fn corner_scene() -> Scene3d {
     }
 }
 
-/// Return a camera at `azimuth` and `elevation` degrees with each axis normalized separately and
-/// the axis names `names`.
+/// Return a camera at the given angles with each axis normalized separately and the given names.
 fn camera(azimuth: f64, elevation: f64, names: [&str; 3]) -> Camera3d {
     Camera3d {
         azimuth,
@@ -72,8 +66,7 @@ fn camera(azimuth: f64, elevation: f64, names: [&str; 3]) -> Camera3d {
     }
 }
 
-/// Return the SVG of [`corner_scene`] drawn by `render_scene` at `width` x `height` pixels, seen
-/// by [`camera`] with `names`, without a color key.
+/// Return the SVG of [`corner_scene`] at the given size and angles, without a color key.
 fn plain_view(width: u32, height: u32, azimuth: f64, elevation: f64, names: [&str; 3]) -> String {
     let options = PlotOptions {
         width,
@@ -90,10 +83,7 @@ fn plain_view(width: u32, height: u32, azimuth: f64, elevation: f64, names: [&st
     .svg
 }
 
-/// Return the truss diagnostic of the eight nodes of [`corners`] and the members 0-7 and 1-6
-/// with the responses -1 and 2 (a diverging color key), seen by [`camera`] with `names`.
-/// `key_title` is the title of the color key (`None`: the default "member response", which takes
-/// two lines of the key).
+/// Return a truss diagnostic of the corners with a diverging key; `None` keeps the default title.
 fn truss_view(
     width: u32,
     height: u32,
@@ -134,17 +124,13 @@ fn number(tag: &str, name: &str) -> Option<f64> {
 
 /// The box text of a drawn scene view, as the checks of these tests see it.
 struct BoxTextBoxes {
-    /// Screen boxes of the lines of the axis names (the texts with a `font-size`), and their
-    /// text.
+    /// Screen boxes and texts of the axis-name lines (the texts with a `font-size`).
     names: Vec<([f64; 4], String)>,
     /// Screen boxes of the tick labels (the texts without a `font-size`, at the root size).
     ticks: Vec<[f64; 4]>,
 }
 
-/// Return the boxes of the box text of `svg`: the texts between the grey path of the box edges
-/// and the clipped data group. Each box is the crate's `text_box` of the text, from its `x`, `y`,
-/// `font-size` (the root size, 14 pixels, without one), `text-anchor`, and the crate's text width
-/// estimate, turned with the text when it carries `rotate(-90 ...)`.
+/// Return the screen boxes of the box text, turned with the text when it is rotated.
 fn box_text_boxes(svg: &str) -> BoxTextBoxes {
     let edges = format!("\" stroke=\"{GRID_DARK}\" stroke-width=\"0.8\" fill=\"none\"/>");
     let start = svg.find(&edges).expect("box edges") + edges.len();
@@ -196,8 +182,7 @@ fn data_area(svg: &str, name: &str) -> f64 {
     number(clip, name).expect("attribute")
 }
 
-/// Return the screen width of the drawn box: the extent of the x coordinates of the grey path of
-/// its twelve edges.
+/// Return the screen width of the box: the x extent of the grey path of its edges.
 fn box_width(svg: &str) -> f64 {
     let tail = format!("\" stroke=\"{GRID_DARK}\" stroke-width=\"0.8\"");
     let end = svg.find(&tail).expect("box edges");
@@ -210,15 +195,10 @@ fn box_width(svg: &str) -> f64 {
     xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min)
 }
 
-/// Return every way in which the axis names of the view `svg` break the rules of these tests,
-/// as text for an assertion message; empty when they keep them. The rules: each line of each
-/// axis name lies inside the figure, `[0, width] x [0, height]` of the root `<svg>`, and, when
-/// `key` is true, ends at or left of the right edge of the data area (the color key is to its
-/// right); no line of an axis name crosses a tick label or a line of another axis name (two
-/// boxes cross when they overlap with a positive area, 1e-6 pixel of tolerance). The lines of
-/// one name never cross each other: their baselines are 1.2 label sizes apart, more than the
-/// one-size height of their boxes, so the test compares all lines with each other.
+/// Return every broken axis-name rule of `svg` as assertion text; empty when all rules hold.
 fn name_faults(svg: &str, key: bool) -> Vec<String> {
+    // Each name line lies inside the figure and, with a key, left of the data-area edge; no line
+    // crosses a tick label or another name. Lines of one name are 1.2 sizes apart and never cross.
     let root = &svg[..svg.find('>').expect("root tag")];
     let (width, height) = (
         number(root, "width").unwrap(),
@@ -269,10 +249,7 @@ fn draws_name(svg: &str, name: &str) -> bool {
             .any(|pair| format!("{} {}", pair[0], pair[1]) == name)
 }
 
-/// Return the SVG of a view like the propeller assignment views of the UAV example: the points of
-/// [`corner_scene`], a title, and a legend of seven entries, drawn by `scene3d_svg` at the
-/// full-width square size (480 x 480 pixels) and the default text sizes, seen at the default
-/// camera angles (azimuth 35 degrees, elevation 25 degrees) by [`camera`] with `names`.
+/// Return a view like the UAV propeller assignment views: 480 x 480 with a seven-entry legend.
 fn assignment_view(names: [&str; 3]) -> String {
     let legend = (0..7)
         .map(|index| SceneLegendEntry {
@@ -292,8 +269,7 @@ fn assignment_view(names: [&str; 3]) -> String {
         .svg
 }
 
-/// Return the `width` and `height` of the root `<svg>` element of `svg`: the saved figure size in
-/// pixels.
+/// Return the saved figure size in pixels from the root `<svg>` element.
 fn saved_size(svg: &str) -> (f64, f64) {
     let root = &svg[..svg.find('>').expect("root tag")];
     (
@@ -302,17 +278,7 @@ fn saved_size(svg: &str) -> (f64, f64) {
     )
 }
 
-/// In a square 480 x 480 view at the default text sizes, the axis name "Mass of four [g]" beside
-/// the box lies inside the figure, and so do the two other axis names, without crossing tick
-/// labels or each other.
-///
-/// Fixture: [`assignment_view`] with the axis names of [`LONG_NAMES`]. Each axis is normalized
-/// separately. The vertical axis runs up the screen, so its name sits left of the leftmost box
-/// edge. Expected: all three names are drawn, and [`name_faults`] finds nothing.
-///
-/// Regression: the room beside the box came from the text heights (58 pixels at the default
-/// sizes), so the 115-pixel name "Mass of four [g]" began about 35 pixels left of the figure edge
-/// and was cut off.
+/// A long axis name beside the box stays inside a square view, as do the other names.
 #[test]
 fn long_axis_name_beside_the_box_stays_inside_a_square_view() {
     let svg = assignment_view(LONG_NAMES);
@@ -323,17 +289,7 @@ fn long_axis_name_beside_the_box_stays_inside_a_square_view() {
     assert!(faults.is_empty(), "{faults:#?}");
 }
 
-/// A square view that is laid out again for its long axis names is saved at exactly its requested
-/// 480 x 480 pixels, the size of the same view with short names, and its names keep the rules of
-/// [`name_faults`].
-///
-/// Fixture: [`assignment_view`] with [`LONG_NAMES`] and, for reference, with the one-letter names
-/// "x", "y", and "z", which fit, so the reference keeps the first layout. Expected: the box of
-/// the long-name view is more than one pixel narrower than the reference box (the view is laid
-/// out again); both views are 480 x 480 pixels; [`name_faults`] finds nothing.
-///
-/// Regression: the canvas trimmed the empty bands above and below the smaller box of the new
-/// layout, so the view was saved at 480 x 470 pixels and lost its square shape.
+/// A square view laid out again for long names keeps its requested 480 x 480 size.
 #[test]
 fn square_view_laid_out_again_keeps_its_requested_size() {
     let reference = assignment_view(["x", "y", "z"]);
@@ -350,24 +306,7 @@ fn square_view_laid_out_again_keeps_its_requested_size() {
     assert!(faults.is_empty(), "{faults:#?}");
 }
 
-/// When a view makes room for long axis names, the names keep the rules of [`name_faults`], and
-/// the box is never wider than in the first layout.
-///
-/// Fixture: the points of [`corner_scene`] with each axis normalized separately, the default text
-/// sizes, no title, and no legend, in three cases: (A) a 320 x 480 view at azimuth 35 degrees and
-/// elevation 25 degrees; (B) a 320 x 480 view at azimuth 300 degrees and elevation 70 degrees;
-/// (C) a 480 x 480 view at azimuth 35 degrees and elevation 25 degrees with a diverging color key
-/// for responses in [-1, 2], as a truss diagnostic draws it. Each case draws the names of
-/// [`LONG_NAMES`] and, for reference, the one-letter names "x", "y", and "z". The first layout does
-/// not read the names, and the one-letter names fit, so the reference view keeps the first layout.
-/// Expected: no fault in either view; the box of the long-name view is at most as wide as the box
-/// of the reference view, within 0.01 pixel (the path of the box edges writes its coordinates with
-/// two decimals, so a moved box of one scale can measure 0.01 pixel wider).
-///
-/// Regression: the second layout passed its ranges to the canvas, which chose its own, larger
-/// scale. A name that the measurement left out, because its box edge was shorter than 40 pixels
-/// at the measured scale, came back past the figure edge (case A: "Diameter [inch]" spanned
-/// [297, 410] in a 320-pixel figure) or over the color key (case C), and in case B the box grew.
+/// Making room for long axis names keeps them clear and never widens the box.
 #[test]
 fn room_for_long_axis_names_never_enlarges_the_box() {
     let key = Colorbar {
@@ -407,6 +346,8 @@ fn room_for_long_axis_names_never_enlarges_the_box() {
             .unwrap()
             .svg
         };
+        // The one-letter names fit, so the reference keeps the first layout. Box edges have two
+        // decimals, so a moved box of one scale can measure 0.01 pixel wider.
         let reference = draw(["x", "y", "z"]);
         let svg = draw(LONG_NAMES);
         for view in [&reference, &svg] {
@@ -422,22 +363,7 @@ fn room_for_long_axis_names_never_enlarges_the_box() {
     }
 }
 
-/// Crowded truss diagnostics, where the names do not fit beside an 80-pixel box on one line,
-/// keep the rules of [`name_faults`] and draw the name of the vertical axis.
-///
-/// Fixture: [`truss_view`] with the one-line key title "response": (1) 480 x 480, azimuth 315
-/// degrees, elevation 0; (2) 480 x 480, azimuth 45, elevation 0; (3) 420 x 460, azimuth 45,
-/// elevation 0, all with [`LONG_NAMES`]; (4) 420 x 460, azimuth 55, elevation 45, with
-/// [`LONG_NAMES`]; (5) 480 x 480, azimuth 270, elevation 70, with [`LONGER_NAMES`]. Expected: no
-/// fault, and the name of the vertical axis is drawn.
-///
-/// Regression: cases 1 to 3: the box kept at least 80 pixels of width and the names one line, so
-/// "Mass of four [g]" spanned [-13.09, 101.47] in case 1 and began at -43.09 in case 3, and
-/// "Diameter [inch]" spanned [288.04, 400.68] in case 2, past the data-area edge at 322.86. Cases
-/// 4 and 5: names turned to read upward along their edge were checked only for their width, so
-/// the turned "Pitch [inch]" crossed the tick label "100" of the vertical axis in case 4, and the
-/// turned "Mass of all four propellers [g]" spanned y in [-27.20, 188.00] in a 366-pixel-high
-/// figure in case 5.
+/// Crowded truss diagnostics keep their axis names inside and apart and draw the vertical name.
 #[test]
 fn crowded_truss_views_keep_their_names_inside_and_apart() {
     let cases = [
@@ -459,24 +385,7 @@ fn crowded_truss_views_keep_their_names_inside_and_apart() {
     }
 }
 
-/// At every figure size that the project uses for 3D views, at the sampled camera angles, with
-/// and without a color key, the axis names keep the rules of [`name_faults`]: inside the figure
-/// in both directions, off the color key, and crossing no tick label and no other name; and the
-/// box is never wider than with one-letter names.
-///
-/// Fixture: [`PROJECT_SIZES`]; azimuths 0 to 330 degrees in 30-degree steps; elevations 0, 25,
-/// 45, 70, and 90 degrees; the names of [`LONG_NAMES`] and of [`LONGER_NAMES`]. Without a key:
-/// [`plain_view`], and for reference the same view with the one-letter names "x", "y", "z".
-/// With a key: [`truss_view`] with the default two-line key title. Expected: no fault; the box
-/// of each plain view is at most 0.01 pixel wider than its reference box (see
-/// `room_for_long_axis_names_never_enlarges_the_box`).
-///
-/// Regression: names that passed the figure edge, crossed the color key, crossed tick labels or
-/// each other at sizes that the project draws: a box that did not shrink below 80 pixels and
-/// one-line names; turned names checked only for their width; names of the floor axes of a side
-/// view (elevation 0) that sat on each other, because a tied choice of edges put both on one
-/// side; and an edge choice that depended on rounding, so the measured and the drawn layout of a
-/// view such as azimuth 90 degrees differed.
+/// Axis names fit at every project figure size and camera angle, with and without a color key.
 #[test]
 fn axis_names_fit_at_the_project_figure_sizes() {
     let mut faults = Vec::new();

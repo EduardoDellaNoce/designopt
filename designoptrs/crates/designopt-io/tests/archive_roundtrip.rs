@@ -6,7 +6,7 @@ use designopt_io::archive::{
 };
 use std::io::{Cursor, Write};
 
-/// Make a small ZIP fixture from named bytes. Tests own this in-memory container.
+/// Make an in-memory ZIP fixture from named bytes.
 fn zip_fixture(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for &(name, data) in entries {
@@ -61,9 +61,7 @@ fn run_archive_preserves_numerical_bits_and_missing_values() {
     assert!(restored.arrays["unprocessed"].values.is_empty());
 }
 
-/// A stored archive decodes to the same bits as a deflated archive and is larger for repeated values.
-/// The compressed byte limit applies to the stored size, so it can reject a stored archive that fits deflated.
-/// This regression protects the uncompressed encoding option and its file-size limit.
+/// A stored archive keeps the exact bits, and the file-size limit applies to its larger stored size.
 #[test]
 fn stored_archives_keep_bits_and_their_larger_size_meets_the_file_limit() {
     let values: Vec<f64> = (0..4096)
@@ -94,6 +92,7 @@ fn stored_archives_keep_bits_and_their_larger_size_meets_the_file_limit() {
             .collect::<Vec<_>>(),
         values.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
     );
+    // A limit equal to the deflated size accepts the deflated archive but rejects the larger stored archive.
     let mut limited = limits.clone();
     limited.zip.max_file_bytes = deflated.len();
     assert!(encode_archive(&run, &limited).is_ok());

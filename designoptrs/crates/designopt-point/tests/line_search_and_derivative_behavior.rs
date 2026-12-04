@@ -217,8 +217,7 @@ fn backtracking_failure_keeps_rejected_evidence_without_acceptance() -> Result<(
     Ok(())
 }
 
-/// Protects against a regression where a parabola fits a rejection placeholder.
-/// A placeholder has no curvature, so the search takes the best sample of its final bracket.
+/// Golden section takes the best sample of its final bracket and fits no parabola to a rejection placeholder.
 #[test]
 fn golden_section_takes_the_best_sample_beside_a_rejection_placeholder() -> Result<()> {
     let mut objective = |x: ArrayView1<'_, f64>| {

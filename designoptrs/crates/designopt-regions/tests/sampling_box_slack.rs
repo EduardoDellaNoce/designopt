@@ -6,9 +6,7 @@ use ndarray::{Array1, Array2, array};
 use serde_json::Value;
 use std::path::Path;
 
-/// Read one reference vector of this crate.
-///
-/// Input: the file name in `tests/data/reference-vectors`. Output: the parsed JSON value.
+/// Read and parse one JSON file of `tests/data/reference-vectors`.
 fn reference_vector(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors")
@@ -75,14 +73,7 @@ fn bits(bounds: &DesignBox) -> Vec<u64> {
         .collect()
 }
 
-/// The proposal box moves from the fitted box toward the relaxed evidence box as the slack grows,
-/// zero slack keeps the former box bit for bit, invalid slack is refused, and membership never changes.
-///
-/// The vector `G027-sampling-box-slack.json` comes from DesignOptPy `BoundingBoxRegion.fit` and
-/// `ConvexHullRegion.fit`. Endpoints are compared within `1e-12` times the domain width.
-///
-/// Regression: Rust box and hull regions had no slack, so their proposals could not cover the relaxed evidence
-/// that DesignOptPy samples; the option must change proposals only.
+/// Sampling-box slack moves the proposal box toward the relaxed evidence box, as in DesignOptPy, without changing membership.
 #[test]
 fn sampling_box_slack_interpolates_toward_the_relaxed_evidence_box() {
     let vector = reference_vector("G027-sampling-box-slack.json");

@@ -28,10 +28,7 @@ fn names(folder: &Path) -> Vec<String> {
     names
 }
 
-/// Twelve frames are written as `frame_0000.svg` to `frame_0011.svg`, zero-based and in order, with
-/// a manifest that names the schema, the frame count, the rate, the label, and the last frame first.
-///
-/// Regression: frames named one-based or out of order, or a manifest that the index cannot read.
+/// Twelve frames are written as `frame_0000.svg` to `frame_0011.svg` with a readable manifest.
 #[test]
 fn frame_sequence_writes_numbered_frames_and_a_manifest() {
     let parent = tempfile::tempdir().unwrap();
@@ -67,10 +64,7 @@ fn frame_sequence_writes_numbered_frames_and_a_manifest() {
     assert_eq!(frame, history_frame(4, &options).unwrap().svg);
 }
 
-/// A selection `[5, 0, 7]` renders and lists frames 0, 5, and 7 in that order, and the last
-/// written frame is shown first.
-///
-/// Regression: a slider that jumps backward in time.
+/// A selection `[5, 0, 7]` writes frames 0, 5, and 7 in ascending order.
 #[test]
 fn frame_sequence_writes_selected_frames_in_ascending_order() {
     let parent = tempfile::tempdir().unwrap();
@@ -109,10 +103,7 @@ fn frame_sequence_writes_selected_frames_in_ascending_order() {
     );
 }
 
-/// A second export whose render fails at frame 3 leaves the first set of frames exactly as it was,
-/// and leaves no staging folder.
-///
-/// Regression: a partial export that destroys earlier frames.
+/// A second export that fails at frame 3 keeps the first frames and leaves no staging folder.
 #[test]
 fn failed_frame_sequence_keeps_the_previous_frames() {
     let parent = tempfile::tempdir().unwrap();
@@ -152,10 +143,7 @@ fn failed_frame_sequence_keeps_the_previous_frames() {
     assert_eq!(names(parent.path()), ["run"]);
 }
 
-/// Duplicate or empty selections, an initial frame out of range, a zero frame rate, and the folder
-/// name ".." are input errors before any render call.
-///
-/// Regression: a failed export that ran the render closure, or wrote files, before its checks.
+/// Invalid selections, frames, rates, and folder names are input errors before any render call.
 #[test]
 fn frame_sequence_rejects_invalid_options_before_rendering() {
     let parent = tempfile::tempdir().unwrap();
@@ -206,10 +194,7 @@ fn frame_sequence_rejects_invalid_options_before_rendering() {
     assert!(names(parent.path()).is_empty());
 }
 
-/// After a sequence of 12 frames and one ordinary SVG file, the index has one range slider with
-/// `max="12"`, the ordinary figure, and no image element of an inner frame.
-///
-/// Regression: a sequence shown as hundreds of separate figures.
+/// The gallery index plays a 12-frame sequence with one range slider, not as separate figures.
 #[test]
 fn gallery_index_plays_a_frame_sequence_with_a_slider() {
     let parent = tempfile::tempdir().unwrap();
@@ -241,10 +226,7 @@ fn gallery_index_plays_a_frame_sequence_with_a_slider() {
     assert!(page.contains("<script>") && !page.contains("<script src"));
 }
 
-/// A sequence whose third frame has another height is an input error that names frame 2, and it
-/// leaves neither a sequence folder nor a staging folder.
-///
-/// Regression: a slider page whose image jumps in size.
+/// A frame of another size is an input error that names the frame and leaves no folder behind.
 #[test]
 fn frame_sequence_rejects_frames_of_another_size() {
     let parent = tempfile::tempdir().unwrap();

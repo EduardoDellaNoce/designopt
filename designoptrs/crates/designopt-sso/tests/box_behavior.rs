@@ -157,8 +157,7 @@ fn invalid_consolidation_sample_rolls_back_and_does_not_claim_convergence() -> R
     Ok(())
 }
 
-/// An invalid consolidation batch records its own measure before the trim, and the accepted measure after the rollback.
-/// Regression: both values held the accepted measure, so the batch's useful fraction was lost.
+/// An invalid consolidation batch records its own measure before the trim and the accepted measure after the rollback.
 #[test]
 fn invalid_consolidation_batch_records_its_own_measure_before_the_trim() -> Result<()> {
     let domain = DesignBox::new(array![-1.0], array![1.0])?;
@@ -311,11 +310,10 @@ fn custom_scoring_changes_rankings_without_changing_requirement_labels() -> Resu
     Ok(())
 }
 
-/// Protects the physical labels without a physical score. The first row has physical deficits whose
-/// default score overflows (the violation norm of two `f64::MAX` values). Labeling must still return
-/// the sign labels, because no output holds a physical score.
+/// Labeling returns sign labels for physical deficits whose default physical score overflows.
 #[test]
 fn physical_labels_need_no_representable_physical_score() -> Result<()> {
+    // Two `f64::MAX` deficits overflow the violation norm, but no labeling output holds a physical score.
     let evaluation = DesignEvaluation::new(
         array![[-1.0], [-1.0], [-1.0]],
         array![[f64::MAX, f64::MAX], [-1.0, f64::NEG_INFINITY], [0.0, -2.0]],
@@ -355,8 +353,7 @@ fn strict_tolerance_keeps_representable_motion_in_an_overflowing_domain() -> Res
     Ok(())
 }
 
-/// A trimmer that returns its input box with the measure 1.25, a complete search, and no pass.
-/// It reports no residual exclusion, so the workflow must recount them.
+/// A trimmer that returns its input box with measure 1.25 and no residual exclusions, so the workflow recounts them.
 struct KeepInputBox;
 
 impl BoxTrimmer for KeepInputBox {
@@ -381,15 +378,12 @@ impl BoxTrimmer for KeepInputBox {
     }
 }
 
-/// The trimming evidence of a box record describes the trimmed box before iteration leanness, and the after-trim
-/// fields describe the accepted lean box. Row 2 is bad and physically infeasible, so it is neither acceptable nor
-/// useful. It stays inside the trimmed box `[-1, 1]` and counts as a residual exclusion. Leanness keeps rows 0 and 1
-/// and moves the upper face to `0.5 * 0.8 + 0.5 * 0.0 = 0.4`; the default measure is `1.4 * 1` (relative `1e-12`).
-/// Hand check: purity `2/3` is above `minimum_purity_reset = 0.15`, so the batch does not roll back.
-///
-/// Regression: iteration leanness overwrites the trimming evidence.
+/// The trimming evidence of a box record describes the trimmed box, and iteration leanness does not overwrite it.
 #[test]
 fn retained_trimming_evidence_describes_the_trimmed_box() -> Result<()> {
+    // Row 2 is bad and physically infeasible and stays inside the trimmed box `[-1, 1]` as a residual exclusion.
+    // Leanness keeps rows 0 and 1 and moves the upper face to `0.5 * 0.8 + 0.5 * 0.0 = 0.4`, so the measure is 1.4.
+    // Purity 2/3 is above `minimum_purity_reset = 0.15`, so the batch does not roll back.
     let domain = DesignBox::new(array![-1.0], array![1.0])?;
     let mut sampler = |_bounds: &DesignBox, _count: usize, _rng: &mut dyn rand::RngCore| {
         Ok(array![[-0.8], [0.0], [0.8]])

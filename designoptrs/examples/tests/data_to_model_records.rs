@@ -63,13 +63,6 @@ fn relatively_close(actual: f64, expected: f64, tolerance: f64) -> bool {
 }
 
 /// The packaged data workbook reads to the DesignOptPy data, and its all-rows affine fit to the same coefficients.
-///
-/// Fixture: `data/NoisyLinearData.xlsx` read with the measure columns `[3, 4]` and a header row, and
-/// `G236-noisy-linear-data.json`. Tolerances: shapes, names, and the first and last rows exactly; the column sums
-/// within `1e-12` relative (the summation order may differ); the `LinearSurrogate` coefficients (intercept row first)
-/// within `1e-9` relative.
-///
-/// Regression: a packaged file or a workbook reader that changes the data, or a fit that changes the model.
 #[test]
 fn packaged_noisy_linear_data_matches_the_reference_vector() {
     let vectors = reference_vector("G236-noisy-linear-data.json");
@@ -111,6 +104,7 @@ fn packaged_noisy_linear_data_matches_the_reference_vector() {
         (&data.design_samples, "design_column_sums"),
         (&data.measure_samples, "measure_column_sums"),
     ] {
+        // The summation order may differ between the languages.
         for (actual, expected) in values.sum_axis(Axis(0)).iter().zip(floats(&case[key])) {
             assert!(
                 relatively_close(*actual, expected, 1e-12),
@@ -134,13 +128,6 @@ fn packaged_noisy_linear_data_matches_the_reference_vector() {
 }
 
 /// A DesignOptPy model record reads, predicts the DesignOptPy predictions, and writes back the same JSON value.
-///
-/// Fixture: `G238-linear-model-record.json`, records with and without an intercept, each fitted to rows 0 to 5 of
-/// the packaged data, with three probe designs and their predictions. Tolerances: the predictions within `1e-12`
-/// relative; `to_json` equals the DesignOptPy record exactly (equal `serde_json::Value`, so equal number kinds), and
-/// `from_json` of it gives an equal record.
-///
-/// Regression: a record format or a prediction rule that differs between the languages.
 #[test]
 fn linear_model_record_from_the_reference_vector_reproduces_its_predictions() {
     let vectors = reference_vector("G238-linear-model-record.json");
@@ -161,6 +148,7 @@ fn linear_model_record_from_the_reference_vector_reproduces_its_predictions() {
             );
         }
         let written = record.to_json();
+        // Equal `serde_json::Value` trees also have equal number kinds.
         assert_eq!(written, case["record"], "{name}: written record");
         assert_eq!(
             LinearModelRecord::from_json(&written).unwrap(),
@@ -170,14 +158,7 @@ fn linear_model_record_from_the_reference_vector_reproduces_its_predictions() {
     }
 }
 
-/// The problem record of the packaged X-Ray workbook equals the DesignOptPy record.
-///
-/// Fixture: `data/XRayInputNoisyLinearData.xlsx` read with `read_xray_workbook`, and `G238-problem-record.json`.
-/// Tolerance: exact `serde_json::Value` equality. It holds because both languages write the effective display names
-/// (`"x1"`, `"y1"`, ... for the empty workbook cells), lowercase colors, and the same number kinds. `from_json` of the
-/// written value gives an equal record.
-///
-/// Regression: a converted workbook, a workbook reader, or a record writer that differs between the languages.
+/// The problem record of the packaged X-Ray workbook equals the DesignOptPy record and reads back unchanged.
 #[test]
 fn problem_record_of_the_packaged_workbook_matches_the_reference_vector() {
     let vectors = reference_vector("G238-problem-record.json");
@@ -192,17 +173,13 @@ fn problem_record_of_the_packaged_workbook_matches_the_reference_vector() {
     .unwrap();
     let record = XRayProblemRecord::from_config(&config);
     let written = record.to_json();
+    // Exact equality holds: both languages write the effective display names (`"x1"`, `"y1"`, ...
+    // for empty cells), lowercase colors, and the same number kinds.
     assert_eq!(written, case["record"]);
     assert_eq!(XRayProblemRecord::from_json(&written).unwrap(), record);
 }
 
 /// The record readers reject an unknown key, a broken row partition, an invalid entry, and a contradictory design space.
-///
-/// Fixture: the reference records of `G238-linear-model-record.json` and `G238-problem-record.json`, each with one
-/// change. Expectation: an input error that names the key. DesignOptPy applies the same checks; its tests do not
-/// cover them.
-///
-/// Regression: a damaged record that a reader accepts and that then rebuilds a wrong model or problem.
 #[test]
 fn record_readers_reject_unknown_keys_and_inconsistent_contents() {
     let rejects = |result: Result<(), DesignOptError>, key: &str| match result {

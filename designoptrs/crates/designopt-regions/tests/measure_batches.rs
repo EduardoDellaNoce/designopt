@@ -8,24 +8,17 @@ use designopt_regions::*;
 use ndarray::{Array1, array};
 
 /// Every evaluation batch size gives the same Monte Carlo estimate, and each estimate records its batch size.
-///
-/// A planar region on `[0, 1]^2` with the cut `x + y <= 1`, which has no exact measure, is estimated with 1000 rows
-/// and seed 5, with `refresh` (otherwise every call after the first is a cache hit that draws no row). The
-/// batch sizes None, 1, 7, 1000, and 5000 each classify 1000 rows and give equal values, inside counts, standard
-/// errors, and intervals, compared exactly. A cache hit and the exact measure of the uncut region draw no row and
-/// still echo the request.
-/// A zero batch size is an input error.
-///
-/// Regression: batching must bound memory without changing the estimate.
 #[test]
 fn measure_estimate_does_not_depend_on_evaluation_batch_size() {
     let domain = DesignBox::new(Array1::zeros(2), Array1::ones(2)).unwrap();
+    // The cut `x + y <= 1` leaves no exact measure, so the estimate draws rows.
     let cut = PlanarCut::new(array![0.5, 0.5], array![-1.0, -1.0], Array1::ones(2)).unwrap();
     let region = PlanarRegion::from_box(domain.clone(), domain, vec![cut]).unwrap();
     let policy = GeometryWorkPolicy::default();
     let options = |evaluation_batch_size: Option<usize>| MeasureOptions {
         number_samples: Some(1000),
         seed: 5,
+        // Without `refresh`, every call after the first is a cache hit that draws no row.
         refresh: true,
         evaluation_batch_size,
         ..Default::default()

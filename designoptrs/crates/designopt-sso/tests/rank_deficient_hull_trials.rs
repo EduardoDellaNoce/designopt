@@ -1,8 +1,5 @@
-//! Component trimming and leanness reject rank-deficient hull trials and keep real failures unavailable.
-//!
-//! A rank-deficient trial keeps inside rows that cannot span a full-dimensional hull: at most `dimension` rows,
-//! or rows that fail the rank test of a hull fit. Its geometry has zero measure, so it is rejected and counted.
-//! It is not unavailable geometry, so it does not make the search incomplete.
+//! Protect component trimming and leanness against rank-deficient hull trials: they are rejected and counted,
+//! not unavailable, while real fit failures stay unavailable.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -60,15 +57,10 @@ fn trim_single_pass(
     .unwrap()
 }
 
-/// A hull proposal that keeps one corner or two corners is rejected, and the search stays complete.
-///
-/// The first component is a box on coordinate 0. The second is the hull of the unit-square corners, which holds the
-/// rejected row (0.6, 0.55). The hull proposals toward the corners keep one, two, or three corners. A trial with one
-/// or two inside rows is a point or a segment. The box removes the rejected row and keeps every corner.
-/// Protects against a rank-deficient trial that is recorded as unavailable: before this rule, the search was
-/// incomplete with the geometry-unavailable status, although every proposal was examined.
+/// A hull proposal that keeps one or two corners is rejected as rank-deficient, and the trim search stays complete.
 #[test]
 fn rank_deficient_hull_trials_are_rejected_and_keep_the_trim_search_complete() {
+    // A trial with one or two inside rows is a point or a segment.
     let unit = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let regions = [
         Region::BoundingBox(BoundingBoxRegion::from_box(unit.clone(), unit).unwrap()),
@@ -93,14 +85,10 @@ fn rank_deficient_hull_trials_are_rejected_and_keep_the_trim_search_complete() {
 }
 
 /// A hull trial with full-rank inside rows that fails its fit stays unavailable, and the search is incomplete.
-///
-/// The prior hull holds the triangle (0, 0), (1, 0), (1, 1) and the row (0.5, 0.5 - 1e-14) just below its diagonal.
-/// The proposals that remove the rejected row (1, 0) keep the other three rows. Those rows pass the rank test,
-/// but they lie within the construction tolerance of one line, so the hull fit fails with a degenerate status.
-/// That is a real failure on full-rank rows, not a rank-deficient trial.
-/// Protects against a rank rule that hides a real fit failure and reports a complete search.
 #[test]
 fn full_rank_hull_trial_failure_stays_unavailable_and_makes_the_search_incomplete() {
+    // The three kept rows pass the rank test but lie within the construction tolerance of one line, so the
+    // hull fit fails with a degenerate status.
     let domain = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
     let samples = array![[0.0, 0.0], [1.0, 1.0], [0.5, 0.5 - 1e-14], [1.0, 0.0]];
     let hull = ConvexHullRegion::fit(
@@ -123,13 +111,9 @@ fn full_rank_hull_trial_failure_stays_unavailable_and_makes_the_search_incomplet
 }
 
 /// A leanness proposal whose hull update keeps one or two corners is rejected, and leanness stays complete.
-///
-/// The hull of the unit-square corners holds the non-useful row (0.6, 0.55). Every corner is useful, so it is
-/// protected. The proposals that remove the row keep one, two, or three corners. Removing a corner is never safe,
-/// so the region stays the same. The trials with one or two inside rows are rank-deficient.
-/// Protects against a rank-deficient leanness trial that is recorded as unavailable and makes leanness incomplete.
 #[test]
 fn rank_deficient_leanness_trials_are_rejected_and_keep_leanness_complete() {
+    // Every corner is useful and protected, so removing a corner is never safe and the region stays the same.
     let samples = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.6, 0.55]];
     let data = ComponentTrimData {
         samples: samples.clone(),

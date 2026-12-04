@@ -1,6 +1,5 @@
-//! Protect physical compliance, numerical range errors, the batch structure, the independent
-//! validation counts, the complete component results, the case figures, the equal results of
-//! the parallel continuous-area study, and the values of its results file.
+//! Protect the continuous-area stiffness study: compliance, range errors, batch structure, validation,
+//! component results, case figures, parallel runs, and the results file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,9 +19,7 @@ use designopt_examples::lesson_records::bounds_record;
 use designopt_examples::run_results::run_results_document;
 use ndarray::{Array2, array};
 
-/// Constant sections recover E*A/L and a linear taper converges as the trapezoidal grid is refined.
-/// Regression: area interpolation or integration that no longer matches the parallel-bar references,
-/// or a range failure that returns a number instead of a numerical error.
+/// Constant sections recover E*A/L, a linear taper converges, and range failures are numerical errors.
 #[test]
 fn sampled_area_compliance_matches_constant_and_tapered_bar_references() {
     let constant = ContinuousAreaConfig::new([1.0, 2.0], [5.0, 7.0], 100).unwrap();
@@ -67,9 +64,7 @@ fn small_study(validation_samples: usize) -> ContinuousAreaStudyOptions {
     }
 }
 
-/// The batch holds one run per division count and sample count, in that order, and every method of every run
-/// receives all its independent validation draws inside its region. Disabled validation draws nothing.
-/// Regression: a lost or reordered run, a method that lost validation draws, or a disabled validation that drew.
+/// The batch holds one ordered run per division and sample count, each method with all its validation draws.
 #[test]
 fn area_study_runs_every_case_and_validates_every_region() {
     let study = run_continuous_area_study(&small_study(20)).unwrap();
@@ -105,9 +100,7 @@ fn area_study_runs_every_case_and_validates_every_region() {
     );
 }
 
-/// The progress callback receives each completed run in order, with the run count, and the iteration lines
-/// of the selected log level. An error from the callback stops the study and is returned.
-/// Regression: missing or reordered progress lines, or a callback failure that the study ignores.
+/// The progress callback receives each run and iteration line in order, and its error stops the study.
 #[test]
 fn area_study_reports_progress_and_stops_on_callback_errors() {
     let options = ContinuousAreaStudyOptions {
@@ -136,9 +129,7 @@ fn area_study_reports_progress_and_stops_on_callback_errors() {
     assert!(matches!(stopped, Err(DesignOptError::Io(_))));
 }
 
-/// The summary and area figures exist for a two-division-count study, and an invalid setting is rejected.
-/// Regression: a missing tendency figure, an area figure that cannot sample a returned region, or an
-/// accepted method list with repeated methods.
+/// The summary and area figures exist for a two-division-count study, and repeated methods are rejected.
 #[test]
 fn area_study_figures_and_settings_follow_their_contracts() {
     let study = run_continuous_area_study(&small_study(0)).unwrap();
@@ -164,13 +155,7 @@ fn area_study_figures_and_settings_follow_their_contracts() {
     ));
 }
 
-/// The case figures of a run hold the bar region figures (at most three divisions), the metric views
-/// of each method, and the comparison views, under the case-folder names of DesignOptPy. Each region
-/// figure has one panel per component method with its title and at least one drawn interval. Without
-/// retained iterations, a run gives only its region figures. Every figure is a complete SVG document.
-/// Fixture: one and four divisions, 16 samples, two iterations per phase, all three methods.
-/// Regression: a lost view set, wrong or missing names, a region figure for four divisions, a region
-/// figure without a method panel, or metric views drawn from a run without retained iterations.
+/// The case figures of a run hold the region, metric, and comparison views under the DesignOptPy names.
 #[test]
 fn case_figures_hold_the_metric_comparison_and_region_views() {
     let options = ContinuousAreaStudyOptions {
@@ -238,11 +223,7 @@ fn case_figures_hold_the_metric_comparison_and_region_views() {
     assert!(regions_only.iter().all(is_document));
 }
 
-/// A component method keeps the complete library result of its search: the initial regions, the
-/// requested options, the work counters, and every retained iteration record with its measures.
-/// Regression: a study record that keeps only a summary of the component search, so that evidence of
-/// the library result (initial regions, options, measures before trimming, trimming signals, sampler
-/// proposals) is no longer available for inspection.
+/// A component method keeps the complete library result of its search for inspection.
 #[test]
 fn area_study_keeps_the_complete_component_results() {
     let options = ContinuousAreaStudyOptions {
@@ -269,8 +250,7 @@ fn area_study_keeps_the_complete_component_results() {
     }
 }
 
-/// Return the debug text of `value` without its wall-clock fields (`elapsed_seconds` and `timings`),
-/// which differ between two runs of the same search.
+/// Return the debug text of `value` without its wall-clock fields, which differ between runs.
 fn without_times(value: &impl std::fmt::Debug) -> String {
     let text = format!("{value:?}");
     let mut output = String::with_capacity(text.len());
@@ -329,13 +309,7 @@ fn run_with_workers(
     (events, study)
 }
 
-/// With three workers, the progress events and the complete results of every method (the library
-/// result with its regions, counters, and iteration records, the measure, and the validation) equal
-/// those of one worker, apart from wall-clock times. A callback error stops the study at the same
-/// event with the same error.
-/// Regression: a method that shares a generator or an evaluator with another method, a parallel
-/// study that keeps less evidence than the serial study, events in completion order, or a callback
-/// error that the parallel study ignores or reports at another event.
+/// Three workers give the progress events, results, and callback errors of one worker, apart from times.
 #[test]
 fn parallel_area_study_matches_the_serial_study() {
     let options = ContinuousAreaStudyOptions {
@@ -380,15 +354,6 @@ fn reference_vector(name: &str) -> serde_json::Value {
 }
 
 /// The `settings` object of the results file equals the DesignOptPy settings of both reference cases.
-///
-/// Fixture: `G348-continuous-area-results-settings.json`, cases `default-model` and `changed-model`. Each case
-/// builds its options by hand from the case inputs with the Rust field names; the other fields keep their
-/// defaults, as the DesignOptPy run keeps its other keywords at their defaults. `results_settings` runs nothing,
-/// so the growth rate 0 of `changed-model`, which stops a component search, needs no run. Comparison: exact
-/// `serde_json::Value` equality, so the integer and float kinds must agree.
-///
-/// Regression: a key spelled after a Rust field (`young_moduli`), a float written as an integer or the reverse,
-/// or a one-language setting in the file.
 #[test]
 fn results_settings_match_the_reference_vector() {
     let vector = reference_vector("G348-continuous-area-results-settings.json");
@@ -412,6 +377,7 @@ fn results_settings_match_the_reference_vector() {
         integration_points: 20,
         stiffness_lower_factor: 0.0,
         stiffness_upper_factor: 2.0,
+        // `results_settings` runs nothing, so this growth rate needs no component search.
         growth_rate: 0.0,
         ..default_model.clone()
     };
@@ -423,6 +389,7 @@ fn results_settings_match_the_reference_vector() {
     ] {
         let case = cases.iter().find(|case| case["name"] == name).unwrap();
         assert_eq!(case["inputs"]["case_figures"], false);
+        // Exact `serde_json::Value` equality, so the integer and float kinds must agree.
         assert_eq!(
             results_settings(&options, false),
             case["settings"],
@@ -431,17 +398,7 @@ fn results_settings_match_the_reference_vector() {
     }
 }
 
-/// The `results` object of the results file holds every run and method of the study record, in record order,
-/// with the values of the record, and the results-file format accepts the document.
-///
-/// Fixture: `small_study(4)`: divisions 1 and 2, sample counts 16 and 24, seed 4, the three methods, and 4
-/// validation draws per region. Expected: 4 run objects with the `divisions`, `samples`, and `seed` integers of
-/// the record; the methods `box`, `planar`, `corner`; per method, `normalized_measure` (exact), `iterations`
-/// (`n_iterations`), and `validation_draws` (4) equal to the record; only the box object has `box`, equal to
-/// `bounds_record` of its candidate box. `run_results_document` returns `Ok`, so the tree holds no `null`.
-///
-/// Regression: a lost or reordered run or method, a value that differs from the study record, or a `null` from
-/// a nonfinite float.
+/// The `results` object holds every run and method of the study record in order, with the record values.
 #[test]
 fn results_record_holds_every_run_and_method_of_the_study() {
     let study = run_continuous_area_study(&small_study(4)).unwrap();
@@ -478,6 +435,7 @@ fn results_record_holds_every_run_and_method_of_the_study() {
             }
         }
     }
+    // The results-file format accepts the document only when the tree holds no `null`.
     run_results_document(
         "application_continuous_area_stiffness",
         0.0,

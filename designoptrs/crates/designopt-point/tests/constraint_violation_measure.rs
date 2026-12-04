@@ -26,12 +26,7 @@ fn numbers(value: &Value) -> Array1<f64> {
     )
 }
 
-/// The measure reproduces `sum(max(c, 0)) + w * sum(h^2)` of DesignOptPy.
-///
-/// The cases of `G119-nonlinear-constraint-violation.json` cover three weights (`w = 0` ignores
-/// the equality), empty groups (zero), and two large inequalities (`2e154`). A negative weight is
-/// an input error. Regression: the weight does not multiply the squared equalities, or a satisfied
-/// inequality adds a term. Tolerance: relative `1e-15`.
+/// The weighted violation measure reproduces `sum(max(c, 0)) + w * sum(h^2)` of the DesignOptPy reference vectors.
 #[test]
 fn violation_measure_matches_the_reference_vectors() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -60,12 +55,9 @@ fn violation_measure_matches_the_reference_vectors() {
 }
 
 /// A zero equality weight ignores a finite equality whose square overflows.
-///
-/// With `c = [0.5]` and `h = [1e200]`, `h^2` overflows to `+inf`. At `w = 0` the measure is the
-/// inequality part `0.5`; at `w = 1` it saturates to `+inf`. Regression: the zero weight
-/// multiplies the overflowed square, and `0 * inf` gives NaN.
 #[test]
 fn zero_equality_weight_ignores_overflowing_equalities() {
+    // `h^2` overflows to `+inf`, so `0 * inf` would give NaN at `w = 0`.
     let residuals = ConstraintResiduals::new(array![0.5], array![1e200]).unwrap();
     assert_eq!(nonlinear_constraint_violation(&residuals, 0.0), Ok(0.5));
     assert_eq!(
@@ -75,14 +67,10 @@ fn zero_equality_weight_ignores_overflowing_equalities() {
 }
 
 /// The recovery equality weight moves the compromise design of an incompatible constraint pair.
-///
-/// Constraints `2 - x <= 0` and `x - 1 = 0` on `[0, 3]` cannot both hold. The native recovery
-/// minimizes `(2 - x - t)_+^2 + w (x - 1 - t)_+^2`, whose minimum is near `(2 + w) / (1 + w)`:
-/// `1.25` for `w = 3` and `1.5` for `w = 1` (tolerance `1e-4`). A zero weight is an input error
-/// before any callback. Regression: the weight does not reach the recovery objective.
 #[test]
 fn recovery_weight_moves_the_compromise_design() {
     let bounds = PointBounds::new(array![0.0], array![3.0]).unwrap();
+    // Recovery minimizes `(2 - x - t)_+^2 + w (x - 1 - t)_+^2`, whose minimum is near `(2 + w) / (1 + w)`.
     for (weight, expected) in [(3.0, 1.25), (1.0, 1.5)] {
         let mut residuals = |x: ArrayView1<'_, f64>| {
             ConstraintResiduals::new(array![2.0 - x[0]], array![x[0] - 1.0])

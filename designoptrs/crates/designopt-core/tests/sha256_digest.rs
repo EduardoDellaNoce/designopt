@@ -6,17 +6,10 @@
 
 use designopt_core::{Sha256, sha256_hex};
 
-/// The digest reproduces published SHA-256 test vectors: the three messages of FIPS 180-2
-/// appendix B (`abc`, the 448-bit message, and one million `a`), the empty message, and the
-/// 896-bit message of the NIST example list. `sha256_hex` hashes the short messages in one piece;
-/// `Sha256::update` and `finish` hash one million `a` added in pieces of 7 bytes and one rest.
-/// The vectors cover one block, two blocks, the padding boundary, and a long message in uneven
-/// pieces. Digests compare exactly.
-///
-/// Regression: a wrong constant, rotation, or padding rule, or a digest that depends on how the
-/// message is split.
+/// The digest reproduces published SHA-256 test vectors, also for a long message added in uneven pieces.
 #[test]
 fn sha256_matches_published_test_vectors() {
+    // FIPS 180-2 appendix B and the NIST example list: one block, two blocks, and the padding boundary.
     assert_eq!(
         sha256_hex(b""),
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"

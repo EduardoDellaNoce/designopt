@@ -375,9 +375,7 @@ fn mutable_threshold_scores_preserve_rejection_and_conservative_evidence() {
 }
 
 #[test]
-/// One-call start evaluation keeps the selected designs and row counts of one-row calls.
-/// This regression protects the `batch_start_evaluation` contract for a row-independent model:
-/// the model receives one call per A-space row instead of one call per start.
+/// Batched start evaluation of a row-independent model keeps the one-row results with one model call per A-space row.
 fn batched_start_evaluation_keeps_results_with_one_model_call_per_row() {
     let space = CompensationSpace::new(vec![true, false], array![-1.0], array![1.0]).unwrap();
     let run = |batch: bool| {
@@ -429,9 +427,7 @@ fn batched_start_evaluation_keeps_results_with_one_model_call_per_row() {
 }
 
 #[test]
-/// A scorer failure after one scored start keeps that start's evidence with one-call start evaluation.
-/// Regression: the batched path counted and ranked the starts only after all of them were scored,
-/// so a failure at the second start reported no attempted start and no retained witness.
+/// A scorer failure after one scored start keeps that start's evidence in batched start evaluation.
 fn batched_start_evaluation_keeps_scored_starts_when_a_scorer_fails() {
     let space = CompensationSpace::new(vec![true, false], array![-1.0], array![1.0]).unwrap();
     let run = |batch: bool| {

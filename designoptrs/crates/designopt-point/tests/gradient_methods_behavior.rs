@@ -184,10 +184,7 @@ fn small_nonzero_derivative_does_not_pass_a_stricter_stationarity_tolerance() ->
     Ok(())
 }
 
-/// A row-batch objective receives each finite-difference stencil in one call.
-///
-/// Protects the row-batch path of the counted derivative sweeps: the same iterates and objective
-/// rows as the scalar callback, with fewer counted objective batches.
+/// A row-batch objective receives each finite-difference stencil of a gradient method in one call.
 #[test]
 fn row_batch_objective_receives_each_gradient_stencil_in_one_call() -> Result<()> {
     let bounds = PointBounds::new(array![-3.0, -3.0, -3.0], array![3.0, 3.0, 3.0])?;

@@ -72,15 +72,7 @@ fn same_values(actual: &Array2<f64>, expected: &Array2<f64>) -> bool {
             .all(|(a, e)| a == e || (a.is_nan() && e.is_nan()))
 }
 
-/// The three reads of the workbook lesson give the documented data of the two packaged workbooks.
-///
-/// Fixture: `G155-model-data-workbook-layouts.json` with the cases of `surrogate_workbook_layouts`: the one-sheet file
-/// with a header and the measure columns 3 and 4, the two-sheet file without a header, and the one-sheet file read
-/// without a header. Each case is read from `data/` with the inputs of the vector and compared exactly: the matrices
-/// value by value (NaN where the vector holds the nonfinite tag), the names, and the five row diagnostics.
-///
-/// Regression: a packaged workbook or a lesson read that no longer gives the documented data, names, or diagnostics,
-/// and a reader difference between DesignOptRs and DesignOptPy on the same files.
+/// The three reads of the workbook lesson give the DesignOptPy data, names, and row diagnostics exactly.
 #[test]
 fn packaged_workbooks_hold_the_documented_model_data() {
     let vectors = reference_vector("G155-model-data-workbook-layouts.json");

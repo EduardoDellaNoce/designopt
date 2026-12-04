@@ -38,13 +38,7 @@ fn close(actual: f64, expected: f64, what: &str) {
     );
 }
 
-/// Every case of `G128-constraint-reference-arrow.json` gives the recorded arrow start,
-/// displacement, and visibility (relative `1e-12`, flags exact), the recorded symmetric
-/// logarithmic decision and its threshold, and the recorded tolerance-line decision. The SVG holds
-/// screen coordinates only, so this test reads the private rules.
-///
-/// Regression: an arrow drawn below the 0.03 threshold, an arrow that starts at another corner,
-/// or a violation axis whose wide-range or tolerance-line decision differs from DesignOptPy.
+/// The reference arrow and violation-axis decisions match the reference vectors.
 #[test]
 fn constraint_reference_arrow_follows_reference_vectors() {
     let file = vectors("G128-constraint-reference-arrow.json");

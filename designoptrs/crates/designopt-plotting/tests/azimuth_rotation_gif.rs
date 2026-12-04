@@ -1,6 +1,5 @@
-//! Protects the GIF file of an azimuth turn: its frame count, frame delays, loop, its bytes for
-//! every thread count, and the previous file after a failed export. Run with `cargo test -p
-//! designopt-plotting --features gif-export`.
+//! GIF export of an azimuth turn: frame count, delays, loop, bytes per thread count, and failures.
+//! Run with `cargo test -p designopt-plotting --features gif-export`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,8 +25,7 @@ fn reference_vector(name: &str) -> Value {
         .expect("reference vector is JSON")
 }
 
-/// The 12 edges of the box [0, 2] x [0, 1] x [0, 0.5] and one point at the corner (2, 1, 0.5),
-/// the scene of the rotation frame tests.
+/// Return the box [0, 2] x [0, 1] x [0, 0.5] as 12 edges and one point at the corner (2, 1, 0.5).
 fn box_scene() -> Scene3d {
     let corner = |c: usize| {
         [
@@ -78,13 +76,7 @@ fn decode(path: &Path) -> (Vec<u16>, gif::Repeat) {
     (delays, decoder.repeat())
 }
 
-/// Every case of `G199-rotation-gif-timing.json` gives the DesignOptPy frame count, the stored
-/// delay of every frame in hundredths of a second, and the loop count of the looping extension:
-/// `Repeat::Infinite` for loop 0, `Repeat::Finite(n)` otherwise. A case without `gif_options`
-/// passes `gif = None`; its `duration` key becomes `frame_delay_milliseconds` and its `loop` key
-/// `loop_count`. The box scene on a 320 by 240 pixel figure; the decoded values compare exactly.
-///
-/// Regression: a different delay rule, a dropped or repeated frame, or a missing loop extension.
+/// Every case of `G199-rotation-gif-timing.json` gives the DesignOptPy frames, delays, and loop.
 #[test]
 fn rotation_gif_timing_matches_the_reference_vector() {
     let scene = box_scene();
@@ -98,6 +90,7 @@ fn rotation_gif_timing_matches_the_reference_vector() {
             frames_per_second: number(&case["frames_per_second"]),
             ..AzimuthRotationOptions::default()
         };
+        // The Python keys `duration` and `loop` map to `frame_delay_milliseconds` and `loop_count`.
         let gif = case.get("gif_options").map(|keys| GifOptions {
             frame_delay_milliseconds: keys.get("duration").map(number),
             loop_count: keys
@@ -133,12 +126,7 @@ fn rotation_gif_timing_matches_the_reference_vector() {
     }
 }
 
-/// A turn of 10 frames of the box scene on a 320 by 240 pixel figure, written with 2 threads
-/// (batches of 8 and 2 frames) and with 3 threads (one batch of 10 frames), gives the bytes and
-/// the summary counts of the turn written with one thread.
-///
-/// Regression: frames written out of order, lost or repeated at a batch boundary, or pixels that
-/// depend on the thread that built them.
+/// A 10-frame turn written with 2 or 3 threads has the bytes and counts of the one-thread file.
 #[test]
 fn rotation_gif_bytes_do_not_depend_on_the_thread_count() {
     let scene = box_scene();
@@ -168,6 +156,7 @@ fn rotation_gif_bytes_do_not_depend_on_the_thread_count() {
     };
     let (serial, counts) = write(1);
     assert_eq!(counts.0, 10);
+    // Two threads write batches of 8 and 2 frames, three threads one batch of 10 frames.
     for workers in [2, 3] {
         let (parallel, parallel_counts) = write(workers);
         assert!(parallel == serial, "{workers} threads changed the bytes");
@@ -175,15 +164,7 @@ fn rotation_gif_bytes_do_not_depend_on_the_thread_count() {
     }
 }
 
-/// A failed export keeps the previous file and leaves no temporary file: an invalid explicit
-/// delay of 0 ms (fails in validation, before the writer exists), a turn of one frame at 0.001
-/// frames per second (its default delay of 1,000,000 ms exceeds the 16-bit GIF field), and a
-/// primitive limit below the 13 primitives of the scene (the writer exists, and the first frame
-/// fails in the renderer). Each gives an input error; the file still holds `b"previous"`, and the
-/// folder holds no other file.
-///
-/// Regression: a failed export destroying the previous animation or leaving a temporary file, or
-/// a delay above the 16-bit GIF field written silently.
+/// A failed rotation GIF export keeps the previous file and leaves no temporary file.
 #[test]
 fn failed_rotation_gif_keeps_the_previous_file() {
     let scene = box_scene();
@@ -208,6 +189,8 @@ fn failed_rotation_gif_keeps_the_previous_file() {
         max_points: 5,
         ..small()
     };
+    // The cases fail in validation, at the 16-bit delay field (1,000,000 ms), and in the renderer
+    // (the scene has 13 primitives).
     for (case, rotation, plot, gif) in [
         ("zero delay", &short, small(), Some(&zero_delay)),
         ("delay above the GIF field", &slow, small(), None),

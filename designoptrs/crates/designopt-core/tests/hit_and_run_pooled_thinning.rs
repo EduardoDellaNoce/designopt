@@ -33,17 +33,10 @@ fn pooled_chain(bounds: &DesignBox, count: usize) -> designopt_core::Result<HitA
 }
 
 /// Pooled standardized distance selects the same thinning states in any coordinate unit.
-///
-/// The chain runs in unit box coordinates, so the same seed gives the same states in the boxes `[0, 1]^2` and
-/// `[0, 1000] x [0, 1]`. Pooled standardized distance divides each coordinate difference by the pooled standard
-/// deviation of that coordinate, so the factor 1000 cancels and every selection is the same.
-/// The second run's first coordinate divided by 1000 equals the first run's (absolute tolerance `1e-9`), and
-/// the second coordinates are equal (same tolerance).
-///
-/// Regression: thinning that ignores the pooled statistics, for example a plain Euclidean selection, in which
-/// the wide first coordinate dominates the distances.
 #[test]
 fn pooled_standardized_thinning_is_invariant_to_coordinate_units() {
+    // The chain runs in unit box coordinates, so one seed gives the same states in both boxes. The pooled
+    // standard deviation cancels the factor 1000; a plain Euclidean selection would follow the wide coordinate.
     let unit = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
     let wide = DesignBox::new(array![0.0, 0.0], array![1000.0, 1.0]).unwrap();
     let first = pooled_chain(&unit, 20).unwrap().samples;
@@ -57,15 +50,11 @@ fn pooled_standardized_thinning_is_invariant_to_coordinate_units() {
 }
 
 /// A pooled statistic that cannot be estimated stops the chain with an input error.
-///
-/// The box `[0, 1] x [2, 2]` fixes the second coordinate, so every pooled row has the same second value and the
-/// pooled variance of that coordinate is zero. The second returned sample needs the first max-distance selection,
-/// which returns `InvalidInput`.
-///
-/// Regression: a singular estimate replaced silently by another metric or by a zero distance.
 #[test]
 fn pooled_thinning_reports_a_singular_statistic() {
+    // The fixed second coordinate has zero pooled variance.
     let bounds = DesignBox::new(array![0.0, 2.0], array![1.0, 2.0]).unwrap();
+    // The second returned sample needs the first max-distance selection.
     let result = pooled_chain(&bounds, 3);
     assert!(
         matches!(result, Err(DesignOptError::InvalidInput(_))),

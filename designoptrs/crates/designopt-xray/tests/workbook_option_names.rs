@@ -37,9 +37,7 @@ fn read(workbook: &WorkbookData) -> designopt_xray::Result<XRayConfig> {
     )
 }
 
-/// Protects exact option names: snake_case names map to their fields, and any other name fails, blank or not.
-/// The regression is a reader that accepts spelling variants, or that skips an unknown name when its value is blank.
-/// Regression: the two readers accepted different Boolean and enumerated text for the same option.
+/// Option names must match exactly, and values follow the shared literal grammar and the DesignOptPy checks.
 #[test]
 fn other_options_names_are_exact_and_checked_before_values() {
     let workbook = crash_workbook();
@@ -117,11 +115,7 @@ fn other_options_names_are_exact_and_checked_before_values() {
     assert!(read(&with_option(&workbook, "monitor", CellValue::Number(1.0))).is_err());
 }
 
-/// Every Other Options name of the DesignOptPy reader reads with a valid value: the evaluation batch size, the sampler
-/// options, the style, patch, and legend rows, and the physical limits. The native name `batch_size` fails, and a
-/// style key without a native element fails with its name and the native keys.
-/// Fixture: the shipped crash workbook (a model source without physical quantities) with one more row.
-/// Regression: a DesignOptPy workbook name is rejected by the native reader.
+/// Every Other Options name of the DesignOptPy reader reads, and a native-only or unknown style name fails with its name.
 #[test]
 fn shared_option_names_include_style_sampling_and_physical_limits() {
     let workbook = crash_workbook();
@@ -163,14 +157,7 @@ fn shared_option_names_include_style_sampling_and_physical_limits() {
     );
 }
 
-/// Protects the writer names: a written workbook uses the reader's names and reads back to the same options.
-/// The regression is a writer row that its own reader rejects, or a lost value.
-/// Regression: the reader accepted only JSON optimization options, and the writer lost them for DesignOptPy.
-/// Regression: the native sheet silently supplied a shared option value that DesignOptPy cannot see.
-/// Regression: the writer rounded a count above 2^53 to the nearest double instead of failing.
-/// Regression: the `optimization_options` cell could not hold `requirement_space`, so a workbook lost
-/// the requirement space of the optimization, and DesignOptPy read another one than this reader.
-/// Regression: the cell left out `leanness_order`, so a workbook lost a nondefault leanness order.
+/// A written workbook uses the reader's option names and reads back to the same options, and an inexact count fails.
 #[test]
 fn written_other_options_use_the_reader_names() {
     let mut config = read(&crash_workbook()).unwrap();

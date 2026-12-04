@@ -174,12 +174,7 @@ class NativeClassifierBehavior(unittest.TestCase):
                 self.assertEqual(details["constant_class"], observed)
 
     def test_svm_search_validation_selects_the_partition_of_the_search(self) -> None:
-        """Protect the search_validation option of the SVM classifier.
-
-        A supplied partition is the retained fold of each row, and a holdout search makes at most trials + 1 fits.
-        Keys of another method and an unknown method raise ValueError. Regression: the option is ignored, so the
-        default five-fold search runs, or a holdout record accepts k-fold keys.
-        """
+        """The SVM search_validation option selects the search partition and rejects keys of another method."""
         samples = np.array([[-4.0], [-3.0], [-2.0], [-1.0], [1.0], [2.0], [3.0], [4.0]])
         labels = np.array([False, False, False, False, True, True, True, True])
         folds = [0, 1, 0, 1, 0, 1, 0, 1]
@@ -193,6 +188,7 @@ class NativeClassifierBehavior(unittest.TestCase):
         holdout = Classifier("svm", options={"hyperparameter_trials": 3,
                              "search_validation": {"method": "holdout", "fraction": 0.25}})
         holdout.fit(samples, labels)
+        # A holdout search makes at most trials + 1 fits, fewer than the default five-fold search.
         self.assertLessEqual(cast(SvmFitDiagnostics, holdout.diagnostics)["estimator_fits"], 4)
         with self.assertRaisesRegex(ValueError, "fold_count"):
             Classifier("svm", options={"search_validation": cast(SvmSearchValidation, {"method": "holdout", "fold_count": 2})})

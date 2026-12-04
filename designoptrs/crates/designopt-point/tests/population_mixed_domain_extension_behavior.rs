@@ -575,8 +575,7 @@ fn pareto_rank_ties_and_independent_rejections_retain_their_evidence() {
 }
 
 #[test]
-/// Protects against a regression where infeasible designs rank by a sum or a norm of residual excess.
-/// The largest excess decides, and the result keeps the original residuals.
+/// The largest residual excess ranks infeasible designs, and the result keeps the original residuals.
 fn largest_excess_ranks_infeasible_designs_and_preserves_original_residuals() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let mut objective = |_: ArrayView1<'_, f64>| -> Result<f64> { Ok(0.0) };

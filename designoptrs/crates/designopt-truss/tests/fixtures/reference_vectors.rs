@@ -1,8 +1,4 @@
 //! Read the reference-vector files of this crate and compare results with their values.
-//!
-//! The files are strict JSON. A nonfinite number is the tag
-//! `{"state": "nonfinite", "value": "nan" | "positive_infinity" | "negative_infinity"}`.
-//! `tests/data/SOURCE-LICENSE.txt` names the DesignOptPy function that wrote each file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,6 +12,7 @@ use serde_json::Value;
 
 /// Read one file of `tests/data/reference-vectors` as JSON.
 pub fn reference_vector(name: &str) -> Value {
+    // `tests/data/SOURCE-LICENSE.txt` names the DesignOptPy function that wrote each file.
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors")
         .join(name);
@@ -28,6 +25,8 @@ pub fn number(value: &Value) -> f64 {
     if let Some(number) = value.as_f64() {
         return number;
     }
+    // The files are strict JSON, so a nonfinite number is the tag
+    // `{"state": "nonfinite", "value": "nan" | "positive_infinity" | "negative_infinity"}`.
     assert_eq!(value["state"], "nonfinite", "unknown value tag {value}");
     match value["value"].as_str() {
         Some("nan") => f64::NAN,
@@ -98,8 +97,7 @@ pub fn index_matrix(value: &Value) -> Array2<usize> {
         .expect("rectangular matrix")
 }
 
-/// Assert `|actual - expected| <= atol + rtol * |expected|` for every finite expected value.
-/// Infinities compare exactly, with their sign. NaN must be at the same positions.
+/// Assert `|actual - expected| <= atol + rtol * |expected|`, with exact infinities and NaN positions.
 pub fn assert_values_close(
     actual: impl IntoIterator<Item = f64>,
     expected: &[f64],

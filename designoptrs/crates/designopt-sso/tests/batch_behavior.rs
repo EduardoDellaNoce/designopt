@@ -225,8 +225,7 @@ fn box_batch_retention_changes_evidence_storage_without_changing_search_work()
     Ok(())
 }
 
-/// Box metrics hold the per-iteration series of DesignOptPy, normalized by the configured domain measure.
-/// Regression: only the final volume was normalized, and the series of interval sizes, change ratios, and label counts did not exist.
+/// Box metrics hold the per-iteration series normalized by the configured domain measure, not only the final volume.
 #[test]
 fn box_metrics_hold_series_normalized_by_the_configured_domain_measure() -> Result<()> {
     let domain = DesignBox::new(array![0.0, 0.0], array![2.0, 4.0])?;
@@ -270,8 +269,7 @@ fn box_metrics_hold_series_normalized_by_the_configured_domain_measure() -> Resu
     Ok(())
 }
 
-/// A non-finite domain measure keeps the completed run, and the matching metrics are unavailable.
-/// Regression: this summary failure returned an error and ended the batch stream.
+/// A non-finite domain measure keeps the completed run and marks the matching metrics unavailable instead of ending the batch.
 #[test]
 fn unavailable_summary_measure_keeps_the_completed_run() -> Result<()> {
     let domain = DesignBox::new(array![-1e308, -1e308], array![1e308, 1e308])?;
@@ -300,8 +298,7 @@ fn unavailable_summary_measure_keeps_the_completed_run() -> Result<()> {
     Ok(())
 }
 
-/// Component metrics hold total, normalized, ratio, and padding series, and keep the per-component uncertainty.
-/// Regression: component metrics held only the per-component measures of each iteration.
+/// Component metrics hold total, normalized, ratio, and padding series and keep the per-component uncertainty.
 #[test]
 fn component_metrics_hold_total_normalized_ratio_and_padding_series() -> Result<()> {
     let domain = DesignBox::new(array![0.0, 0.0], array![2.0, 4.0])?;
@@ -533,7 +530,7 @@ fn component_batch_initial_measure_limit_retains_unavailable_measure_and_zero_mo
     Ok(())
 }
 
-/// Protects the equalized-cases signal: limits that make two cases equal reach the caller.
+/// Limits that make two cases equal reach the caller as the equalized-cases signal.
 #[test]
 fn batch_stream_reports_cases_that_limits_make_equal()
 -> std::result::Result<(), Box<dyn std::error::Error>> {

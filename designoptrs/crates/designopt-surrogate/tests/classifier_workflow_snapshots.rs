@@ -1,4 +1,4 @@
-//! Full classifier snapshots, physical infinity signals, and retry work use the shared native learning controls.
+//! Classifier learning: full snapshots, physical infinity signals, and retry work.
 
 use designopt_core::{DesignBox, Result};
 use designopt_surrogate::*;
@@ -82,7 +82,7 @@ fn classifier_resume_rejects_changed_channel_before_sampler_evaluator_or_factory
     assert!(result.is_err());
 }
 
-/// Full checkpoints use an explicit independent provider. An exhausted first pool predicts every row before retrying.
+/// Full checkpoints use an explicit provider, and an exhausted first pool predicts every row before a retry.
 #[test]
 fn classifier_full_snapshot_retry_and_metadata_need_no_clone_bound() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();

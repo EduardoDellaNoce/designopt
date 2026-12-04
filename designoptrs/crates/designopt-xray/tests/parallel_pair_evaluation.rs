@@ -17,12 +17,11 @@ use rand::RngCore;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// The model of one run: the demo measures, or a model that stops at the first batch with a third
-/// coordinate outside the box, with an error or with a panic. Only the pairs that show the third
-/// coordinate draw such rows, so the second drawn pair stops.
+/// The model of one run: the demo measures, or a model that fails or panics at a third coordinate outside the box.
 #[derive(Clone, Copy)]
 enum Fixture {
     Measures,
+    // Only the pairs that show the third coordinate draw such rows, so the second drawn pair stops.
     Fails,
     Panics,
 }
@@ -70,12 +69,12 @@ fn model(fixture: Fixture) -> Box<dyn XRayEvaluator + Send> {
     }
 }
 
-/// Return the demo configuration with six matrix pairs: three drawn pairs of three batches each
-/// (16, 16, and 8 rows), and three pairs that reuse them.
+/// Return the demo configuration with three drawn matrix pairs of three batches each and three pairs that reuse them.
 fn matrix_configuration() -> XRayConfig {
     let mut config = demo::configuration().unwrap();
     config.projection_view = ProjectionView::Matrix;
     config.samples_per_pair = 40;
+    // 40 samples in batches of 16 give batches of 16, 16, and 8 rows.
     config.batch_size = 16;
     config
 }
@@ -87,8 +86,7 @@ fn comparable(result: ProjectionResult) -> serde_json::Value {
     value
 }
 
-/// Return the progress counts: evaluated rows, completed pairs, sampler calls, and returned
-/// sampler rows.
+/// Return the progress counts: evaluated rows, completed pairs, sampler calls, and returned sampler rows.
 fn counts(progress: &JobProgress) -> [usize; 4] {
     [
         progress.evaluated_rows,
@@ -98,9 +96,7 @@ fn counts(progress: &JobProgress) -> [usize; 4] {
     ]
 }
 
-/// Compute the projections of `domain` with `workers` threads and the model of `fixture`.
-/// Output: the result as JSON without its elapsed time, or the error text (`panic` for a panic),
-/// and the final progress counts.
+/// Compute the projections with `workers` threads; return the comparable result or the error text, and the counts.
 fn run(
     domain: &XRayDomain,
     workers: usize,
@@ -135,9 +131,7 @@ fn run_with_control(
     (result, counts(&control.progress().unwrap()))
 }
 
-/// Run one model projection job of `domain` with `registry` and `workers` threads, as the window
-/// does. Output: the result as JSON without its elapsed time, or the error text, and the final
-/// progress counts.
+/// Run one projection job with `workers` threads, as the window does; return the comparable result or error, and the counts.
 fn run_job(
     domain: &XRayDomain,
     registry: &EvaluatorRegistry,
@@ -169,18 +163,10 @@ fn run_job(
     (result, counts(&completion.progress.unwrap()))
 }
 
-/// Three workers give the samples, labels, records, counts, and first error of one worker.
-///
-/// The fixture has six matrix pairs: three drawn pairs of three batches each, and three pairs that
-/// reuse them. This protects the pair-order reduction of `compute_projections_in_parallel`: joining
-/// pairs in finishing order, drawing the samples in another order, or counting the work of pairs
-/// after the first failure or panic changes an output here.
-///
-/// Regression: the Random marker criterion with more workers must equal one worker. Its markers
-/// come from their own stream, so three workers give the result and counts of one worker, where
-/// the earlier rule rejected the criterion with an input error.
+/// Three workers give the samples, labels, records, counts, and first error of one worker, also with Random markers.
 #[test]
 fn three_workers_give_the_results_counts_and_first_error_of_one_worker() {
+    // Joining pairs in finishing order, drawing in another order, or counting work after the first failure changes an output.
     let mut config = matrix_configuration();
     let domain = XRayDomain::new(config.clone()).unwrap();
     let (serial, serial_counts) = run(&domain, 1, Fixture::Measures);
@@ -200,6 +186,7 @@ fn three_workers_give_the_results_counts_and_first_error_of_one_worker() {
         assert_eq!(parallel_counts, serial_counts);
     }
 
+    // Random markers come from their own stream, so more workers give the result of one worker.
     config.marker_criterion = Some(MarkerCriterion::Random);
     let random = XRayDomain::new(config).unwrap();
     let (serial, serial_counts) = run(&random, 1, Fixture::Measures);
@@ -210,35 +197,23 @@ fn three_workers_give_the_results_counts_and_first_error_of_one_worker() {
     assert_eq!(parallel_counts, serial_counts);
 }
 
-/// With two workers and three drawn pairs, a later pair that panics leaves a model instance for
-/// every earlier pair.
-///
-/// Regression (review finding B2-003): a pair that panics keeps its model instance. A later pair
-/// could then borrow the last free instance before it saw the failure, while an earlier pair still
-/// waited for one. The earlier pair then failed with "no free model instance", and the run gave
-/// that worker error instead of the first pair and the panic of the second pair, as one worker
-/// does. The exact interleaving needs the operating system to pause the first thread before it
-/// borrows an instance, so this test runs the schedule that two workers give without such a pause.
+/// With two workers, a later pair that panics leaves a model instance for every earlier pair (review finding B2-003).
 #[test]
 fn a_later_panic_leaves_a_model_instance_for_every_earlier_pair() {
     let domain = XRayDomain::new(matrix_configuration()).unwrap();
     let serial = run(&domain, 1, Fixture::Panics);
     assert_eq!(serial, (Err("panic".into()), [40, 1, 2, 80]));
+    // The exact race needs the operating system to pause the first thread; this runs the schedule without that pause.
     assert_eq!(run(&domain, 2, Fixture::Panics), serial);
 }
 
-/// A cancellation after some reported progress stops three workers where one worker stops.
-///
-/// Regression (review finding B2-004): the replay of phase 3 checked the control only before reused
-/// pairs and at its end. A cancellation after the first completed pair then still recorded and
-/// counted the next drawn pair, with counts [80, 2, 2, 80] instead of the [40, 1, 1, 40] of one
-/// worker. The progress observer cancels right after the counts reach a given state, before the
-/// next check, so each case has one exact serial stop.
+/// A cancellation after some reported progress stops three workers where one worker stops (review finding B2-004).
 #[test]
 fn a_cancellation_after_reported_progress_stops_where_one_worker_stops() {
     /// Return whether the progress has reached the state after which the observer cancels.
     type Reached = fn(&JobProgress) -> bool;
     let domain = XRayDomain::new(matrix_configuration()).unwrap();
+    // The observer cancels right after a state, before the next check, so each case has one exact serial stop.
     // The state after which the observer cancels, and the counts at the stop of one worker.
     let cases: [(Reached, [usize; 4]); 4] = [
         (|progress| progress.completed_pairs == 1, [40, 1, 1, 40]),
@@ -264,9 +239,7 @@ fn a_cancellation_after_reported_progress_stops_where_one_worker_stops() {
     }
 }
 
-/// A model that rejects a third coordinate outside the box, as `measures_inside_third_box` does.
-/// Before each accepted batch, it waits until some instance has rejected a batch, and then 50 ms
-/// more. So, on several threads, the first drawn pair still runs after a later pair has failed.
+/// A `measures_inside_third_box` model whose accepted batches wait for a rejection by any instance.
 struct WaitsForLaterFailure {
     failed: Arc<(Mutex<bool>, Condvar)>,
 }
@@ -295,12 +268,7 @@ impl XRayEvaluator for WaitsForLaterFailure {
     }
 }
 
-/// A later pair that fails while the first pair still runs lets the first pair finish.
-///
-/// Regression (review finding B1-003): a stop that applies to every pair after any failure can
-/// skip an earlier pair. Phase 3 then reports an internal error and fewer counts instead of the
-/// error and the counts of one worker. Here the first pair evaluates its second and third batches
-/// only after the second drawn pair has failed, and the job must still give the serial result.
+/// A later pair that fails while the first pair still runs lets the first pair finish (review finding B1-003).
 #[test]
 fn a_later_failed_pair_lets_every_earlier_pair_finish() {
     let mut config = matrix_configuration();
@@ -327,6 +295,7 @@ fn a_later_failed_pair_lets_every_earlier_pair_finish() {
             }),
         )
         .unwrap();
+    // The waiting model evaluates the later batches of the first pair only after the second drawn pair fails.
     let serial = run_job(&domain, &serial_registry, 1);
     assert_eq!(serial, (Err(REJECTED.into()), [40, 1, 2, 80]));
     assert_eq!(run_job(&domain, &waiting_registry, 3), serial);
@@ -358,12 +327,7 @@ impl ProjectionSampler for CancelsInSecondCall {
     }
 }
 
-/// A custom sampler that cancels the job stops a job of three workers where one worker stops.
-///
-/// Regression (review finding B1-004): when all samples are drawn before the first model call,
-/// the cancellation of the second sampler call comes before the evaluation of the first pair.
-/// The job then stopped with the counts [0, 0, 1, 40] instead of [40, 1, 2, 80]: one worker
-/// evaluates the first pair before it draws the second one.
+/// A custom sampler that cancels the job stops three workers where one worker stops (review finding B1-004).
 #[test]
 fn a_cancelling_custom_sampler_stops_where_one_worker_stops() {
     let mut config = matrix_configuration();
@@ -386,6 +350,7 @@ fn a_cancelling_custom_sampler_stops_where_one_worker_stops() {
             ),
         )
         .unwrap();
+    // One worker evaluates the first pair before it draws the second one, so it does not stop at [0, 0, 1, 40].
     let serial = run_job(&domain, &registry, 1);
     assert_eq!(
         serial,
@@ -422,11 +387,7 @@ impl XRayEvaluator for RecordedMeasures {
     }
 }
 
-/// A live input observer runs on the job thread, in the call order of one worker.
-///
-/// Regression (review finding B1-005): the batch checks of the worker threads called the live
-/// observer of the caller. The observer then ran on worker threads, at the same time as other
-/// calls, and out of the serial order of observer and model calls.
+/// A live input observer runs on the job thread, in the call order of one worker (review finding B1-005).
 #[test]
 fn a_live_input_observer_runs_on_the_job_thread_in_serial_order() {
     let calls: Arc<Mutex<Vec<Call>>> = Arc::default();

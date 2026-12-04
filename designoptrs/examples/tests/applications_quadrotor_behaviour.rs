@@ -4,13 +4,13 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use designopt_core::DesignOptError;
 use designopt_examples::applications::{
     CatalogueHull, CatalogueTolerance, FleetConfig, QuadrotorCatalogues, QuadrotorComponent,
     QuadrotorConfig, QuadrotorModel, QuadrotorOptions, battery_cost, drone_individual_design_model,
     drone_individual_design_model_with_options, esc_cost, frame_cost, motor_cost, propeller_cost,
     quadrotor_uav_model, quadrotor_uav_model_with_options, reference_quadrotor_design,
 };
-use designopt_core::DesignOptError;
 use designopt_regions::GeometryWorkPolicy;
 use ndarray::{Array2, Axis, Slice, array};
 
@@ -233,16 +233,14 @@ fn native_point_hulls_preserve_convex_geometry_and_reject_degeneracy() {
     );
 }
 
-/// Compare every empirical single-component cost to source-formula constants and retain unused input validation.
-///
-/// The 5-inch frame costs `2.7722 * 25 + 18.855 = 88.16` (hand computation; Rust gives `88.16000000000001`), within
-/// the relative tolerance `2e-12` of `close`.
-/// Regression: a changed cost constant, such as a frame constant with two exchanged digits.
+/// Every empirical single-component cost matches its source-formula constant and ignores unused columns.
 #[test]
 fn empirical_costs_match_source_constants_and_ignore_unused_columns() {
     let designs = reference_quadrotor_design();
     let expected = [
         26.4725529883469,
+        // The 5-inch frame: 2.7722 * 25 + 18.855 = 88.16 by hand. Rust gives 88.16000000000001,
+        // within the relative tolerance `2e-12` of `close`.
         88.16,
         157.433001599407,
         82.8971,
@@ -377,7 +375,6 @@ fn checked_inputs_and_numeric_failures_never_become_fake_feasibility() {
 }
 
 /// Write one facet file in the catalogue CSV format: the exact header, then one row per facet.
-/// Values use Rust's shortest round-trip text, which a reader turns back into the same binary64 value.
 fn write_facet_file(folder: &std::path::Path, component: QuadrotorComponent, hull: &CatalogueHull) {
     let mut text = designopt_examples::applications::catalogue_csv_header(component).join(",");
     text.push('\n');
@@ -390,6 +387,7 @@ fn write_facet_file(folder: &std::path::Path, component: QuadrotorComponent, hul
         let fields: Vec<String> = point
             .iter()
             .chain(normal.iter())
+            // The shortest round-trip text reads back as the same binary64 value.
             .map(|value| format!("{value:?}"))
             .collect();
         text.push_str(&fields.join(","));
@@ -398,8 +396,7 @@ fn write_facet_file(folder: &std::path::Path, component: QuadrotorComponent, hul
     std::fs::write(folder.join(component.catalogue_filename()), text).unwrap();
 }
 
-/// Protects the catalogue file format: a folder of five facet files loads with exact values and per-file counts.
-/// The regression is a lost or rounded value, a swapped point/normal half, or a wrong file or column name.
+/// A folder of five catalogue facet files loads with exact values and per-file facet counts.
 #[test]
 fn catalogue_folder_loads_exact_facets_from_the_five_files() {
     use designopt_examples::applications::load_quadrotor_catalogues;
@@ -451,11 +448,12 @@ fn catalogue_folder_loads_exact_facets_from_the_five_files() {
     );
 }
 
-/// Protects the format checks: a wrong header, a bad value, a zero normal, or a missing file fails with a typed error.
-/// The regression is a file that loads with columns in the wrong place or with a silent default value.
+/// A wrong header, a bad value, a zero normal, or a missing catalogue file fails with a typed error.
 #[test]
 fn catalogue_files_reject_wrong_headers_values_and_missing_files() {
-    use designopt_examples::applications::{catalogue_hull_from_csv_records, load_quadrotor_catalogues};
+    use designopt_examples::applications::{
+        catalogue_hull_from_csv_records, load_quadrotor_catalogues,
+    };
     use designopt_io::csv::CsvOptions;
     let records = |rows: &[&str]| -> Vec<Vec<String>> {
         rows.iter()
@@ -568,7 +566,6 @@ fn voltage_limits_speed_and_fleet_forwarding_preserves_physical_responses() {
 }
 
 /// The score-reusing model returns the plain model results for repeated, changed, and remembered blocks.
-/// This regression protects the reuse contract: reuse changes work only, never scores or responses.
 #[test]
 fn score_reusing_model_equals_the_plain_model_for_repeated_blocks() {
     let catalogues = analytic_boundaries(2.0, 6000.0);

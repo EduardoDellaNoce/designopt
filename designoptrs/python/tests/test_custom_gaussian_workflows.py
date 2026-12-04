@@ -22,11 +22,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
     """Keep callback priors and Python exception identity through native fitting and prediction."""
 
     def test_covariance_optimizer_generator_copies_controls_and_keeps_actual_work_separate(self) -> None:
-        """Native likelihood queries remain synchronous, with copied controls and absent reported work preserved.
-
-        Regression (typed record): `GaussianCallbackOptimizerProvenance` names another key than the
-        runtime key `native-callback`.
-        """
+        """A covariance optimizer generator receives copied controls, and its absent reported work stays absent."""
         from designoptrs import with_gaussian_covariance_optimizer
         from designoptrs.contracts import (
             GaussianCovarianceGradientEvaluation, GaussianCovarianceGradientQuery,
@@ -386,13 +382,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
         self.assertIsInstance(learning["model"], CallbackSurrogate)
 
     def test_callable_candidates_join_the_family_search_by_position_name(self) -> None:
-        """Protect callable entries of kernel_candidates and basis_candidates.
-
-        A callable affine trend joins the basis axis under the name python_trend_1 (its list position), and the
-        family search scores it beside the built-in zero basis. A fixed trend together with a callable basis list
-        raises ValueError. Regression: callable entries are rejected as unknown names, or they get another name,
-        or the typed provenance records name other keys than the runtime kebab-case keys.
-        """
+        """Callable kernel and basis candidates join the family search under their list-position names."""
         calls: list[int] = []
 
         def affine(samples: FloatArray) -> FloatArray:
@@ -411,6 +401,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
         # The native serializer names the provenance variants in kebab case.
         bases: list[object] = [score["basis"] for score in output["model_selection_scores"]]
         self.assertIn({"builtin-trend": "zero"}, bases)
+        # The callable is entry 1 of basis_candidates, so its name is python_trend_1.
         self.assertIn({"native-callback": {"name": "python_trend_1"}}, bases)
         kernels: list[object] = [score["kernel"] for score in output["model_selection_scores"]]
         self.assertIn({"builtin-covariance": "squared_exponential"}, kernels)
@@ -421,12 +412,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
             Surrogate("gaussian-process", options={"basis_candidates": [affine]}, trend=affine)
 
     def test_per_output_starts_fit_each_output_from_its_own_vector(self) -> None:
-        """Protect the nested list form of the nonlinear initial_parameters option.
-
-        One start per output lets the outputs use parameter vectors of different lengths: a constant for the
-        first output and an affine response for the second. A start count other than the output count raises
-        ValueError at the fit. Regression: the nested list is rejected or flattened into one shared start.
-        """
+        """Nested initial_parameters give each nonlinear output its own start, and a wrong start count raises."""
 
         def response(parameters: FloatArray, samples: FloatArray) -> FloatArray:
             """Return a constant for one parameter and an affine response for two parameters."""
@@ -437,6 +423,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
 
         samples = [[0.0], [1.0], [2.0]]
         measures = [[3.0, 1.0], [3.0, 3.0], [3.0, 5.0]]
+        # A constant start for output 0 and an affine start for output 1 have different lengths.
         model = Surrogate("nonlinear", options={"initial_parameters": [[0.0], [0.0, 0.0]],
                           "fit_failure_action": "error"}, response=response)
         model.fit(samples, measures)

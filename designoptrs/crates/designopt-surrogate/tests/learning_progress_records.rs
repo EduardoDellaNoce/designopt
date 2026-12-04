@@ -1,7 +1,7 @@
-//! Protect the progress records that the learning workflow writes through the `log` facade.
-//!
-//! `log::set_logger` installs one backend for the whole test process and cannot be undone,
-//! so this file holds exactly one test. No other test of this binary sees the capture or its level.
+//! Progress records that the learning workflow writes through the `log` facade.
+
+// `log::set_logger` installs one backend for the whole test process and cannot be undone,
+// so this file holds exactly one test. No other test of this binary sees the capture or its level.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -78,8 +78,8 @@ impl SurrogateModel for EchoModel {
 }
 
 /// Return true when `text` is one stage time: a nonnegative finite number in the general format.
-/// The token may hold only the characters `0-9 . e + -`, as the `%.3g` text of DesignOptPy does.
 fn is_stage_time(text: &str) -> bool {
+    // The token may hold only the characters `0-9 . e + -`, as the `%.3g` text of DesignOptPy does.
     !text.is_empty()
         && text
             .chars()
@@ -89,8 +89,7 @@ fn is_stage_time(text: &str) -> bool {
             .is_ok_and(|value| value.is_finite() && value >= 0.0)
 }
 
-/// Replace each stage time `<number> s` in `message` with `T s`, and check that each replaced token is a stage time.
-/// A stage time follows `evaluation `, `fitting `, or `proposal ` and precedes ` s`.
+/// Replace each checked stage time `<number> s` that follows a stage label in `message` with `T s`.
 fn mask_stage_times(message: &str) -> String {
     let mut masked = String::new();
     let mut rest = message;
@@ -114,21 +113,13 @@ fn mask_stage_times(message: &str) -> String {
     masked
 }
 
-/// A top-down workflow writes the DesignOptPy learner records in the DesignOptPy order: the initial fit with its
-/// stage times, a warning for the round without a scheduled request, the start and end of the requesting round
-/// with its three stage times, and the summary with the stop reason.
-///
-/// Fixture: the unit box, the initial design `0.5`, the upper limit `0.5`, two iterations, no limit requests, and
-/// exploration every second iteration. The two exploration requests of iteration 2 (interval and upper exterior)
-/// both return `0.25`, so the novelty filter keeps one design. The evaluator returns the design as its response.
-/// Each stage time `T` must be a nonnegative finite number in the general format. The rest of each text is exact.
-///
-/// Regression: lost round progress, lost stage times, a lost skip warning, or a text that differs from DesignOptPy.
+/// A top-down workflow writes the DesignOptPy learner records, with stage times and a skipped-round warning, in order.
 #[test]
 fn top_down_workflow_records_skipped_rounds_and_round_stage_times() {
     log::set_logger(&CAPTURE).unwrap();
     log::set_max_level(LevelFilter::Trace);
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    // The two exploration requests of iteration 2 both return 0.25, so the novelty filter keeps one design.
     let mut selector = |_: &ScheduledRegionalRequest<'_, '_>, _: &mut dyn RngCore| {
         Ok(LearningWorkflowSelection::from(CandidateSelection {
             designs: array![[0.25]],
@@ -143,6 +134,7 @@ fn top_down_workflow_records_skipped_rounds_and_round_stage_times() {
         ResponseLimits::broadcast(f64::NEG_INFINITY, 0.5, 1).unwrap(),
     );
     strategy.individual_limit_cadence = IndividualLimitCadence::Disabled;
+    // Without limit requests, iteration 1 has no scheduled request.
     strategy.exploration_cadence = Some(2);
     strategy.exploration_selector = Some(&mut selector);
     let options = LearningWorkflowOptions {
@@ -179,6 +171,7 @@ fn top_down_workflow_records_skipped_rounds_and_round_stage_times() {
         .filter(|(_, target, _)| target == "designopt_surrogate::learning_controls")
         .map(|(level, _, message)| (*level, mask_stage_times(message)))
         .collect();
+    // Each stage time is masked as `T`. The rest of each text is exact.
     let expected = [
         (
             Level::Info,

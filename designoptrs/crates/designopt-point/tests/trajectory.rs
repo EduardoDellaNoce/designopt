@@ -9,17 +9,7 @@ use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, steepes
 use designopt_point::trajectory::RetainedTrajectory;
 use ndarray::{ArrayView1, array};
 
-/// A gradient trajectory starts with the initial design at iteration 0 and keeps the retained
-/// iteration numbers and the design of each retained gradient.
-///
-/// Fixture: steepest descent on `(x0 - 1)^2 + 10 (x1 + 2)^2` from `[4, 3]` in `[-5, 5]^2`, with
-/// retained history and derivatives and `history_stride: 2`. The unequal curvatures make steepest
-/// descent zigzag over several iterations, so the retained record numbers have gaps (an isotropic
-/// quadratic converges in one step). Expect `iterations[0] == 0`, the initial design in row 0, the
-/// record iteration numbers with their gaps, designs, and scalars copied unchanged, and each
-/// retained gradient at the starting design of its record. Comparisons are exact, because the
-/// trajectory copies values.
-/// Regression: renumbered sparse history, or a gradient attached to the wrong design.
+/// A gradient trajectory starts with the initial design and keeps the retained iteration numbers and gradient designs.
 #[test]
 fn gradient_trajectory_keeps_the_initial_design_and_retained_iteration_numbers() -> Result<()> {
     let bounds = PointBounds::new(array![-5.0, -5.0], array![5.0, 5.0])?;
@@ -28,6 +18,7 @@ fn gradient_trajectory_keeps_the_initial_design_and_retained_iteration_numbers()
     let options = LocalOptions {
         retain_history: true,
         retain_derivatives: true,
+        // Unequal curvatures make steepest descent zigzag, so the retained record numbers have gaps.
         history_stride: 2,
         objective_tolerance: 1e-14,
         gradient_tolerance: 1e-10,

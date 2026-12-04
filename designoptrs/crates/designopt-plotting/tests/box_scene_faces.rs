@@ -15,11 +15,7 @@ fn corner_set(points: &[[f64; 3]]) -> Vec<[u64; 3]> {
     set
 }
 
-/// The default style draws the twelve edges of the cuboid between its eight corners and no
-/// face; with an opacity above zero, two triangles per face cover exactly the six faces of the
-/// DesignOptPy `plot_box` (`G020-box-faces.json`, compared as corner sets, exactly).
-///
-/// Regression: a missing or wrong face.
+/// The default box draws the twelve cuboid edges, and an opacity above zero adds the six faces.
 #[test]
 fn box_scene_has_the_twelve_edges_of_the_cuboid() {
     let (lower, upper) = ([0.0, 2.0, -1.0], [1.0, 4.0, 0.0]);
@@ -82,8 +78,6 @@ fn box_scene_has_the_twelve_edges_of_the_cuboid() {
 }
 
 /// Reversed and nonfinite bounds are input errors.
-///
-/// Regression: a box with a negative extent or a missing bound drawn as geometry.
 #[test]
 fn box_scene_rejects_reversed_or_nonfinite_bounds() {
     let style = BoxSceneStyle::default();
@@ -94,8 +88,6 @@ fn box_scene_rejects_reversed_or_nonfinite_bounds() {
 }
 
 /// `dimensions` selects the displayed coordinates in the given order.
-///
-/// Regression: corners built from the first three coordinates whatever the selection.
 #[test]
 fn box_scene_selects_the_requested_coordinates() {
     let lower = [0.0, 10.0, 20.0, 30.0];

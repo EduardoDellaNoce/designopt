@@ -1,8 +1,5 @@
-//! Protect the input files that a saved run copies into its `Files` folder.
-//!
-//! These tests live in their own test binary: the run logger sends every record to every active run of the
-//! process, so the missing-file warning here would add lines to the exactly counted transcripts of
-//! `run_output_options.rs` if both ran in one binary.
+//! Protect the input files that a saved run copies into its `Files` folder. A separate test binary keeps
+//! the missing-file warning out of the exactly counted transcripts of `run_output_options.rs`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -43,12 +40,7 @@ impl Drop for ScratchFolder {
     }
 }
 
-/// A saved run copies each found archive file to `Files/<relative name>` with the same bytes, and it records
-/// a warning for a name that no search folder holds.
-///
-/// Other runs of this test process can add records to the transcript, so the test checks only `contains`.
-///
-/// Regression: lost input provenance, or a missing file that fails the run or leaves no warning.
+/// A saved run copies each found archive file below `Files` and warns about a missing one without failing.
 #[test]
 fn archived_input_files_are_copied_below_the_files_folder() {
     let source = ScratchFolder::new("source");
@@ -68,6 +60,7 @@ fn archived_input_files_are_copied_below_the_files_folder() {
 
     let copied = fs::read(folder.join(ARCHIVE_FOLDER).join("inputs/table.csv")).unwrap();
     assert_eq!(copied, b"a,b\n1,2\n");
+    // Other runs of this test process can add records to the transcript, so check only `contains`.
     let transcript = fs::read_to_string(folder.join(CONSOLE_OUTPUT_FILE)).unwrap();
     assert!(
         transcript.contains("archive file missing.csv was not found"),
@@ -75,10 +68,7 @@ fn archived_input_files_are_copied_below_the_files_folder() {
     );
 }
 
-/// An archive name that leaves its search folder, through `..` or as an absolute path, is an input error,
-/// and the run creates no run folder.
-///
-/// Regression: path traversal out of a search folder, or a run folder left behind by an input error.
+/// An archive name that leaves its search folder is an input error, and the run creates no run folder.
 #[test]
 fn archive_names_outside_the_search_folder_are_input_errors_before_the_run_folder_exists() {
     let source = ScratchFolder::new("outside-source");

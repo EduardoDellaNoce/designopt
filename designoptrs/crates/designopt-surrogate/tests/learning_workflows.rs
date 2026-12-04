@@ -1,4 +1,4 @@
-//! Behavior checks for resumed models, single-draw initialization, snapshots, and per-output request schedules.
+//! Learning workflows: resumed models, single-draw initialization, snapshots, and per-output request schedules.
 
 use designopt_core::{DesignBox, Result};
 use designopt_surrogate::*;
@@ -120,7 +120,7 @@ fn fitted_model_resume_keeps_exterior_history_without_initial_work() {
     assert_eq!(result.stop_reason, LearningStopReason::EvaluationBudget);
 }
 
-/// Initial sampling draws once and retains its first distinct row. Final parameter snapshots occur before update and stream without retained history.
+/// Initial sampling draws once and keeps its first distinct row, and final snapshots precede the update and stream.
 #[test]
 fn distinct_initialization_and_final_snapshot_preserve_actual_work() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -264,7 +264,7 @@ fn distinct_initialization_and_final_snapshot_preserve_actual_work() {
     );
 }
 
-/// Split requests preserve source ordering; all requests share one ledger and the runner removes cross-request duplicates.
+/// Split requests keep source order and share one ledger, and the runner removes cross-request duplicates.
 #[test]
 fn scheduled_limits_and_exteriors_share_ledger_and_continue_empty_rounds() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -349,7 +349,7 @@ fn scheduled_limits_and_exteriors_share_ledger_and_continue_empty_rounds() {
     assert!(calls.borrow()[5..].iter().all(|row| row.4 == 6));
 }
 
-/// Skipped rounds do no acquisition work. The final checkpoint belongs to the last productive scheduled round.
+/// Skipped rounds do no acquisition work, and the final checkpoint belongs to the last productive scheduled round.
 #[test]
 fn skipped_schedule_keeps_last_requesting_checkpoint_independent_of_updates() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -421,12 +421,12 @@ fn skipped_schedule_keeps_last_requesting_checkpoint_independent_of_updates() {
     );
 }
 
-/// Regression: top-down `stop_without_progress` must stop at an empty requested round, never at an unscheduled round.
-/// Rounds 2, 4, and 6 explore; round 4 repeats the design of round 2. The default reaches round 6.
+/// Top-down `stop_without_progress` stops at an empty requested round, never at an unscheduled round.
 #[test]
 fn top_down_stop_without_progress_ends_only_at_an_empty_requested_round() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     for stop_without_progress in [false, true] {
+        // Rounds 2, 4, and 6 explore, and round 4 repeats the design of round 2. The default reaches round 6.
         let mut selector = |request: &ScheduledRegionalRequest<'_, '_>, _: &mut dyn RngCore| {
             Ok(proposal(if request.iteration == 6 { 0.75 } else { 0.25 }).into())
         };

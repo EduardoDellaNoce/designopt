@@ -1,6 +1,5 @@
-//! Protects the figure-free comparison data of batches: the metric series with their masks and
-//! statuses, the box measure normalization, and the one-option sensitivity selections, against
-//! the DesignOptPy reference vectors.
+//! Protect the figure-free batch comparison data against the DesignOptPy reference vectors: metric series
+//! with masks and statuses, box measure normalization, and one-option sensitivity selections.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -77,8 +76,7 @@ fn close(actual: f64, expected: f64, relative: f64) -> bool {
         || (actual - expected).abs() <= relative * expected.abs()
 }
 
-/// Build declared batch cases from the vector cases: `id`, `reference_id` (empty for none), and
-/// numeric `options`.
+/// Build declared batch cases from the `id`, `reference_id`, and numeric `options` of the vector cases.
 fn declared_cases(value: &Value) -> Vec<BatchCase<BatchConfiguration>> {
     value
         .as_array()
@@ -155,8 +153,7 @@ fn box_metrics(history: Option<Vec<BoxIterationMetrics>>, final_measure: f64) ->
     }
 }
 
-/// Build box run metrics from a vector metric record (`cumulative_evaluations`, `purity`,
-/// `measure_before_trim`, optional `final_measure`).
+/// Build box run metrics from one vector metric record.
 fn vector_box_metrics(value: &Value) -> BoxRunMetrics {
     let cumulative = indices(&value["cumulative_evaluations"]);
     let purity = numbers(&value["purity"]);
@@ -230,10 +227,9 @@ fn vector_component_metrics(value: &Value) -> ComponentRunMetrics {
     }
 }
 
-/// Assert that one series equals a vector series: values within relative `1e-12` (NaN equals
-/// NaN), masks, status, and ID exactly. The vectors hold no `run_status` (precomputed metrics in
-/// DesignOptPy), so it is not compared.
+/// Assert that one series equals a vector series: values within relative `1e-12`, masks, status, and ID exactly.
 fn assert_series(actual: &BatchMetricSeries, expected: &Value, case: &str) {
+    // The vectors hold no `run_status` (DesignOptPy precomputes the metrics), so it is not compared.
     assert_eq!(actual.id, expected["id"].as_str().expect("id"), "{case}");
     for (values, key) in [
         (&actual.measure, "measure"),
@@ -273,17 +269,12 @@ fn assert_series(actual: &BatchMetricSeries, expected: &Value, case: &str) {
     );
 }
 
-/// The series functions reproduce the DesignOptPy vectors: the four box cases `full`, `gap`,
-/// `empty`, and `missing` (statuses `available`, `available`, `unavailable`,
-/// `processed-unavailable`), the selection `["missing", "full"]` in case order, and the three
-/// normalization choices of a component batch (sampled box measure 20, returned box measure 5,
-/// given box measure 10), box series included. Values compare with relative tolerance `1e-12`
-/// (NaN equals NaN); masks, statuses, IDs, and `normalization` presence compare exactly.
-///
-/// Regression: series that differ from DesignOptPy, missing evidence read as zero, or a wrong
-/// divisor.
+/// The metric series and normalization choices reproduce the DesignOptPy vectors, and missing evidence never reads as zero.
 #[test]
 fn metric_series_match_the_reference_vectors() {
+    // The box cases `full`, `gap`, `empty`, and `missing` have the statuses `available`, `available`, `unavailable`,
+    // and `processed-unavailable`. The component normalizations divide by the sampled box measure 20, the
+    // returned box measure 5, and the given box measure 10.
     let vector = reference_vector("G042-box-metric-series.json");
     for case in vector["cases"].as_array().expect("cases") {
         let name = case["name"].as_str().expect("name");
@@ -357,12 +348,7 @@ fn metric_series_match_the_reference_vectors() {
     }
 }
 
-/// A box run without retained history (`history: None`) and one with an empty history are
-/// `unavailable` with empty vectors, not series of zeros, and a box measure without history is
-/// rejected for the default stage. Fixture: one case `a` with `history: None`, one case `b` with
-/// an empty history. Statuses compare exactly.
-///
-/// Regression: a fabricated zero for an unretained history, or a divisor taken from no evidence.
+/// A box run without history or with an empty history gives `unavailable` empty series, not zeros, and no box-measure divisor.
 #[test]
 fn unretained_history_is_unavailable_not_zero() {
     let cases = vec![
@@ -394,8 +380,7 @@ fn unretained_history_is_unavailable_not_zero() {
     ));
 }
 
-/// Assert that the selections equal the vector selections: indices, IDs, names, and sources
-/// exactly; values within relative `1e-12`.
+/// Assert that the selections equal the vector selections: values within relative `1e-12`, other fields exactly.
 fn assert_selections(actual: &[SensitivitySelection], expected: &Value, case: &str) {
     let expected = expected.as_array().expect("selections");
     assert_eq!(actual.len(), expected.len(), "{case}: {actual:?}");
@@ -445,15 +430,7 @@ fn assert_selections(actual: &[SensitivitySelection], expected: &Value, case: &s
     }
 }
 
-/// The selections reproduce the DesignOptPy vectors: the declared `gain`/`other` fixture, two
-/// reference groups with a tie (`OptionValues::Declared`), and three executed fixtures
-/// (`OptionValues::ExecutedBox`): equalized and separated `maximum_iterations`, and a `growth_rate`
-/// selection with equalized iterations. Each executed record is `prepare_box_options` of the
-/// vector's box batch-table column values over `BoxSsoOptions::default()`. Indices and sources
-/// compare exactly; values with relative tolerance `1e-12`.
-///
-/// Regression: selections that differ from DesignOptPy, or a false option effect that the case
-/// limits removed.
+/// The sensitivity selections reproduce the DesignOptPy vectors and drop option effects that the case limits remove.
 #[test]
 fn sensitivity_selections_match_the_reference_vectors() {
     let vector = reference_vector("G043-sensitivity-selections-declared.json");
@@ -464,6 +441,8 @@ fn sensitivity_selections_match_the_reference_vectors() {
             sensitivity_selections(&cases, OptionValues::Declared).expect("declared selections");
         assert_selections(&selections, &case["expected"]["selections"], name);
     }
+    // Each executed record is `prepare_box_options` of the vector's box batch-table column values over
+    // `BoxSsoOptions::default()`.
     let vector = reference_vector("G043-sensitivity-selections-executed.json");
     for case in vector["cases"].as_array().expect("cases") {
         let name = case["name"].as_str().expect("name");

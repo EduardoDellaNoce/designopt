@@ -81,9 +81,7 @@ fn penalty_and_barrier_keep_physical_objectives_and_first_order_evidence() -> Re
     Ok(())
 }
 
-/// Hock-Schittkowski 71 reaches its known minimum 17.014 from its standard start.
-/// Protects against a rounding-level outward step component at an active bound limiting the merit
-/// search to step zero, which stopped at an infeasible design.
+/// SQP reaches the known Hock-Schittkowski 71 minimum when a rounding-level step component points out of an active bound.
 #[test]
 fn sqp_step_at_an_active_bound_reaches_the_known_minimum() -> Result<()> {
     let bounds = PointBounds::new(array![1.0, 1.0, 1.0, 1.0], array![5.0, 5.0, 5.0, 5.0])?;
@@ -109,8 +107,7 @@ fn sqp_step_at_an_active_bound_reaches_the_known_minimum() -> Result<()> {
     Ok(())
 }
 
-/// A rejected Hessian difference probe keeps the last curvature, so explicit rejection does not end SQP.
-/// Protects against the exact-Hessian route raising an error where every other route returns a status.
+/// A rejected Hessian difference probe keeps the last curvature, so SQP returns a status instead of an error.
 #[test]
 fn sqp_keeps_its_curvature_when_a_hessian_probe_is_rejected() -> Result<()> {
     let bounds = PointBounds::new(array![-3.0], array![3.0])?;
@@ -254,9 +251,6 @@ fn feasible_start_recovers_an_interior_without_an_objective() -> Result<()> {
 }
 
 /// A changed final physical callback invalidates cached first-order evidence.
-///
-/// The model changes between calls, so the test turns observation reuse off: every observation
-/// is then fresh, and the final independent check sees the changed residual.
 #[test]
 fn final_independent_residual_check_rejects_changed_physical_models() -> Result<()> {
     let bounds = PointBounds::new(array![0.0], array![0.0])?;
@@ -274,6 +268,7 @@ fn final_independent_residual_check_rejects_changed_physical_models() -> Result<
         &bounds,
         &mut constraints,
         &AugmentedLagrangianOptions {
+            // The model changes between calls, so every observation must be fresh.
             reuse_observations: false,
             ..Default::default()
         },
@@ -436,9 +431,7 @@ fn moving_asymptotes_preserves_free_optimization_with_large_fixed_coordinates() 
     Ok(())
 }
 
-/// Protect the reference defaults: penalty subproblems use differential evolution, which needs
-/// finite bounds, and augmented Lagrangian subproblems use quasi-Newton, which accepts them.
-/// A seeded rerun must repeat exactly.
+/// Penalty subproblems default to differential evolution and augmented-Lagrangian subproblems to quasi-Newton, repeatably.
 #[test]
 fn default_inner_solvers_follow_the_reference_methods() -> Result<()> {
     let run_penalty = |lower: f64, seed: u64| {
@@ -493,9 +486,7 @@ fn default_inner_solvers_follow_the_reference_methods() -> Result<()> {
     Ok(())
 }
 
-/// Protect against an uncounted row probe: an omitted tolerance gets its rows from the first counted
-/// residual call, so the callback count equals the reported count, and a zero budget makes no call.
-/// A multiplier seed still needs the matching row count, and it is checked once that count is known.
+/// An omitted tolerance takes its row count from the first counted residual call, so every residual call is counted.
 #[test]
 fn omitted_tolerance_counts_every_residual_call() -> Result<()> {
     let bounds = PointBounds::new(array![-2.0], array![2.0])?;
@@ -576,16 +567,6 @@ fn omitted_tolerance_counts_every_residual_call() -> Result<()> {
 }
 
 /// A custom equality penalty replaces `h^2` in the subproblem and in its recorded multiplier.
-///
-/// Fixture: minimize `(x - 2)^2` subject to `h(x) = x - 1 = 0` on `[-5, 5]` from `x = 0`, factor `0.5`,
-/// one outer iteration, and the quasi-Newton inner solver. With `P_e(h) = h^4` the subproblem
-/// `(x - 2)^2 + 2 (x - 1)^4` has its minimum at `x = 1.5`, and the multiplier is
-/// `P_e'(0.5) / 0.5 = 4 * 0.5^3 / 0.5 = 1`. The default `h^2` gives `x = 4/3` and `2 * (1/3) / 0.5 = 4/3`.
-/// Both modes build the same subproblem, because the problem has no inequality. Tolerances: the point
-/// within `1e-4`, the multiplier within relative `1e-4`. A function that returns `-1` is an input error.
-///
-/// Regression: the equality penalty or its multiplier stays fixed to the squared formula, or one mode
-/// ignores the supplied function.
 #[test]
 fn custom_equality_penalty_changes_the_subproblem_and_its_multiplier() -> Result<()> {
     let bounds = PointBounds::new(array![-5.0], array![5.0])?;
@@ -616,6 +597,8 @@ fn custom_equality_penalty_changes_the_subproblem_and_its_multiplier() -> Result
         )
     };
     for mode in [PenaltyMode::Exterior, PenaltyMode::Barrier] {
+        // With factor 0.5, `(x - 2)^2 + 2 (x - 1)^4` has its minimum at `x = 1.5`, and the multiplier is
+        // `P_e'(0.5) / 0.5 = 1`. The default `h^2` gives `x = 4/3` and the multiplier `4/3`.
         let quartic = PenaltyFunction::new(|h| Ok(h.mapv(|v| v.powi(4))));
         let custom = run(mode, Some(quartic))?;
         let record = &custom.history[0];

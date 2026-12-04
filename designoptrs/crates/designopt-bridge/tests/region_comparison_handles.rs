@@ -32,10 +32,7 @@ fn interval(lower: f64, upper: f64) -> Value {
     ))
 }
 
-/// Region comparisons accept a borrowed native counterpart and one object on both sides.
-///
-/// Protects the borrowed path of `geometry_change` and `is_subset`: a native counterpart gives the expected
-/// evidence, and one object passed on both sides must not report `Busy` from a second borrow.
+/// `geometry_change` and `is_subset` accept a borrowed native counterpart and one object on both sides.
 #[test]
 fn region_comparisons_accept_borrowed_and_aliased_counterparts() {
     let registry = Registry::standard();
@@ -67,6 +64,7 @@ fn region_comparisons_accept_borrowed_and_aliased_counterparts() {
         field(&evidence, "change").as_real().expect("finite change")
     };
     assert!((compare(full_object, &inner) - 0.4).abs() < 1e-12);
+    // One object on both sides must not report `Busy` from a second borrow.
     assert_eq!(compare(full_object, &full), 0.0);
     let subset = |object, container: &Value| {
         registry

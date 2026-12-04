@@ -50,12 +50,7 @@ fn close(actual: f64, expected: f64) -> bool {
     (actual - expected).abs() <= 1e-12 * expected.abs().max(1.0)
 }
 
-/// `trim_box` reports the rows of the requested exclusions inside the selected box, as DesignOptPy does: the worked
-/// one-dimensional case, where row 2 shares the coordinate of a viable row and stays inside; a two-dimensional case
-/// where every exclusion leaves; and an empty order. Tolerance: indices, counts, and flags exact; box and measure
-/// relative `1e-12`. A `start_box` tagged unavailable means the strict bounding box of all rows.
-///
-/// Regression: callers cannot find which rejected rows remain inside the trimmed box.
+/// `trim_box` reports the rows of the requested exclusions inside the selected box, as DesignOptPy does.
 #[test]
 fn trim_box_residual_indices_match_the_python_reference_vectors() -> Result<()> {
     let vector = reference_vector("G004-residual-exclusion-indices.json");
@@ -78,6 +73,7 @@ fn trim_box_residual_indices_match_the_python_reference_vectors() -> Result<()> 
                 .map(|value| value.as_bool().expect("flag")),
         );
         let order = indices(&case["order"]);
+        // A `start_box` tagged unavailable means the strict bounding box of all rows.
         let start = if case["start_box"].get("state").is_some() {
             trimming_bounding_box(samples.view())?
         } else {
@@ -129,15 +125,10 @@ fn trim_box_residual_indices_match_the_python_reference_vectors() -> Result<()> 
 }
 
 /// A component trim reports the rows inside the selected product that are not acceptable, and their count agrees.
-///
-/// Two one-variable planar components cover `[0, 1]^2` and hold the rows `(0.2, 0.5)`, `(0.8, 0.5)`, `(0.5, 0.5)`,
-/// `(0.5, 0.5)`, and `(0.9, 0.9)`. Rows 2 and 4 are rejected. Row 2 lies between the viable rows 0 and 1 in the first
-/// coordinate, shares the second coordinate with them, and coincides with viable row 3. Membership includes the
-/// boundary, so no cut can exclude row 2 and keep row 3, and row 2 stays inside. Row 4 can leave. The fixture is the
-/// one of the DesignOptPy test of the same name, with single passes.
-/// Regression: the component trim reports a count without the rows, or rows that disagree with the count.
 #[test]
 fn component_residual_indices_match_the_count() -> Result<()> {
+    // Row 2 coincides with viable row 3, and membership includes the boundary, so no cut can exclude row 2 and
+    // keep row 3. Row 4 can leave. The fixture is that of the DesignOptPy test of the same name.
     let domain = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;
     let layout = ComponentLayout::new(vec![vec![0], vec![1]], 2)?;
     let regions = initialize_component_regions(

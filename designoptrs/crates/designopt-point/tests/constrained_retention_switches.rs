@@ -28,12 +28,7 @@ enum Method {
     Penalty,
 }
 
-/// Run one method on its fixture after `change` edits the common options.
-///
-/// SLP and SQP minimize `(x1 - 1)^2 + (x2 - 1)^2` with `x1 + x2 - 1 <= 0` on `[-2, 2]^2` from `[0, 0]`; MMA solves the
-/// same model on `[0, 2]^2` from `[0.2, 0.2]`. The augmented Lagrangian and penalty minimize `(x - 2)^2` with
-/// `x - 1 = 0` on `[-3, 3]` from `[0]`, both with a quasi-Newton inner solver. Output is the result and a copy of
-/// every record that the progress callback observed.
+/// Run one method on its fixture after `change` edits the common options, and return every observed record.
 fn run(
     method: Method,
     change: impl Fn(&mut ConstrainedOptions),
@@ -124,17 +119,6 @@ fn run(
 }
 
 /// The retention switches drop their evidence and keep the point, objective, status, counts, and every observed record.
-///
-/// Each method runs once with default options and once with each switch: `retain_derivatives: false`,
-/// `retain_inner_results: false`, and `history_limit: Some(0)`. Both runs give equal `point`, `objective_value`,
-/// `status`, `n_iterations`, and `counts`, and the progress callback observes the same records (iteration, point,
-/// objective). Under its switch, `linearization`, `SqpDiagnostics::curvature_matrix`, the MMA coefficients, and
-/// `inner_result` are `None`, the SLP elastic LP records keep no tableau, and `Some(0)` leaves the history empty.
-/// In the default run, each SLP, SQP, and MMA linearization belongs to the design before its iteration: the previous
-/// record's point, or the start.
-///
-/// Regression: a retention switch changes the run, a disabled history hides records from progress callbacks, or a
-/// switch keeps the evidence that it should drop.
 #[test]
 fn retention_switches_keep_the_constrained_run() -> Result<()> {
     let switches: [(&str, OptionsChange); 3] = [

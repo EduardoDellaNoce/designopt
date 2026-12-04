@@ -11,10 +11,7 @@ use crate::{
 use designopt_io::workbook::CellValue;
 use ndarray::array;
 
-/// With two data rows per sheet, a stored panel of five rows gives the sheets `Results`, `Results 2`, `Results 3`,
-/// and `Columns`. Each results sheet starts with the same header row, and the data rows keep their order: 2, 2,
-/// and 1 rows. Fixture: two variables on [0, 1] and five stored rows inside the design space.
-/// Regression: rows beyond the grid limit of one sheet are dropped, or a continuation sheet has no header.
+/// Results rows beyond the per-sheet limit continue on numbered sheets, each with the header, in order.
 #[test]
 fn rows_continue_on_new_sheets() {
     let variables = ["x", "y"]

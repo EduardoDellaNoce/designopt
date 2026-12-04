@@ -60,13 +60,7 @@ fn assert_close(actual: f64, expected: f64, tolerance: f64, context: &str) {
     );
 }
 
-/// The normalized panels match DesignOptPy for finite bounds, one infinite bound, equal bounds,
-/// and a constant unbounded history, including the "history range" flags and the final-minus-current
-/// differences.
-///
-/// Fixture: `G122-design-normalization.json`. Tolerance: absolute `1e-12`; flags compare exactly.
-/// Regression: drift from the DesignOptPy normalization, for example a fixed coordinate that is
-/// not mapped to zero or a history range used for a bounded coordinate.
+/// The normalized panels and differences match DesignOptPy for every kind of bound.
 #[test]
 fn normalized_histories_match_the_reference_vectors() {
     let vectors = reference_vectors("G122-design-normalization.json");
@@ -102,11 +96,7 @@ fn normalized_histories_match_the_reference_vectors() {
     }
 }
 
-/// The display limits of one design coordinate match DesignOptPy `_design_limits` (bounds first,
-/// padded history extremes for infinite bounds, widened equal limits).
-///
-/// Fixture: `G122-display-limits.json`. Tolerance: relative `1e-12`.
-/// Regression: a design axis built from an infinite bound or a collapsed range.
+/// The display limits of one design coordinate match DesignOptPy `_design_limits`.
 #[test]
 fn display_limits_match_the_reference_vectors() {
     let vectors = reference_vectors("G122-display-limits.json");
@@ -126,12 +116,7 @@ fn display_limits_match_the_reference_vectors() {
     }
 }
 
-/// The contour levels match DesignOptPy `_contour_levels`: quantile levels when the rule gives at
-/// least two, otherwise the count fallback; explicit levels stay unchanged. Exact decimal ties round
-/// to even, as Python does (`[0, 1, 1.25, 4]` with three levels gives `[0.75, 1.12, 1.94]`).
-///
-/// Fixture: `G122-quantile-contour-levels.json`. Comparison: exact (three significant digits).
-/// Regression: drift from the quantile rule, or a "levels at quantiles" key without quantile levels.
+/// The contour levels match DesignOptPy `_contour_levels`, with decimal ties rounded to even.
 #[test]
 fn quantile_levels_match_the_reference_vectors() {
     let vectors = reference_vectors("G122-quantile-contour-levels.json");
@@ -174,11 +159,7 @@ fn quantile_levels_match_the_reference_vectors() {
     );
 }
 
-/// The arrow displacements match DesignOptPy: scaled by the grid spans, shortened at the grid
-/// edge, and zero for a zero gradient or a zero scale.
-///
-/// Fixture: `G122-gradient-arrow-displacement.json`. Tolerance: absolute `1e-12`.
-/// Regression: an arrow head outside the grid, or a displacement that ignores the spans.
+/// The arrow displacements match DesignOptPy, scaled by the grid spans and shortened at the edge.
 #[test]
 fn arrow_displacements_match_the_reference_vectors() {
     let vectors = reference_vectors("G122-gradient-arrow-displacement.json");
@@ -202,8 +183,7 @@ fn arrow_displacements_match_the_reference_vectors() {
     }
 }
 
-/// Assert that two matrices agree within an absolute tolerance, where a NaN expectation requires
-/// NaN.
+/// Assert that two matrices agree within an absolute tolerance; a NaN expectation requires NaN.
 fn assert_matrix_close(actual: &Array2<f64>, expected: &Array2<f64>, context: &str) {
     assert_eq!(actual.dim(), expected.dim(), "{context}");
     for (a, e) in actual.iter().zip(expected.iter()) {
@@ -215,15 +195,7 @@ fn assert_matrix_close(actual: &Array2<f64>, expected: &Array2<f64>, context: &s
     }
 }
 
-/// The scalarized-objective columns match DesignOptPy `_scalarized_columns`: masked `+inf`,
-/// final-minus-current differences, scaled normalization, and normalized differences.
-///
-/// Fixture: `G124-scalarized-objective-views.json` (a constant column and a masked entry, a final
-/// row with an unavailable value, a column without a finite value, and a range below the smallest
-/// normal double next to a range at the `1e307` magnitude limit). Tolerance: absolute `1e-12`; a
-/// NaN expectation requires NaN.
-/// Regression: overflow or a lost range in normalization, an infinite difference from an
-/// unavailable final value, or a masked value drawn.
+/// The scalarized-objective columns match DesignOptPy `_scalarized_columns`.
 #[test]
 fn scalarized_columns_match_the_reference_vectors() {
     let vectors = reference_vectors("G124-scalarized-objective-views.json");
@@ -244,18 +216,13 @@ fn scalarized_columns_match_the_reference_vectors() {
 }
 
 /// The arrow of the retained gradient policy has the DesignOptPy displacement.
-///
-/// Fixture: the selected record of `G132-retained-gradient-selection.json` (origin `[0.2, -0.4]`,
-/// gradient `[3, 4]`, grid box `[-1, 1]^2`, scale 0.25). The case without a usable record has no
-/// displacement and is skipped here (the selection is tested in `designopt-point`). Tolerance:
-/// absolute `1e-12`.
-/// Regression: a retained arrow drawn with another length or direction than DesignOptPy draws.
 #[test]
 fn retained_arrow_displacement_matches_the_reference_vectors() {
     let vectors = reference_vectors("G132-retained-gradient-selection.json");
     let mut checked = 0;
     for case in vectors["cases"].as_array().unwrap() {
         let expected = &case["expected"];
+        // The case without a usable record has no arrow; `designopt-point` tests the selection.
         if expected["displacement"]["state"] == "unavailable" {
             continue;
         }
@@ -279,12 +246,7 @@ fn retained_arrow_displacement_matches_the_reference_vectors() {
     assert_eq!(checked, 1);
 }
 
-/// The history tick rule matches DesignOptPy `_history_ticks`: every unique coordinate up to the
-/// cap, otherwise evenly spread positions that keep both ends, with halves rounded up.
-///
-/// Fixture: `G133-history-ticks.json` (sparse history, the half-way case `0..5` with cap 3, a cap
-/// above the count, even steps, one coordinate). Comparison: exact.
-/// Regression: invented iteration labels, a lost endpoint, or halves rounded to even.
+/// The history tick rule matches DesignOptPy `_history_ticks`, with halves rounded up.
 #[test]
 fn history_ticks_match_the_reference_vectors() {
     let vectors = reference_vectors("G133-history-ticks.json");
@@ -299,14 +261,7 @@ fn history_ticks_match_the_reference_vectors() {
     }
 }
 
-/// The Pareto view orders the archive stably by the first objective, rings exactly the population
-/// rows that equal no archive row, colors over the DesignOptPy value range, and states the
-/// magnification of fitted axes with the DesignOptPy panel heading.
-///
-/// Fixture: `G125-pareto-archive-order.json`. Comparison: exact for order and membership; relative
-/// `1e-12` for the value range and the ratio. Each line of the DesignOptPy design-panel title appears
-/// in the native note.
-/// Regression: an unsorted front, a ringed archive member, or a wrong magnification note.
+/// The Pareto archive order, rings, color range, and magnification note match DesignOptPy.
 #[test]
 fn pareto_archive_rules_match_the_reference_vectors() {
     let vectors = reference_vectors("G125-pareto-archive-order.json");
@@ -359,18 +314,7 @@ fn pareto_archive_rules_match_the_reference_vectors() {
     }
 }
 
-/// The field band assignment gives no band to a cell with an unavailable corner: on a 3 by 3
-/// landscape `x + y` on nodes `0, 1, 2` with `+inf` at the center node, all four cells touch the
-/// center and stay unshaded; with `+inf` at the corner node `(0, 0)` only cell `[0, 0]` stays
-/// unshaded, and the three others keep the band of their finite corner mean. A cell of large finite
-/// corners whose sum overflows keeps the band of its mean.
-///
-/// Fixture: band edges `[0, 2, 4]`, and edges `[0, 5e307, 1e308]` for the 2 by 2 landscape
-/// `[[5e307, 5.2e307], [5.4e307, 5.6e307]]` (mean `5.3e307`, band 1). Exact comparison (band
-/// indices).
-/// Regression: an unavailable value shaded as a band of the field, for example the darkest band of
-/// an infinite corner mean, which reads as a high value at a rejected design; or a finite cell left
-/// unshaded because its corner sum overflowed.
+/// Field bands leave cells with an unavailable corner unshaded and shade overflowing finite cells.
 #[test]
 fn field_bands_leave_cells_with_unavailable_corners_unshaded() {
     let edges = [0.0, 2.0, 4.0];

@@ -1,4 +1,5 @@
-//! Additional revision-2 behavior fixtures. Root executes after coherent integration.
+//! Protect panic poisoning, returned-callback release order, identity exhaustion,
+//! and typed error evidence across the C boundary.
 use super::*;
 use designopt_bridge::{
     Args, BridgeError, CallContext, Class, ERROR_DETAILS_SCHEMA, ErrorKind, Method, ObjectRef,
@@ -130,9 +131,10 @@ fn earlier_host_failure_survives_deferred_native_panic_and_object_poisoning() {
     );
 }
 
-/// Identity exhaustion never wraps or reissues an identifier. Use only a local allocator fixture.
+/// Identity exhaustion never wraps or reissues an identifier.
 #[test]
 fn exhausted_identity_space_stays_exhausted() {
+    // A local counter reaches exhaustion without changing the global handle allocator.
     let counter = AtomicUsize::new(usize::MAX - 1);
     assert_eq!(handles::reserve_identity(&counter).unwrap(), usize::MAX - 1);
     assert_eq!(
@@ -235,7 +237,7 @@ fn typed_error_details_are_owned_pure_copies_and_preserve_real_bits() {
     assert_eq!(data[2].to_bits(), (-0.0_f64).to_bits());
 }
 
-/// An error without evidence returns owned None; wrong-thread details access reads no payload.
+/// An error without evidence returns owned None, and wrong-thread details access reads no payload.
 #[test]
 fn absent_error_details_and_wrong_thread_access_have_distinct_signals() {
     let _fixture = Fixture::new();
@@ -358,10 +360,7 @@ struct ReturningHost {
     request_panic: bool,
 }
 
-/// A returned callback is never invoked by these fixtures.
-///
-/// # Safety
-/// args/scope are borrowed for the call, and result is a writable output slot.
+/// Never runs, because these fixtures do not invoke a returned callback.
 unsafe extern "C-unwind" fn unused_returned_invoke(
     _user: *mut c_void,
     _args: *const DoptValue,
@@ -372,9 +371,6 @@ unsafe extern "C-unwind" fn unused_returned_invoke(
 }
 
 /// Observe whether the parent frame expired before returned callback storage drops.
-///
-/// # Safety
-/// user identifies the single transferred ReturnedReleaseProbe Box.
 unsafe extern "C-unwind" fn release_returned_probe(user: *mut c_void) {
     // SAFETY: Registration transferred this Box once; Host::drop releases it once.
     let probe = unsafe { Box::from_raw(user.cast::<ReturnedReleaseProbe>()) };
@@ -390,9 +386,6 @@ unsafe extern "C-unwind" fn release_returned_probe(user: *mut c_void) {
 }
 
 /// Return a fresh owned callback, optionally after swallowing a native scope panic.
-///
-/// # Safety
-/// user points to a live ReturningHost. scope is live during invoke; result is writable.
 unsafe extern "C-unwind" fn return_owned_callback(
     user: *mut c_void,
     _args: *const DoptValue,
@@ -455,10 +448,7 @@ unsafe extern "C-unwind" fn return_owned_callback(
     }
 }
 
-/// Release the one ReturningHost reference transferred by a successful registration.
-///
-/// # Safety
-/// user identifies the sole Box<ReturningHost> transferred to this callback.
+/// Release the one `ReturningHost` box transferred by a successful registration.
 unsafe extern "C-unwind" fn release_returning_host(user: *mut c_void) {
     // SAFETY: The fixture transfers this Box exactly once to the C API.
     drop(unsafe { Box::from_raw(user.cast::<ReturningHost>()) });

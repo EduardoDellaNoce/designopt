@@ -9,15 +9,9 @@ use designopt_examples::bead::BEAD_GRAVITY;
 use designopt_examples::bead_slide_solution_spaces::{BeadSlideStudyOptions, run_bead_slide_study};
 
 /// The small study orders the three times, groups the heights, and starts every search from one seed.
-///
-/// Fixture: the small settings of the DesignOptPy integration test: four heights, 100 grid points,
-/// one iteration per phase, 10 samples, 10 to 100 padding rows, and the other defaults. Tolerance:
-/// the straight-line time within `1e-12` relative of `sqrt(2*(16 + 4)/(9.8*2))`.
-///
-/// Regression: a minimum-time stage slower than its start or faster than the cycloid, wrong
-/// component groups, or methods that lose their common random numbers.
 #[test]
 fn small_bead_study_orders_times_and_shares_the_seed() -> Result<()> {
+    // The small settings of the DesignOptPy integration test.
     let options = BeadSlideStudyOptions {
         number_heights: 4,
         interpolation_points: 100,
@@ -47,13 +41,7 @@ fn small_bead_study_orders_times_and_shares_the_seed() -> Result<()> {
     Ok(())
 }
 
-/// Settings outside their domains are input errors before any work.
-///
-/// Fixture: one invalid field at a time: group size 4, one grid point, zero heights, padding 20 to
-/// 10, a zero travel-time limit, and a zero growth rate with iterations.
-///
-/// Regression: work that an invalid setting cannot use, such as searches whose point regions cannot
-/// grow with a zero growth rate.
+/// Each study setting outside its domain is an input error before any work.
 #[test]
 fn bead_study_rejects_invalid_settings_before_any_work() {
     let defaults = BeadSlideStudyOptions::default;
@@ -79,6 +67,7 @@ fn bead_study_rejects_invalid_settings_before_any_work() {
             travel_time_limit: Some(0.0),
             ..defaults()
         },
+        // Point regions cannot grow with a zero growth rate.
         BeadSlideStudyOptions {
             growth_rate: 0.0,
             ..defaults()

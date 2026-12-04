@@ -1,7 +1,4 @@
 //! Label-only corner membership gives the labels of the scored membership.
-//!
-//! It protects against a comparison path that disagrees with the signed differences on anchor
-//! coordinates, on envelope faces, on signed zeros, or in another dimension.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -13,7 +10,6 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 /// Random rows, rows on anchor coordinates, and rows on envelope faces get equal labels from both paths.
-/// It protects against a label-only path that differs from the scored labels at a tie or a face.
 #[test]
 fn labels_without_score_equal_scored_labels() {
     let mut rng = ChaCha8Rng::seed_from_u64(44);

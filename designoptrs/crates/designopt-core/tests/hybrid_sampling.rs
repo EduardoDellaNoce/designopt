@@ -139,7 +139,6 @@ fn nonconvex_holes_stay_rejected_by_the_final_proposal_check() {
 }
 
 /// The two rays of a directional move share predicate calls, and the optional batched initial ladder keeps every sample.
-/// Protects against one predicate call per ray probe, and against an initial-ladder option that changes returned rows.
 #[test]
 fn directional_ray_probes_share_calls_and_the_batched_ladder_keeps_samples() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();

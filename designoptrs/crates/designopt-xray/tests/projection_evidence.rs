@@ -186,11 +186,7 @@ fn native_optimization_commits_candidate_and_preserves_truthful_termination() {
     assert!(session.optimization_current());
 }
 
-/// The common bad class (`marker_criterion` `None`) computes exactly as `Some(Worst)`: with the same seed, every row
-/// has the same labels and violated requirement. A switch of the committed configuration from `Some(Worst)` to
-/// `None` keeps the projections current, because only the display of the bad classes changes.
-/// Fixture: the demo configuration with 32 samples per pair and seed 5.
-/// Regression: the common-color display changes the computed classes, or makes evidence stale.
+/// The common bad class (`marker_criterion` `None`) computes as `Some(Worst)`, so a switch keeps projections current.
 #[test]
 fn common_marker_criterion_computes_worst_and_keeps_evidence_current() {
     let mut config = demo::configuration().unwrap();
@@ -227,13 +223,7 @@ fn common_marker_criterion_computes_worst_and_keeps_evidence_current() {
     assert!(session.projections_current());
 }
 
-/// The configuration that the window displays (`with_display_from` of the producing configuration and the live one)
-/// takes the live marker criterion when both compute with the same rule: a switch from `Some(Worst)` to `None`
-/// shows the common bad class, and a switch from `None` to `Some(Worst)` shows the requirement classes again, both
-/// without a new computation. `Some(Random)` computes other markers, so the producing criterion stays.
-/// Fixture: the demo configuration, with only the marker criterion changed.
-/// Regression: after a switch between `Some(Worst)` and `None`, the plots and the legend of the window keep the
-/// classes of the producing criterion.
+/// The displayed marker criterion follows a switch between `Some(Worst)` and `None`, but not a switch to `Some(Random)`.
 #[test]
 fn displayed_marker_criterion_follows_a_switch_between_worst_and_none() {
     use designopt_xray::MarkerCriterion::{Random, Worst};

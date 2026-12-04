@@ -15,11 +15,7 @@ class CoreUtilitiesAndModelControls(unittest.TestCase):
     """Check small native utilities and model options through fixed inputs."""
 
     def test_affine_rank_and_position_conversion_follow_the_native_rules(self) -> None:
-        """Collinear points have rank one, and a full position outside the subset converts to NaN.
-
-        Regression: `compute_affine_rank` or `convert_index_base` is missing, a one-dimensional query does not keep
-        its shape, or an unavailable position becomes a number instead of NaN.
-        """
+        """Collinear points have rank one, and a full position outside the subset converts to NaN."""
         self.assertEqual(compute_affine_rank([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]]), 1)
         self.assertEqual(compute_affine_rank([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]), 2)
         mask = [True, False, True, True]
@@ -33,11 +29,7 @@ class CoreUtilitiesAndModelControls(unittest.TestCase):
             convert_index_base(mask, [0], "forward")  # type: ignore[arg-type]
 
     def test_empty_position_queries_keep_their_column_count(self) -> None:
-        """An empty query converts to empty positions with the query's column count and an all-False mask.
-
-        Regression: the binding infers the column count from the empty row list, so an empty vector panics and
-        a `(0, 3)` query returns `(0, 0)` positions and a mask without columns.
-        """
+        """An empty query converts to empty positions with the query's column count and an all-False mask."""
         mask = [True, False]
         vector = convert_index_base(mask, [], "subset-to-full")
         self.assertEqual(vector["positions"].shape, (0,))
@@ -48,11 +40,7 @@ class CoreUtilitiesAndModelControls(unittest.TestCase):
         self.assertFalse(matrix["mask"].any())
 
     def test_neural_validation_keys_reach_the_training(self) -> None:
-        """A held-out share records validation rows and losses; zero keeps the former diagnostics empty.
-
-        Regression: `validation_fraction` or `validation_patience` is rejected, or the five validation
-        diagnostics are missing.
-        """
+        """A held-out share records validation rows and losses, and a zero share leaves the validation diagnostics empty."""
         rng = np.random.default_rng(3)
         samples = rng.uniform(-1.0, 1.0, (40, 1))
         measures = np.sin(3.0 * samples)

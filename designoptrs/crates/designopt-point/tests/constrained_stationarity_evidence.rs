@@ -58,15 +58,7 @@ fn unavailable(value: &Value) -> bool {
     value["state"].as_str() == Some("unavailable")
 }
 
-/// The public check reproduces the verdict, measure, threshold, direction, activity, counts, and LP status of DesignOptPy.
-///
-/// The cases come from `tests/data/reference-vectors/G073-stationarity-evidence.json`, which the DesignOptPy check
-/// wrote. Each case has one inequality with the constraint tolerance of the case, analytic gradient and Jacobian
-/// providers, and the known residuals as `constraint_values`. Comparisons: `stationary`, the three activity masks,
-/// the counts, and the LP status exactly; `threshold` with relative `1e-15`; `measure` with relative `1e-10` and
-/// absolute `1e-12`; `direction` with absolute `1e-12` where the case gives it.
-///
-/// Regression: the native check diverges from DesignOptPy, or the activity, threshold, or multiplier rule changes.
+/// The public stationarity check reproduces the DesignOptPy verdict, measure, threshold, direction, activity, and counts.
 #[test]
 fn stationarity_check_matches_the_reference_evidence() -> Result<()> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -238,12 +230,7 @@ fn stationarity_check_matches_the_reference_evidence() -> Result<()> {
     Ok(())
 }
 
-/// The public check rejects invalid inputs before any model callback.
-///
-/// A point outside the bounds, a zero scale, residuals of the wrong width, and a negative multiplier each return
-/// `InvalidInput` with the documented message, and the counting objective and residual callbacks record no call.
-///
-/// Regression: invalid inputs reach the model or return a misleading verdict.
+/// The public stationarity check rejects invalid inputs before any model callback.
 #[test]
 fn stationarity_check_rejects_invalid_inputs_before_any_callback() -> Result<()> {
     let bounds = PointBounds::new(array![0.0, 0.0], array![1.0, 1.0])?;
@@ -312,14 +299,7 @@ fn stationarity_check_rejects_invalid_inputs_before_any_callback() -> Result<()>
     Ok(())
 }
 
-/// A check without residual rows does not call the Jacobian provider, and its evidence reports no Jacobian evaluation.
-///
-/// The bound-only problem `min x^2` on `[-1, 1]` is checked at `x = 0` with analytic gradient and Jacobian providers.
-/// The Jacobian provider counts its calls. The check is stationary with one gradient evaluation, zero Jacobian
-/// evaluations, and zero Jacobian provider calls, as in DesignOptPy.
-///
-/// Regression: the check calls the Jacobian provider without residual rows while its evidence reports no Jacobian
-/// evaluation.
+/// A stationarity check without residual rows does not call the Jacobian provider.
 #[test]
 fn bound_only_stationarity_check_calls_no_jacobian_provider() -> Result<()> {
     let bounds = PointBounds::new(array![-1.0], array![1.0])?;
@@ -357,15 +337,7 @@ fn bound_only_stationarity_check_calls_no_jacobian_provider() -> Result<()> {
     Ok(())
 }
 
-/// The public check reports a refused nonfinite probe value as `Numerical` and keeps a callback error as `Evaluation`.
-///
-/// The bound-only problem on `[-1, 1]` is checked at `x = 0` with the known objective value 0, so the objective runs
-/// only at the derivative probes, under the default `NonfiniteModelPolicy::Error`. An objective that returns positive
-/// infinity there gives `Numerical`, because the derivative is unavailable. An objective that returns an evaluation
-/// error there gives that error unchanged.
-///
-/// Regression: a refused nonfinite probe returns `Evaluation`, as a failed model would, or a callback error is
-/// reported as an unavailable derivative.
+/// The stationarity check reports a refused nonfinite probe as `Numerical` and keeps a callback error as `Evaluation`.
 #[test]
 fn stationarity_check_reports_a_refused_nonfinite_probe_as_numerical() -> Result<()> {
     let bounds = PointBounds::new(array![-1.0], array![1.0])?;
@@ -407,14 +379,6 @@ fn stationarity_check_reports_a_refused_nonfinite_probe_as_numerical() -> Result
 }
 
 /// A provider that recovers from a refused nonfinite probe leaves a later callback error as `Evaluation`.
-///
-/// The problem with `x - 2 <= 0` on `[-1, 1]` is checked at `x = 0` with the known objective value 0, under the
-/// default `NonfiniteModelPolicy::Error`. The objective returns positive infinity, so the policy refuses the one
-/// probe of the analytic gradient provider, and the provider receives `Numerical`. When the provider recovers and
-/// returns a gradient, the Jacobian provider fails with an evaluation error, and the check returns that error
-/// unchanged. When the provider returns the refusal, the check returns `Numerical`.
-///
-/// Regression: a recovered refused probe turns a later callback error into `Numerical`.
 #[test]
 fn stationarity_check_keeps_a_callback_error_after_a_recovered_refused_probe() -> Result<()> {
     let bounds = PointBounds::new(array![-1.0], array![1.0])?;
@@ -475,22 +439,12 @@ fn stationarity_check_keeps_a_callback_error_after_a_recovered_refused_probe() -
     Ok(())
 }
 
-/// The public check applies its step mode, typical magnitudes, and row cap with the meanings of `ConstrainedOptions`.
-///
-/// The objective `f = x1^3 + x2^3` has no derivative callback, accepts row batches, and records the row count of each
-/// `evaluate_rows` call. The bound-only problem on `[-10, 10]^2` is checked at `[2, 2]` with the known objective 16
-/// and `gradient_step = 2^-6`, so every probe is exact. The central difference of `x^3` with step `h` is exactly
-/// `3 x^2 + h^2`, so the gradient shows the step that the check used: the absolute step `h = 2^-6` gives
-/// `12 + 2^-12`; the relative step with `typical_x = 1` gives `h = 2^-6 * max(2, 1)` and `12 + 2^-10`; per-coordinate
-/// `typical_x = [1, 8]` gives `[12 + 2^-10, 12 + 2^-6]` (absolute tolerance `1e-10`). Without a row cap the objective
-/// receives one call of 4 rows; with `Some(3)` it receives calls of 3 and 1 rows and gives the same gradient bits.
-/// `Some(0)` returns `InvalidInput` before any call.
-///
-/// Regression: the public Rust check ignores a derivative control, or applies it with a meaning other than the
-/// meaning of the solver option of the same name.
+/// The public stationarity check applies its step mode, typical magnitudes, and row cap as `ConstrainedOptions` does.
 #[test]
 fn stationarity_check_honors_its_derivative_controls() -> Result<()> {
     let bounds = PointBounds::new(array![-10.0, -10.0], array![10.0, 10.0])?;
+    // The central difference of `x^3` with step `h` is exactly `3 x^2 + h^2`,
+    // so the gradient at `x = 2` shows the step that the check used.
     let step = 2.0_f64.powi(-6);
     let run = |check: StationarityCheck<'_>| -> (Result<Array1<f64>>, Vec<usize>) {
         let calls = RefCell::new(Vec::new());
@@ -580,12 +534,6 @@ fn stationarity_check_honors_its_derivative_controls() -> Result<()> {
 }
 
 /// A constrained result keeps the evidence of the final check, and that evidence agrees with the status.
-///
-/// SLP solves `min (x1 - 1)^2 + (x2 - 1)^2` subject to `x1 + x2 - 1 <= 0` on `[-2, 2]^2` from `[0, 0]`. With the
-/// default options the evidence is present, its verdict equals `status == Converged`, its linearization belongs to
-/// the returned design, and the scalar result fields equal the evidence. With `verify: false` no evidence exists.
-///
-/// Regression: the result hides the evidence, or the evidence disagrees with the status.
 #[test]
 fn constrained_results_keep_the_evidence_of_their_verdict() -> Result<()> {
     for verify in [true, false] {

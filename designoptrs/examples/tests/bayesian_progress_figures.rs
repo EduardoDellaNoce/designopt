@@ -64,9 +64,7 @@ fn assert_pairs_close(actual: &[[f64; 2]], expected: &[[f64; 2]], what: &str) {
     assert_close(&flat(actual), &flat(expected), what);
 }
 
-/// A model that predicts one constant mean and one constant standard deviation at every design
-/// and records the uncertainty kind of each call (the DesignOptPy fixture `ControlledSurrogate`
-/// has mean 0 and deviation 1).
+/// A model with a constant mean and standard deviation that records the uncertainty kind of each call.
 struct ConstantSurrogate {
     mean: f64,
     standard_deviation: f64,
@@ -100,15 +98,9 @@ impl SurrogateModel for ConstantSurrogate {
     }
 }
 
-/// Return the result of the DesignOptPy fixture `bayesian_stage_result` with one record per
-/// entry of `iterations`.
-///
-/// The run minimizes `(x - 0.25)^2` on `[-1, 1]`. The initial designs are `-0.5, 0, 0.5`. Record
-/// `k` (zero-based) has the evaluation offset `3 + k`, evaluates one new design (`0.25`, `0.125`,
-/// `0.375`, `-0.25` in turn), uses the exploration `0.2`, and has the previous best value `0.0625`
-/// for `k = 0` and `0` after it. Every model of the result and of its records is `model`. This is
-/// the one struct literal of the tests, so a later field of the result changes one place.
+/// Return the DesignOptPy fixture `bayesian_stage_result` with one record per entry of `iterations`.
 fn stage_result(iterations: &[usize], model: Rc<dyn SurrogateModel>) -> BayesianOptimizationResult {
+    // Three initial designs, then one new design per record.
     let designs = [-0.5, 0.0, 0.5, 0.25, 0.125, 0.375, -0.25];
     let count = 3 + iterations.len();
     let points = Array2::from_shape_fn((count, 1), |(row, _)| designs[row]);
@@ -185,8 +177,7 @@ fn interval() -> DesignBox {
     DesignBox::new(array![-1.0], array![1.0]).expect("valid box")
 }
 
-/// Return the fixture objective `(x - 0.25)^2` as a row-batch objective that records the row
-/// count of every call in `calls`.
+/// Return the fixture objective `(x - 0.25)^2` that records the row count of each call in `calls`.
 fn counting_objective(
     calls: &RefCell<Vec<usize>>,
 ) -> RowBatchObjective<impl FnMut(ArrayView2<'_, f64>) -> Result<Array1<f64>> + '_> {
@@ -210,20 +201,7 @@ fn names(figures: &[BayesianProgressFigure]) -> Vec<&str> {
     figures.iter().map(|f| f.name.as_str()).collect()
 }
 
-/// Stub models give the frame names, titles, predictions, earlier and new designs, and
-/// expected-improvement values of DesignOptPy, with one objective call for the whole grid.
-///
-/// Fixture: `G103-bayesian-frames.json` and the fixture chronology of `stage_result` (records at
-/// iterations 1 and 2) on a five-point grid. Each case uses constant models with the mean and the
-/// deviation of its first frame: `0` and `1`, `10` and `1e-3` (expected improvement zero), and
-/// `-0.1305` and `1e-3` (a tiny positive value below the zero test). The initial model, the models
-/// before the iterations, and the updated models are separate instances: the bands must ask the
-/// initial and updated models for response uncertainty, and only the acquisition may ask the
-/// previous model, with latent uncertainty. Values compare with absolute tolerance `1e-12`;
-/// names, texts, flags, and call counts exactly.
-///
-/// Regression: frames that draw the acquisition of the updated model, misplaced earlier or new
-/// designs, unpadded or renumbered names, or one objective evaluation per frame.
+/// Stub models give the DesignOptPy frames, with one objective call for the whole grid.
 #[test]
 fn stub_models_give_the_reference_frame_names_and_splits() -> Result<()> {
     let bounds = interval();
@@ -232,10 +210,13 @@ fn stub_models_give_the_reference_frame_names_and_splits() -> Result<()> {
         .expect("cases")
     {
         let frames = case["frames"].as_array().expect("frames");
+        // The cases use mean 0 and deviation 1; mean 10 and deviation 1e-3 (expected improvement
+        // zero); and mean -0.1305 and deviation 1e-3 (a tiny positive value below the zero test).
         let mean = frames[0]["mean"][0].as_f64().expect("mean");
         let deviation = frames[0]["standard_deviation"][0]
             .as_f64()
             .expect("deviation");
+        // Separate instances show which model each part of a frame asks.
         let (initial, previous, updated) = (
             ConstantSurrogate::shared(mean, deviation),
             ConstantSurrogate::shared(mean, deviation),
@@ -318,6 +299,8 @@ fn stub_models_give_the_reference_frame_names_and_splits() -> Result<()> {
                 "{what}"
             );
         }
+        // The bands ask the initial and updated models for response uncertainty. Only the
+        // acquisition asks the previous model, with latent uncertainty.
         let kinds = |model: &ConstantSurrogate| model.kinds.borrow().clone();
         assert_eq!(kinds(&initial), [UncertaintyKind::Response]);
         assert_eq!(kinds(&updated), [UncertaintyKind::Response; 2]);
@@ -326,25 +309,7 @@ fn stub_models_give_the_reference_frame_names_and_splits() -> Result<()> {
     Ok(())
 }
 
-/// Missing models and evidence, another dimension, an objective that the curve source does not
-/// match, plot options that no frame can draw, a design interval without a drawable grid, and an
-/// objective range without a finite zero-test scale are input errors before any objective call
-/// and before any model call; a record that the stride skips needs no model.
-///
-/// Fixture: the fixture chronology of `stage_result` with records at iterations 1, 2, and 3 and
-/// one unit model that records its calls, a five-point grid, and a counting objective. Each
-/// failing case changes one input: no initial model, no updated or previous model of a drawn
-/// record, no initial points, a two-variable box, two-column evaluated points, `Evaluate` without
-/// an objective, an objective with `Omit`, a logarithmic vertical plot axis, a 240 by 200 pixel
-/// figure (too small for the title, the legend, and the axes), the interval `[1, 1 + ε]` (the
-/// five grid points round to repeated values), the interval `[-f64::MAX, f64::MAX]` (the grid
-/// step overflows), and with `Omit` the evaluated objectives `-f64::MAX` and `f64::MAX` (their
-/// range overflows). With `frame_stride = 2`, the frames draw records 1 and 3, so record 2 may
-/// lack its models.
-///
-/// Regression: a frame drawn without its model (or with another record's model), a silently
-/// ignored objective, or objective or model work before the inputs are known to be complete,
-/// such as a full objective evaluation before the frame renderer rejects the plot options.
+/// Incomplete or undrawable inputs are input errors before any objective or model call.
 #[test]
 fn missing_models_are_input_errors() -> Result<()> {
     let model = ConstantSurrogate::shared(0.0, 1.0);
@@ -382,6 +347,8 @@ fn missing_models_are_input_errors() -> Result<()> {
         r.evaluated_points = Array2::zeros((6, 2));
     });
     let square = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
+    // The five grid points of `narrow` round to repeated values. The grid step of `wide`
+    // overflows, and so does the objective range of `overflowing`.
     let narrow = DesignBox::new(array![1.0], array![1.0 + f64::EPSILON])?;
     let wide = DesignBox::new(array![-f64::MAX], array![f64::MAX])?;
     let mut overflowing = base.clone();
@@ -391,6 +358,7 @@ fn missing_models_are_input_errors() -> Result<()> {
         y_scale: AxisScale::Log,
         ..PlotOptions::default()
     };
+    // Too small for the title, the legend, and the axes.
     let small = PlotOptions {
         width: 240,
         height: 200,
@@ -484,6 +452,7 @@ fn missing_models_are_input_errors() -> Result<()> {
         assert!(calls.borrow().is_empty(), "{what}: no objective call");
         assert!(model.kinds.borrow().is_empty(), "{what}: no model call");
     }
+    // A record that the stride skips needs no model.
     let mut sparse = base.clone();
     sparse.history[1].surrogate = None;
     sparse.history[1].previous_surrogate = None;
@@ -505,25 +474,7 @@ fn missing_models_are_input_errors() -> Result<()> {
     Ok(())
 }
 
-/// The frame names, the objective-curve modes, the grid cap, and the acquisition choice follow
-/// DesignOptPy `plot_bayesian_progress_1d`.
-///
-/// Fixture: `G104-progress-controls.json` on the chronology of `stage_result` with a five-point
-/// grid. Frame names: records at iterations 1, 5, 10, and 100 with strides 1 to 4 (`Omit`, no
-/// objective). Objective curve: `Evaluate` with a counting objective, `Omit`, and the supplied
-/// curve `[[-1, 1], [0, 0], [1, 1]]`; the row counts of the objective calls, the curve label and
-/// points, and the scale of the expected-improvement zero test. Grid cap: 11 points above the cap
-/// 10 is an input error with the DesignOptPy text (without the period) and no call; 5 points at
-/// the cap 5 make one call. Acquisition: `ExpectedImprovement`, `ProbabilityOfImprovement`, and a
-/// `Custom` callback `0.5 (x + 1)`, each with a unit model (mean 0, deviation 1) and a flat model
-/// (mean 10, deviation `1e-3`): the initial-frame note, the panel title and y label lines in the
-/// SVG, the numerically-zero flag, the upper limit, the drawn scores, and for a zero note its
-/// first and last lines, its largest value, and its scale. The line label of the vector has no
-/// Rust counterpart (the frame draws no hidden label). Scores, scales, and limits compare with
-/// absolute tolerance `1e-12`; names, texts, flags, and call counts exactly.
-///
-/// Regression: hidden objective work, an unchecked grid size, unpadded names, or frames that show
-/// expected improvement for a run that used another acquisition.
+/// Frame names, objective curves, the grid cap, and the acquisition follow DesignOptPy.
 #[test]
 fn objective_curve_and_grid_cap_match_the_reference_vector() -> Result<()> {
     let vector = vector("G104-progress-controls.json");
@@ -621,6 +572,7 @@ fn objective_curve_and_grid_cap_match_the_reference_vector() -> Result<()> {
             &plot,
         );
         match (case["error"].as_str(), drawn) {
+            // The DesignOptPy error text ends with a period; the Rust text does not.
             (Some(error), Err(DesignOptError::InvalidInput(message))) => {
                 assert_eq!(message, error.trim_end_matches('.'));
             }
@@ -665,6 +617,7 @@ fn objective_curve_and_grid_cap_match_the_reference_vector() -> Result<()> {
                 "{what}"
             );
         }
+        // The line label of the vector has no Rust counterpart: the frame draws no hidden label.
         let frames = case["frames"].as_array().expect("frames");
         assert_eq!(figures.len(), frames.len() + 1, "{what}");
         for (figure, expected) in figures[1..].iter().zip(frames) {

@@ -24,10 +24,9 @@ fn cut_bits(proposal: &TrimmingProposal) -> Vec<u64> {
 }
 
 /// Three workers return the proposals of one worker, in the same order and bit for bit.
-/// The fixture is above `PARALLEL_PLANAR_WORK`, so the threads run.
-/// Protects against a parallel loop that reorders normals or changes a cut or a mask.
 #[test]
 fn planar_proposals_are_the_same_for_three_workers() {
+    // The fixture is above `PARALLEL_PLANAR_WORK`, so the threads run.
     let rows = 300;
     let samples = Array2::from_shape_fn((rows, 3), |(i, j)| {
         ((i * (11 + 4 * j) + 3 * j) % 307) as f64 / 307.0

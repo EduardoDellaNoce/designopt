@@ -12,16 +12,11 @@ use ndarray::{ArrayView1, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// A cost search that reaches its allowance still checks its start and keeps the valid start.
-///
-/// Two one-dimensional product boxes share the interval [2, 3]. The cost is the design value, and the
-/// physical constraint `2.5 - x <= 0` admits the start 2.5 (the midpoint). The allowance of 10
-/// evaluations stops the native SQP search early. It is the largest allowance that the search still
-/// exceeds, since the final stationarity check reuses the derivatives of the last sweep.
-/// Regression: the search used the whole allowance, so the family search could not check the start
-/// or the proposal and returned no design, although the start is valid.
+/// A cost search that reaches its evaluation allowance still checks its start and keeps the valid start.
 #[test]
 fn allowance_limited_cost_search_keeps_a_checked_design() {
+    // The constraint `2.5 - x <= 0` admits the start 2.5. 10 evaluations is the largest allowance that SQP still
+    // exceeds, because its final stationarity check reuses the derivatives of the last sweep.
     let boxes = [
         DesignBox::new(array![1.0], array![3.0]).unwrap(),
         DesignBox::new(array![2.0], array![4.0]).unwrap(),

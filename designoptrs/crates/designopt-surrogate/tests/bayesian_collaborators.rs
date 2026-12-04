@@ -1,4 +1,4 @@
-//! Behavioral qualification for complete per-output Bayesian start/optimizer collaborators.
+//! Per-output Bayesian start and optimizer collaborators.
 
 use designopt_core::{DesignBox, Result};
 use designopt_surrogate::*;
@@ -41,7 +41,7 @@ impl SurrogateModel for TwoOutputModel {
     }
 }
 
-/// Coordinate-only optimizers retain unknown status, while recomputed deviations select one maximum per output.
+/// Coordinate-only optimizers keep an unknown status, and recomputed deviations select one maximum per output.
 #[test]
 fn per_output_custom_batches_select_distinct_uncertainty_maxima_and_keep_unknown_evidence() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -111,7 +111,7 @@ fn per_output_custom_batches_select_distinct_uncertainty_maxima_and_keep_unknown
     }
 }
 
-/// A callback's known refinements stay ineligible; explicit nonconvergence follows the configured policy before evaluation.
+/// Known refinements of a callback stay ineligible, and explicit nonconvergence follows the configured policy.
 #[test]
 fn known_refinements_do_not_silently_fall_back_to_novel_starts() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -155,7 +155,7 @@ fn known_refinements_do_not_silently_fall_back_to_novel_starts() {
     );
 }
 
-/// The native backend reports actual objective rows; grown initialization uses domain-scaled expansion with clipping.
+/// The native backend reports actual objective rows, and grown initialization expands by the clipped domain scale.
 #[test]
 fn native_batch_search_and_grown_initial_region_have_checked_evidence() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -190,8 +190,7 @@ fn native_batch_search_and_grown_initial_region_have_checked_evidence() {
     assert_eq!(result.trials.unwrap().len(), 2);
 }
 
-/// The workflow options report the default row cap, not the start count, because all proposals are evaluated.
-/// This protects against a reported `batch_size` that equals `starts_per_output` and states a false physical batch.
+/// The workflow options report the default row cap as `batch_size`, not `starts_per_output`.
 #[test]
 fn bayesian_workflow_options_keep_start_count_out_of_batch_size() {
     let options = BayesianWorkflowOptions {
@@ -200,6 +199,7 @@ fn bayesian_workflow_options_keep_start_count_out_of_batch_size() {
     }
     .learning_options();
     assert_eq!(options.batch_policy, LearningBatchPolicy::AllProposals);
+    // All proposals are evaluated, so a `batch_size` equal to the start count would state a false physical batch.
     assert_eq!(
         options.run.batch_size,
         LearningRunOptions::default().batch_size

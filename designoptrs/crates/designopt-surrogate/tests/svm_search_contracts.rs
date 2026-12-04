@@ -1,4 +1,4 @@
-//! Small behavior regressions for weighted support-vector preprocessing, stratified search, and search validation.
+//! Support-vector classifier search: weighted preprocessing, stratified folds, and search validation.
 
 use designopt_core::DesignBox;
 use designopt_core::parallel::WorkerCount;
@@ -8,9 +8,10 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::cell::Cell;
 
-/// Return 20 rows of two coordinates and labels on a band of the first coordinate with three flipped rows
-/// (9 `false`, 11 `true`). No smooth boundary separates the labels, so search scores stay below one.
+/// Return 20 rows of two coordinates and overlapping labels (9 `false`, 11 `true`).
 fn overlapping_fixture() -> (Array2<f64>, Array1<bool>) {
+    // Labels follow a band of the first coordinate with three flipped rows. No smooth boundary separates them,
+    // so search scores stay below one.
     let x = Array2::from_shape_fn((20, 2), |(i, j)| {
         let t = i as f64 / 19.0;
         if j == 0 { t } else { (7.0 * t).sin() }
@@ -144,8 +145,7 @@ fn svm_folds_keep_both_classes_in_every_training_partition() {
     }
 }
 
-/// A seeded search repeats its chosen pair and reports actual internal fits separately from its numerical solver iterations.
-/// It protects the fit and trial counts of a search that stops early after a trial with the largest possible score.
+/// A seeded search repeats its pair and counts fold fits apart from solver iterations, also after an early stop.
 #[test]
 fn svm_search_repeats_selected_pairs_and_counts_fold_fits() {
     assert_eq!(
@@ -185,9 +185,7 @@ fn svm_search_repeats_selected_pairs_and_counts_fold_fits() {
     assert!(oversized.fit(x.view(), labels.view(), None).is_err());
 }
 
-/// An explicit static five-fold validation is the default search: the same pair, score, fit count, and folds.
-///
-/// Regression: the default search changes its draws, its partition, or its counts.
+/// An explicit static five-fold validation gives the pair, score, fit count, and folds of the default search.
 #[test]
 fn svm_explicit_five_fold_validation_matches_the_default_search() {
     let settings = SvmClassifierOptions {
@@ -212,12 +210,10 @@ fn svm_explicit_five_fold_validation_matches_the_default_search() {
     assert_eq!(default.folds.as_ref().unwrap().iter().max(), Some(&4));
 }
 
-/// A holdout validates `min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)` rows of each label, the DesignOptPy rule,
-/// and its score is a balanced accuracy of those rows only.
-///
-/// Regression: another holdout rounding than DesignOptPy, or a score that also counts training rows.
+/// A holdout validates the DesignOptPy count of rows of each label and scores the balanced accuracy of those rows only.
 #[test]
 fn svm_holdout_validation_assigns_the_documented_class_counts() {
+    // The DesignOptPy rule validates `min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)` rows of each label.
     for (fraction, false_rows, true_rows, false_valid, true_valid) in [
         (0.2, 10, 10, 2, 2),
         (0.2, 2, 8, 1, 2),
@@ -271,11 +267,7 @@ fn svm_holdout_validation_assigns_the_documented_class_counts() {
     assert!(evidence.estimator_fits <= 5 + 1);
 }
 
-/// A repartitioned search keeps no single partition and repeats with its seed. With one trial it draws the static
-/// partition, so it selects the static pair. Its result does not depend on the worker count.
-///
-/// Regression: the documented draw order, the reproducibility, the diagnostics contract, or the worker independence
-/// of per-trial partitions and their score bounds breaks.
+/// A repartitioned search keeps no single partition, repeats with its seed, and does not depend on the worker count.
 #[test]
 fn svm_repartition_retains_no_single_partition_and_repeats_with_its_seed() {
     let repartitioned = |trials: usize, validation: SvmSearchValidation, workers: usize| {
@@ -299,6 +291,7 @@ fn svm_repartition_retains_no_single_partition_and_repeats_with_its_seed() {
     let second = repartitioned(4, k_fold.clone(), 1);
     assert!(first.folds.is_none());
     assert_eq!(selection(&first), selection(&second));
+    // With one trial, the repartitioned search draws the static partition and selects the static pair.
     let single = repartitioned(1, k_fold, 1);
     let static_search = repartitioned(1, SvmSearchValidation::default(), 1);
     assert_eq!(selection(&single), selection(&static_search));
@@ -312,12 +305,7 @@ fn svm_repartition_retains_no_single_partition_and_repeats_with_its_seed() {
     assert_eq!(format!("{parallel:?}"), format!("{serial:?}"));
 }
 
-/// Invalid search validations and supplied partitions return `InvalidInput` with the DesignOptPy messages, a
-/// zero-weight training part fails before any fit, a valid supplied partition is used as given, and the active route
-/// rejects a supplied partition or an invalid fold count before any evaluation.
-///
-/// Regression: an invalid partition or a training part without label weight reaches the fits, the supplied folds are
-/// not used, or the active route spends evaluations before an invalid search validation fails.
+/// Invalid search validations and partitions fail before any fit or evaluation, and a valid partition is used as given.
 #[test]
 fn svm_supplied_partition_must_keep_both_labels_in_every_training_part() {
     let (_, labels) = overlapping_fixture();

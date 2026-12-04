@@ -1,4 +1,4 @@
-//! Protect the nonfinite material policy of the tube evaluators with the DesignOptPy reference vector.
+//! Nonfinite material policy of the tube evaluators, checked with the DesignOptPy reference vector.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -73,13 +73,7 @@ fn evaluate_case(
     .unwrap()
 }
 
-/// Under `Reject`, both tube evaluators and both estimator forms reproduce the reference rows: NaN
-/// and positive infinity become a positive-infinite material deficit, negative infinity stays, and
-/// the structural responses of the valid rows stay finite. The third row has a wall thicker than its
-/// radius, so it is rejected whatever its scores are. Tolerance: deficits exact; performance relative
-/// `1e-9`; infinities exact.
-///
-/// Regression: a nonfinite score aborting the batch, NaN stored in a deficit, or a score gating the solve.
+/// Under `Reject`, both tube evaluators and both estimator forms reproduce the reference rows.
 #[test]
 fn reject_policy_matches_the_reference_vector() {
     let vector = reference_vector("G246-nonfinite-material-policy.json");
@@ -90,6 +84,8 @@ fn reject_policy_matches_the_reference_vector() {
     for case in vector["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         assert_eq!(case["nonfinite_material_policy"], "reject");
+        // NaN and positive infinity give a positive-infinite deficit; negative infinity stays.
+        // The third row has a wall thicker than its radius, so it is rejected whatever its scores.
         let scores = matrix(&case["material_feasibility_scores"]);
         let mut row = 0;
         let mut per_row = |_modulus: ArrayView1<'_, f64>, _density: ArrayView1<'_, f64>| {
@@ -130,10 +126,7 @@ fn reject_policy_matches_the_reference_vector() {
     }
 }
 
-/// The default policy `Raise` returns an input error for a nonfinite deficit from a per-row closure
-/// and from a batch estimator. The policy names round-trip, and other text is an input error.
-///
-/// Regression: the trait change dropping the finiteness check, or a silent change of the default.
+/// The default policy `Raise` makes a nonfinite deficit an input error, and the policy names round-trip.
 #[test]
 fn raise_policy_returns_an_input_error_for_any_estimator_form() {
     let definition = two_bar_definition(-60_000.0).unwrap();

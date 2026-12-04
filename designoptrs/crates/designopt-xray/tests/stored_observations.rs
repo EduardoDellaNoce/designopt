@@ -48,7 +48,6 @@ fn stored_domain(
 }
 
 /// Stored columns follow their names after record reordering, and construction owns an independent observation copy.
-/// This prevents caller mutation or reordered configuration records from changing a response's numerical meaning.
 #[test]
 fn names_keep_stored_columns_aligned_after_record_reordering() {
     let mut points = array![[0.5, 0.1, 0.0], [0.6, 0.2, 0.0]];
@@ -119,11 +118,7 @@ fn names_keep_stored_columns_aligned_after_record_reordering() {
     );
 }
 
-/// With stored observations, a display edit keeps the projections current, a bound edit makes them
-/// historical, and each stamp holds the texts of the installed configuration.
-/// This protects the comparison that skips shared stored observations: a wrong comparison would make
-/// samples historical after a display edit, keep them current after a bound edit, or stamp the texts
-/// of an earlier configuration.
+/// With stored observations, only a bound edit makes projections historical, and the stamp follows the installed configuration.
 #[test]
 fn stored_edits_keep_freshness_and_stamp_texts_exact() {
     let points = array![[0.5, 0.0, 0.0], [0.1, 0.1, 0.1]];
@@ -155,11 +150,7 @@ fn stored_edits_keep_freshness_and_stamp_texts_exact() {
     );
 }
 
-/// A stamp of stored observations holds their row and column counts and the SHA-256 digest of
-/// their exact bits, not their values, in both texts. This protects the decided stamp contract:
-/// a wrong byte layout, a lost sign of zero, or values written into the stamp would fail here.
-/// The expected digests were computed independently with Python `hashlib` from the documented
-/// message: four little-endian 64-bit counts, then the bit patterns of the values in row-major order.
+/// A stored-observation stamp holds the row and column counts and the SHA-256 digest of the exact value bits, not the values.
 #[test]
 fn stored_stamps_hold_the_observation_digest_instead_of_values() {
     let performance = array![[0.1], [f64::INFINITY]];
@@ -183,6 +174,8 @@ fn stored_stamps_hold_the_observation_digest_instead_of_values() {
             "sha256": digest,
         })
     };
+    // The expected digests were computed independently with Python `hashlib` from four little-endian 64-bit counts,
+    // then the bit patterns of the values in row-major order.
     let stamp = negative_zero.stamp().unwrap();
     for text in [&stamp.configuration, &stamp.numerical_configuration] {
         let value: serde_json::Value = serde_json::from_str(text).unwrap();
@@ -203,10 +196,7 @@ fn stored_stamps_hold_the_observation_digest_instead_of_values() {
     assert_eq!(full["design_samples"]["rows"], 2);
 }
 
-/// Stored panels hold only source row indices into one shared evaluation, and a saved session
-/// writes the stored observations and their labels once, whatever the number of panels. The
-/// restored panels read the same rows and labels. This protects the single copy of the stored
-/// rows in memory and in the session file.
+/// Stored panels share one evaluation by row index, and a saved session writes the stored rows and labels once.
 #[test]
 fn stored_panels_share_one_evaluation_and_sessions_write_the_rows_once() {
     let points = array![
@@ -261,8 +251,7 @@ fn stored_panels_share_one_evaluation_and_sessions_write_the_rows_once() {
     }
 }
 
-/// Each panel retains only eligible source rows, including duplicates, without sampler or evaluator work.
-/// Empty panels remain valid, and portable sessions preserve exact row provenance and raw measure rejection.
+/// Each stored panel keeps only eligible source rows without model work, and portable sessions keep the row provenance exactly.
 #[test]
 fn stored_projections_keep_variable_panel_counts_and_zero_model_work() {
     let points = array![
@@ -369,8 +358,7 @@ fn stored_projections_keep_variable_panel_counts_and_zero_model_work() {
     }
 }
 
-/// Stored trimming protects only jointly valid observed rows, even when a looser intermediate requirement space is selected.
-/// The result remains inside their extent and reports actual retained observations and capped search evidence.
+/// Stored trimming keeps only jointly valid rows, also with a looser requirement space, and reports the actual rows and passes.
 #[test]
 fn observed_only_box_trimming_preserves_validity_and_reports_actual_rows() {
     let points = array![
@@ -419,8 +407,7 @@ fn observed_only_box_trimming_preserves_validity_and_reports_actual_rows() {
     assert_eq!(domain.stamp().unwrap(), before);
 }
 
-/// Shared stored-workbook columns use exact names and preserve physical responses across a native round trip.
-/// This prevents normalized headers from binding a stored value to a different variable or requirement.
+/// Shared stored-workbook columns bind by exact name and keep physical responses across a native round trip.
 #[test]
 fn stored_workbook_roundtrip_preserves_named_observations() {
     let points = array![[0.0, 0.0, 0.0], [0.8, 0.0, 0.0]];
@@ -471,7 +458,6 @@ fn stored_workbook_roundtrip_preserves_named_observations() {
 }
 
 /// A response of positive infinity rejects its row, also for a quantity that has only a lower limit.
-/// This protects against a rejected row that looks good and counts as valid when its upper side is inactive.
 #[test]
 fn positive_infinity_rejects_a_row_in_a_column_without_an_upper_limit() {
     let variables = ["a", "b"]
@@ -501,8 +487,7 @@ fn positive_infinity_rejects_a_row_in_a_column_without_an_upper_limit() {
     assert_eq!(trimmed.total_valid_rows, 1);
 }
 
-/// Trimming uses the options of the configuration when they exist, and the reduced defaults when they do not.
-/// This protects against a parsed pass cap that stored trimming ignores.
+/// Stored trimming uses the trimming options of the configuration when they exist, and the reduced defaults otherwise.
 #[test]
 fn stored_trimming_uses_the_configured_optimization_options() {
     let points = array![[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
@@ -523,9 +508,7 @@ fn stored_trimming_uses_the_configured_optimization_options() {
     assert_eq!(configured.options.trimming.maximum_passes, Some(3));
 }
 
-/// An optimization job on stored rows trims them without a model, and its commit installs the candidate box.
-/// A partial workbook record keeps reduced passes and the 200-pass cap for its unset keys.
-/// This protects against a disabled Optimize command, and against one set key changing the pass policy.
+/// An optimization job on stored rows trims without a model and installs its box, and unset workbook keys keep the defaults.
 #[test]
 fn optimization_job_trims_stored_rows_and_partial_options_keep_the_stored_defaults() {
     let points = array![[0.0, 0.0, 0.0], [0.5, 0.5, 0.5], [1.0, 1.0, 1.0]];
@@ -609,9 +592,7 @@ fn optimization_job_trims_stored_rows_and_partial_options_keep_the_stored_defaul
     }
 }
 
-/// A stored trim checks its job clock: a cancelled clock stops it with `Cancelled`, and a running
-/// clock gives the box of `trim_stored_box`. This protects against a trim job that ignores Cancel
-/// and the deadline, and so commits a box after the deadline.
+/// A stored trim stops with `Cancelled` on a cancelled job clock and gives the box of `trim_stored_box` on a running clock.
 #[test]
 fn stored_trim_job_follows_its_job_clock() {
     let points = array![[0.0, 0.0, 0.0], [0.5, 0.5, 0.5], [1.0, 1.0, 1.0]];
@@ -632,8 +613,7 @@ fn stored_trim_job_follows_its_job_clock() {
     ));
 }
 
-/// Protects the shared literal forms of `physical_feasibility_columns` in the reader and the writer.
-/// Regression: the reader accepted only a JSON list and the writer wrote one, so a DesignOptPy workbook failed here.
+/// The reader and the writer share the literal forms of `physical_feasibility_columns`, so a DesignOptPy workbook reads.
 #[test]
 fn physical_feasibility_columns_use_the_literal_name_forms() {
     let variables = ["a", "b"]
@@ -702,9 +682,7 @@ fn physical_feasibility_columns_use_the_literal_name_forms() {
     }
 }
 
-/// A row can belong to several display layers. An infeasible row that also violates a requirement draws both marks.
-/// A row with a physical response of positive infinity is infeasible and rejected, and it has no violation mark.
-/// This protects against one color per row hiding a violation or a rejection behind the infeasible color.
+/// A row draws every display layer it belongs to, and a row rejected by an infinite physical response has no violation mark.
 #[test]
 fn infeasible_rows_keep_their_violation_and_rejection_layers_in_the_svg() {
     let points = array![[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]];
@@ -726,8 +704,7 @@ fn infeasible_rows_keep_their_violation_and_rejection_layers_in_the_svg() {
     assert_eq!(count("#f5af37"), 1, "rejected layer");
 }
 
-/// Return a stored domain whose valid-row extent, the unit cube, holds two invalid rows: one bad and one physically
-/// infeasible. So every stored trim of it has rows to exclude.
+/// Return a stored domain whose valid-row extent, the unit cube, also holds one bad and one physically infeasible row.
 fn trim_fixture() -> XRayDomain {
     let points = array![
         [0.0, 0.0, 0.0],
@@ -774,9 +751,7 @@ impl BoxTrimmer for FixedTrimmer {
     }
 }
 
-/// A custom measure equal to the built-in volume measure gives the box, the selected measure, the counts, and the
-/// pass evidence of `trim_stored_box`. Fixture: `trim_fixture`, default options, seed 0.
-/// Regression: the custom measure path changes the search.
+/// A custom measure equal to the built-in volume measure gives the same trimming result as `trim_stored_box`.
 #[test]
 fn custom_volume_measure_reproduces_the_built_in_stored_trim() {
     let domain = trim_fixture();
@@ -810,9 +785,7 @@ fn custom_volume_measure_reproduces_the_built_in_stored_trim() {
     assert_eq!(custom.trimming_complete, expected.trimming_complete);
 }
 
-/// A custom ordering that reverses the rows is called, and the trimmed box stays inside the initial box with
-/// consistent row counts. Fixture: `trim_fixture`, default options, seed 0.
-/// Regression: the ordering is ignored.
+/// A custom ordering that reverses the rows is called, and the trimmed box stays inside the initial box with consistent counts.
 #[test]
 fn custom_ordering_is_called_and_keeps_the_box_contained() {
     let domain = trim_fixture();
@@ -846,15 +819,13 @@ fn custom_ordering_is_called_and_keeps_the_box_contained() {
     assert!(result.number_valid_rows + result.number_other_rows <= result.number_stored_rows);
 }
 
-/// A custom trimmer that returns a box outside the initial box, or more passes than the pass cap, fails with the
-/// shared messages. A result with both defects reports the pass cap first, in the order of DesignOptPy.
-/// Fixture: `trim_fixture`, whose initial box is the unit cube, with the default cap of 200 passes.
-/// Regression: an invalid custom result is reported as evidence.
+/// A custom trimmer result outside the initial box or above the pass cap fails with the shared messages, in DesignOptPy order.
 #[test]
 fn custom_trimmer_results_are_checked() {
     let domain = trim_fixture();
     let unit = DesignBox::new(array![0.0, 0.0, 0.0], array![1.0, 1.0, 1.0]).unwrap();
     let outside = DesignBox::new(array![-0.5, 0.0, 0.0], array![1.0, 1.0, 1.0]).unwrap();
+    // The initial box is the unit cube and the pass cap is 200. The third result has both defects.
     for (candidate, passes, message) in [
         (
             outside.clone(),
@@ -896,9 +867,7 @@ fn custom_trimmer_results_are_checked() {
     assert_eq!(accepted.trimming_passes, 3);
 }
 
-/// Two trimming workers with a custom measure and the built-in trimmer fail before any trim work, and the measure
-/// is never called. Fixture: `trim_fixture` with options that set two workers.
-/// Regression: a non-thread-safe measure runs on worker threads.
+/// Two trimming workers with a custom measure fail before any trim work and never call the measure.
 #[test]
 fn custom_measure_with_several_workers_fails_before_trimming() {
     let domain = trim_fixture();
@@ -960,12 +929,7 @@ fn tagged_vector(value: &serde_json::Value) -> Vec<f64> {
         .collect()
 }
 
-/// The stored conversion with configured normalization factors and weights gives the DesignOptPy deficits of
-/// `G047-stored-deficit-options.json`: a fixed factor and an automatic scale, side-specific upper and lower weights,
-/// rows inside, on a limit, beyond each side, and with a `+inf` measure.
-/// Fixture: the domain of the vector, two performance quantities (one upper-only) and one physical quantity.
-/// Tolerance: relative 1e-12, absolute 1e-15 near zero; signed infinities compare exactly.
-/// Regression: configured factors or weights are ignored or applied with another formula.
+/// Stored deficits with configured normalization factors and weights equal those of `G047-stored-deficit-options.json`.
 #[test]
 fn stored_conversion_applies_factors_and_weights_like_python() {
     let vector = reference_vector("G047-stored-deficit-options.json");

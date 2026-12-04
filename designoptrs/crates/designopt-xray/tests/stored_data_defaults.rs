@@ -37,9 +37,7 @@ fn unnamed_data(designs: Array2<f64>) -> XRaySampleData {
     .unwrap()
 }
 
-/// Default bounds extend each observed range by 2 percent at each end, give a constant column a half-width,
-/// and clip each bound to the finite float range. Missing names, no limits, and the Okabe-Ito colors complete the domain.
-/// This protects against a stored-data domain that needs hand-built bounds or fails on a constant column.
+/// A stored-data domain pads each observed range by 2 percent, widens a constant column, and stays finite.
 #[test]
 fn stored_data_defaults_extend_each_observed_range_by_two_percent() {
     let designs = array![
@@ -95,7 +93,6 @@ fn stored_data_color_override_replaces_the_palette() {
 }
 
 /// With replacement rows, the file reader does not read the Stored Samples sheet or parse its physical-column option.
-/// This protects against a malformed or large stored sheet blocking a valid replacement.
 #[test]
 fn replacement_rows_skip_the_stored_samples_sheet_of_a_workbook() {
     let data = unnamed_data(array![[0.0, 0.0], [1.0, 1.0]]);
@@ -128,8 +125,7 @@ fn replacement_rows_skip_the_stored_samples_sheet_of_a_workbook() {
     assert_eq!(config.sample_data.unwrap().number_rows(), 2);
 }
 
-/// A name that starts like a spreadsheet formula leaves the CSV as text, and the selected-row summary names the source.
-/// This protects against formula injection through workbook names and a stored plot that says "Model response".
+/// A name that starts like a formula stays text in the CSV, and the selected-row summary names the stored source.
 #[test]
 fn stored_export_guards_formula_names_and_summarizes_the_stored_response() {
     let designs = array![[0.5, 0.5], [0.4, 0.4]];
@@ -162,7 +158,6 @@ fn stored_export_guards_formula_names_and_summarizes_the_stored_response() {
 }
 
 /// The native GUI opens a stored source and draws every stored row without a model or a window.
-/// This protects against a stored source that the GUI rejects or draws as an empty model workflow.
 #[cfg(feature = "gui")]
 #[test]
 fn native_gui_renders_stored_rows_without_a_model() {

@@ -1,15 +1,14 @@
-//! Protect the study budget of the UAV product-family example, the preview of the stored designs, the
-//! fixed shared family of the compensation step, the unavailable family total, the B-space work series of the
-//! compensation step, the equal results of the parallel steps, and the region kinds that step 6 accepts.
+//! Protect the UAV (unmanned aerial vehicle) product-family study: budgets, stored-design preview,
+//! family totals, the compensation step, parallel steps, and the region kinds of step 6.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::path::Path;
 
-use designopt_examples::applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
 use designopt_core::DesignBox;
 use designopt_core::parallel::WorkerCount;
+use designopt_examples::applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
 use designopt_examples::uav_product_family::{
     EvaluationSeries, IndependentStart, UavStudyOptions, compensation_study, component_columns,
     cost_summary, independent_designs, metaheuristic_study, preview_stored_designs, qualify_seeds,
@@ -27,10 +26,6 @@ mod uav_catalogues;
 use uav_catalogues::bound_box_catalogues;
 
 /// The default study runs the full budget of every step, and its box search starts with a small growth rate.
-///
-/// Regression: the example ran its box searches with the generic library budget (growth rate 0.1,
-/// 100 samples, 40 iterations). From the racer seed, the first growth steps rolled back, the rate
-/// collapsed, and a consolidation batch without a valid design ended the search with `NoValidSample`.
 #[test]
 fn default_study_runs_the_full_budget_of_every_step() {
     let options = UavStudyOptions::default();
@@ -55,6 +50,8 @@ fn default_study_runs_the_full_budget_of_every_step() {
     let box_options = options.box_sso_options();
     assert_eq!(box_options.phase_iterations().unwrap(), (300, 300));
     assert_eq!(box_options.number_samples, 300);
+    // With the generic growth rate 0.1, the first growth steps from the racer seed rolled back, and
+    // a consolidation batch without a valid design ended the search with `NoValidSample`.
     assert_eq!(box_options.growth_rate, 0.01);
     assert_eq!(box_options.target_accepted_fraction, 0.8);
     assert_eq!(box_options.trimming.passes, TrimmingPasses::Single);
@@ -78,11 +75,6 @@ fn reference_vector(name: &str) -> serde_json::Value {
 }
 
 /// The preview evaluates the stored designs of the five products with the bundled catalogue and 24 V.
-///
-/// Fixture: `uav_problem()`, `bundled_quadrotor_catalogues()`, and `G253-stored-design-preview.json`, written by
-/// DesignOptPy `preview_stored_designs(uav_problem(), None)`. Expected: the product names, the voltage, and both
-/// `(5, 5)` matrices equal the vector, each value within relative `1e-9` with an absolute floor `1e-12`.
-/// Regression: the preview evaluates another catalogue or another voltage, or swaps rows or columns.
 #[test]
 fn stored_design_preview_matches_the_reference_vector() {
     let vector = reference_vector("G253-stored-design-preview.json");
@@ -119,8 +111,6 @@ fn stored_design_preview_matches_the_reference_vector() {
 }
 
 /// A family total stays unavailable when one component has no finite cost; complete totals give the difference.
-///
-/// Regression: a missing component cost counted as zero and reported a false family saving.
 #[test]
 fn cost_summary_keeps_a_family_total_unavailable_when_one_component_cost_is_missing() {
     let summary = cost_summary(
@@ -144,13 +134,6 @@ fn cost_summary_keeps_a_family_total_unavailable_when_one_component_cost_is_miss
 }
 
 /// The B-space work series keeps an unavailable batch count as a gap and sums every available count.
-///
-/// Fixture: the batch counts `[[3], [2, None], [], [4]]` of four A-space iterations with the phases exploration,
-/// exploration, consolidation, consolidation; then two iterations whose batches have no count; then unequal lengths.
-/// Expected: counts `[Some(3), None, Some(0), Some(4)]` (an iteration without batches evaluated nothing), subtotal
-/// `Some(9)` (the available 2 of iteration 2 included), exploration end `Some(1)`; all-`None` batches give the counts
-/// `[None, None]` and the subtotal `None`; unequal lengths are `InvalidInput`.
-/// Regression: a missing count read as zero, or a subtotal that drops available counts.
 #[test]
 fn compensation_evaluation_series_keeps_unavailable_counts_as_gaps() {
     use OptimizationPhase::{Consolidation, Exploration};
@@ -161,6 +144,7 @@ fn compensation_evaluation_series_keeps_unavailable_counts_as_gaps() {
     .unwrap();
     assert_eq!(
         series,
+        // An iteration without batches evaluated nothing. The subtotal includes the available 2.
         EvaluationSeries {
             iteration_evaluations: vec![Some(3), None, Some(0), Some(4)],
             observed_subtotal: Some(9),
@@ -179,11 +163,6 @@ fn compensation_evaluation_series_keeps_unavailable_counts_as_gaps() {
 }
 
 /// With the shared family fixed, each propeller start of the compensation step gives a valid design.
-///
-/// The catalogues are the boxes of the design bounds, so every in-bound design is physically feasible
-/// and the performance requirements decide validity. The budgets are tiny.
-/// Regression: a propeller start that changes the shared components, or one that fails a requirement,
-/// would make the compensation family invalid for its products.
 #[test]
 fn compensation_propeller_starts_keep_the_shared_family_valid() {
     let problem = uav_problem().unwrap();
@@ -237,15 +216,10 @@ fn compensation_propeller_starts_keep_the_shared_family_valid() {
     }
 }
 
-/// The first GA run of each component requests the same assignments and returns the same result with
-/// one and with two runs per component.
-///
-/// Run `r` of component `c` draws from stream `2^33 + c*2^32 + r`, which does not depend on the
-/// number of runs. The budgets are tiny.
-/// Regression: a stream number counted over all runs of the step, which gives the components after
-/// the first other random numbers when the run count changes.
+/// The first GA (genetic algorithm) run of each component is the same with one and two runs per component.
 #[test]
 fn ga_run_streams_do_not_depend_on_the_run_count() {
+    // Run `r` of component `c` draws from stream `2^33 + c*2^32 + r`, independent of the run count.
     let problem = uav_problem().unwrap();
     let catalogues = bound_box_catalogues(&problem);
     let options = UavStudyOptions {
@@ -312,11 +286,6 @@ fn without_time(line: &str) -> &str {
 }
 
 /// Steps 2, 6, and 7 give the same results and progress lines with one and with three workers.
-///
-/// Each product and each GA run draws from its own stream and reads only its own inputs, and the
-/// outputs and progress blocks are collected in product and run order. The budgets are tiny.
-/// Regression: a unit that shares a random stream or a region cache with another unit, or outputs
-/// and progress lines that follow the thread schedule, would make the study depend on the thread count.
 #[test]
 fn parallel_study_steps_match_the_serial_steps() {
     let problem = uav_problem().unwrap();
@@ -503,11 +472,6 @@ fn parallel_study_steps_match_the_serial_steps() {
 }
 
 /// Step 6 accepts box component regions with one worker and gives the same GA runs with three workers.
-///
-/// Each region is the box of the design bounds of its component. The budgets are tiny.
-/// Regression: step 6 converted every region to a planar copy for every worker count, so a box,
-/// convex hull, corner, or dynamic region failed before the first GA run, also with the default
-/// single worker.
 #[test]
 fn metaheuristic_study_accepts_box_regions_with_one_and_three_workers() {
     let problem = uav_problem().unwrap();
@@ -565,13 +529,10 @@ fn metaheuristic_study_accepts_box_regions_with_one_and_three_workers() {
 }
 
 /// Step 6 with shared GA assignments keeps the GA choices and costs of independent runs, and it does less work.
-///
-/// The quadrotor cost and hull constraints are deterministic and the cost searches draw no random numbers,
-/// so a reused assignment equals a new solve. The budgets are tiny.
-/// Regression: a shared run that changes a GA decision, drops a reused assignment from its summaries,
-/// or runs on several workers although sharing needs the runs in order.
 #[test]
 fn shared_metaheuristic_assignments_keep_the_independent_choices() {
+    // The cost and hull constraints are deterministic and the cost searches draw no random
+    // numbers, so a reused assignment equals a new solve.
     let problem = uav_problem().unwrap();
     let catalogues = bound_box_catalogues(&problem);
     let independent = UavStudyOptions {

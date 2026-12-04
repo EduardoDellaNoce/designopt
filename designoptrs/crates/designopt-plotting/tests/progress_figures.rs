@@ -153,8 +153,7 @@ fn number(value: &Value) -> f64 {
     }
 }
 
-/// Owned arrays of a gradient fixture: start, then per step its start, end, gradient, and search
-/// direction.
+/// Owned arrays of a gradient fixture: the start and, per step, points, gradient, and direction.
 struct GradientFixture {
     initial: Array1<f64>,
     steps: Vec<[Array1<f64>; 4]>,
@@ -163,9 +162,7 @@ struct GradientFixture {
 }
 
 impl GradientFixture {
-    /// Return three hand-written steps from the origin with ends `(1, 0)`, `(1, 1)`, `(2, 1)` and
-    /// the given third coordinates, `search_direction = point - start`, `gradient = start - point`,
-    /// and bounds `[-1, 3]` per variable.
+    /// Return three steps from the origin with bounds `[-1, 3]` and the given third coordinates.
     fn new(third: Option<[f64; 4]>) -> Self {
         let path2 = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [2.0, 1.0]];
         let row = |k: usize| -> Array1<f64> {
@@ -204,12 +201,7 @@ impl GradientFixture {
     }
 }
 
-/// Frame `k` of three two-variable steps counts `k + 6` records (two step designs and two arrows
-/// in the local view, `k + 2` path designs in the whole space), shows final-design marks only in
-/// the last frame, titles the iteration `k + 1`, and keeps the root size of the static view.
-///
-/// Regression: frames that reveal the whole path at once, show the final design early, or change
-/// size.
+/// Each gradient progress frame reveals one more accepted design and keeps the static root size.
 #[test]
 fn gradient_progress_reveals_one_more_accepted_design_per_frame() {
     let fixture = GradientFixture::new(None);
@@ -227,6 +219,7 @@ fn gradient_progress_reveals_one_more_accepted_design_per_frame() {
     assert_eq!(data.frame_count(), 3);
     for k in 0..3 {
         let frame = gradient_progress_svg(&data, Some(k), &options, &plot).unwrap();
+        // Two step designs and two arrows in the local view, and k + 2 path designs.
         assert_eq!(frame.plotted, k + 6, "frame {k}");
         assert_eq!(frame.skipped, 0);
         let root = parse(&frame);
@@ -237,11 +230,7 @@ fn gradient_progress_reveals_one_more_accepted_design_per_frame() {
     assert!(gradient_progress_svg(&data, Some(3), &options, &plot).is_err());
 }
 
-/// The same steps with a third coordinate `0, 0.5, 1, 1.5` along the path and bounds `[-1, 3]^3`
-/// give frames with the root size of the static view.
-///
-/// Regression: 3D frames whose fitted extent grows with the revealed path, which a slider or a GIF
-/// cannot show.
+/// Three-dimensional gradient progress frames keep the root size of the static view.
 #[test]
 fn gradient_progress_frames_keep_one_size_in_three_dimensions() {
     let fixture = GradientFixture::new(Some([0.0, 0.5, 1.0, 1.5]));
@@ -263,9 +252,7 @@ fn gradient_progress_frames_keep_one_size_in_three_dimensions() {
     }
 }
 
-/// One-variable and four-variable data are input errors.
-///
-/// Regression: a silent projection of a gradient that has no 2D or 3D meaning.
+/// One-variable and four-variable gradient data are input errors.
 #[test]
 fn gradient_progress_rejects_unsupported_dimensions() {
     for n in [1, 4] {
@@ -299,9 +286,7 @@ fn gradient_progress_rejects_unsupported_dimensions() {
     }
 }
 
-/// One step with a NaN gradient entry counts one skipped arrow and draws no gradient arrow.
-///
-/// Regression: a nonfinite derivative drawn as a zero arrow.
+/// A NaN gradient entry counts one skipped arrow and draws no gradient arrow.
 #[test]
 fn gradient_progress_omits_and_counts_a_nonfinite_gradient() {
     let (start, end) = (array![0.0, 0.0], array![1.0, 0.5]);
@@ -335,12 +320,7 @@ fn gradient_progress_omits_and_counts_a_nonfinite_gradient() {
     assert_eq!(root.group_count("search-direction-arrow"), 1);
 }
 
-/// Every case of `G127-line-search-selection.json` gives the recorded selection kind, selected
-/// trial, and phase categories (exact; the categories are read from the role classes of the
-/// static view), and the recorded maximum step (absolute `1e-15`).
-///
-/// Regression: a rejected search shown as accepted, or a tiny rejected trial merged with the zero
-/// no-motion step.
+/// Every line search case of the reference vector gives the recorded selection and phases.
 #[test]
 fn line_search_selection_matches_reference_vectors() {
     let file = vectors("G127-line-search-selection.json");
@@ -404,11 +384,7 @@ fn line_search_selection_matches_reference_vectors() {
     }
 }
 
-/// Four trials (bracketing 0.5 and 1.0, sectioning 0.8 and 0.7), converged at 0.7: frame `j` has
-/// `j + 1` markers in the trial and selected-step groups together, `j + 1` trial guides, and one
-/// selected-step line.
-///
-/// Regression: frames that hide the end result or reveal future trials.
+/// Line search frame `j` reveals the first `j + 1` trials and one selected-step line.
 #[test]
 fn line_search_frames_reveal_trials_in_order() {
     let trials = [
@@ -455,11 +431,7 @@ fn line_search_frames_reveal_trials_in_order() {
     }
 }
 
-/// Path `(0, 0)`, `(1, 1)`, `(1.5, 0.5)`, an infeasible record on row 1 (violation 0.5) and a
-/// feasible one on row 2: each of the three panels of the static view has one infeasible cross and
-/// one feasible circle, and the design panel has one latest-design marker.
-///
-/// Regression: feasibility shown by color only, or lost in a history panel.
+/// Constraint progress marks infeasible and feasible records by shape in every panel.
 #[test]
 fn constraint_progress_marks_feasibility_in_every_panel() {
     let path = array![[0.0, 0.0], [1.0, 1.0], [1.5, 0.5]];
@@ -516,11 +488,7 @@ fn constraint_progress_marks_feasibility_in_every_panel() {
     }
 }
 
-/// Every case of `G130-objective-progress-pairs.json` gives the recorded shown pairs and available
-/// count, or an input error where DesignOptPy raises (exact). For the truncated case with an
-/// algorithm, the title of the static view holds the recorded title.
-///
-/// Regression: omitted or reordered projections, or a hidden truncation.
+/// Objective progress pairs and the truncation title match the reference vectors.
 #[test]
 fn objective_progress_pairs_match_reference_vectors() {
     let file = vectors("G130-objective-progress-pairs.json");
@@ -596,13 +564,7 @@ fn objective_progress_pairs_match_reference_vectors() {
     }
 }
 
-/// A one-panel budget of a 2000-variable design shows no pair and counts all 1,999,000 pairs; the
-/// returned list keeps no storage for the hidden pairs. A dimension whose pair count exceeds
-/// `usize` gives an input error.
-///
-/// Regression: pair selection that stores every pair before it applies `panel_budget`, so memory
-/// grows with the square of the dimension even when only the objective history is drawn (for
-/// `usize::MAX` variables the storage request itself fails).
+/// A one-panel budget stores no hidden pairs, and an overflowing pair count is an input error.
 #[test]
 fn objective_progress_pairs_store_only_the_shown_pairs() {
     let (pairs, available) = objective_progress_pairs(2000, None, Some(1)).unwrap();
@@ -618,20 +580,14 @@ fn objective_progress_pairs_store_only_the_shown_pairs() {
     ));
 }
 
-/// A figure with more than 63 pairs is rejected from the pair counts alone, before the view reads
-/// the data or stores a pair: without options, with a large `panel_budget`, with `selected_pairs`,
-/// and with both. The design has 2^32 coordinates in zero-stride (broadcast) views, so it costs no
-/// memory, while its 9,223,372,034,707,292,160 pairs could never be stored. Its bounds are
-/// inverted on purpose: a view that read them before the bound check would report them instead.
-///
-/// Regression: the view stores every shown pair before it checks the bound of 63 pairs, so the
-/// rejection of a large design without a small `panel_budget` costs memory that grows with the
-/// square of the dimension (1,999,000 stored pairs for 2000 variables).
+/// More than 63 pairs are rejected from the pair counts alone, before reading or storing pairs.
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn objective_progress_rejects_too_many_pairs_before_reading_or_storing_them() {
+    // Zero-stride views give 2^32 coordinates without memory; the pairs could never be stored.
     let dimension = 1_usize << 32;
     let start = Array2::from_elem((1, 1), 0.5);
+    // The bounds are inverted on purpose: a view that read them first would report them instead.
     let (lower, upper) = (Array1::from_elem(1, 1.0), Array1::from_elem(1, -1.0));
     let data = ObjectiveProgressData {
         path: start.broadcast((1, dimension)).unwrap(),
@@ -664,9 +620,7 @@ fn objective_progress_rejects_too_many_pairs_before_reading_or_storing_them() {
     }
 }
 
-/// Limits that would leave the floating-point range give an input error, never infinite limits.
-///
-/// Regression: equal finite bounds at `f64::MAX` widened to an infinite upper limit inside `Ok`.
+/// Display limits beyond the floating-point range are an input error.
 #[test]
 fn design_limits_reject_limits_beyond_the_floating_point_range() {
     for (lower, upper, history, use_design_space_limits) in [
@@ -689,11 +643,7 @@ fn design_limits_reject_limits_beyond_the_floating_point_range() {
     }
 }
 
-/// Every case of `G130-design-limits.json` gives the recorded display limits within relative
-/// tolerance `1e-12`.
-///
-/// Regression: unbounded coordinates without finite display limits, or limits that differ from
-/// DesignOptPy.
+/// Every case of `G130-design-limits.json` gives the recorded display limits.
 #[test]
 fn design_limits_match_reference_vectors() {
     let file = vectors("G130-design-limits.json");
@@ -722,10 +672,7 @@ fn design_limits_match_reference_vectors() {
     }
 }
 
-/// A three-variable path of four rows: frame `k` has `k + 1` recorded-design markers in each pair
-/// panel, and one step arrow per pair panel from `k = 1` on, none for `k = 0`.
-///
-/// Regression: frames that show future designs, or an arrow before the first step.
+/// Objective progress frame `k` shows `k + 1` designs and one step arrow from `k = 1` on.
 #[test]
 fn objective_progress_frames_reveal_designs_and_move_the_arrow() {
     let path = array![
@@ -793,17 +740,7 @@ fn equally_spaced(values: &[f64], tolerance: f64) -> bool {
         .all(|w| ((w[1] - w[0]) - (w[2] - w[1])).abs() <= tolerance)
 }
 
-/// A wide positive objective history and a wide range of violations get logarithmic axes: the
-/// centers of the three infeasible crosses of the objective panel (objective `1e3`, `1e2`, `10`) and
-/// of the violation panel (violations `1e-2`, `1e-3`, `1e-4`, all above the tolerance `1e-6`) are
-/// equally spaced in the vertical screen direction. The violation panel names its symmetric
-/// logarithmic scale, and neither linear-axis note of sub-wave 2a remains.
-///
-/// Fixture: five rows `(0, 0)` to `(0.8, 0.4)` in `[-1, 1]^2`, iterations `0..=4`, objective `1e4,
-/// 1e3, 1e2, 10, 1`, records on rows 1 to 4 with violations `1e-2, 1e-3, 1e-4, 0`; no background.
-/// Spacing tolerance 0.05 px (on linear axes the spacings differ by a factor of about 10).
-/// Regression: wide objective or violation histories drawn on linear axes, which hides late
-/// progress and small infeasible violations.
+/// Wide objective and violation histories get logarithmic axes.
 #[test]
 fn constraint_progress_draws_wide_values_on_logarithmic_axes() {
     let path = array![[0.0, 0.0], [0.2, 0.1], [0.4, 0.2], [0.6, 0.3], [0.8, 0.4]];
@@ -844,6 +781,7 @@ fn constraint_progress_draws_wide_values_on_logarithmic_axes() {
             .map(path_start_y)
             .collect();
         assert_eq!(centers.len(), 3);
+        // Objectives 1e3, 1e2, 10 and violations 1e-2, 1e-3, 1e-4 are even only on log axes.
         assert!(equally_spaced(&centers, 0.05), "{centers:?}");
     }
     let text = root.all_text();
@@ -852,11 +790,7 @@ fn constraint_progress_draws_wide_values_on_logarithmic_axes() {
     assert!(!text.contains("a linear axis compresses late progress"));
 }
 
-/// A violation whose symmetric logarithmic axis limit `30 max(top, tolerance)` leaves the
-/// floating-point range is an input error, not an infinite limit.
-///
-/// Fixture: two rows, one record with violation `1e307`, tolerance `1e-6`.
-/// Regression: an infinite axis limit passed to the drawing.
+/// A violation axis limit beyond the floating-point range is an input error.
 #[test]
 fn constraint_progress_rejects_a_violation_axis_beyond_the_floating_point_range() {
     let path = array![[0.0, 0.0], [0.5, 0.5]];
@@ -892,16 +826,7 @@ fn constraint_progress_rejects_a_violation_axis_beyond_the_floating_point_range(
     );
 }
 
-/// The objective panel follows the DesignOptPy renderers: with `line`, the wide history `1000, 100,
-/// 10, 1` gets a logarithmic axis, so its four recorded-design markers are equally spaced; with
-/// `stem`, the `objective-history` group holds four vertical stems that end at the four markers,
-/// which are not equally spaced (linear axis); with `semilogx`, the start row at iteration 0 has
-/// no place, so `skipped` grows by one and the panel shows three markers.
-///
-/// Fixture: four rows in `[-1, 1]^2`, iterations `0..=3`, no background. Spacing and endpoint
-/// tolerance 0.05 px.
-/// Regression: a renderer choice that is ignored, or a start row drawn at a false place on a
-/// logarithmic iteration axis.
+/// The objective panel follows the DesignOptPy `line`, `stem`, and `semilogx` renderers.
 #[test]
 fn objective_progress_line_types_follow_the_designoptpy_renderers() {
     let path = array![[0.8, 0.6], [0.4, 0.3], [0.1, 0.05], [0.0, 0.0]];
@@ -967,8 +892,7 @@ struct PopulationFixture {
 }
 
 impl PopulationFixture {
-    /// Return four current and four next members of `dimension` variables in `[-1, 1]`, spread
-    /// over the bounds, and the current members as the initial population.
+    /// Return four current and four next members of `dimension` variables spread over `[-1, 1]`.
     fn new(dimension: usize) -> Self {
         let current = Array2::from_shape_fn((4, dimension), |(r, c)| {
             -0.75 + 0.5 * r as f64 + 0.05 * c as f64
@@ -993,14 +917,7 @@ impl PopulationFixture {
     }
 }
 
-/// Every case of `G129-population-matrix-pairs.json` gives the recorded `[across, up]` pairs in
-/// panel order, `POPULATION_MATRIX_VARIABLES` equals the recorded matrix cap, and the SVG title of
-/// the population view holds the recorded title note for the capped default case (8 variables)
-/// and for the selection `[0, 3, 7]` of 8 variables.
-///
-/// Fixture: the cases of the file; for the titles, one generation of four members. Exact
-/// comparison.
-/// Regression: a matrix that swaps axes, repeats panels, or hides that it leaves variables out.
+/// Population matrix pairs, the matrix cap, and the title notes match the reference vectors.
 #[test]
 fn population_matrix_pairs_match_reference_vectors() {
     let file = vectors("G129-population-matrix-pairs.json");
@@ -1056,12 +973,7 @@ fn population_matrix_pairs_match_reference_vectors() {
     }
 }
 
-/// Three variables and one generation of four current and four next members give the three
-/// panels of the lower triangle, each with four markers in its `current-population` group and
-/// four in its `next-population` group, and 24 drawn members in total.
-///
-/// Fixture: members spread over `[-1, 1]^3`, the next population at 0.6 of the current one.
-/// Regression: lost, swapped, or repeated populations.
+/// Population progress draws the current and next members in every lower-triangle panel.
 #[test]
 fn population_progress_draws_current_and_next_members_per_panel() {
     let fixture = PopulationFixture::new(3);
@@ -1091,15 +1003,10 @@ fn population_progress_draws_current_and_next_members_per_panel() {
     }
 }
 
-/// A selection of 12 variables needs 66 panels, more than a figure holds: the view returns the
-/// panel-bound error before it reads the data, so a population of the wrong width does not change
-/// the error.
-///
-/// Fixture: 12 bounds and a generation whose populations have 3 columns (inconsistent data).
-/// Regression: an oversized figure, or a bound that is checked only after work that grows with the
-/// selection.
+/// A selection beyond the panel bound is rejected before the view reads the data.
 #[test]
 fn population_progress_rejects_selection_beyond_the_panel_bound() {
+    // The populations have 3 columns for 12 bounds, so a data check would give another error.
     let fixture = PopulationFixture::new(3);
     let frames = fixture.frames();
     let (lower, upper) = (Array1::from_elem(12, -1.0), Array1::from_elem(12, 1.0));

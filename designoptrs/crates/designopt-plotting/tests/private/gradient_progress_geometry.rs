@@ -43,10 +43,7 @@ fn close(actual: f64, expected: f64, what: &str) {
     );
 }
 
-/// Every case of `G126-gradient-arrow-scales.json` gives the recorded multipliers and the recorded
-/// local-window limits of each frame, within relative tolerance `1e-12`.
-///
-/// Regression: arrows that hide the shorter vector, or a local window that loses the step.
+/// Automatic arrow scales and local-window limits match the reference vectors.
 #[test]
 fn automatic_arrow_scales_match_reference_vectors() {
     let file = vectors("G126-gradient-arrow-scales.json");

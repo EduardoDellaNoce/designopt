@@ -58,12 +58,7 @@ fn session_roundtrip_retains_numeric_evidence_without_loading_model_code() {
     assert!(svg.svg.contains("<path"));
 }
 
-/// The styled projection export draws the violation colors and texts of the configuration, while
-/// the default export keeps its own layer colors and fixed solution rectangle. Fixture: the demo
-/// configuration with two active quantities of distinct violation colors, 64 samples per pair,
-/// seed 9.
-///
-/// Regression: lost configuration colors, or a changed default export.
+/// The styled projection export draws the configured violation colors and texts, and the default export keeps its own style.
 #[test]
 fn styled_projection_export_uses_the_quantity_colors() {
     let mut config = demo::configuration().unwrap();
@@ -112,10 +107,10 @@ fn styled_projection_export_uses_the_quantity_colors() {
     assert_eq!(default.plotted, styled.plotted);
 }
 
-/// Return a current session of the demo configuration after `edit`, with 64 samples per pair and
-/// seed 9, so that both quantities are violated in the first projection.
+/// Return a current session of the demo configuration after `edit`, with 64 samples per pair and seed 9.
 fn styled_session(edit: impl FnOnce(&mut designopt_xray::XRayConfig)) -> XRaySession {
     let mut config = demo::configuration().unwrap();
+    // With 64 samples per pair and seed 9, the first projection violates both quantities.
     config.samples_per_pair = 64;
     edit(&mut config);
     let domain = XRayDomain::new(config).unwrap();
@@ -129,14 +124,7 @@ fn styled_session(edit: impl FnOnce(&mut designopt_xray::XRayConfig)) -> XRaySes
     session
 }
 
-/// The display options of the configuration reach the styled projection export, and the default
-/// display options keep the style of the quantity classes alone. Fixture: the demo configuration
-/// with `plot_options_bad` set to filled squares of one color, the interval guides hidden by
-/// `linestyle` `none`, axis labels of 18 points in `#654321`, and legend entries of 12 points.
-///
-/// Regression: the workbook style rows style the window but not the SVG export, a drawable text
-/// key is rejected or loses its mapping, or the default display options change the styled
-/// export.
+/// The display options of the configuration reach the styled projection export, and default display options change nothing.
 #[test]
 fn styled_projection_export_applies_the_display_options() {
     use designopt_xray::{LineStyleCode, MarkerCode, PaintColor};
@@ -193,13 +181,7 @@ fn styled_projection_export_applies_the_display_options() {
     assert!(svg.svg.contains("font-size=\"16.67\">"));
 }
 
-/// Without a marker criterion, the styled export draws every violated row in one class "Bad
-/// design" in the shared bad color, as the window does. Fixture: the demo configuration with
-/// `marker_criterion` `None` and two distinct violation texts; its first projection violates both
-/// quantities.
-///
-/// Regression: the styled export keeps one class per requirement, with the quantity colors and
-/// texts, although the configuration asks for the common bad class.
+/// Without a marker criterion, the styled export draws every violated row in the one shared class "Bad design", as the window does.
 #[test]
 fn styled_projection_export_draws_one_bad_class_without_a_marker_criterion() {
     let session = styled_session(|config| {
@@ -237,18 +219,13 @@ fn styled_projection_export_draws_one_bad_class_without_a_marker_criterion() {
     }
 }
 
-/// The marker area `s`, the edge width `linewidths`, and the opacity `alpha` of the marks and the
-/// lines reach the styled export, in the units of the window. Fixture: the demo configuration
-/// with `plot_options_bad` set to `s` 400, `linewidths` 10.8 points (15 pixels), and `alpha`
-/// 0.35, and `plot_options_intervals` set to `alpha` 0.4. The first projection violates the
-/// first quantity, so it draws crosses.
-///
-/// Regression: the conversion drops these keys, and the export draws the default marks and lines.
+/// The marker area `s`, edge width `linewidths`, and opacity `alpha` reach the styled export in the units of the window.
 #[test]
 fn styled_projection_export_applies_marker_sizes_edge_widths_and_opacities() {
     let session = styled_session(|config| {
         let bad = &mut config.display.plot_options_bad;
         bad.s = Some(400.0);
+        // 10.8 points are 15 pixels. The first projection violates the first quantity, so it draws crosses.
         bad.linewidths = Some(10.8);
         bad.alpha = Some(0.35);
         config.display.plot_options_intervals.alpha = Some(0.4);
@@ -266,13 +243,7 @@ fn styled_projection_export_applies_marker_sizes_edge_widths_and_opacities() {
     assert!(svg.svg.contains("stroke-opacity=\"0.40\""), "guide opacity");
 }
 
-/// A set display key that the projection figure cannot draw is an input error that names it,
-/// not a silent omission. Fixture: the demo configuration with one such key each: the edge color
-/// of the selection patches, the color of the current box, and an edge color without a face
-/// color.
-///
-/// Regression: the styled export ignores a window-only key or an edge color, so the figure
-/// differs from the requested style without a signal.
+/// A set display key that the projection figure cannot draw is an input error that names the key.
 #[test]
 fn styled_projection_rejects_display_keys_without_a_figure_control() {
     use designopt_xray::PaintColor;
@@ -299,13 +270,7 @@ fn styled_projection_rejects_display_keys_without_a_figure_control() {
     );
 }
 
-/// Line widths in points become pixels with the factor 100/72 of the projection figure, as the
-/// window converts points to its own unit. The style keeps the points, the unit of
-/// `LineOptions::width`. Fixture: the demo configuration with `plot_options_intervals` and
-/// `plot_options_box` set to `linewidth` 7.2 points.
-///
-/// Regression: the figure draws the width in points as pixels, so 7.2 points draw 7.2 pixels
-/// instead of 10.
+/// The projection figure converts line widths from points to pixels with the factor 100/72, and the style keeps points.
 #[test]
 fn styled_projection_export_converts_line_widths_from_points_to_pixels() {
     let session = styled_session(|config| {
@@ -318,25 +283,16 @@ fn styled_projection_export_converts_line_widths_from_points_to_pixels() {
     let svg = session
         .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
         .unwrap();
+    // 7.2 points times 100/72 give 10 pixels.
     assert!(svg.svg.contains("stroke-width=\"10.00\""));
     assert!(!svg.svg.contains("stroke-width=\"7.20\""));
 }
 
-/// A `+` or `x` takes its paint from `facecolors`, as Matplotlib draws these markers in the face
-/// color and ignores `edgecolors`; `linewidths` stays their stroke width. With `facecolors`
-/// `none` and `edgecolors` `#ff0000`, no stroke in that color is drawn, in the plot or in the
-/// legend keys; the legend texts and counts stay. With `facecolors` `#ff0000` and `edgecolors`
-/// `none`, every violated row and every legend key of the two requirement classes draws a stroke
-/// of `linewidths` 2 points (2.78 pixels) in that color. Fixture: [`styled_session`] (its first
-/// projection violates both quantities) with distinct violation texts, `plot_options_bad.marker`
-/// `x` and then `+`, and `linewidths` 2; no default layer uses `#ff0000`.
-///
-/// Regression: INT2A-R3-01, the reversed visibility of `+` and `x` for both red and `none`
-/// combinations: the edge color drew the strokes, and `edgecolors` `none` set the stroke width to
-/// zero.
+/// A `+` or `x` mark takes its stroke color from `facecolors` and its width from `linewidths`, as in Matplotlib (INT2A-R3-01).
 #[test]
 fn styled_projection_draws_plus_and_cross_marks_in_the_face_color() {
     use designopt_xray::{MarkerCode, PaintColor};
+    // No default layer uses `#ff0000`, so every stroke in that color comes from the bad marks.
     let red = PaintColor::Rgb([0xff, 0, 0]);
     for marker in [MarkerCode::Cross, MarkerCode::Plus] {
         for (facecolors, edgecolors, drawn) in [
@@ -372,6 +328,7 @@ fn styled_projection_draws_plus_and_cross_marks_in_the_face_color() {
                 let label = format!("{} ({count})", quantity.violation_text);
                 assert!(svg.contains(&label), "{marker:?}: no {label}");
             }
+            // 2 points are 2.78 pixels; each of the two requirement classes adds one legend key.
             let strokes = svg
                 .matches("stroke=\"#ff0000\" stroke-width=\"2.78\" stroke-linecap=\"round\"")
                 .count();
@@ -475,10 +432,7 @@ fn native_gui_renders_all_visible_cached_samples_without_a_window() {
     assert!(!app.session.projections_current());
 }
 
-/// The shipped crash workbook maps its Other Options names without executing a model or importing Python.
-/// The regression is an option name that the reader no longer maps: the defaults would then replace 2, 4, and 1000.
-/// A reader that receives the already read values gives the same configuration, cell fills included.
-/// This protects the single-read workbook open of the window and the command line.
+/// The shipped crash workbook maps its Other Options names without a model or Python, also from already read values.
 #[test]
 fn shipped_crash_workbook_maps_monitor_and_projection_layout() {
     let path =
@@ -493,6 +447,7 @@ fn shipped_crash_workbook_maps_monitor_and_projection_layout() {
     .unwrap();
     assert_eq!(config.variables.len(), 5);
     assert_eq!(config.quantities.len(), 3);
+    // An unmapped option name would give the defaults instead of 2, 4, and 1000.
     assert_eq!(config.monitor, 2);
     assert_eq!(config.maximum_number_of_plots_per_row, 4);
     assert_eq!(config.samples_per_pair, 1000);
@@ -606,8 +561,7 @@ fn vector_matrix(value: &serde_json::Value) -> ndarray::Array2<f64> {
     })
 }
 
-/// Return a current stored session of two variables `names` on [0, 1], the quantity `q` (unit `N`, upper limit 1),
-/// one physical measure with upper limit 0, and the given stored rows.
+/// Return a current stored session of variables `names` on [0, 1], the quantity `q`, one physical measure, and the given rows.
 fn stored_results_session(
     names: [&str; 2],
     units: [&str; 2],
@@ -665,12 +619,7 @@ fn written_results_workbook(
     designopt_io::workbook::read_workbook(&path, &limits).unwrap()
 }
 
-/// The results workbook of the stored session of `G050-results-workbook.json` holds the cells of DesignOptPy in
-/// its `Results` and `Columns` sheets: the panel index, the axis names, the designs, the raw measure, the deficit,
-/// the classification, the four Booleans, `inf` and `-inf` texts for nonfinite values, the apostrophe before the
-/// name `=y`, and blank `index` and `unit` cells. The stored row outside the design space is not shown.
-/// Comparison: numbers within relative `1e-15`; text, Booleans, and blanks exactly (a missing tail cell is blank).
-/// Regression: a column, a value, a Boolean, or a nonfinite token of the Rust file differs from the DesignOptPy file.
+/// The results workbook of `G050-results-workbook.json` holds the `Results` and `Columns` cells of the DesignOptPy file.
 #[test]
 fn results_workbook_matches_the_python_reference_cells() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -763,10 +712,7 @@ fn results_workbook_matches_the_python_reference_cells() {
     }
 }
 
-/// A variable named `#N/A` or `#DIV/0!`, which equal Excel error values, stays a text cell in every header and
-/// axis cell of the results workbook and in the `Columns` sheet. Fixture: a stored session of two rows, read back
-/// without marker decoding.
-/// Regression: a name that equals an Excel error value becomes an error cell.
+/// A variable named like an Excel error value, such as `#N/A`, stays a text cell in the results workbook.
 #[test]
 fn results_workbook_keeps_names_that_equal_error_values_as_text() {
     let session = stored_results_session(
@@ -793,13 +739,11 @@ fn results_workbook_keeps_names_that_equal_error_values_as_text() {
     assert_eq!(columns[5][2], text("#DIV/0!"));
 }
 
-/// A name whose cell text has more than 32,767 characters after the apostrophe rule fails with the message of
-/// DesignOptPy, before any file is created. Cases: a name of 32,768 characters, and a name of 32,767 characters
-/// that starts with `=` (32,768 with the apostrophe).
-/// Regression: `rust_xlsxwriter` fails late with an `Io` text instead of the shared message.
+/// A name over 32,767 cell characters after the apostrophe rule fails with the DesignOptPy message before any file exists.
 #[test]
 fn results_workbook_rejects_names_longer_than_a_text_cell() {
     let folder = TemporaryFolder::new("long-names");
+    // The second name has 32,767 characters, and 32,768 with the apostrophe.
     for (index, name) in ["a".repeat(32_768), format!("={}", "b".repeat(32_766))]
         .iter()
         .enumerate()
@@ -841,7 +785,6 @@ fn apostrophe_rule_text(name: &str) -> String {
 }
 
 /// Exporting a results workbook to an existing path returns `Io` and leaves the file unchanged.
-/// Regression: an export overwrites a file that holds earlier evidence.
 #[test]
 fn results_workbook_refuses_an_existing_file() {
     let session = stored_results_session(

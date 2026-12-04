@@ -148,11 +148,7 @@ fn retained_archive_preserves_exact_arrays_missing_fields_and_producing_inputs()
     );
 }
 
-/// The archive key `effective_options_json` holds the options that the run executed.
-///
-/// The session requests one exploration and one consolidation iteration and no total, so the requested
-/// `maximum_iterations` is unavailable and the executed total is 2.
-/// Regression: the key that claims the effective options holds the requested options.
+/// The archive key `effective_options_json` holds the options that the run executed, not the requested ones.
 #[test]
 fn archive_effective_options_state_the_executed_iteration_total() {
     let session = retained_session();
@@ -162,6 +158,7 @@ fn archive_effective_options_state_the_executed_iteration_total() {
         .diagnostics
         .as_ref()
         .unwrap();
+    // The session requests one exploration and one consolidation iteration and no total, so the executed total is 2.
     assert_eq!(native.options.maximum_iterations, None);
     let archive = session.diagnostic_archive().unwrap();
     let MetadataValue::Text(text) = &archive.metadata["effective_options_json"] else {
@@ -180,10 +177,6 @@ fn archive_effective_options_state_the_executed_iteration_total() {
 }
 
 /// The archive marks a stage that did not run as missing and keeps the measured time of a stage that ran.
-///
-/// Every row of the session is acceptable, so the exploration batch trims (with every row kept) and the consolidation
-/// batch meets the default `consolidation_purity = 1.0` and skips its trim.
-/// Regression: a skipped trim stage reads as a measured zero duration in the archive.
 #[test]
 fn archive_marks_a_skipped_trim_stage_missing() {
     let session = retained_session();
@@ -193,6 +186,7 @@ fn archive_marks_a_skipped_trim_stage_missing() {
         .diagnostics
         .as_ref()
         .unwrap();
+    // Every row is acceptable, so the consolidation batch meets `consolidation_purity = 1.0` and skips its trim.
     assert!(native.iterations[1].trimming.is_none());
     let archive = session.diagnostic_archive().unwrap();
     assert!(matches!(

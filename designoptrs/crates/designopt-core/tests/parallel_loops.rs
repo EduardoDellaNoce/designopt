@@ -7,7 +7,6 @@ use designopt_core::parallel::{WorkerCount, item_stream, map_ordered, try_map_or
 use rand::Rng;
 
 /// Outputs keep the input order and do not depend on the worker count.
-/// Regression: a parallel loop that collected outputs in completion order would reorder them.
 #[test]
 fn parallel_map_keeps_input_order_for_any_worker_count() {
     let items: Vec<u64> = (0..200).collect();
@@ -29,7 +28,6 @@ fn parallel_map_keeps_input_order_for_any_worker_count() {
 }
 
 /// A failing loop returns the error of the lowest failing index, as the serial loop does.
-/// Regression: a parallel loop that returned the first error in time would depend on the schedule.
 #[test]
 fn parallel_try_map_returns_the_serial_first_error() {
     let items: Vec<usize> = (0..300).collect();

@@ -7,8 +7,7 @@ use designopt_core::{
 };
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis, Slice, array};
 
-/// Sum finite bounded reference terms while retaining low addition bits.
-/// Return the compensated sum. These small fixtures do not overflow or underflow.
+/// Return the compensated sum of finite reference terms, which keeps the low addition bits.
 fn compensated_sum(terms: impl Iterator<Item = f64>) -> f64 {
     let mut sum = 0.0_f64;
     let mut correction = 0.0_f64;
@@ -24,14 +23,13 @@ fn compensated_sum(terms: impl Iterator<Item = f64>) -> f64 {
     sum + correction
 }
 
-/// Calculate independent references for three-coordinate ordinary public matrix fixtures.
-/// Return a norm or squared norm. Statistical matrices here are well-conditioned.
-/// Compensated sums avoid production's pair lanes, triangular factor products, and hypot reductions.
+/// Return an independent reference norm or squared norm of two rows with compensated sums, not production kernels.
 fn ordinary_reference(
     first: ArrayView1<'_, f64>,
     second: ArrayView1<'_, f64>,
     metric: &DistanceMetric,
 ) -> f64 {
+    // The statistical matrices of these fixtures are well-conditioned, so a direct quadratic form is accurate.
     if let DistanceMetric::Mahalanobis { inverse_covariance } = metric {
         let difference = &first - &second;
         return compensated_sum((0..first.len()).flat_map(|row| {
@@ -66,16 +64,14 @@ fn ordinary_reference(
     }
 }
 
-/// Compare ordinary public matrix values with explicit metric-specific rounding bounds.
-/// New Mahalanobis tolerance applies only to contiguous ordinary fixtures.
-/// Other metrics, strides, extreme fixtures, exact zeros, and nonzero status retain scalar bits.
-/// If scalar evaluation fails, the row-major batch must return the same error variant and message.
+/// Check a distance matrix against scalar distances: the same error, the same bits, or a metric rounding bound.
 fn check_scalar_agreement(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     metric: &PreparedDistanceMetric,
     rounding_metric: Option<&DistanceMetric>,
 ) {
+    // The Mahalanobis rounding bound applies only to contiguous fixtures. Other cases keep the scalar bits.
     let rounding_metric = rounding_metric.filter(|specification| {
         matches!(
             specification,
@@ -294,9 +290,6 @@ fn matrix_bits(matrix: &Array2<f64>) -> Vec<u64> {
 }
 
 /// Filling output rows on three threads keeps every distance bit and the first row-major error.
-///
-/// Regression: a parallel row fill that writes a block into the wrong rows, shares a scratch
-/// buffer between threads, or reports the error of a later row than the serial fill does.
 #[test]
 fn threaded_row_blocks_keep_every_distance_bit_and_the_first_error() {
     let threads = WorkerCount::new(3).unwrap();
@@ -379,14 +372,10 @@ fn threaded_row_blocks_keep_every_distance_bit_and_the_first_error() {
     }
 }
 
-/// The largest accepted worker count gives the one-worker distances on a one-row output and on an
-/// output that is large enough for several row blocks.
-///
-/// Regression: the block sizing multiplied the worker count by four before it bounded the count by
-/// the rows. A very large count then overflowed, which panicked in a debug build and divided by zero
-/// in a release build, even for a single pair.
+/// The largest accepted worker count gives the one-worker distances, also for a single pair.
 #[test]
 fn an_oversized_worker_count_gives_the_one_worker_distances() {
+    // A block sizing that multiplies this count before it bounds the count by the rows overflows.
     let oversized = WorkerCount::new(usize::MAX).unwrap();
     let prepared = PreparedDistanceMetric::new(DistanceMetric::Euclidean, 6).unwrap();
     for (first, second) in [

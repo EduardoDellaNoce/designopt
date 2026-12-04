@@ -40,16 +40,7 @@ fn matrix(value: &Value) -> Array2<f64> {
 }
 
 #[test]
-/// Lazy direct sampling asks the sampler only for the missing rows of each evaluated batch.
-///
-/// Fixture: the DesignOptPy reference vector `G096-lazy-sampling-batches.json`: `f(x) = x0^2` on
-/// `[-1, 3]`, the initial design `[2.0]`, 10 samples in batches of 4, the objective threshold 0.05,
-/// and a sampler that returns the next values of a fixed list and records each requested row count.
-/// Lazy sampling requests 3 and then 4 rows; eager sampling requests 9 rows once. Both evaluate the
-/// same 8 rows and stop with the threshold at `[0.0]`, the processed row with index 6.
-/// All comparisons are exact.
-///
-/// Regression: lazy sampling generates rows of batches that never run, or changes the evaluated rows.
+/// Lazy direct sampling asks the sampler only for the missing rows of each evaluated batch, as in the DesignOptPy reference.
 fn lazy_domain_sampling_follows_the_reference_batches() {
     let vector = lazy_vector();
     let inputs = &vector["inputs"];
@@ -63,6 +54,7 @@ fn lazy_domain_sampling_follows_the_reference_batches() {
         let expected = &vector["expected"][name];
         let requests = RefCell::new(Vec::new());
         let next = Cell::new(0usize);
+        // The threshold stops the run in the second batch, so lazy sampling requests 3 and 4 rows, and eager sampling 9.
         let mut sampler =
             |_: &DesignBox, count: usize, _: &mut dyn RngCore| -> Result<Array2<f64>> {
                 requests.borrow_mut().push(count);
@@ -122,14 +114,7 @@ fn lazy_domain_sampling_follows_the_reference_batches() {
 }
 
 #[test]
-/// The default uniform sampler draws one value per coordinate in row order, so lazy batches give
-/// exactly the rows of one eager call.
-///
-/// Fixture: `f(x) = x0^2 + x1^2` on `[-1, 1] x [0, 5]`, 10 samples in batches of 4, no threshold,
-/// and `ChaCha8Rng` seed 3, through `brute_force_sampling`. The evaluated rows and the planned
-/// rows are equal exactly.
-///
-/// Regression: the default sampler changes its draws in lazy mode, or the lazy plan loses rows.
+/// The default uniform sampler gives the same rows in lazy batches as in one eager call.
 fn lazy_uniform_sampling_evaluates_the_eager_rows() {
     let bounds = DesignBox::new(array![-1.0, 0.0], array![1.0, 5.0]).unwrap();
     let mut runs = Vec::new();
@@ -165,10 +150,7 @@ fn lazy_uniform_sampling_evaluates_the_eager_rows() {
 }
 
 #[test]
-/// Lazy sampling applies to generated rows; explicit points supply every row, so the combination
-/// is an input error before any callback, in the plain and the domain route.
-///
-/// Regression: an option without effect is accepted.
+/// Lazy sampling with explicit points is an input error before any callback, in the plain and the domain route.
 fn lazy_sampling_rejects_explicit_points() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let calls = Cell::new(0usize);
@@ -205,16 +187,7 @@ fn lazy_sampling_rejects_explicit_points() {
 }
 
 #[test]
-/// A lazy batch that the budget denies is not generated. Under `reuse_equal_designs` the domain
-/// route needs the rows to reserve, so it generates the batch first.
-///
-/// Fixture: `f(x) = x0` on `[0, 1]`, one inequality, the initial design `[0.25]`, and 4 samples in
-/// one batch. Each design costs two rows, so the total budget of 4 rows denies the first batch.
-/// Without reuse, the sampler is never called and the plan holds only the initial row; with
-/// reuse, the sampler supplies the 3 missing rows once and the plan holds 4 rows. Both return the
-/// initial row as the point without an observation.
-///
-/// Regression: a denied lazy batch calls the sampler, or the planned rows lose a generated batch.
+/// A lazy batch that the budget denies is not generated, except under `reuse_equal_designs`, which reserves its rows first.
 fn lazy_sampling_draws_no_denied_batch() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     for reuse_equal_designs in [false, true] {
@@ -245,6 +218,7 @@ fn lazy_sampling_draws_no_denied_batch() {
             None,
             &mut ChaCha8Rng::seed_from_u64(0),
             &BruteForceOptions {
+                // Each design costs two rows, so a budget of 4 rows denies the first batch after the initial design.
                 max_evaluations: 4,
                 batch_size: Some(4),
                 initial_designs: Some(array![[0.25]]),

@@ -1,6 +1,5 @@
-//! Behavior tests of the point-lesson module: the independent check and the swarm stability terms agree with the
-//! DesignOptPy reference vectors, the results-file record keeps the DesignOptPy value kinds, and the comparison
-//! figures draw every path and its objective error.
+//! Behavior tests of the point-lesson module: the independent check, the swarm stability terms, the
+//! results-file record, and the comparison figures.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,8 +25,7 @@ fn reference_vector(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// Decode a number or a tag of the plan files: a JSON number, the NaN tag as NaN, and the unavailable tag as
-/// `None`.
+/// Decode a JSON number, the NaN tag as NaN, or the unavailable tag as `None`.
 fn number(value: &Value) -> Option<f64> {
     if let Some(number) = value.as_f64() {
         return Some(number);
@@ -61,8 +59,7 @@ fn matrix(value: &Value) -> Array2<f64> {
     Array2::from_shape_fn((rows.len(), columns), |(i, j)| rows[i][j])
 }
 
-/// Assert that two optional numbers agree: both `None`, or within relative `1e-12` with an absolute floor of
-/// `1e-15`.
+/// Assert that two optional numbers agree: both `None`, or within relative `1e-12` (absolute floor `1e-15`).
 fn assert_close(actual: Option<f64>, expected: Option<f64>, what: &str) {
     match (actual, expected) {
         (None, None) => {}
@@ -98,11 +95,7 @@ fn run_at(
     }
 }
 
-/// Check one case of `G243-point-lesson-checks.json` with the independent check.
-///
-/// Input: one case object: the objective `x1^2 + x2^2`, the constraint `x1 - 0.5 <= 0` or none, the bounds, the
-/// analytical minima, the tolerance, and the run fields. A NaN run objective reads as `None`, and a NaN design
-/// coordinate as NaN. Output: the check of the run and the number of objective calls of the check.
+/// Check one case of `G243-point-lesson-checks.json` and return the check and its objective call count.
 fn summarize_reference_case(case: &Value) -> (PointRunSummary, usize) {
     let name = case["name"].as_str().unwrap();
     assert_eq!(case["objective"], "sum_of_squares", "{name}");
@@ -146,14 +139,6 @@ fn summarize_reference_case(case: &Value) -> (PointRunSummary, usize) {
 }
 
 /// The independent check reproduces every field of the DesignOptPy check for the seven reference cases.
-///
-/// Fixture: `G243-point-lesson-checks.json`, cases a to g: the objective `x1^2 + x2^2`, the constraint
-/// `x1 - 0.5 <= 0` or none, the box `[-3, 3]^2`, and the run fields of each case. A NaN run objective (case f)
-/// reads as `None`, and a NaN design coordinate (case g) as NaN. Tolerance: numbers relative `1e-12` with an
-/// absolute floor of `1e-15`; strings, Booleans, and unavailable values exactly.
-///
-/// Regression: a solver status overwritten by the check, a bound excess ignored, a loose verdict at a strict
-/// tolerance, or a numerically invalid run reported as feasible.
 #[test]
 fn point_run_summaries_match_reference_vectors() {
     let vectors = reference_vector("G243-point-lesson-checks.json");
@@ -200,20 +185,10 @@ fn point_run_summaries_match_reference_vectors() {
     assert_eq!(INVALID_NUMERICAL_RESULT, "invalid_numerical_result");
 }
 
-/// The results-file record of a checked run keeps a missing objective apart from an unavailable check value.
-///
-/// Fixture: the seven checks of `G243-point-lesson-checks.json` (the summaries of
-/// `point_run_summaries_match_reference_vectors`). Case f has no run objective, and case g has a NaN design
-/// coordinate and no recomputed objective; both checks hold `None` values. Every record has the thirteen keys of
-/// DesignOptPy
-/// `point_run_record`. `objective_value` and `recomputed_objective` are a JSON number or the NaN tag, never the
-/// unavailable tag. `feasible`, `constraint_violation`, `reference_distance`, and `objective_error` are the
-/// unavailable tag exactly when the check holds `None`. The records form a valid results document.
-///
-/// Regression: a missing objective written as the unavailable tag (DesignOptPy writes NaN), a `null`, or a lost
-/// key.
+/// The results-file record writes a missing objective as NaN, apart from an unavailable check value.
 #[test]
 fn point_run_record_keeps_a_missing_objective_apart_from_unavailable_checks() {
+    // The thirteen keys of DesignOptPy `point_run_record`.
     const KEYS: [&str; 13] = [
         "constraint_violation",
         "feasible",
@@ -296,20 +271,13 @@ fn point_run_record_keeps_a_missing_objective_apart_from_unavailable_checks() {
 }
 
 /// The order-2 terms of the swarm equal the DesignOptPy values, and out-of-domain inputs are input errors.
-///
-/// Fixture: `G242-swarm-order-two-terms.json`, eight cases: the default swarm (stable), an unstable swarm, the
-/// asymmetric swarm `(0.7298, 0, 3.3)` that a sum test calls stable, `|w| = 1` (unavailable), a negative inertia,
-/// the equality case `(0.001, 0, 0)`, a negative coefficient, and coefficients of `1e200`. Tolerance: both terms
-/// relative `1e-12`; the stability flag `left > right` exactly, so the equality case must not be stable;
-/// unavailable values and errors exactly.
-///
-/// Regression: the sum test that passes an unstable asymmetric swarm, an evaluation order whose rounding calls the
-/// equality case stable, or an overflowing square for a huge coefficient.
 #[test]
 fn swarm_order_two_terms_match_reference_vectors() {
     let vectors = reference_vector("G242-swarm-order-two-terms.json");
     let cases = vectors["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 8);
+    // The cases include the asymmetric swarm `(0.7298, 0, 3.3)` that a sum test calls stable,
+    // the equality case `(0.001, 0, 0)`, and coefficients of `1e200` that overflow a square.
     for case in cases {
         let (w, c1, c2) = (
             case["inertia"].as_f64().unwrap(),
@@ -330,6 +298,7 @@ fn swarm_order_two_terms_match_reference_vectors() {
             let (left, right) = terms.unwrap().unwrap();
             assert_close(Some(left), expected["left"].as_f64(), &what);
             assert_close(Some(right), expected["right"].as_f64(), &what);
+            // Exact comparison, so the equality case must not be stable.
             assert_eq!(
                 left > right,
                 expected["stable"].as_bool().unwrap(),
@@ -358,17 +327,6 @@ fn count_elements(svg: &str, element: &[u8]) -> usize {
 }
 
 /// The path figure draws every run, the boundary, and the minimum; the error figure draws every run's error.
-///
-/// Fixture: the lesson `f = (x1 - 1)^2 + (x2 - 1)^2` with `x1 - 1.5 <= 0` on the box `[-3, 3]^2`, the minimum
-/// `[1, 1]`, and two hand-built runs with the paths `[[0, 0], [1, 1]]` and `[[2, 2], [1.5, 1.5]]`, the path
-/// objectives `[2, 0]` and `[2, 0.5]`, and the iterations `[0, 1]`. Expected: both SVG documents parse; the path
-/// figure names both methods, the objective contours, the boundary, and the minimum once each in its legend and
-/// counts the four path records and the minimum (`plotted = 5`, `skipped = 0`); the error figure names both methods
-/// and draws three of its four records, because the exact zero error has no position on the logarithmic axis
-/// (`plotted = 3`, `skipped = 1`, named in the count note).
-///
-/// Regression: a missing or misaligned path, an error measured from the final value instead of the reference, a
-/// lost boundary, or an exact zero drawn on a logarithmic axis.
 #[test]
 fn lesson_figures_draw_each_path_and_its_error() {
     let lesson = PointLesson {
@@ -426,6 +384,7 @@ fn lesson_figures_draw_each_path_and_its_error() {
             "{label}"
         );
     }
+    // The four path records and the minimum.
     assert_eq!((paths.plotted, paths.skipped), (5, 0));
     assert!(count_elements(&errors.svg, b"path") > 0);
     for label in ["first run", "second run"] {
@@ -435,6 +394,7 @@ fn lesson_figures_draw_each_path_and_its_error() {
             "{label}"
         );
     }
+    // The exact zero error has no position on the logarithmic axis.
     assert_eq!((errors.plotted, errors.skipped), (3, 1));
     assert!(
         errors

@@ -26,8 +26,7 @@ fn is_two_order_error<T>(result: Result<T>) -> bool {
     matches!(result, Err(DesignOptError::InvalidInput(message)) if message == TWO_ORDER_MESSAGE)
 }
 
-/// Return the physical disk fixture: performance deficit `x1^2 + x2^2 - 0.5` and physical feasibility deficit
-/// `x2 - 0.3`. Rows above `x2 = 0.3` are good but not useful, so leanness has rows to remove.
+/// Return the physical disk fixture, whose rows above `x2 = 0.3` are good but not useful, so leanness has rows to remove.
 fn physical_disk(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     let performance = samples.map_axis(Axis(1), |row| row.dot(&row) - 0.5);
     let physical = samples.column(1).mapv(|x2| x2 - 0.3);
@@ -37,10 +36,7 @@ fn physical_disk(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     )
 }
 
-/// A leanness order with two orders is the shared input error in box options, component options, and direct
-/// component leanness, before any evaluation.
-///
-/// Regression: leanness accepts the two-order mode, or reports it with another message.
+/// A two-order leanness is the shared input error in box options, component options, and direct component leanness.
 #[test]
 fn two_order_leanness_is_an_input_error() -> Result<()> {
     let box_options = BoxSsoOptions {
@@ -92,15 +88,11 @@ fn two_order_leanness_is_an_input_error() -> Result<()> {
     Ok(())
 }
 
-/// The built-in descending leanness order equals a `leanness_ordering` callback that returns the stable
-/// descending permutation, in a seeded box run where leanness removes rows.
-///
-/// Both runs draw the same samples, because neither order draws from the run generator, so every record and the
-/// final box must agree. A third run with the default ascending order selects other boxes in this fixture, so the
-/// comparison detects an ignored option. Tolerance: exact.
-/// Regression: the leanness order ignores the option and keeps ascending scores.
+/// The built-in descending leanness order equals a callback that returns the stable descending permutation.
 #[test]
 fn descending_leanness_equals_an_equivalent_callback() -> Result<()> {
+    // Neither order draws from the run generator, so both runs draw the same samples. The default ascending
+    // order selects other boxes here, so the comparison detects an ignored option.
     let domain = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
     let seed = DesignBox::new(array![-0.1, -0.1], array![0.1, 0.1])?;
     let options = BoxSsoOptions {

@@ -16,11 +16,7 @@ use ndarray::array;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Return the declared cases `a` (`number_samples` 20, no reference) and `b` (`number_samples`
-/// 30, reference `a`) and their runs: `prepare_box_batch_cases` over fixed options with
-/// `maximum_iterations` 4 and a retained history, then `iter_batch_box` on the unit disk in
-/// `[-1.2, 1.2]^2` from the initial box at the origin (the tutorial 02 problem) with a seeded
-/// `ChaCha8Rng`.
+/// Return the cases `a` and `b` (`b` references `a`) and their seeded runs on the tutorial 02 unit disk.
 fn small_batch() -> (Vec<BatchCase<BatchConfiguration>>, Vec<BatchBoxRun>) {
     let declared = |samples: f64| -> BatchConfiguration {
         [(
@@ -57,13 +53,7 @@ fn small_batch() -> (Vec<BatchCase<BatchConfiguration>>, Vec<BatchBoxRun>) {
     (cases, runs)
 }
 
-/// With the default families, the names hold the per-run views below `a/` and `b/`,
-/// `PerformanceComparison-Evaluations`, `PerformanceComparisonFinal`, and
-/// `OptionSensitivity/number_samples/a/Sensitivity`; they hold `PerformanceComparison-Cost` exactly
-/// when the total evaluations of the two runs differ (read from the runs). Fixture:
-/// [`small_batch`].
-///
-/// Regression: a workflow that loses a family or uses unencoded folder names.
+/// The default families draw the per-run, comparison, and sensitivity views under encoded names.
 #[test]
 fn box_batch_figures_name_comparison_and_sensitivity_views() {
     let (cases, runs) = small_batch();
@@ -85,16 +75,14 @@ fn box_batch_figures_name_comparison_and_sensitivity_views() {
             .and_then(|history| history.last())
             .map(|last| last.cumulative_evaluations)
     };
+    // The cost view exists exactly when the total evaluations of the two runs differ.
     assert_eq!(
         names.contains(&"PerformanceComparison-Cost"),
         total(&runs[0]) != total(&runs[1])
     );
 }
 
-/// `plot_families = [comparison]` draws no per-run view and no `OptionSensitivity/` view, an empty
-/// family list draws nothing, and an unknown case ID is an input error. Fixture: [`small_batch`].
-///
-/// Regression: ignored family or case selections.
+/// The family and case selections limit the drawn views, and an unknown case ID is an input error.
 #[test]
 fn batch_figures_follow_the_selected_families_and_cases() {
     let (cases, runs) = small_batch();

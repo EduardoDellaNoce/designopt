@@ -52,13 +52,7 @@ class RegionOptionKeyBehavior(unittest.TestCase):
             estimate_region_measure(region, options=cast("MeasureOptions", {"maximum_evaluations": 100}))
 
     def test_proposal_slack_batch_size_and_witness_source_reach_the_native_options(self) -> None:
-        """The new region keys reach native code: proposal-box slack, measure batches, and the witness source.
-
-        A fitted box with slack one proposes in the box of the outside evidence, while membership stays. The
-        measure echoes its batch size and keeps the estimate of one batch. A wrong witness source is a ValueError.
-        Regression: `sampling_box_slack`, `evaluation_batch_size`, `witness_source`, or the geometry key
-        `linear_program_tolerance` is rejected as unknown.
-        """
+        """Proposal-box slack, measure batch size, and witness source reach the native region options."""
         domain = DesignBox([0.0], [1.0])
         samples = np.array([[0.4], [0.5], [0.9]])
         inside = np.array([True, True, False])

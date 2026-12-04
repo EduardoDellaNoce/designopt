@@ -27,11 +27,7 @@ fn float(value: &serde_json::Value) -> f64 {
     }
 }
 
-/// `three_digits`, `math_number` (plain-text power form), `percent_text`, and `time_unit` give
-/// the texts of the DesignOptPy helpers (`G015-number-text.json`); texts compare exactly and
-/// factors with relative tolerance 1e-15.
-///
-/// Regression: number formats that differ from DesignOptPy.
+/// The number text helpers match the DesignOptPy helpers.
 #[test]
 fn number_text_matches_the_reference_vectors() {
     let vectors = vectors();
@@ -71,11 +67,7 @@ fn number_text_matches_the_reference_vectors() {
     }
 }
 
-/// Values that round to 1000 or more below 10 000 read as whole numbers with three significant
-/// digits in `three_digits`, `math_number`, and `number`; from 10 000 on the e notation or the
-/// power form stays. The table is the G328 table of the P20 specification, exact.
-///
-/// Regression: e notation such as `1.23e+03` for a value below 10 000.
+/// Values that round to 1000 or more below 10 000 are written as whole numbers, not e notation.
 #[test]
 fn four_digit_values_are_written_without_e_notation() {
     let table: [(f64, &str, &str, &str); 12] = [

@@ -60,12 +60,7 @@ fn two_components() -> Vec<Vec<usize>> {
     vec![vec![0, 1], vec![2, 3]]
 }
 
-/// Tiles draw one titled panel per component, in the component's own variables.
-///
-/// Fixture: the box `[[0, 1, 10, 20], [1, 3, 12, 25]]` with the components `[0, 1]` and `[2, 3]`,
-/// tiles with two columns. Expected: two nested panels, the titles "component 1" and "component 2",
-/// the one-based axis names "x1" to "x4", two blue outlines, and two plotted boxes. Regression: a
-/// wrong split of the design columns or missing titles.
+/// Tiles draw one titled panel per component in that component's own variables.
 #[test]
 fn component_boxes_draw_one_panel_per_component() {
     let style = ComponentPlotOptions {
@@ -92,11 +87,6 @@ fn component_boxes_draw_one_panel_per_component() {
 }
 
 /// An overlay draws every component box on one pair of axes and needs one coordinate count.
-///
-/// Fixture: the box fixture as an overlay with variable names. Expected: one figure without nested
-/// panels, two blue outlines, the names of the first component on the axes, the note
-/// "boxes shown: 2; omitted as nonfinite: 0", and two plotted boxes. Components of two and one
-/// coordinates are an input error. Regression: an overlay that splits into panels or mixes counts.
 #[test]
 fn component_overlay_draws_every_component_on_one_axes() {
     let style = ComponentPlotOptions {
@@ -139,13 +129,7 @@ fn component_overlay_draws_every_component_on_one_axes() {
     ));
 }
 
-/// Region tiles and overlays draw precomputed candidate slices of each component.
-///
-/// Fixture: two slices from `candidate_slice` over the bounds and envelope `[0, 1]²` with a box
-/// classifier (score `max(0.2 - x, x - 0.8, 0.2 - y, y - 0.8)`, accepted where the score is at
-/// most zero) and `step_size` 0.1. Expected: tiles with two panels and an overlay that both parse,
-/// panel counts that sum the triangles of the slices, and an overlay that counts the same
-/// triangles on one pair of axes. Regression: slice rendering in panels.
+/// Region tiles and overlays draw precomputed candidate slices and count their triangles.
 #[test]
 fn component_regions_reuse_candidate_slices() {
     let unit = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
@@ -204,10 +188,6 @@ fn component_regions_reuse_candidate_slices() {
 }
 
 /// Invalid layouts and options are input errors before the first panel.
-///
-/// Fixture: the box fixture with an index outside the box, a component of four indices, 65
-/// one-coordinate components in tiles, a plot title in tile mode, a logarithmic axis, and
-/// `columns` with an overlay. Regression: invalid or silently partial panels.
 #[test]
 fn component_figures_reject_invalid_layouts() {
     let tiles = ComponentPlotOptions::default();

@@ -1,4 +1,4 @@
-//! Behavioral checks for multistart native sampling and truthful custom optimizer evidence.
+//! Multistart optimal sampling and the evidence of custom optimizers.
 
 use designopt_core::DesignBox;
 use designopt_surrogate::*;
@@ -11,7 +11,7 @@ struct UncertainModel {
     data: TrainingData,
     calls: Cell<usize>,
     rows: Cell<usize>,
-    /// Declared mean equality. `predict` changes only the deviation, so `true` is a true claim.
+    /// Declared mean equality; `predict` changes only the deviation, so `true` is a true claim.
     equal_means: bool,
 }
 impl UncertainModel {
@@ -113,9 +113,7 @@ fn native_constrained_sampling_finds_a_closed_regional_maximum_and_counts_all_pr
     );
 }
 
-/// A model that does not declare equal latent and ordinary means gets no mean reuse.
-/// Regression protected: a custom model whose latent mean differs from its ordinary mean must have its
-/// constraint predicted with the ordinary mean, so every reported optimizer row is a model row.
+/// A model that does not declare equal latent and ordinary means gets its constraint predicted with the ordinary mean.
 #[test]
 fn constraint_reuses_acquisition_means_only_for_a_declared_equal_mean_model() {
     let model = UncertainModel {
@@ -383,8 +381,7 @@ fn known_refinements_fall_back_to_novel_starts_and_explicit_nonconvergence_can_e
     ));
 }
 
-/// One start replacement case of `tests/data/reference-vectors/G323-start-replacement.json`.
-/// Rows are designs. An empty `ledger` is a matrix with zero rows and `dimension` columns.
+/// One start replacement case of `tests/data/reference-vectors/G323-start-replacement.json`, with designs as rows.
 #[derive(serde::Deserialize)]
 struct StartReplacementCase {
     name: String,
@@ -409,25 +406,16 @@ struct StartReplacementVector {
     cases: Vec<StartReplacementCase>,
 }
 
-/// Build a matrix with `width` columns from JSON rows. Zero rows give a `0 x width` matrix.
+/// Build a matrix with `width` columns from JSON rows, so an empty list gives a `0 x width` matrix.
 fn row_matrix(rows: &[Vec<f64>], width: usize) -> Array2<f64> {
     let values: Vec<f64> = rows.iter().flatten().copied().collect();
     Array2::from_shape_vec((rows.len(), width), values).unwrap()
 }
 
 /// Both optimal-acquisition samplers give the start replacement masks and trial pools of the DesignOptPy rule.
-///
-/// Each case supplies the trial starts through the sampler callback and the trial endpoints through a
-/// coordinate-only optimizer, in call order. The comparison is exact: the mask entries, every pool row
-/// in trial order, the novel-candidate count, and the retained endpoint of each trial. The vector comes
-/// from DesignOptPy `_optimized_trial_designs`.
-///
-/// Regression: DesignOptRs uses another start replacement rule than DesignOptPy, so `used_start_fallback`
-/// and the trial pool differ between the libraries for the same trials. The former ledger-only rule failed
-/// the cases `repeated-endpoint-empty-ledger`, `replacement-repeated-by-a-later-endpoint`,
-/// `start-equal-to-an-earlier-endpoint`, and `repeated-start-with-a-known-endpoint`.
 #[test]
 fn optimal_sampling_replaces_starts_with_the_reference_rule() {
+    // The vector comes from DesignOptPy `_optimized_trial_designs`. A ledger-only rule fails four of its cases.
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/reference-vectors/G323-start-replacement.json");
     let vector: StartReplacementVector =
@@ -452,6 +440,7 @@ fn optimal_sampling_replaces_starts_with_the_reference_rule() {
                 allow_repeated_evaluations: case.allow_repeated_evaluations,
                 requested_count: 1,
             };
+            // The sampler supplies the trial starts, and a coordinate-only optimizer the endpoints in call order.
             let mut sampler = |_: &DesignBox, _: usize, _: &mut dyn RngCore| Ok(starts.clone());
             let mut call = 0;
             let mut optimizer = |problem: &mut SamplingAcquisitionProblem<'_>,

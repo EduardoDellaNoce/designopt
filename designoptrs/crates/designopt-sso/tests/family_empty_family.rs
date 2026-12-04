@@ -20,13 +20,7 @@ fn small_genetic() -> FamilyAssignmentSearch {
     })
 }
 
-/// A metaheuristic search on zero product variants returns an empty result without any model call.
-///
-/// The genetic search, the custom search, and shared genetic runs each return no candidate, no work, a
-/// complete traversal, and the final status `EmptyFamily`. The cost, the physical constraint, and the
-/// metaheuristic are never called; `run_started` still reports each run. The exhaustive search keeps its
-/// input error, and explicit assignments stay an input error for the genetic search.
-/// Regression: an empty family raises, runs a model callback, or reports another status.
+/// A metaheuristic search on zero product variants returns an empty `EmptyFamily` result without any model call.
 #[test]
 fn genetic_search_on_zero_regions_returns_an_empty_family() {
     let regions: [&dyn CandidateRegion; 0] = [];
@@ -140,15 +134,10 @@ fn genetic_search_on_zero_regions_returns_an_empty_family() {
 }
 
 /// The final status names the reported design of a genetic search, and the exhaustive search has none.
-///
-/// Two overlapping product intervals give a verified design, so `Feasible`. One planar region on `[0, 1]`
-/// with the cuts `x <= 0.2` and `x >= 0.6` (case E of the linear-program test) has one assignment, whose
-/// group the linear-program certificate proves empty, so every processed entry is certified infeasible
-/// and the status is `CertifiedInfeasible`. The exhaustive search reports `None`.
-/// Regression: a status that claims more than the reported design shows, or a status for a search
-/// without one in DesignOptPy.
 #[test]
 fn final_status_follows_the_reported_design() {
+    // The cuts `x <= 0.2` and `x >= 0.6` leave one assignment whose group the linear-program certificate proves
+    // empty, so the status is `CertifiedInfeasible`.
     let intervals = [
         DesignBox::new(array![0.0], array![1.0]).unwrap(),
         DesignBox::new(array![0.5], array![1.5]).unwrap(),

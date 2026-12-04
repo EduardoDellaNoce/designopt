@@ -56,8 +56,7 @@ struct FourBar {
 }
 
 impl FourBar {
-    /// Return the fixture of the specification; the load acts on the movable node, so the drawn
-    /// geometries can be told apart.
+    /// Return the specification fixture, loaded at the movable node so the drawn geometries differ.
     fn new() -> Self {
         let free = f64::NAN;
         Self {
@@ -126,16 +125,7 @@ impl TwelveBar {
     }
 }
 
-/// The legend names every drawn group in the documented order, and the counts describe the
-/// displayed members.
-///
-/// Fixture: the 4-bar truss with the initial design `[1, 0.5]`, the optimized design `[1.5, 0.8]`
-/// with zero displacements except node 2 at `(0, -0.004)`, one sample design `[1.2, 0.6]`, and
-/// `show_legend`. Expected: the legend texts of DesignOptPy plus "sampled trusses (1)", with "×"
-/// and the scale 25; 4 members × 3 displayed trusses = 12 plotted; the count note; the initial
-/// truss in the darkened light grey `#969696` (`PHASE_COLOR` through the light-color rule) and the
-/// sample in the darkened cyan `#52a3be`. Regression: missing layers, a wrong magnification text,
-/// legend groups in another order, or light strokes drawn without the light-color rule.
+/// The legend names every drawn group in order, and the counts describe the displayed members.
 #[test]
 fn structure_figure_names_drawn_layers_in_the_legend() {
     let truss = FourBar::new();
@@ -173,23 +163,19 @@ fn structure_figure_names_drawn_layers_in_the_legend() {
         })
         .collect();
     assert_eq!(legend, expected);
+    // 4 members times 3 displayed trusses.
     assert_eq!((plot.plotted, plot.skipped), (12, 0));
     assert!(
         texts
             .iter()
             .any(|text| text == "trusses shown: 3; members per truss: 4")
     );
+    // The light initial grey and the sample cyan are darkened by the light-color rule.
     assert!(plot.svg.contains("stroke=\"#969696\""));
     assert!(plot.svg.contains("stroke=\"#52a3be\""));
 }
 
 /// Each switch adds or removes its group: wall, loads, axes, legend, and supports.
-///
-/// Fixture: the 4-bar truss with the initial design. With `show_wall: false`, `show_loads: false`,
-/// and `show_axes: true`, the figure has no 11-pixel wall line, no 1.7-pixel arrow shaft, and the
-/// axis tick paths; adding `show_supports` and `show_legend` draws two filled support triangles
-/// and the key "pinned support". The defaults draw the wall and the arrow and hide the axes.
-/// Regression: switches that do not act.
 #[test]
 fn structure_switches_remove_wall_loads_axes_and_legend() {
     let truss = FourBar::new();
@@ -237,12 +223,7 @@ fn structure_switches_remove_wall_loads_axes_and_legend() {
     assert!(!plot.svg.contains(axis));
 }
 
-/// A three-column truss is a scene with the wall rectangle and a 3D arrow of one shaft and two
-/// head segments.
-///
-/// Fixture: the 12-bar truss with the initial design `[1, 0, 0, 1, 0.5, 1, 1, 1, 0]` and the
-/// default style. Expected: one translucent wall group with two faces, three 1.7-pixel arrow
-/// segments, 12 plotted members, and the count note. Regression: 3D path failures.
+/// A three-column truss draws a scene with the wall rectangle and a 3D load arrow.
 #[test]
 fn three_dimensional_structure_draws_wall_and_arrow_heads() {
     let truss = TwelveBar::new();
@@ -274,13 +255,6 @@ fn three_dimensional_structure_draws_wall_and_arrow_heads() {
 }
 
 /// Each truss of a 3D scene writes its member numbers in its own text style.
-///
-/// Fixture: a two-node spatial truss, node 0 at the origin and node 1 movable along x, with the
-/// initial design `[1]` and the optimized design `[-1]`, so the two member numbers lie apart.
-/// The initial numbers are 10-pixel purple text without a chip; the optimized numbers are
-/// 20-pixel blue text on a chip. Wall and loads are off. Expected: one 10-pixel purple "1", one
-/// 20-pixel blue "1", and exactly one chip. Regression: every truss of a scene drawn with the
-/// member-number style of the last truss that shows numbers.
 #[test]
 fn three_dimensional_member_numbers_keep_each_truss_style() {
     let nodes = array![[0.0, 0.0, 0.0], [f64::NAN, 0.0, 0.0]];
@@ -323,13 +297,7 @@ fn three_dimensional_member_numbers_keep_each_truss_style() {
     assert_eq!(plot.svg.matches("fill-opacity=\"0.92\"").count(), 1);
 }
 
-/// Style fields that the drawing does not use add no input error; used fields stay checked.
-///
-/// Fixture: the 4-bar truss with the initial design and without displacements or member
-/// numbers. A zero `deformed_options.linewidth` and a zero `bar_number_options.fontsize` of the
-/// initial truss are accepted, as in DesignOptPy. With initial displacements (so the deformed
-/// layer is drawn) the zero width is an input error, and with `show_bar_numbers` the zero font
-/// size is an input error. Regression: unused style inputs that reject a drawable truss.
+/// Unused style fields add no input error, and used fields stay checked.
 #[test]
 fn unused_style_inputs_add_no_input_error() {
     let truss = FourBar::new();
@@ -360,13 +328,6 @@ fn unused_style_inputs_add_no_input_error() {
 }
 
 /// Every invalid input is an input error before drawing.
-///
-/// Fixture: the 4-bar truss with the initial design, changed one input at a time: a three-value
-/// design; optimized displacements without an optimized design; no truss to draw; a camera for a
-/// two-column truss; a logarithmic axis; an invalid style width; sample colors without samples; a
-/// negative wall margin; a zero load length; nonfinite displacements; one area too few; a small
-/// `max_points`; and a two-node truss whose nodes coincide at its optimized design, so the default
-/// arrow length is zero. Regression: unchecked inputs, partial figures, or invalid SVG.
 #[test]
 fn structure_inputs_are_checked_before_drawing() {
     let truss = FourBar::new();

@@ -1,4 +1,4 @@
-//! Behavior checks for the opt-in shared pool of a scheduled top-down round.
+//! The opt-in shared candidate pool of a scheduled top-down round.
 
 use designopt_core::{DesignBox, Result};
 use designopt_surrogate::*;
@@ -64,9 +64,7 @@ fn round(share_round_pool: bool) -> (Vec<LearningWorkflowSelection>, usize) {
     (selections, model.calls.get())
 }
 
-/// With the option, all default requests of a round rank one pool that is predicted once.
-/// Without it, each request draws and predicts its own pool, as before.
-/// Protects against a shared pool that is drawn again per request, and against a changed default.
+/// With the option, all requests of a round rank one pool predicted once, and by default each request has its own pool.
 #[test]
 fn shared_round_pool_draws_and_predicts_one_pool_per_round() {
     let (shared, shared_calls) = round(true);

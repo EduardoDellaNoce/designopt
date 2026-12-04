@@ -9,8 +9,7 @@ use designopt_sso::{TrimOptions, TrimmingPasses, trim_box, trim_box_until};
 use ndarray::{Array1, Array2};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Return 60 rows in the unit cube with one third rejected rows, from a fixed formula, and two
-/// exclusion orders of the rejected rows.
+/// Return 60 fixed rows in the unit cube, one third rejected, and two exclusion orders of the rejected rows.
 fn fixture() -> (Array2<f64>, Array1<bool>, Vec<Vec<usize>>) {
     let rows = 60;
     let samples = Array2::from_shape_fn((rows, 3), |(i, j)| {
@@ -23,10 +22,7 @@ fn fixture() -> (Array2<f64>, Array1<bool>, Vec<Vec<usize>>) {
     (samples, viable, vec![rejected, descending])
 }
 
-/// A predicate that never asks to stop gives the result of `trim_box`, and the search calls it
-/// once per logical pass. A predicate that asks to stop at its third call ends the search without
-/// a box, for one and for three workers. This protects against a cancelled trim that runs all its
-/// remaining passes, or that returns the box of an unfinished search.
+/// A stop predicate ends the trim without a box at the requested pass, and a never-stop predicate gives the `trim_box` result.
 #[test]
 fn trimming_stops_at_the_pass_where_the_predicate_asks() -> Result<()> {
     let (samples, viable, orders) = fixture();

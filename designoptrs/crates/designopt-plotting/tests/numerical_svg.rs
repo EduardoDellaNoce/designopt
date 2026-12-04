@@ -66,8 +66,7 @@ fn history_gaps_and_extreme_axes_remain_truthful() {
     check_svg(&plot);
 }
 
-/// Read displayed horizontal marker positions and the history line from valid SVG.
-/// Numerical parsing avoids depending on decimal formatting or fixed plot margins.
+/// Read the displayed horizontal marker positions and the history line from a valid SVG.
 fn history_display(plot: &SvgPlot) -> (Vec<f64>, String) {
     let mut reader = quick_xml::Reader::from_str(&plot.svg);
     let mut positions = Vec::new();
@@ -300,8 +299,6 @@ fn numerical_exports_accept_small_generic_inputs_and_reject_bad_shapes() {
 }
 
 /// Axis spans that floating-point numbers resolve poorly still produce a finite SVG.
-/// Regression: tick loops did not end near 1e16, where k and k + 1 round to the same number, and
-/// the equal-scale tick search did not end for subnormal spans.
 #[test]
 fn nearly_unresolvable_axes_still_finish() {
     let options = PlotOptions {
@@ -315,9 +312,7 @@ fn nearly_unresolvable_axes_still_finish() {
     );
 }
 
-/// Named colors give a legend with finite-sample counts, and a row color without a name is
-/// rejected, so a legend never omits a drawn category.
-/// Regression: colored scatters drew categories without any legend.
+/// A colored scatter names every category with its count and rejects an unnamed row color.
 #[test]
 fn colored_scatter_names_every_category_with_its_count() {
     use designopt_plotting::ColorCategory;
@@ -346,9 +341,7 @@ fn colored_scatter_names_every_category_with_its_count() {
     );
 }
 
-/// A step history holds each value until the next coordinate, so it never draws values between
-/// records that the history did not have.
-/// Regression: best-so-far histories were joined by sloped segments.
+/// A step history holds each value until the next record.
 #[test]
 fn step_history_holds_values_until_the_next_record() {
     let options = PlotOptions::default();
@@ -373,9 +366,7 @@ fn step_history_holds_values_until_the_next_record() {
     assert!(!line.contains('L'));
 }
 
-/// A diverging color key whose range is far from symmetric keeps zero at the grey center, and a
-/// signed heatmap colors a zero cell grey.
-/// Regression: with limits (-1e16, 1), the zero stop of the key gradient was deduplicated away.
+/// A diverging key keeps zero grey on a lopsided range, and a signed heatmap colors zero grey.
 #[test]
 fn diverging_keys_keep_zero_grey_on_lopsided_ranges() {
     use designopt_plotting::style::diverging_color;
@@ -392,6 +383,7 @@ fn diverging_keys_keep_zero_grey_on_lopsided_ranges() {
             node_displacements: None,
         },
         &TrussPlotOptions {
+            // With these limits the zero stop lies next to the end stop and could be merged away.
             response_limits: Some((-1e16, 1.0)),
             ..TrussPlotOptions::default()
         },
@@ -414,9 +406,7 @@ fn diverging_keys_keep_zero_grey_on_lopsided_ranges() {
     );
 }
 
-/// A box history counts every finite bound pair once, leaves a gap for a missing bound, and
-/// rejects reversed bounds.
-/// Regression: none; protects the new box-convergence view (`box_history_svg`).
+/// A box history counts finite bound pairs, leaves gaps for missing bounds, and rejects reversals.
 #[test]
 fn box_history_counts_bound_pairs_and_rejects_reversed_bounds() {
     use designopt_plotting::box_history_svg;
@@ -431,9 +421,7 @@ fn box_history_counts_bound_pairs_and_rejects_reversed_bounds() {
     assert!(box_history_svg(reversed.view(), upper.view(), &names, None, &options).is_err());
 }
 
-/// A residual plot states the root-mean-square error, the mean residual, and the share of
-/// observations within one standard deviation, and counts nonfinite samples as omitted.
-/// Regression: none; protects the new surrogate residual view (`surrogate_residual_svg`).
+/// A residual plot states its error and coverage and counts nonfinite samples as omitted.
 #[test]
 fn surrogate_residuals_report_error_and_coverage() {
     use designopt_plotting::surrogate_residual_svg;
@@ -456,10 +444,7 @@ fn surrogate_residuals_report_error_and_coverage() {
     assert!(plot.svg.contains("67 % of 3 observations within"));
 }
 
-/// A classified scatter matrix counts good and bad samples in its legend, draws the projected box,
-/// counts the samples inside the box in all variables,
-/// and rejects a reversed box.
-/// Regression: none; protects the classified matrix view (`scatter_matrix_svg` with labels).
+/// A classified scatter matrix counts classes and in-box samples and rejects a reversed box.
 #[test]
 fn classified_scatter_matrix_names_classes_and_box() {
     use designopt_plotting::scatter_matrix_svg;
@@ -499,9 +484,7 @@ fn classified_scatter_matrix_names_classes_and_box() {
     );
 }
 
-/// A calibration curve counts finite observations, names its method in the note, labels the
-/// 100 % ends of its axes, and rejects mismatched lengths and negative standard deviations.
-/// Regression: tick-label thinning left the 0-100 % axes labeled 0, 40, 80 without 100.
+/// A calibration curve counts observations, labels its 100 % ends, and rejects invalid deviations.
 #[test]
 fn calibration_curve_counts_observations_and_rejects_bad_deviations() {
     use designopt_plotting::surrogate_calibration_svg;
@@ -530,9 +513,7 @@ fn calibration_curve_counts_observations_and_rejects_bad_deviations() {
     assert!(surrogate_calibration_svg(&[1.], &[1.], &[-1.], &options).is_err());
 }
 
-/// A short diverging key keeps its zero label, the change of sign.
-/// Regression: the clearance kept from the key ends was applied between interior ticks, so a
-/// 108-pixel truss key showed 50 and -50 but no 0.
+/// A short diverging key keeps its zero label.
 #[test]
 fn short_diverging_key_keeps_zero_label() {
     use designopt_plotting::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
@@ -559,10 +540,7 @@ fn short_diverging_key_keeps_zero_label() {
     assert!(key_zero, "the key has no 0 label");
 }
 
-/// The calibration view counts an observation exactly one standard deviation away as inside
-/// the ±1 standard deviation interval, as the surrogate note does.
-/// Regression: the marked level took z from a quantile round trip (0.99999996), so |r| = σ
-/// counted as outside and the view disagreed with `surrogate_svg`.
+/// The calibration view, like `surrogate_svg`, counts a residual of exactly one sigma as inside.
 #[test]
 fn calibration_one_sigma_share_matches_the_surrogate_note() {
     use designopt_plotting::surrogate_calibration_svg;
@@ -577,10 +555,7 @@ fn calibration_one_sigma_share_matches_the_surrogate_note() {
     );
 }
 
-/// The surrogate note states a representable root-mean-square error and mean residual for
-/// extreme inputs: a residual near the largest float and a tiny residual next to a huge value.
-/// Regression: squaring or subtracting first overflowed (an "unavailable" error) or erased the
-/// tiny residual (an error of zero).
+/// The surrogate note states a finite error and mean residual for extreme residuals.
 #[test]
 fn surrogate_note_survives_extreme_residuals() {
     let options = PlotOptions::default();
@@ -592,10 +567,7 @@ fn surrogate_note_survives_extreme_residuals() {
     assert!(tiny.svg.contains("5×10^−101"));
 }
 
-/// The diverging map shows zero as its 3:1 grey and magnitude as lightness: equal magnitudes of
-/// opposite sign have the same CIELAB lightness L*, which falls from zero to both ends.
-/// Regression: a lighter center (#C8C8C8) or an arm lighter than the center made the sign change
-/// how strong a magnitude looks, also in grayscale print.
+/// The diverging map is grey at zero and gives equal magnitudes of either sign equal lightness.
 #[test]
 fn diverging_map_is_grey_at_zero_and_symmetric_in_lightness() {
     use designopt_plotting::style::{SIGNED_ZERO_COLOR, diverging_color};
@@ -626,10 +598,7 @@ fn diverging_map_is_grey_at_zero_and_symmetric_in_lightness() {
     }
 }
 
-/// The gradient of a diverging key shows the color of each value at its key position, also near
-/// zero and on asymmetric limits, where the map bends between its anchors.
-/// Regression: the gradient had stops only at even positions, at zero, and at the middle of each
-/// arm, so with limits (-1, 3) the key showed about #748CA3 where a member of -0.1 is #548EC9.
+/// The gradient of a diverging key shows the member color of each value, also near zero.
 #[test]
 fn diverging_key_gradient_matches_the_member_colors() {
     use designopt_plotting::style::diverging_color;

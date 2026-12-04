@@ -30,13 +30,7 @@ class SurrogateSectionBehavior(unittest.TestCase):
     """Keep the prediction callable protocol of the section figure explicit."""
 
     def test_sections_call_predict_once_per_variable_and_keep_its_errors(self) -> None:
-        """Protect `surrogate_sections_svg` and its `predict` reply forms.
-
-        The callable runs once per selected variable with `interpolation_points` rows. A
-        `Prediction` and a mapping are both accepted. A reply of another kind raises TypeError, a
-        one-dimensional mean raises the native RuntimeError text, and the first exception of the
-        callable is raised unchanged.
-        """
+        """`surrogate_sections_svg` calls `predict` once per variable, accepts both reply forms, and keeps its errors."""
         rows: list[int] = []
 
         def as_mapping(query: FloatArray) -> SectionPrediction:
@@ -77,12 +71,7 @@ class TopDownProgressBehavior(unittest.TestCase):
     """Keep the round mappings and the snapshot callables of the learning-progress figures explicit."""
 
     def test_progress_figures_follow_rounds_and_snapshots(self) -> None:
-        """Protect `top_down_iteration_progress_svg`.
-
-        A round with a snapshot draws a model figure and calls its `predict`; a round without one
-        draws the observed designs only (`model_available` False). A malformed prediction raises
-        the native RuntimeError text, and the first exception of a callable is raised unchanged.
-        """
+        """`top_down_iteration_progress_svg` draws a model only for a round with a snapshot and keeps callable errors."""
         calls: list[int] = []
 
         def mean(query: FloatArray) -> FloatArray:
@@ -124,11 +113,7 @@ class SuppliedSurrogateResultBehavior(unittest.TestCase):
     """Keep the cross-validation and classifier training figures faithful to the supplied results."""
 
     def test_cross_validation_reads_the_fields_of_a_cross_validate_result(self) -> None:
-        """Protect `cross_validation_svg`: the result fields pass unchanged and every drawn marker counts.
-
-        Per-fold panels with residual panels draw each held-out row twice. A NaN prediction is
-        omitted and counted in both panels, and an unknown layout raises the shared ValueError.
-        """
+        """`cross_validation_svg` reads a cross-validation result unchanged and counts every drawn marker."""
         steps = np.linspace(0.0, 1.0, 9)
         samples = np.column_stack([steps, steps[::-1] ** 2])
         result = cross_validate(Surrogate("linear"), samples, plane(samples), options={"folds": 3})
@@ -146,12 +131,7 @@ class SuppliedSurrogateResultBehavior(unittest.TestCase):
             cross_validation_svg(*args, options={"panels": "perfold"})  # type: ignore[typeddict-item]
 
     def test_classifier_training_figures_split_labels_by_positive_class(self) -> None:
-        """Protect `classifier_training_svg` and `classifier_training_scene` with the three label kinds.
-
-        Numeric labels select the largest class, text labels a chosen class, and the scene holds one
-        point per support vector and training row. A class of another kind raises TypeError, and a
-        class that equals no label raises the native ValueError.
-        """
+        """The classifier training figure and scene split the three label kinds by the positive class."""
         numeric = classifier_training_svg(DESIGNS, np.array([-1, 1, -1, 1, 1, -1]), support_vectors=DESIGNS[:1])
         assert_svg(self, numeric)
         self.assertIn("accepted (label: 1)", numeric.svg)

@@ -14,8 +14,7 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
 
-/// Return one performance deficit per row: the squared distance from (0.4, 0.6) minus 0.09.
-/// Rows inside the disk of radius 0.3 are good. There are no physical feasibility requirements.
+/// Return the performance deficit `|x - (0.4, 0.6)|^2 - 0.09`, so rows inside the disk of radius 0.3 are good.
 fn disk_evaluator(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     let deficits = Array2::from_shape_fn((samples.nrows(), 1), |(row, _)| {
         let x = samples[[row, 0]] - 0.4;
@@ -25,9 +24,7 @@ fn disk_evaluator(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     DesignEvaluation::new(deficits, Array2::zeros((samples.nrows(), 0)))
 }
 
-/// Serialize a record and remove every wall-time field, which depends on processor load.
-/// Input: any serializable record. Output: its JSON value without `elapsed_seconds`, `timings`,
-/// `cumulative_seconds`, and `finalization_timings` entries, at any depth.
+/// Serialize a record without its wall-time fields at any depth, because wall times depend on processor load.
 fn without_times(record: &impl Serialize) -> serde_json::Value {
     fn strip(value: &mut serde_json::Value) {
         match value {
@@ -59,8 +56,7 @@ fn worker_counts() -> [WorkerCount; 2] {
     ]
 }
 
-/// Regression: a parallel generic runner that returned the first failure in time, or that gave cases
-/// other generator starts, would depend on the thread schedule and differ from `run_batch`.
+/// A parallel generic batch returns the serial records and the first failure in case order, independent of the thread schedule.
 #[test]
 fn parallel_generic_batch_returns_the_serial_records_and_first_failure()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -90,8 +86,7 @@ fn parallel_generic_batch_returns_the_serial_records_and_first_failure()
     Ok(())
 }
 
-/// Regression: a parallel box batch that shared one generator or one evaluator between threads would
-/// give other boxes, metrics, traces, or counters than the serial stream.
+/// A parallel box batch with one or three workers gives the boxes, metrics, traces, and counters of the serial stream.
 #[test]
 fn parallel_box_batch_equals_the_serial_stream_for_one_and_three_workers()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -150,8 +145,7 @@ fn parallel_box_batch_equals_the_serial_stream_for_one_and_three_workers()
     Ok(())
 }
 
-/// Regression: a parallel component batch that shared regions, a generator, or an evaluator between
-/// threads would give other regions, metrics, or counters than the metrics-only serial stream.
+/// A parallel component batch with one or three workers gives the regions, metrics, and counters of the metrics-only stream.
 #[test]
 fn parallel_component_batch_equals_the_metrics_only_stream_for_one_and_three_workers()
 -> std::result::Result<(), Box<dyn std::error::Error>> {

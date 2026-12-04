@@ -1,6 +1,5 @@
-//! Protect current transport grammar and truthful header/export mismatch failures.
-//!
-//! These fixtures call the source checker directly. They launch no compiler or runtime.
+//! Source-check acceptance of current C API transport forms and rejection of header/export mismatches.
+//! The fixtures call the source checker directly and launch no compiler or runtime.
 
 use super::{SourceInventory, check_sources};
 use crate::{Dependency, Package, PackageInventory};
@@ -19,8 +18,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// Create a disposable source workspace with injected Cargo metadata and supplied C API text.
-    /// Inputs are Rust and header text. Output owns all files and removes them after the test.
+    /// Create a disposable C API workspace from Rust and header text, with injected Cargo metadata.
     fn new(source: &str, header: &str) -> Self {
         let target = env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
@@ -105,8 +103,7 @@ impl Fixture {
         fixture
     }
 
-    /// Check this fixture's captured source and names without launching Cargo.
-    /// Output is current source evidence or the source-check diagnostic.
+    /// Run the source checker on this fixture without launching Cargo.
     fn inspect(&self) -> Result<SourceInventory, String> {
         check_sources(
             &self
@@ -121,17 +118,16 @@ impl Fixture {
 }
 
 impl Drop for Fixture {
-    /// Remove the unique source workspace and captured evidence, including after a failed assertion.
-    /// The owned path comes only from Fixture::new.
+    /// Remove the fixture workspace and its evidence, also after a failed assertion.
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
 
-/// Current plain, prepared-output, scalar, and direct exports match the fixture's header declarations.
-/// Current macro definitions exercise arm expansion validation without any production symbol count.
+/// Current plain, prepared-output, scalar, and direct exports match the header declarations.
 #[test]
 fn current_transport_forms_match_discovered_header_declarations() {
+    // The fixture macro definitions exercise macro arm expansion without a production symbol count.
     let fixture = Fixture::new(SOURCE, HEADER);
     let evidence = fixture.inspect().unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(evidence.header_declarations, evidence.rust_exports);
@@ -149,8 +145,7 @@ fn current_transport_forms_match_discovered_header_declarations() {
     }
 }
 
-/// Unknown syntax, missing definitions, missing exports, undeclared exports, and duplicate names remain failures.
-/// Each mutation uses a fresh source-only fixture and retains the existing failure category.
+/// Unknown syntax, missing definitions, missing or undeclared exports, and duplicate names fail the source check.
 #[test]
 fn unsupported_or_inconsistent_transport_sources_fail_closed() {
     let cases = [

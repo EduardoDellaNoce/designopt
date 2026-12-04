@@ -41,14 +41,9 @@ fn matrix(value: &Value) -> Array2<f64> {
 }
 
 /// Relabeling gives the DesignOptPy labels and moves each companion block with its group.
-///
-/// Every case of `G055-canonicalize-with-arrays.json` gives the same labels and matrices (exact),
-/// or an input error where DesignOptPy raises `ValueError` (error class only). The copy omits the
-/// cases of the former label-index error: the blocks now follow the label rank, and
-/// `G326-canonicalize-gapped-labels.json` covers gapped labels.
-/// Regression: blocks stay in the old order after relabeling, or invalid blocks pass silently.
 #[test]
 fn relabeling_moves_companion_blocks_with_their_groups() {
+    // This copy of G055 omits the cases of the former label-index error; G326 covers gapped labels.
     let file = reference_vectors("G055-canonicalize-with-arrays.json");
     for case in file["cases"].as_array().expect("cases") {
         let name = case["name"].as_str().expect("case name");
@@ -81,12 +76,6 @@ fn relabeling_moves_companion_blocks_with_their_groups() {
 }
 
 /// Gapped labels move each companion block by the rank of its label, as DesignOptPy does.
-///
-/// Every case of `G326-canonicalize-gapped-labels.json` gives the same labels and matrices (exact):
-/// labels `[9, 5, 9]` with `[[50, 51, 90, 91]]` give `[0, 1, 0]` and `[[90, 91, 50, 51]]`, and labels
-/// `[7, 3, 7, 4]` give the result of `[2, 0, 2, 1]`. A column count that is not a multiple of the label
-/// count is an input error with the DesignOptPy message.
-/// Regression: gapped labels raise, or a block moves by label value instead of rank.
 #[test]
 fn gapped_labels_match_reference_vectors() {
     let file = reference_vectors("G326-canonicalize-gapped-labels.json");
@@ -164,14 +153,7 @@ fn assert_input_error<T: std::fmt::Debug>(
     }
 }
 
-/// Packing gives the DesignOptPy vectors for supplied and generated assignments and several inputs.
-///
-/// Every case of `G056-vectors-for-assignment-schemes.json` gives the same assignments and packed
-/// vectors (exact), or an input error with the same message where DesignOptPy raises `ValueError`.
-/// The cases cover one and two components, two value inputs, supplied, missing, and empty assignment
-/// lists, an all-false row, and every documented error.
-/// Regression: wrong block order, missing generated schemes, one input packed for all, or a duplicate
-/// row accepted.
+/// Packing gives the DesignOptPy assignments and packed vectors for supplied and generated assignments, or the same error.
 #[test]
 fn packing_matches_reference_vectors() {
     let file = reference_vectors("G056-vectors-for-assignment-schemes.json");
@@ -279,15 +261,10 @@ fn packing_matches_reference_vectors() {
     }
 }
 
-/// Packing rejects a supplied assignment whose width differs from the declared variant count.
-///
-/// The component declares three variants, has no pattern row and no value input, and receives the
-/// two-variant assignment `[0, 0]`. DesignOptPy raises the same width error for a pattern matrix of
-/// shape `(0, 3)`.
-/// Regression: an empty pattern collection skips the width check, and the call returns the
-/// two-variant assignment for a three-variant component.
+/// Packing rejects a supplied assignment whose width differs from the declared variant count, also with no pattern row.
 #[test]
 fn assignment_width_must_match_the_declared_variant_count() {
+    // DesignOptPy raises the same width error for a pattern matrix of shape `(0, 3)`.
     let assignment = AssignmentScheme::new(vec![0, 0]).expect("canonical labels");
     let supplied = [Some(vec![assignment])];
     let result = vectors_for_assignment_schemes(&[3], &[Vec::new()], &[], Some(&supplied));

@@ -62,18 +62,6 @@ fn assert_close(actual: &Array1<f64>, expected: &Array1<f64>, relative: f64, lab
 }
 
 /// The native simplex returns the evidence of its status, as DesignOptPy does for the same programs.
-///
-/// The cases come from `tests/data/reference-vectors/G087-simplex-certificates.json`, which DesignOptPy `simplex`
-/// wrote. Each case compares the status exactly. An `optimal` case compares the caller-unit multipliers and
-/// `evidence.dual_lower_bound` (relative `1e-9`). An `infeasible` case compares the verified certificate (multipliers
-/// and contradiction, relative `1e-8`) and the verdict pattern of `infeasibility_candidates` exactly. A
-/// `numerical_error` case checks invariants only: one or two listed candidates and none verified, because the native
-/// guarded tableau can end Phase I in another basis than the DesignOptPy tableau. An `unbounded` case compares the ray
-/// divided by its largest magnitude (absolute `1e-12`). In every case a certificate, when present, equals the last
-/// listed candidate, and a case without candidates or a certificate in the vectors has none. Separation values are
-/// internal units and are not compared. Relative comparisons also allow the absolute floor `1e-12`.
-///
-/// Regression: the native result drops failed candidates, reports evidence for another status, or diverges from DesignOptPy.
 #[test]
 fn simplex_candidates_match_the_reference_vectors() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -179,6 +167,7 @@ fn simplex_candidates_match_the_reference_vectors() {
                     certificate.contradiction
                 );
             }
+            // The native guarded tableau can end Phase I in another basis than DesignOptPy, so only invariants hold.
             "numerical_error" => {
                 assert!(
                     (1..=2).contains(&candidates.len()),

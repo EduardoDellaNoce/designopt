@@ -1,7 +1,4 @@
-//! Behavior checks for the opt-in worker count of Gaussian-process fitting and prediction.
-//!
-//! The worker count changes only the schedule. Each test runs one fixture with one and with three workers
-//! and compares every reported value, status, score, counter, history, and prediction bit.
+//! The opt-in worker count of Gaussian-process fitting and prediction changes no reported value or bit.
 
 use designopt_core::parallel::WorkerCount;
 use designopt_surrogate::*;
@@ -32,9 +29,9 @@ fn queries(rows: usize) -> Array2<f64> {
     })
 }
 
-/// Return the complete fit evidence without elapsed times, which are the only outputs that may change.
-/// The debug text of a float round-trips its value, so equal texts mean equal values.
+/// Return the complete fit evidence as text, without the elapsed times that may change.
 fn fit_evidence(model: &GaussianProcessSurrogate) -> String {
+    // The debug text of a float round-trips its value, so equal texts mean equal values.
     let mut diagnostics = model.diagnostics.clone().expect("fitted model");
     diagnostics.elapsed_seconds = 0.0;
     for output in &mut diagnostics.outputs {
@@ -54,10 +51,7 @@ fn bits(values: &Array2<f64>) -> Vec<u64> {
     values.iter().map(|value| value.to_bits()).collect()
 }
 
-/// The default family search (five kernels, four trends, five folds) selects the same family,
-/// with the same scores, fit counts, likelihood evaluations, histories, and fitted values, with three workers.
-/// A selection loss runs on the calling thread and receives the same held-out means in the same order.
-/// Protects against a parallel family search that changes the selection, a counter, or the callback order.
+/// The default family search on three workers keeps the evidence, fitted values, and loss calls of one worker.
 #[test]
 fn family_search_keeps_every_output_with_three_workers() {
     let (x, y) = observations(14);
@@ -95,9 +89,7 @@ fn family_search_keeps_every_output_with_three_workers() {
     assert_eq!(serial.2, parallel.2);
 }
 
-/// Four optimizer starts of one fixed family give the same trials, accepted start, request counters,
-/// likelihood evaluations, history, and hyperparameters with three workers.
-/// Protects against a parallel start search that changes the seeded start points or the merge in start order.
+/// Four optimizer starts on three workers keep the trials, counters, history, and hyperparameters of one worker.
 #[test]
 fn optimizer_starts_keep_the_search_evidence_with_three_workers() {
     let (x, y) = observations(16);
@@ -120,10 +112,7 @@ fn optimizer_starts_keep_the_search_evidence_with_three_workers() {
     assert_eq!(serial, run(3));
 }
 
-/// A query batch that is large enough to be split into row chunks keeps every mean and deviation bit with
-/// three workers, for the response, latent, mean-only, and selected-output predictions.
-/// The worker count is changed after the fit, because prediction reads the current options.
-/// Protects against row chunks that reorder, drop, or recompute rows differently.
+/// A large prediction batch on three workers keeps every mean and deviation bit of one worker.
 #[test]
 fn large_prediction_batches_keep_their_values_with_three_workers() {
     let (x, y) = observations(40);
@@ -148,14 +137,12 @@ fn large_prediction_batches_keep_their_values_with_three_workers() {
         ]
     };
     let serial = predict(&model);
+    // Prediction reads the current options, so the worker count changes after the fit.
     model.options.workers = WorkerCount::new(3).unwrap();
     assert_eq!(serial, predict(&model));
 }
 
-/// The largest accepted worker count, set after the fit, predicts a batch that is large enough to be split
-/// with the bits of one worker.
-/// Protects against row-chunk sizing that multiplied the worker count by four before it bounded the count by
-/// the rows: the product overflowed, which panicked in a debug build and divided by zero in a release build.
+/// The largest accepted worker count predicts a split batch with the bits of one worker, without overflow.
 #[test]
 fn an_oversized_worker_count_predicts_with_the_one_worker_bits() {
     let (x, y) = observations(40);
@@ -175,6 +162,7 @@ fn an_oversized_worker_count_predicts_with_the_one_worker_bits() {
         ]
     };
     let serial = predict(&model);
+    // A chunk size that multiplies the worker count before it bounds the count by the rows overflows here.
     model.options.workers = WorkerCount::new(usize::MAX).unwrap();
     assert_eq!(serial, predict(&model));
 }

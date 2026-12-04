@@ -4,7 +4,6 @@ use super::*;
 use ndarray::array;
 
 /// Fast matrix intervals contain stable values for bounded, shifted, almost parallel, and near-null rows.
-/// This protects the interval contract used by decision consumers. It does not inspect operation counts or kernel layout.
 #[test]
 fn compact_error_envelopes_contain_stable_scalar_distances() {
     let origin = 2.0_f64.powi(100);

@@ -1,4 +1,4 @@
-//! Behavior checks for the opt-in Gaussian-process refit policy of append updates.
+//! The opt-in Gaussian-process refit policy of append updates.
 
 use designopt_surrogate::*;
 use ndarray::{Array2, ArrayView1, ArrayView2, array};
@@ -24,9 +24,7 @@ fn small_search(policy: GaussianRefitPolicy) -> GaussianProcessOptions {
     }
 }
 
-/// An interval of three keeps the family for two append updates and searches again in the third.
-/// A warm start begins the search at the previous fitted length scale.
-/// Protects against a refit policy that is ignored, never searches again, or starts from data-based values.
+/// An interval of three reuses the family for two append updates, then warm-starts a new search from the fitted values.
 #[test]
 fn append_updates_reuse_the_selected_family_between_family_searches() {
     let (x, y) = observations(12);
@@ -60,7 +58,6 @@ fn append_updates_reuse_the_selected_family_between_family_searches() {
 }
 
 /// Fixed hyperparameters run no search, so an update under the warm-start policy reports no warm start.
-/// Protects the truth of `warm_started`: it must describe a start that a search used, not only the policy.
 #[test]
 fn warm_start_flag_stays_false_without_a_hyperparameter_search() {
     let (x, y) = observations(12);
@@ -78,9 +75,7 @@ fn warm_start_flag_stays_false_without_a_hyperparameter_search() {
     assert!(!model.diagnostics.as_ref().unwrap().outputs[0].warm_started);
 }
 
-/// A covariance callback has no signal coordinate, so a signal-only search optimizes nothing.
-/// Protects the truth of `warm_started` when a callback is installed after a built-in fit: the previous
-/// signal deviation can be copied into the options, but no search coordinate starts there.
+/// A callback installed after a built-in fit leaves a signal-only search no coordinate, so it reports no warm start.
 #[test]
 fn warm_start_flag_stays_false_when_the_callback_leaves_no_search_coordinate() {
     let (x, y) = observations(12);
@@ -108,6 +103,7 @@ fn warm_start_flag_stays_false_when_the_callback_leaves_no_search_coordinate() {
     model.options.optimize_length_scales = false;
     model.options.optimize_noise = false;
     model.options.optimize_shape = false;
+    // The previous signal deviation can be copied into the options, but a callback has no signal coordinate.
     model.options.optimize_signal = true;
     let new_x = array![[0.04_f64]];
     let new_y = new_x.mapv(|v| (6.0 * v).sin());
@@ -115,8 +111,7 @@ fn warm_start_flag_stays_false_when_the_callback_leaves_no_search_coordinate() {
     assert!(!model.diagnostics.as_ref().unwrap().outputs[0].warm_started);
 }
 
-/// The default policy repeats the complete fit in every append update.
-/// Protects against a default that silently reuses the family or warm-starts the search.
+/// The default policy repeats the complete fit, without reuse or warm start, in every append update.
 #[test]
 fn default_append_updates_search_the_family_again() {
     let (x, y) = observations(12);

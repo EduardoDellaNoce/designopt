@@ -18,8 +18,7 @@ fn attribute(tag: &str, name: &str) -> f64 {
     tag[start..start + length].parse().expect("number")
 }
 
-/// Return the saved size `[width, height]` of the root `<svg>` element of `svg` and the
-/// rectangle `[x, y, width, height]` of its data clip path, in pixels.
+/// Return the saved size `[width, height]` and the data clip rectangle `[x, y, width, height]`.
 fn saved_size_and_data_area(svg: &str) -> ([f64; 2], [f64; 4]) {
     let root = &svg[..svg.find('>').expect("root tag")];
     let (_, clip) = svg
@@ -32,9 +31,7 @@ fn saved_size_and_data_area(svg: &str) -> ([f64; 2], [f64; 4]) {
     )
 }
 
-/// Return the SVG of eight points at the corners of the box [0, 10] x [0, 10] x [0, `depth`],
-/// drawn by `scene3d_svg` at `width` x `height` pixels and seen from the side (azimuth 30 degrees,
-/// elevation 0 degrees), with relative physical lengths kept and one-letter axis names.
+/// Return a side view (azimuth 30, elevation 0) of the corners of [0, 10] x [0, 10] x [0, `depth`].
 fn side_view(depth: f64, width: u32, height: u32) -> String {
     let points = (0..8)
         .map(|corner| Point3d {
@@ -65,21 +62,10 @@ fn side_view(depth: f64, width: u32, height: u32) -> String {
     scene3d_svg(&scene, &camera, &options).unwrap().svg
 }
 
-/// An equal-scale view with wide content is saved at exactly its requested size, and its data
-/// area is centered between the bands above and below it.
-///
-/// Fixture: [`side_view`] of a flat box (depth 5, so the side view is about 2.7 times wider than
-/// high) and of a cube (depth 10, tall for the data area of a square figure, so its data area fills
-/// the room between the bands), both at the square 480 x 480 pixels. Expected: both views are
-/// saved at 480 x 480 pixels; the data area of the flat box is at least 100 pixels lower than that
-/// of the cube, and its vertical center is the center of the data area of the cube (within 0.01
-/// pixel, the precision of the written numbers).
-///
-/// Regression: the canvas shrank the height of such a view to its content, so the square view of
-/// the flat box was saved at 480 x 252 pixels without its square shape, and the spatial truss
-/// views of the examples were saved lower than requested (2560 x 1795 instead of 2560 x 1920).
+/// An equal-scale view with wide content keeps its requested size and centers its data area.
 #[test]
 fn equal_scale_view_with_wide_content_keeps_its_requested_size() {
+    // The flat box is about 2.7 times wider than high. The cube fills the room between the bands.
     let (flat_size, flat_area) = saved_size_and_data_area(&side_view(5.0, 480, 480));
     let (cube_size, cube_area) = saved_size_and_data_area(&side_view(10.0, 480, 480));
     assert_eq!(flat_size, [480.0, 480.0]);
@@ -95,13 +81,7 @@ fn equal_scale_view_with_wide_content_keeps_its_requested_size() {
     );
 }
 
-/// Every shape and width class gives its documented size: landscape 640 x 396 and 453 x 280,
-/// square 480 x 480 and 453 x 453, portrait 525 x 850 and 453 x 733. A landscape width / height
-/// and a portrait height / width differ from the golden ratio by at most the rounding of one
-/// side to whole pixels (half a pixel over the other side).
-///
-/// Regression: a shape with a wrong ratio, a portrait figure above the 850-pixel cap, or a square
-/// figure wider than its column.
+/// Every figure shape and width class gives its documented size and ratio.
 #[test]
 fn figure_sizes_follow_the_shape_rules() {
     let expected = [
@@ -123,6 +103,7 @@ fn figure_sizes_follow_the_shape_rules() {
         let tolerance = if shape == FigureShape::Square {
             0.0
         } else {
+            // Whole-pixel sides move the ratio by up to half a pixel over the short side.
             0.5 / short * GOLDEN_RATIO.max(1.0)
         };
         let target = if shape == FigureShape::Square {
@@ -137,11 +118,7 @@ fn figure_sizes_follow_the_shape_rules() {
     }
 }
 
-/// The shape names round-trip, an unknown name gives `None`, the default plot size is the
-/// full-width landscape size, and `PlotOptions::with_shape` takes the size of its shape.
-///
-/// Regression: a shape name that differs from DesignOptPy, or a default size that drifts from the
-/// landscape shape.
+/// Shape names round-trip, and the default and `with_shape` sizes follow the shapes.
 #[test]
 fn shape_names_and_the_default_size_agree() {
     for shape in [

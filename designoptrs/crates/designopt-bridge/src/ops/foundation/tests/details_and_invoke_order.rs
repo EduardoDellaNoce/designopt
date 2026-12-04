@@ -54,7 +54,7 @@ impl HostCallback for ScopeFailureHost {
     }
 }
 
-/// R2-T3: malformed scope evidence cannot replace the callback category or first message.
+/// Malformed scope evidence cannot replace the callback category or the first message.
 #[test]
 fn malformed_scope_evidence_keeps_the_callback_failure_status() -> BridgeResult<()> {
     let callback = CallbackCell::new(ScopeFailureHost);
@@ -96,7 +96,7 @@ fn malformed_scope_evidence_keeps_the_callback_failure_status() -> BridgeResult<
     Ok(())
 }
 
-/// R2-T4: keep the first host failure and make a later free-operation panic observable.
+/// The first host failure stays first, and a later free-operation panic remains observable.
 #[test]
 fn later_native_panic_after_host_failure_remains_observable() -> BridgeResult<()> {
     /// Latch a host failure, then panic with a text payload.

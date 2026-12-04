@@ -21,11 +21,7 @@ class SurrogateMappingControls(unittest.TestCase):
     """Check that the measure indices reach the native response and that model requirements raise at construction."""
 
     def test_measure_index_selects_columns_and_requires_its_model(self) -> None:
-        """A measure index selects and repeats prediction columns; a range or index without a model raises.
-
-        Regression: `performance_measure_index` is missing, or the requirement check runs only at the first
-        response instead of at construction as in DesignOptPy.
-        """
+        """A measure index selects and repeats prediction columns, and the model requirement is checked at construction."""
         mapping = SurrogateMapping[None, None](performance_model=two_columns, performance_measure_index=[1, 0, 1])
         result = mapping.response([[0.5]])
         assert result.performance is not None

@@ -315,9 +315,7 @@ fn finder_answer(outcome: SearchOutcome, design: Option<Array1<f64>>) -> CommonD
     }
 }
 
-/// Search misses are retried by default. With `reuse_search_misses`, a repeated missed group and a
-/// repeated missed assignment reuse their first answer as cache hits.
-/// It protects against a miss memo that is active by default, and against an option that reuses nothing.
+/// Search misses are retried by default and reused as cache hits only with `reuse_search_misses`.
 #[test]
 fn search_misses_are_reused_only_when_enabled()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -506,16 +504,11 @@ fn matrix_rows(value: &serde_json::Value) -> Vec<Array1<f64>> {
         .collect()
 }
 
-/// The retained-sample step reports its pooled rows and the rows inside every region, as DesignOptPy does.
-///
-/// Every case of `G061-pooled-row-counts.json` has two bounding-box regions on the domain `[0, 4]` with
-/// the boxes `[0, 2]` and `[1, 3]`, the known designs of the case, and optional physical residuals
-/// `C x - c`. The five known designs give 5 pooled rows, and 2 of them (1.5 and 1.2) lie in both boxes,
-/// also with the physical residual `1.4 - x`, because the count precedes the physical check. No known
-/// design gives zero counts. Compare exactly.
-/// Regression: counts missing, rows outside a region counted, or the count taken after the physical check.
+/// The retained-sample step reports its pooled rows and the rows inside every region before the physical check.
 #[test]
 fn pooled_row_counts_match_reference_vectors() -> Result<()> {
+    // Of the 5 known designs, 1.5 and 1.2 lie in both boxes `[0, 2]` and `[1, 3]`. The residual `1.4 - x` does not
+    // change the count, because the count precedes the physical check.
     let file = reference_vectors("G061-pooled-row-counts.json");
     for case in file["cases"].as_array().unwrap() {
         let label = case["name"].as_str().unwrap();

@@ -9,10 +9,7 @@ use designopt_point::constrained::{ConstraintCallback, ConstraintResiduals};
 use designopt_point::workflow::{ConstraintLogger, ObjectiveLogger};
 use ndarray::{ArrayView1, array};
 
-/// A failed call counts as attempted work and adds no history entry.
-///
-/// An objective and a constraint callback each fail on their second one-row call.
-/// Regression: failed model work disappears from the counts, or a failed call enters the history.
+/// A failed logged call counts as attempted work and adds no history entry.
 #[test]
 fn loggers_count_failed_calls_but_record_only_successful_calls() {
     let mut calls = 0;
@@ -53,9 +50,6 @@ fn loggers_count_failed_calls_but_record_only_successful_calls() {
 }
 
 /// A history limit keeps the newest calls, and the counters keep every call and row.
-///
-/// Three calls (one row, a two-row batch, one row) with a limit of two.
-/// Regression: the limit drops the newest calls, or truncation lowers the counters.
 #[test]
 fn logger_history_limit_keeps_newest_calls_and_full_counts() {
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(2.0 * x[0]) };

@@ -1,4 +1,4 @@
-//! Protect automatic per-output factory budgets, explicit one-fit settings, and error/state decisions.
+//! Regression factory: per-output search budgets, one-fit settings, search intervals, and error state.
 
 use designopt_surrogate::*;
 use ndarray::{Array2, array};
@@ -59,7 +59,7 @@ fn automatic_factory_uses_fifty_trials_and_five_folds_per_output() {
     assert_eq!(selected.mean.column(2), all.mean.column(1));
 }
 
-/// One-fit ignores validation budgets. An invalid candidate aborts replacement fitting and preserves prior predictions/data.
+/// One-fit settings skip the search, and an invalid candidate aborts a replacement fit and keeps the previous state.
 #[test]
 fn explicit_factory_settings_skip_search_and_candidate_errors_preserve_state() {
     let x = array![[0.0], [1.0], [2.0]];
@@ -87,9 +87,7 @@ fn explicit_factory_settings_skip_search_and_candidate_errors_preserve_state() {
     assert_eq!(model.training_data().unwrap().samples, x);
 }
 
-/// A search interval of three keeps the selected setting for two fits in a sequence and searches in the third.
-/// Append updates and learning-loop replacement fits continue the sequence; a direct fit always searches.
-/// Protects against an interval that is ignored, never searches again, or leaks into direct fits.
+/// A search interval of three keeps the selection for two fits of a sequence and searches again in the third.
 #[test]
 fn search_interval_keeps_the_selection_between_searches() {
     let x = Array2::from_shape_fn((12, 1), |(i, _)| i as f64 / 11.0);
@@ -122,6 +120,7 @@ fn search_interval_keeps_the_selection_between_searches() {
     fresh.carry_selection_from(&model);
     fresh.fit(x.view(), y.view()).unwrap();
     assert!(fresh.diagnostics.as_ref().unwrap().outputs[0].reused_selection);
+    // A direct fit without a carried selection always searches.
     fresh.fit(x.view(), y.view()).unwrap();
     assert!(!fresh.diagnostics.as_ref().unwrap().outputs[0].reused_selection);
     // In a learning run with two rounds, both replacement fits keep the initial selection.
@@ -171,8 +170,7 @@ fn factory_loss_averages_fold_means_instead_of_pooling_rows() {
     assert!((loss - 8.514).abs() < 1e-12);
 }
 
-/// The `svm` family draws C, gamma, and epsilon from the Python ranges for every trial.
-/// A candidate with extreme C or gamma must still fit, because a failed candidate aborts the search.
+/// The `svm` family draws C, gamma, and epsilon from the Python ranges and fits every candidate.
 #[test]
 fn svm_family_searches_the_python_ranges_and_fits_every_candidate() {
     let x = Array2::from_shape_fn((30, 2), |(i, j)| ((i * 7 + j * 3) % 30) as f64 / 29.0);
@@ -183,6 +181,7 @@ fn svm_family_searches_the_python_ranges_and_fits_every_candidate() {
         retain_history: true,
         ..Default::default()
     });
+    // A failed candidate aborts the search, so extreme C or gamma values must still fit.
     model.fit(x.view(), y.view()).unwrap();
     let output = &model.diagnostics.as_ref().unwrap().outputs[0];
     assert_eq!(output.validation_fits, 50);

@@ -12,8 +12,7 @@ use ndarray::{Array1, Array2, ArrayView2, array};
 use serde_json::Value;
 use std::path::Path;
 
-/// Return the weighted city-block distance `|x1 - y1| + 10 * |x2 - y2|` from every row of `first` to every row
-/// of `second`. This is the distance function of the DesignOptPy reference vectors.
+/// Return the weighted city-block distance `|x1 - y1| + 10 * |x2 - y2|` of the DesignOptPy reference vectors.
 fn weighted_city_block(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
@@ -26,8 +25,7 @@ fn weighted_city_block(
     ))
 }
 
-/// Return an asymmetric one-coordinate distance: an upward step `b > a` costs `3 * (b - a)`, a downward step
-/// costs `a - b`. Entry `(i, j)` goes from row `i` of `first` (`a`) to row `j` of `second` (`b`).
+/// Return the asymmetric distance from row `i` of `first` (`a`) to row `j` of `second` (`b`): `3 * (b - a)` up, `a - b` down.
 fn uphill_distance(first: ArrayView2<'_, f64>, second: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
     Ok(Array2::from_shape_fn(
         (first.nrows(), second.nrows()),
@@ -69,14 +67,7 @@ fn indices(value: &Value) -> Array1<usize> {
         .collect()
 }
 
-/// The four selectors with the weighted city-block distance function reproduce the DesignOptPy reference
-/// vectors, and they report the requested pairs as work and no named metric.
-///
-/// Tolerances, from the file description: indices and masks exact, path distances relative `1e-12`.
-/// Pair counts: farthest-point selection `n_query * n_reference + (count - 1) * n_query`, the path `n * n`, and
-/// the opposite-label selector `n_negative * n_positive` per selection of the boundary union.
-/// Regression: a distance function ignored or rejected, a selection rule changed by the metric form, or work
-/// counts that omit the function calls.
+/// The four selectors with a distance function match the DesignOptPy reference vectors and count the requested pairs.
 #[test]
 fn distance_function_selectors_match_designoptpy_reference_vectors() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -193,23 +184,13 @@ fn distance_function_selectors_match_designoptpy_reference_vectors() {
     }
 }
 
-/// The selectors pass the documented rows as `first` and `second`, and they use the returned matrix as it is.
-///
-/// With the asymmetric `uphill_distance`, the expected results follow the DesignOptPy call order. DesignOptPy
-/// gives the same three results with the same function:
-/// - Path through `[0], [1], [3]`: from row 2, the steps `3 -> 1` (2) and `1 -> 0` (1) give the longest segment
-///   2, which beats start 0 (`0 -> 1 -> 3`, longest segment 6). Order `[2, 1, 0]`, path `[0, 2, 1]`. A mirrored
-///   upper triangle would give `[0, 1, 2]` and `[0, 3, 6]`.
-/// - Opposite labels for the positive row `[0]` and the negative rows `[1]` and `[-1]`: the negative rows are
-///   `first`, so the distances to the positive row are 1 and 3, and the positive row marks the negative row 1.
-///   Mask `[true, true, false]`; the reversed order would mark row 2.
-/// - Farthest point from the reference `[0]` for the queries `[1]` and `[-1]`: the queries are `first`, so
-///   their distances are 1 and 3, and query 1 comes first. Order `[1, 0]`.
-///
-/// Regression: swapped arguments, or a symmetrized matrix, which change the result of an asymmetric function.
+/// The selectors pass the documented rows as `first` and `second` and use the returned matrix unchanged.
 #[test]
 fn distance_functions_receive_rows_in_the_documented_argument_order() {
+    // The asymmetric distance makes swapped arguments visible. DesignOptPy gives the same three results.
     let mut distance = uphill_distance;
+    // From row 2, the steps `3 -> 1` (2) and `1 -> 0` (1) give the longest segment 2, which beats start 0
+    // (longest segment 6). A mirrored upper triangle would give the order `[0, 1, 2]` and the path `[0, 3, 6]`.
     let path = sort_min_distance_with(
         array![[0.0], [1.0], [3.0]].view(),
         None,
@@ -219,6 +200,8 @@ fn distance_functions_receive_rows_in_the_documented_argument_order() {
     .unwrap();
     assert_eq!(path.order, array![2, 1, 0]);
     assert_eq!(path.path_distance, array![0.0, 2.0, 1.0]);
+    // The negative rows are `first`, so their distances to the positive row are 1 and 3, and row 1 is marked.
+    // The reversed order would mark row 2.
     let boundary = closest_points_with_different_labels_with(
         array![[0.0], [1.0], [-1.0]].view(),
         array![true, false, false].view(),
@@ -227,6 +210,7 @@ fn distance_functions_receive_rows_in_the_documented_argument_order() {
     )
     .unwrap();
     assert_eq!(boundary.selected, array![true, true, false]);
+    // The queries are `first`, so their distances are 1 and 3, and query 1 comes first.
     let selection = select_max_distance_with(
         array![[0.0]].view(),
         array![[1.0], [-1.0]].view(),
@@ -238,11 +222,7 @@ fn distance_functions_receive_rows_in_the_documented_argument_order() {
     assert_eq!(selection.indices, array![1, 0]);
 }
 
-/// The selectors check every matrix of a distance function and propagate its errors unchanged.
-///
-/// A matrix of another shape is `InvalidInput`. A NaN or a negative distance is `Numerical`. An `Evaluation`
-/// error of the function reaches the caller with its message.
-/// Regression: a malformed or undefined distance used for a selection, or a callback error replaced.
+/// The selectors reject a misshaped, NaN, or negative distance matrix and propagate a distance-function error unchanged.
 #[test]
 fn distance_function_results_are_checked() {
     let samples = array![[0.0, 0.0], [1.0, 0.0], [0.0, 0.5]];

@@ -22,8 +22,7 @@ fn reference_vector(name: &str) -> Value {
         .expect("reference vector is JSON")
 }
 
-/// Convert a JSON list of numbers into a vector; the strings "nan", "inf", and "-inf" stand for
-/// the nonfinite values.
+/// Convert a JSON number list to a vector; "nan", "inf", and "-inf" stand for nonfinite values.
 fn numbers(value: &Value) -> Vec<f64> {
     value
         .as_array()
@@ -106,15 +105,7 @@ fn case_scale(case: &Value) -> AxisScale {
     }
 }
 
-/// Every vertical position of a logarithmic or symmetric logarithmic axis equals the Matplotlib
-/// axes fraction that DesignOptPy draws, and a symmetric logarithmic axis names its threshold.
-///
-/// Fixture: `G347-axis-scales.json`, `transforms`; `diagnostic_svg` with one unlabeled scatter at
-/// `x = 0.5`, `x_limits` `[0, 1]`, and the case limits as `y_limits`. Each circle center has
-/// `cy = top + height (1 - fraction)` with `top` and `height` of the data clip rectangle.
-/// Tolerance: 0.01 pixel (circle centers carry two decimals, the clip rectangle three).
-/// Regression: the linear part drawn with `linscale` instead of `linscale / (1 - 1/10)`, a wrong
-/// sign rule below zero, or a missing threshold note.
+/// Logarithmic and symmetric logarithmic axis positions match DesignOptPy and name the threshold.
 #[test]
 fn axis_positions_match_the_reference_vector() {
     let vector = reference_vector("G347-axis-scales.json");
@@ -142,6 +133,7 @@ fn axis_positions_match_the_reference_vector() {
         let (_, top, _, height) = figure.clip;
         assert_eq!(figure.circles.len(), values.len(), "{case}");
         for ((_, cy), fraction) in figure.circles.iter().zip(&fractions) {
+            // Centers carry two decimals and the clip rectangle three, so 0.01 pixel is enough.
             let expected = top + height * (1.0 - fraction);
             assert!((cy - expected).abs() <= 0.01, "{case}: {cy} != {expected}");
         }
@@ -150,20 +142,7 @@ fn axis_positions_match_the_reference_vector() {
     }
 }
 
-/// A symmetric logarithmic axis with a tiny threshold draws extreme finite values at their true
-/// positions, although the ratio `|v| / t` of such a value exceeds the `f64` range.
-///
-/// Fixture: threshold `t = 1e-300`, so `s(v) = sign(v) (c + log10(|v|) + 300)` beyond `t`, with
-/// `c = 2/3`. (1) `history_xy_svg` with values `[1e20, 1e100, 1e300]` and automatic limits: all
-/// three records are drawn, and the middle marker lies at `(400 - 320) / (600 - 320)` of the way
-/// between the outer markers. (2) `diagnostic_svg` with values `[-1e300, -1, 0, 1, 1e300]` and
-/// explicit limits `[-1e300, 1e300]`: each circle center has `cy = top + height (1 - f)` with
-/// `f = (s(v) - s(low)) / (s(high) - s(low))`. (3) `diagnostic_svg` with the explicit limits
-/// `[2e299, 5e299]`, which hold no decade: the linear tick rule labels the data range with the
-/// shared factor `×10^299`. Tolerance: 0.01 pixel for a center against the clip rectangle, and
-/// 0.015 pixel for the middle marker against two other rounded centers.
-/// Regression: the overflowing ratio counted finite values as nonpositive omissions and wrote NaN
-/// coordinates, and the overflowing inverse labeled the ticks with the largest `f64` value.
+/// A symmetric logarithmic axis places finite values whose ratio `|v| / t` overflows.
 #[test]
 fn symmetric_logarithmic_axis_places_extreme_finite_values() {
     let threshold = 1e-300;
@@ -185,9 +164,12 @@ fn symmetric_logarithmic_axis_places_extreme_finite_values() {
     assert!(!history.svg.contains("NaN") && !history.svg.contains("nonpositive"));
     let circles = drawing(&history).circles;
     assert_eq!(circles.len(), 3);
+    // With t = 1e-300, s(v) = sign(v) (c + log10|v| + 300),
+    // so 1e100 lies (400 - 320) / (600 - 320) of the way between 1e20 and 1e300.
     let middle = circles[0].1 + (circles[2].1 - circles[0].1) * (80.0 / 280.0);
     assert!((circles[1].1 - middle).abs() <= 0.015, "{circles:?}");
 
+    // c = linscale / (1 - 1/10) with linscale 0.6: the linear part of the DesignOptPy transform.
     let c = 0.6 / 0.9;
     let scaled = |v: f64| {
         if v == 0.0 {
@@ -222,6 +204,7 @@ fn symmetric_logarithmic_axis_places_extreme_finite_values() {
         assert!((cy - expected).abs() <= 0.01, "{value}: {cy} != {expected}");
     }
 
+    // The limits [2e299, 5e299] hold no decade, so linear ticks share the factor 10^299.
     let narrow = Series2d {
         label: String::new(),
         points: vec![[0.5, 3e299]],
@@ -240,10 +223,6 @@ fn symmetric_logarithmic_axis_places_extreme_finite_values() {
 }
 
 /// The wide-range rule gives the DesignOptPy scale for every recorded value list.
-///
-/// Fixture: `G347-axis-scales.json`, `log_if_wide`. Tolerance: exact (a scale name).
-/// Regression: a ratio of exactly 100 made logarithmic, a nonpositive value accepted, or a
-/// nonfinite value not ignored.
 #[test]
 fn wide_value_rule_matches_the_reference_vector() {
     let vector = reference_vector("G347-axis-scales.json");
@@ -253,12 +232,7 @@ fn wide_value_rule_matches_the_reference_vector() {
     }
 }
 
-/// On logarithmic axes, decades have equal lengths, and a zero coordinate is omitted and counted.
-///
-/// Fixture: coordinates `[0, 1, 10, 100]` and values `[5, 1e3, 1e1, 1e-1]` with both scales `Log`.
-/// The record at coordinate 0 has no position. The three drawn markers are equally spaced
-/// horizontally and vertically (one and two decades apart). Tolerance: 0.01 pixel.
-/// Regression: a zero coordinate drawn at a false position, or omitted without a count.
+/// Logarithmic axes space decades equally and omit and count a zero coordinate.
 #[test]
 fn logarithmic_history_spaces_decades_equally_and_counts_nonpositive_records() {
     let options = PlotOptions {
@@ -279,6 +253,7 @@ fn logarithmic_history_spaces_decades_equally_and_counts_nonpositive_records() {
     assert_eq!(circles.len(), 3);
     let (dx1, dx2) = (circles[1].0 - circles[0].0, circles[2].0 - circles[1].0);
     let (dy1, dy2) = (circles[1].1 - circles[0].1, circles[2].1 - circles[1].1);
+    // The drawn coordinates 1, 10, 100 and values 1e3, 1e1, 1e-1 are each one or two decades apart.
     assert!(dx1 > 0.0 && (dx1 - dx2).abs() <= 0.01, "{circles:?}");
     assert!(dy1 > 0.0 && (dy1 - dy2).abs() <= 0.01, "{circles:?}");
     assert!(plot.svg.contains(
@@ -286,14 +261,7 @@ fn logarithmic_history_spaces_decades_equally_and_counts_nonpositive_records() {
     ));
 }
 
-/// A stem history draws one stem from the zero baseline to each finite value, and none for a
-/// missing value.
-///
-/// Fixture: coordinates `[0, 1, 2, 3]` and values `[1, -2, NaN, 3]` with `HistoryLine::Stem` at
-/// the default options. The stem path has three vertical segments; each starts at the height of
-/// the baseline and ends at a marker center; the baseline lies inside the data area and spans
-/// the drawn coordinates. Tolerance: 0.01 pixel.
-/// Regression: stems from the lower axis edge instead of zero, or a stem for a missing value.
+/// A stem history draws one stem from the zero baseline per finite value and none for NaN.
 #[test]
 fn stem_history_draws_one_stem_per_finite_record() {
     let plot = history_xy_svg(
@@ -356,13 +324,6 @@ fn stem_history_draws_one_stem_per_finite_record() {
 }
 
 /// Every scale request that a figure cannot draw is an input error.
-///
-/// Fixture: a logarithmic axis with limits from 0; symmetric logarithmic thresholds 0 and NaN;
-/// `equal_aspect: Some(true)` with a logarithmic axis; `scatter_svg` (a plot with its own frame)
-/// and `ellipse_svg` (a user of the shared diagnostic layout) with a logarithmic axis; stems on a
-/// logarithmic vertical axis; and a horizontal reference line at 0 on a logarithmic vertical axis.
-/// Regression: a scale silently ignored (an input without effect), or a value drawn where the
-/// axis cannot show it.
 #[test]
 fn axis_scale_requests_that_cannot_be_drawn_are_rejected() {
     let rejected = |result: Result<SvgPlot>| matches!(result, Err(DesignOptError::InvalidInput(_)));
@@ -429,12 +390,7 @@ fn axis_scale_requests_that_cannot_be_drawn_are_rejected() {
     assert!(diagnostic_svg(&[series], &[], &[], &log_y).is_ok());
 }
 
-/// The history renderer and history line names equal the DesignOptPy `line_type` spellings and
-/// read back under the choice-name rule, and each renderer maps to its line shape and axis scales.
-///
-/// Fixture: every `HistoryRenderer` and `HistoryLine`, `Line` in another letter case, and the near
-/// misses `semilog-y` and `straight`. Regression: a renderer name or mapping that differs from
-/// DesignOptPy.
+/// History renderer and line names round-trip as in DesignOptPy and map to their shapes and scales.
 #[test]
 fn history_renderer_names_round_trip() {
     for renderer in HistoryRenderer::ALL {

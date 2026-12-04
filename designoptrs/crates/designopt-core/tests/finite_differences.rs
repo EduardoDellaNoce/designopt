@@ -133,7 +133,6 @@ fn derivative_budgets_and_unrepresentable_nodes_do_not_claim_completion() {
 }
 
 /// Consecutive sample stencils share model calls up to the batch size, without changing any derivative.
-/// Protects against a regression to one model call per base sample, which multiplies host-callback cost.
 #[test]
 fn consecutive_sample_stencils_share_model_calls_up_to_the_batch_size() {
     let samples = array![[0.5, 1.0], [1.5, -2.0], [2.0, 0.25]];

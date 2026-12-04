@@ -22,14 +22,6 @@ fn number(value: &Value) -> f64 {
 }
 
 /// The connector sample and the stack count follow DesignOptPy.
-///
-/// Fixture: `G101-connector-sample.json` (counts 0, 5, 12, 13, 25, 100) and
-/// `G101-stack-count.json` (no stack, one stack of 100 members, 74 kept and 26 discarded designs,
-/// a crowd below five percent, and a reversed pair of three variables). Samples and note texts
-/// compare exactly; note anchors with absolute tolerance `1e-12`.
-///
-/// Regression: a different sample of the joined decisions, or a different stack rule (tolerance,
-/// threshold, group counts, or anchor) than DesignOptPy.
 #[test]
 fn connector_sample_and_stack_counts_match_the_reference_vectors() {
     for case in vector("G101-connector-sample.json")["cases"]

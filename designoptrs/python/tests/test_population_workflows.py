@@ -296,11 +296,7 @@ class NativePopulationBehavior(unittest.TestCase):
 
 
     def test_vectorized_objective_receives_one_matrix_per_generation(self) -> None:
-        """A vectorized objective gives the scalar result with one call per complete generation.
-
-        Protects the vectorized switch: one Python call per initialization or generation, one
-        counted objective batch per call, and the same designs and values as the scalar objective.
-        """
+        """A vectorized objective gives the scalar result with one call and one counted batch per generation."""
         received: list[tuple[int, ...]] = []
 
         def scalar(point: FloatArray) -> float:
@@ -325,13 +321,7 @@ class NativePopulationBehavior(unittest.TestCase):
         self.assertEqual(expected["counts"]["objective_batches"], 30)
 
     def test_scalar_merit_selection_ranks_the_merit_and_keeps_decomposition_records(self) -> None:
-        """The domain feasibility keys constraint_selection, evaluation, and retain_evaluations reach native code.
-
-        Regression: a candidate misses merit or its ObjectiveEvaluation record, the result misses best_merit,
-        final_evaluation, constraint_violation, or initial_rng_state, the differential-evolution details miss the
-        base and difference vectors, the recombination draws, or the trial records, or feasible-first accepts a
-        merit term.
-        """
+        """constraint_selection, evaluation, and retain_evaluations reach the native population records."""
         bounds = DesignBox([-2.0], [2.0])
 
         def residuals(point: FloatArray) -> ConstraintResiduals:
@@ -381,11 +371,7 @@ class NativePopulationBehavior(unittest.TestCase):
                 options=options, feasibility={"constraint_selection": "merit"})
 
     def test_population_records_keep_variation_draws_offspring_and_generator_state(self) -> None:
-        """Genetic draws, Pareto offspring, and the generator state reach the plain population records.
-
-        Regression: the genetic details miss crossover_factors or mutation_factors, a Pareto record misses
-        offspring, or a result misses initial_rng_state, the generator copy that repeats a seeded run.
-        """
+        """Genetic draws, Pareto offspring, and the generator state reach the plain population records."""
         bounds = DesignBox([0.0], [1.0])
         options = {"population": {"population_size": 4, "max_iterations": 2, "population_tolerance": None}}
         result = optimize_population("genetic-algorithm", lambda point: float((point[0] - 0.25) ** 2), bounds,
@@ -406,11 +392,7 @@ class NativePopulationBehavior(unittest.TestCase):
         self.assertEqual(offspring["points"].shape[1], 1)
 
     def test_domain_evaluation_savings_and_hypervolume_options_reach_the_records(self) -> None:
-        """Skipped objectives, reused designs, and hypervolume controls reach the Python records.
-
-        Protects the feasibility keys infeasible_objective and reuse_equal_designs, the result
-        fields objective_skipped and reused_evaluations, and the Pareto hypervolume_options record.
-        """
+        """Skipped objectives, reused designs, and hypervolume controls reach the Python records."""
         bounds = DesignBox([-2.0], [2.0])
         rows = np.array([[-2.0], [-1.0], [1.0], [-1.0], [2.0]])
         objective_calls: list[float] = []

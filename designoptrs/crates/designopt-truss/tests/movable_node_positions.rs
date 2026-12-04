@@ -1,4 +1,4 @@
-//! Protect the fill of movable node coordinates, the geometry that truss figures and models share.
+//! Fill of movable node coordinates, the geometry that truss figures and models share.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -35,14 +35,10 @@ fn case_designs(case: &Value) -> Array2<f64> {
 }
 
 /// Each design row fills the NaN coordinates of the base in row-major order, as DesignOptPy does.
-///
-/// Fixture: `G284-movable-node-positions.json`: partial and full NaN rows (case A), the 12-bar
-/// spatial truss at its initial design (case B), and a base without movable coordinates with two
-/// empty designs (case C). Tolerance: exact equality, because every value is a small integer or
-/// half. Regression: a fill order that differs from DesignOptPy, so a figure shows another
-/// geometry than the model evaluates.
 #[test]
 fn movable_node_positions_match_reference_vectors() {
+    // Cases: partial and full NaN rows, the 12-bar spatial truss at its initial design, and a base
+    // without movable coordinates with two empty designs.
     let vectors = reference_vector("G284-movable-node-positions.json");
     for case in vectors["cases"].as_array().expect("cases") {
         let name = case["name"].as_str().expect("case name");
@@ -54,6 +50,7 @@ fn movable_node_positions_match_reference_vectors() {
         for (geometry, target) in positions.outer_iter().zip(expected) {
             let target = matrix(target);
             assert_eq!(geometry.dim(), target.dim(), "{name}: geometry shape");
+            // Every value is a small integer or half, so equality is exact.
             assert!(
                 geometry.iter().zip(target.iter()).all(|(a, b)| a == b),
                 "{name}: actual {geometry}, expected {target}"
@@ -63,12 +60,9 @@ fn movable_node_positions_match_reference_vectors() {
 }
 
 /// A design with another column count, or with a nonfinite value, is an input error.
-///
-/// Fixture: base `[[0, NaN], [NaN, 2], [NaN, NaN]]` with four movable coordinates; designs of
-/// three and five columns, and a four-column design with NaN. Regression: a short design that
-/// leaves NaN coordinates in a drawn geometry, or a long design whose extra values are ignored.
 #[test]
 fn movable_node_positions_reject_wrong_column_counts() {
+    // The base has four movable coordinates.
     let definition = TrussApplicationDefinition::new(
         array![[0.0, f64::NAN], [f64::NAN, 2.0], [f64::NAN, f64::NAN]],
         array![[0.0, 0.0], [f64::NAN, f64::NAN], [f64::NAN, f64::NAN]],

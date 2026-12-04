@@ -38,11 +38,7 @@ fn percent_decode(link: &str) -> String {
     String::from_utf8(decoded).unwrap()
 }
 
-/// Run folders are `PARENT/NAME/YYYY-MM-DD_HH-MM-SS` in UTC, with `_001`, `_002` for repeated seconds.
-///
-/// Regression: a wrong calendar conversion (for example on a leap day), a second run in the same second
-/// that reused or overwrote the first folder, or a name with a path separator that created folders
-/// outside the parent.
+/// Run folders are `PARENT/NAME/YYYY-MM-DD_HH-MM-SS` in UTC, with numbered suffixes per second.
 #[test]
 fn run_folders_use_utc_timestamps_and_numbered_collision_suffixes() {
     let parent = tempfile::tempdir().unwrap();
@@ -77,11 +73,7 @@ fn run_folders_use_utc_timestamps_and_numbered_collision_suffixes() {
     assert_eq!(now.file_name().unwrap().len(), "2000-02-29_12-34-56".len());
 }
 
-/// The index lists every SVG file below the folder, in folder order, with relative links that resolve.
-///
-/// Regression: a figure in a subfolder or with an uppercase extension that the page omitted, a link that
-/// broke on a space in a name, an absolute link that failed after the folder moved, an unescaped title,
-/// or an empty index page for a run without figures.
+/// The index lists every SVG file below the folder with relative links that resolve.
 #[test]
 fn gallery_index_links_every_svg_file_with_relative_links() {
     let folder = tempfile::tempdir().unwrap();
@@ -118,10 +110,7 @@ fn gallery_index_links_every_svg_file_with_relative_links() {
     assert!(!page.contains("Console Output"));
 }
 
-/// A missing path is an error, and the function does not start a viewer for it.
-///
-/// Regression: a viewer launch for a missing file that showed an operating-system error dialog,
-/// or a panic instead of a typed error.
+/// A missing path is an error, and no viewer starts for it.
 #[test]
 fn viewer_reports_a_missing_path_as_an_error() {
     let folder = tempfile::tempdir().unwrap();

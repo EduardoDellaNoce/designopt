@@ -20,16 +20,11 @@ fn ball(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     )
 }
 
-/// Component `i` estimates its measure with the seed `seed + i`, and the seed reproduces the estimate.
-///
-/// Two two-variable planar components of the ball fixture on `[-1, 1]^4` grow from `[-0.1, 0.1]^4` with a fixed rate,
-/// so the ball cuts them, and a cut planar region has an estimated, not an exact, measure. A one-variable planar
-/// region would equal its sampling box, so its estimate would not depend on the seed. The test recomputes each final
-/// estimate with its recorded seed and a refreshed count, and checks that component 1 with the seed of component 0
-/// gives another value. Tolerance: exact; the same seed and count give the same draws.
-/// Regression: the components share one measure stream, so their estimates are correlated.
+/// Component `i` estimates its measure with the seed `seed + i`, and that seed reproduces the estimate.
 #[test]
 fn component_estimates_use_one_seed_per_component() -> Result<()> {
+    // The ball cuts the two-variable planar components, so their measures are estimates. A one-variable planar
+    // region would equal its sampling box, and its estimate would not depend on the seed.
     let domain = DesignBox::new(Array1::from_elem(4, -1.0), Array1::from_elem(4, 1.0))?;
     let seed = DesignBox::new(Array1::from_elem(4, -0.1), Array1::from_elem(4, 0.1))?;
     let layout = ComponentLayout::new(vec![vec![0, 1], vec![2, 3]], 4)?;

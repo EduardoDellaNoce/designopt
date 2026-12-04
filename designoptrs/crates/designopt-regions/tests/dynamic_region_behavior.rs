@@ -52,7 +52,7 @@ impl DiskProvider {
 }
 
 /// An opaque cut whose detached copies own their complete numerical state.
-/// The mutex lets an application consume the description through a shared reference.
+// The mutex lets an application consume the description through a shared reference.
 struct VerticalCut(Mutex<Option<f64>>);
 
 impl DynamicCutPayload for VerticalCut {
@@ -242,7 +242,7 @@ impl DynamicRegionProvider for DiskProvider {
         }])
     }
 
-    /// Apply all matching support cuts together on detached state. Labels do not replace the disk equation.
+    /// Apply all matching support cuts together on detached state; labels do not replace the disk equation.
     fn apply_trimmings(
         &mut self,
         _samples: ArrayView2<'_, f64>,
@@ -647,7 +647,7 @@ fn snapshot_and_callback_failures_remain_failures() {
     ));
 }
 
-/// Metadata round-trips without executables. Only an explicitly registered schema can attempt checked restoration.
+/// Metadata round-trips without executables, and only an explicitly registered schema can attempt checked restoration.
 #[test]
 fn metadata_export_requires_explicit_registry_restoration() {
     let region = DynamicRegion::new(Box::new(DiskProvider::new(0.75))).unwrap();

@@ -48,19 +48,10 @@ fn labels(value: &Value) -> Vec<usize> {
 }
 
 /// The box family search with prepared linear rows reproduces the DesignOptPy reference vector.
-///
-/// Fixture: `G349-family-linear-rows.json`: two variant boxes `[0, 1]` on the component coordinate `[0]`, the
-/// cost `sum(design)` of the packed design, the default native sequential quadratic programming, and the rows
-/// `x >= 0.8` of `(0, 0)` and `x0 + x1 >= 1.2` of `(0, 1)` in `FamilyExecution::prepared_assignments`.
-/// Per assignment: the cost and the design of `(0, 0)` absolute `1e-6` (the vector comes from SLSQP), the
-/// design sum of `(0, 1)` at least `1.2 - 1e-6` (every optimum lies on `x0 + x1 = 1.2`), the source and the
-/// incumbent reason (`serde_json::to_value`) exact, the incumbent design exact, and its linear residual
-/// absolute `1e-12`.
-///
-/// Regression: a cost search ignores the rows, applies the rows of another assignment, or keeps a start that
-/// violates its rows.
 #[test]
 fn prepared_linear_rows_match_the_reference_vector() {
+    // The `(0, 0)` vector comes from SLSQP, so compare within `1e-6`. Every `(0, 1)` optimum lies on
+    // `x0 + x1 = 1.2`, so only the design sum is checked.
     let vectors = reference_vectors("G349-family-linear-rows.json");
     let case = &vectors["cases"][0];
     let lower = matrix(&case["boxes"][0]);
@@ -147,15 +138,7 @@ fn prepared_linear_rows_match_the_reference_vector() {
     }
 }
 
-/// Prepared rows of another packed width, and common-design rows of a family search, are input errors before
-/// any cost call.
-///
-/// Fixture: the two variant boxes `[0, 1]` and a cost callback that counts its calls. The entry
-/// `(0, 1): [1] x <= 0.5` has one column for a packed width of two; `FamilyOptimizationOptions` whose
-/// `common_design.linear_inequalities` holds `x <= 0.5` must fail `validate`.
-///
-/// Regression: a malformed row set reaches a solve, or the witness search alone applies rows that the cost
-/// check ignores.
+/// Prepared rows of another packed width, and common-design rows of a family search, are input errors before any cost call.
 #[test]
 fn prepared_linear_rows_must_match_the_packed_width() {
     let boxes = [

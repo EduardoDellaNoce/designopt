@@ -115,14 +115,6 @@ fn assert_relative(actual: f64, expected: f64, tolerance: f64, what: &str) {
 }
 
 /// The cycloid solve gives the DesignOptPy radius, angle, time, termination, and failed checks.
-///
-/// Fixture: `G221-cycloid-reference.json`, the qualified solves of the end points `(4, 2)`, `(1, 1)`,
-/// `(pi, 2)`, `(1, 1000)`, and `(1000, 1)`, and the allowance stops 1 and 2 at `(4, 2)`.
-/// Tolerance: radius, angle, and travel time within `1e-12` relative; termination, failed checks,
-/// the evaluation counts of the stop cases, and their angles exact. The iteration counts are not
-/// compared, because bisection steps and Brent steps differ.
-///
-/// Regression: a different root, check, or stop rule than DesignOptPy.
 #[test]
 fn cycloid_solve_matches_the_reference_vectors() -> Result<()> {
     let vectors = reference_vector("G221-cycloid-reference.json");
@@ -187,6 +179,7 @@ fn cycloid_solve_matches_the_reference_vectors() -> Result<()> {
                     assert_relative(actual, expected, 1e-12, name);
                 }
             }
+            // A qualified solve. Iteration counts are not compared: bisection and Brent steps differ.
             None => {
                 let reference = solve.reference.as_ref().unwrap();
                 assert_relative(reference.radius, expected_radius.unwrap(), 1e-12, name);
@@ -209,11 +202,6 @@ fn cycloid_solve_matches_the_reference_vectors() -> Result<()> {
 }
 
 /// The callback sees every residual evaluation in order, and a `true` return stops the solve.
-///
-/// Fixture: the end point `(4, 2)` with the default options, once with a recording callback that
-/// returns `false` and once with a callback that returns `true` at evaluation 3.
-///
-/// Regression: skipped evaluations, an ignored stop request, or a stopped solve that qualifies.
 #[test]
 fn cycloid_callback_sees_every_evaluation_and_can_stop() -> Result<()> {
     let options = CycloidSolveOptions::default();
@@ -244,14 +232,7 @@ fn cycloid_callback_sees_every_evaluation_and_can_stop() -> Result<()> {
     Ok(())
 }
 
-/// Invalid options are input errors before the first evaluation, and a bracket without a sign
-/// change is a numerical error after the two bracket ends.
-///
-/// Fixture: `max_iterations: 0` and `max_function_evaluations: Some(0)` at `(4, 2)`; the shallow
-/// end point `(1e33, 1)`, whose computed residual at `2*pi` stays positive. A counting callback
-/// records the evaluations of each call.
-///
-/// Regression: work before validation, or a converged termination on a bracket without a root.
+/// Invalid options fail before any evaluation, and a bracket without a sign change is a numerical error.
 #[test]
 fn cycloid_solve_rejects_invalid_options_before_evaluating() {
     for options in [
@@ -280,6 +261,7 @@ fn cycloid_solve_rejects_invalid_options_before_evaluating() {
         count += 1;
         false
     };
+    // The computed residual of the shallow end point `(1e33, 1)` stays positive at `2*pi`.
     assert!(matches!(
         solve_cycloid_with(
             1e33,
@@ -293,11 +275,6 @@ fn cycloid_solve_rejects_invalid_options_before_evaluating() {
 }
 
 /// The quadratic-grid time model is exact for the straight line at every grid size.
-///
-/// Fixture: `H = 4`, `V = 2`, the straight line `h = V*(1 - x/H)`, and 2, 17, and 5000 points.
-/// Tolerance: `1e-12` relative to `sqrt(2*(H^2 + V^2)/(g*V))`.
-///
-/// Regression: a different grid, speed rule, or segment time than DesignOptPy `bead_slide_time`.
 #[test]
 fn bead_slide_time_is_exact_for_the_straight_line() -> Result<()> {
     let (horizontal, vertical) = (4.0, 2.0);
@@ -311,15 +288,10 @@ fn bead_slide_time_is_exact_for_the_straight_line() -> Result<()> {
     Ok(())
 }
 
-/// The bead mapping rejects the height count whose spacing `H/(N + 1)` has no `N + 1`.
-///
-/// Fixture: `H = 4`, `V = 2`, `N = usize::MAX`, and 2 grid points. The check comes before any allocation,
-/// so the test allocates nothing large.
-///
-/// Regression: an arithmetic overflow instead of an input error (a panic in a debug build, and a spacing
-/// `H / 0` in a release build).
+/// The bead mapping rejects a height count `N` for which `N + 1` overflows, instead of panicking.
 #[test]
 fn bead_slide_mapping_rejects_a_height_count_without_a_spacing() {
+    // The check comes before any allocation, so this call allocates nothing large.
     match bead_slide_mapping(4.0, 2.0, usize::MAX, 2) {
         Err(DesignOptError::InvalidInput(message)) => {
             assert_eq!(message, "number_heights must be less than usize::MAX");
@@ -328,14 +300,7 @@ fn bead_slide_mapping_rejects_a_height_count_without_a_spacing() {
     }
 }
 
-/// The bead mapping gives the DesignOptPy node positions and PCHIP travel times.
-///
-/// Fixture: `G220-bead-slide-pchip-times.json`: `H = 4`, `V = 2`, three heights, 101 and 5000 grid
-/// points, and four designs (the straight line, a curve below it, a curve near the start height, and a
-/// curve flat at the start height). Tolerance: node positions exact; finite times within `1e-10`
-/// relative; `+inf` exact.
-///
-/// Regression: a different grid, interpolant, or launch rule than DesignOptPy.
+/// The bead mapping gives the DesignOptPy node positions and PCHIP (piecewise cubic Hermite) travel times.
 #[test]
 fn bead_slide_mapping_matches_the_reference_vectors() -> Result<()> {
     let vectors = reference_vector("G220-bead-slide-pchip-times.json");

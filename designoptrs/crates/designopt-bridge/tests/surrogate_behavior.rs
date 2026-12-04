@@ -1,5 +1,4 @@
-//! Behavior checks for native surrogate values, fit transactions, and callback failure propagation.
-//! These private candidates have not been run. Root owns local qualification after Wave 1.
+//! Behavior of native surrogate values, fit transactions, and callback failure propagation.
 
 use designopt_bridge::{
     BridgeResult, CallScope, CallbackCell, ErrorKind, HostCallback, HostFailure, Registry, Value,
@@ -192,8 +191,7 @@ fn acquisition_failure_preserves_first_host_message() -> BridgeResult<()> {
     Ok(())
 }
 
-/// Bayesian uncertainty learning evaluates one proposal per output, so a row cap has no effect there.
-/// This protects against a silently ignored `batch_size` option on the bridge `train_active` route.
+/// Bayesian uncertainty learning rejects `batch_size` before evaluation instead of ignoring it.
 #[test]
 fn bayesian_uncertainty_learning_rejects_batch_size_before_evaluation() -> BridgeResult<()> {
     let registry = Registry::standard();
@@ -216,6 +214,7 @@ fn bayesian_uncertainty_learning_rejects_batch_size_before_evaluation() -> Bridg
             ),
         )?
         .object;
+    // Bayesian uncertainty evaluates one proposal per output, so a row cap cannot apply.
     let error = registry
         .call(
             "train_active",
@@ -240,10 +239,7 @@ fn bayesian_uncertainty_learning_rejects_batch_size_before_evaluation() -> Bridg
     Ok(())
 }
 
-/// The SVM search-validation record is parsed by the bridge and an unknown method fails before any fit.
-///
-/// Regression: a typo in the bridge parser of `search_validation` fails only for C, C++, and Julia
-/// callers, or an unknown method silently keeps the default k-fold search.
+/// The bridge parses the SVM search-validation record, and an unknown method fails before any fit.
 #[test]
 fn svm_search_validation_rejects_an_unknown_method() -> BridgeResult<()> {
     let registry = Registry::standard();
@@ -304,16 +300,11 @@ impl HostCallback for PeakAtThreeTenths {
     }
 }
 
-/// The acquisition search returns one per-start record per start, in start order: the records sum to the
-/// combined row and iteration counts, name the termination of their start in snake case, and an unrefined
-/// start reports one row, no iteration, and no convergence value.
-///
-/// Fixture: starts 0.1 and 0.9 on `[0, 1]` with `refined_starts = 1`, so only the start 0.1 is searched.
-/// Regression: the bridge drops the native `trials` of the acquisition result, so C, C++, and Julia callers
-/// lose the per-start optimizer evidence.
+/// The acquisition search returns one trial record per start, in start order, with consistent counts.
 #[test]
 fn acquisition_search_reports_one_trial_record_per_start() -> BridgeResult<()> {
     let registry = Registry::standard();
+    // Starts 0.1 and 0.9 with `refined_starts = 1`, so only the start 0.1 is searched.
     let result = registry
         .call(
             "optimize_acquisition",
@@ -371,14 +362,7 @@ impl HostCallback for HalfResponse {
     }
 }
 
-/// The classifier active-learning result reports `proposal_rounds`: with a retained history it equals the
-/// history length and exceeds `completed_rounds` by at most one, and a budget that the initial designs exhaust
-/// gives zero rounds.
-///
-/// Fixture: the SVM classifier on `[0, 1]` with the response `x - 0.5`, the initial designs 0 and 1, three
-/// rounds of one design from pools of 20 rows, and `max_evaluations` 2 for the exhausted budget.
-/// Regression: the bridge drops the native counter of the classifier result, so C, C++, and Julia callers
-/// cannot tell the rounds that requested proposals from the completed rounds.
+/// Classifier active learning reports `proposal_rounds`, consistent with the history and the budget.
 #[test]
 fn classifier_learning_reports_proposal_rounds() -> BridgeResult<()> {
     let registry = Registry::standard();
@@ -434,20 +418,13 @@ fn classifier_learning_reports_proposal_rounds() -> BridgeResult<()> {
     let completed = field(&full, "completed_rounds").as_uint()?;
     assert_eq!(rounds, field(&full, "history").as_list()?.len() as u64);
     assert!(rounds >= 1 && rounds >= completed && rounds - completed <= 1);
+    // The two initial designs exhaust a budget of two evaluations.
     let exhausted = run(Value::UInt(2))?;
     assert_eq!(field(&exhausted, "proposal_rounds").as_uint()?, 0);
     Ok(())
 }
 
-/// The boundary-band selection keeps the native rule: the inclusive band selects three of five designs,
-/// a vector of deficits is one requirement column, the default minimum count of 20 widens the selection
-/// to every design, zero designs leave the largest deficit unavailable, and a nonpositive band is an input
-/// error with the native text, reported before a deficit error.
-///
-/// Fixture: the deficits -0.05, 0.2, -0.08, 0.1, -0.4 of the native rustdoc example.
-/// Regression: C, C++, and Julia callers cannot select the boundary-band designs of a local refit, a
-/// one-requirement vector fails although DesignOptPy accepts it, the first error differs from DesignOptPy,
-/// or an unavailable largest deficit becomes a number.
+/// Boundary-band selection keeps the native rule, widening to the minimum count and erroring as DesignOptPy.
 #[test]
 fn boundary_band_selection_widens_to_the_minimum_count() -> BridgeResult<()> {
     let registry = Registry::standard();
@@ -456,6 +433,7 @@ fn boundary_band_selection_widens_to_the_minimum_count() -> BridgeResult<()> {
             .call("select_boundary_band", &arguments(vec![deficits], keywords))
             .map(|output| output.value)
     };
+    // The deficits of the native rustdoc example.
     let values = vec![-0.05, 0.2, -0.08, 0.1, -0.4];
     let deficits = rows(5, 1, values.clone());
     let band = select(deficits.clone(), vec![("minimum_count", Value::UInt(2))])?;

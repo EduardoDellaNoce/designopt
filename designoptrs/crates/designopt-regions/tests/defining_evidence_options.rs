@@ -1,7 +1,4 @@
 //! `keep_defining_rows_only` bounds the evidence of box and hull regions without changing the update.
-//!
-//! It protects against a reduced record that changes the fitted box or hull, its membership, its
-//! shape rows, or its classification planes, and against evidence that still grows with the option.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,8 +29,7 @@ fn shape_rows(definition: &RegionDefinition) -> Array2<f64> {
     definition.samples().select(Axis(0), &rows)
 }
 
-/// A box with `keep_defining_rows_only` fits the same box as the default box in every update, keeps the shape
-/// rows of the first update, and keeps at most `6 * d` rows, while the default evidence grows.
+/// A box with `keep_defining_rows_only` fits the default box in every update and keeps at most `6 * d` rows.
 #[test]
 fn box_option_keeps_the_box_and_bounds_its_evidence() {
     let mut rng = ChaCha8Rng::seed_from_u64(5);
@@ -73,8 +69,7 @@ fn box_option_keeps_the_box_and_bounds_its_evidence() {
     }
 }
 
-/// A hull with `keep_defining_rows_only` keeps the vertices, the planes, the measure, and the membership of its
-/// refit. Rebuilding the planes from the reduced record gives the same planes. Later evidence stays bounded.
+/// A hull with `keep_defining_rows_only` keeps the refit geometry and membership, and its evidence stays bounded.
 #[test]
 fn hull_option_keeps_the_refit_record_and_bounds_its_evidence() {
     let mut rng = ChaCha8Rng::seed_from_u64(9);

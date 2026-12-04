@@ -47,12 +47,6 @@ impl Drop for ScratchFolder {
 }
 
 /// A row states a ratio and a purity only from evidence, and a table states one validation count.
-///
-/// Fixture: volume 3.0 with reference 2.0 and the labels `[true, false, true, true]` of 4 requested designs
-/// give the ratio 1.5 and the purity 0.75 (exact). Volume 2.0 without a reference and without labels gives
-/// neither a ratio nor a purity. Rows of the counts 4 and 5 make the table an input error.
-///
-/// Regression: an invented ratio or purity for missing evidence, or a table with mixed counts.
 #[test]
 fn reference_comparison_reports_unavailable_ratio_and_purity() {
     let measured = reference_comparison(
@@ -64,6 +58,7 @@ fn reference_comparison_reports_unavailable_ratio_and_purity() {
         None,
     )
     .unwrap();
+    // 3.0 / 2.0 gives the ratio 1.5, and 3 good labels of 4 give the purity 0.75, both exact.
     assert_eq!(measured.volume_ratio, Some(1.5));
     assert_eq!(measured.purity, Some(0.75));
     assert_eq!(measured.useful_fraction, None);
@@ -77,18 +72,13 @@ fn reference_comparison_reports_unavailable_ratio_and_purity() {
         .unwrap()
         .start()
         .unwrap();
+    // The validation counts 4 and 5 differ.
     let mixed = say_reference_comparisons(&out, &[measured, unmeasured]);
     assert!(matches!(mixed, Err(DesignOptError::InvalidInput(_))));
     out.finish().unwrap();
 }
 
 /// The two ratio lines follow a table with a reference, and only such a table.
-///
-/// Fixture: a saved text-only run prints one table with a referenced row, then one table with two rows
-/// without a reference, and the test reads `Console Output.txt`.
-///
-/// Regression: the table claims proof of bad designs for an estimated volume, or prints the ratio lines
-/// without a reference.
 #[test]
 fn reference_comparison_table_restricts_the_ratio_proof_to_exact_volumes() {
     let parent = ScratchFolder::new("table");

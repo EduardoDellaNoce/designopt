@@ -155,14 +155,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
         self.assertGreater(quadratic_calls, 0)
 
     def test_partial_simplex_records_keep_the_simplex_defaults_of_their_holder(self) -> None:
-        """A partial simplex_options record keeps the simplex default of the record that holds it.
-
-        The SLP record sets only retain_history, so each program still receives the sequential tolerances 1e-6.
-        The stationarity record sets only max_iterations, so its program keeps no pivot records
-        (retain_history=False); its program makes one pivot.
-        Regression: the binding read both records over the generic simplex defaults, so SLP received the
-        tolerances 1e-10 and the stationarity program kept its pivot record.
-        """
+        """A partial simplex_options record keeps the simplex defaults of the record that holds it."""
         received: list[SimplexOptions] = []
 
         def linear(program: LinearProgram, options: SimplexOptions) -> ProgramResult:
@@ -177,21 +170,18 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
                      "common": {"stationarity": {"simplex_options": {"max_iterations": 100}}}})
         self.assertTrue(received)
         for options in received:
+            # SLP sets only retain_history, so it keeps the sequential tolerances 1e-6, not 1e-10.
             self.assertEqual((options["feasibility_tolerance"], options["optimality_tolerance"]), (1e-6, 1e-6))
         evidence = result["stationarity_evidence"]
         assert evidence is not None
         program = evidence["linear_program"]
         assert program is not None
+        # The stationarity record sets only max_iterations, so its program keeps no pivot records.
         self.assertEqual(program["n_iterations"], 1)
         self.assertEqual(program["history"], [])
 
     def test_custom_program_replies_keep_tableaus_and_infeasibility_candidates(self) -> None:
-        """A custom linear solver reply keeps its retained tableaus and its tested Phase-I candidates.
-
-        The solver forwards the native simplex result with retained tableaus and adds one candidate record.
-        Every retained SLP program result then holds the same tableaus and the candidate.
-        Regression: the reply reader replaces a supplied tableau with None and the candidates with an empty list.
-        """
+        """A custom linear solver reply keeps its retained tableaus and its Phase-I infeasibility candidates."""
         candidate: InfeasibilityCandidate = {
             "separation": 0.5, "inequality_multipliers": np.array([1.0]), "equality_multipliers": np.empty(0),
             "contradiction": None, "stationarity_residual": None}
@@ -224,10 +214,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
         np.testing.assert_array_equal(kept_tableau, first_tableau)
 
     def test_none_keeps_the_native_penalty_and_barrier_formulas(self) -> None:
-        """An explicit None for a penalty or barrier transform gives the run of the omitted key.
-
-        Regression: None is passed to the transform reader, which raises "Constraint transform must be callable".
-        """
+        """An explicit None for a penalty or barrier transform gives the run of the omitted key."""
         cases: tuple[tuple[ConstrainedMethod, str], ...] = (
             ("penalty", "penalty_function"), ("penalty", "equality_penalty_function"),
             ("barrier", "barrier_function"), ("barrier", "equality_penalty_function"))
@@ -295,12 +282,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
         self.assertIs(context.exception, sentinel)
 
     def test_custom_inner_results_keep_the_surrogate_budget_statuses(self) -> None:
-        """A custom inner optimizer may report the two surrogate work-budget statuses, and the record keeps them.
-
-        Fixture: the recovery of `x <= 0.5` from 0.9 with one custom inner step to 0.0 that reports the status.
-        Regression: the binding status parser rejects `max_model_fits` or `max_acquisition_rows` as unknown
-        native statuses, or maps them to another status. An unknown status still raises.
-        """
+        """A custom inner optimizer can report the two surrogate work-budget statuses, and an unknown status raises."""
         def reporting(status: str) -> Callable[[FloatArray, PointBounds, int | None], CustomInnerSelection]:
             """Return an inner optimizer that steps to 0.0 and reports `status`."""
             def inner(point: FloatArray, bounds: PointBounds, budget: int | None) -> CustomInnerSelection:

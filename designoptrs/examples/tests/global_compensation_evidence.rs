@@ -13,8 +13,7 @@ use designopt_sso::evaluation::{
 };
 use ndarray::{Array2, array};
 
-/// Discover an explicitly supplied disconnected basin and verify its actual model response.
-/// Protects against a global proposal that replaces the owned model evidence of the selected row.
+/// Global compensation finds a supplied disconnected basin and keeps the actual model response of its row.
 #[test]
 fn global_compensation_keeps_owned_witnesses() -> Result<()> {
     let model = |samples: ndarray::ArrayView2<'_, f64>| {

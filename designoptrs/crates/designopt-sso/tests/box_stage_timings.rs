@@ -12,12 +12,9 @@ use ndarray::{ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Check finite nonnegative seconds against the containing iteration and run, with clock slack.
-/// The inputs are one completed iteration's stage summary and its containing run's elapsed seconds.
-/// This checks accounting bounds without requiring any stage to take a minimum time.
-/// Every stage that ran (`Some`) takes part, also `grow`, `count`, and `convergence`. A box run never runs
-/// `shape` or `prepare`, so both must be `None`.
+/// Check that every stage that ran has finite nonnegative seconds within its iteration and run, with clock slack.
 fn assert_stage_accounting(timings: &IterationTimings, run_seconds: f64) {
+    // A box run never runs `shape` or `prepare`.
     assert_eq!(timings.shape, None);
     assert_eq!(timings.prepare, None);
     let stages: Vec<f64> = [
@@ -49,9 +46,9 @@ fn assert_stage_accounting(timings: &IterationTimings, run_seconds: f64) {
 }
 
 /// A trimmed batch exposes stage summaries to progress with either history-retention setting.
-/// Fixed finite samples produce the same retained box while leanness is enabled or disabled.
 #[test]
 fn stage_summaries_remain_available_without_history() -> Result<()> {
+    // Fixed finite samples give the same retained box with leanness on or off.
     let bounds = DesignBox::new(array![-1.0], array![1.0])?;
     for (retain_history, leanness) in [
         (true, LeannessPolicy::Always),
@@ -104,13 +101,10 @@ fn stage_summaries_remain_available_without_history() -> Result<()> {
     Ok(())
 }
 
-/// Pure consolidation skips ordinary trimming while retaining its separate leanness and measurement summaries.
-/// Three finite rows keep only the middle row useful and produce a lean interval of width 0.8. The skipped order
-/// and trim stages are unavailable (`None`); leanness and the convergence test ran.
-///
-/// Regression: skipped trimming stages read as measured zero durations, or leanness hides in them.
+/// Pure consolidation reports its skipped order and trim stages as unavailable and keeps leanness in its own summary.
 #[test]
 fn pure_consolidation_keeps_leanness_separate_from_skipped_trimming() -> Result<()> {
+    // Three finite rows keep only the middle row useful and give a lean interval of width 0.8.
     let bounds = DesignBox::new(array![-1.0], array![1.0])?;
     let mut sampler = |_box: &DesignBox, _count: usize, _rng: &mut dyn rand::RngCore| {
         Ok(array![[-0.8], [0.0], [0.8]])
@@ -149,10 +143,7 @@ fn pure_consolidation_keeps_leanness_separate_from_skipped_trimming() -> Result<
     Ok(())
 }
 
-/// A consolidation batch with no acceptable row keeps its prior interval. Its trimming, leanness, and convergence
-/// stages did not run, so they are unavailable (`None`), while its measured candidate-measurement duration is kept.
-///
-/// Regression: a stage that did not run reads as a measured zero duration.
+/// A rolled-back consolidation batch reports its skipped trimming, leanness, and convergence stages as unavailable, not zero.
 #[test]
 fn rollback_reports_skipped_trimming_stages_as_unavailable() -> Result<()> {
     let bounds = DesignBox::new(array![-1.0], array![1.0])?;

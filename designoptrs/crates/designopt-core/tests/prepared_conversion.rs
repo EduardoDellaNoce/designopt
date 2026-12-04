@@ -12,7 +12,6 @@ use designopt_core::{
 use ndarray::{Array1, Array2, ArrayView2, array};
 
 /// Two-sided scalar limits accept any width when both side weights override an unused shared vector.
-/// Analytic deficits use a span of ten, lower weight two, and upper weight four.
 #[test]
 fn effective_side_weights_preserve_analytic_deficits_without_an_unused_width() {
     let policy = DeficitConversionPolicy {
@@ -27,6 +26,7 @@ fn effective_side_weights_preserve_analytic_deficits_without_an_unused_width() {
     let result: DeficitConversion = prepared
         .convert(array![[-5.0], [5.0], [15.0]].view())
         .unwrap();
+    // The analytic deficits use the span 10, the lower weight 2, and the upper weight 4.
     assert_eq!(result, (array![[1.0], [-0.125], [2.0]], array![10.0]));
     assert_eq!(
         measure_to_deficit(array![[-5.0], [5.0], [15.0]].view(), &policy).unwrap(),
@@ -38,8 +38,7 @@ fn effective_side_weights_preserve_analytic_deficits_without_an_unused_width() {
     );
 }
 
-/// Policy writes affect standalone conversion but cannot alter an earlier prepared conversion.
-/// Returned factors are also independent, so editing them cannot change later normalization.
+/// Later policy writes and edits of returned factors do not change an earlier prepared conversion.
 #[test]
 fn prepared_settings_and_returned_factors_are_independent_of_caller_writes() {
     let mut policy = DeficitConversionPolicy {
@@ -63,7 +62,7 @@ fn prepared_settings_and_returned_factors_are_independent_of_caller_writes() {
     );
 }
 
-/// Scalar policies preserve empty shapes. Used vectors require the same width even without sample rows.
+/// Scalar policies preserve empty shapes, and used vectors require the same width even without sample rows.
 #[test]
 fn scalar_and_vector_conversions_preserve_empty_shapes_and_check_widths() {
     let scalar = PreparedDeficitConversion::new(&DeficitConversionPolicy::default()).unwrap();
@@ -103,7 +102,7 @@ fn scalar_and_vector_conversions_preserve_empty_shapes_and_check_widths() {
     assert!(scalar.convert(array![[f64::NAN]].view()).is_err());
 }
 
-/// Each batch resolves its own observed normalization. Earlier batches never become an implicit reference scale.
+/// Each batch resolves its own observed normalization, so earlier batches never become a reference scale.
 #[test]
 fn observed_automatic_factors_are_recomputed_for_each_prepared_and_standalone_batch() {
     let policy = DeficitConversionPolicy {
@@ -191,7 +190,7 @@ fn invalid_prepared_settings_fail_before_any_mapping_work() {
     }
 }
 
-/// Large finite differences retain a representable result. Positive deficits cannot silently underflow into satisfaction.
+/// Large finite differences keep a representable result, and positive deficits never underflow into satisfaction.
 #[test]
 fn prepared_arithmetic_retains_overflow_recovery_and_explicit_numerical_failures() {
     let large = PreparedDeficitConversion::new(&DeficitConversionPolicy {

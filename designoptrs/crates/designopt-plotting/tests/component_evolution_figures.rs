@@ -13,8 +13,7 @@ use designopt_plotting::{
 };
 use ndarray::{Array2, ArrayView2, array};
 
-/// Return the slice of the box `[low, high]^d` inside the unit design space, classified on a
-/// coarse grid (step 0.05) by an exact box membership with a signed score.
+/// Return the slice of the box `[low, high]^d` in the unit design space, classified at step 0.05.
 fn box_slice(d: usize, low: f64, high: f64) -> CandidateSliceData {
     let unit = DesignBox::new(ndarray::Array1::zeros(d), ndarray::Array1::ones(d)).unwrap();
     let mut classifier = |rows: ArrayView2<'_, f64>| {
@@ -44,9 +43,7 @@ fn box_slice(d: usize, low: f64, high: f64) -> CandidateSliceData {
     .unwrap()
 }
 
-/// Return a panel of `d` coordinates with the three states (initial `[0.2, 0.6]`, grown
-/// `[0.1, 0.8]`, trimmed `[0.2, 0.7]` per coordinate) and four samples of the classes acceptable,
-/// outside trimmed, excluded by another component, and inside every trimmed region.
+/// Return a panel of `d` coordinates with the three region states and four sample classes.
 fn panel(d: usize) -> EvolutionPanel {
     let regions = vec![
         EvolutionRegion {
@@ -97,11 +94,7 @@ fn legend() -> EvolutionLegend {
     }
 }
 
-/// A two-coordinate panel names its three region states and its four sample classes. The keys of
-/// the grown region and of the samples excluded by another component take two lines each, as
-/// DesignOptPy breaks them. Fixture: [`panel`] with two coordinates.
-///
-/// Regression: a state or class without a key.
+/// A two-coordinate panel names its three region states and its four sample classes.
 #[test]
 fn two_coordinate_panel_names_its_states_and_classes() {
     let plot = component_evolution_svg(
@@ -133,8 +126,7 @@ fn two_coordinate_panel_names_its_states_and_classes() {
     assert_eq!(plot.plotted, 4);
 }
 
-/// Return the width and height of the clip rectangle of the first panel of an SVG figure: the
-/// data area.
+/// Return the width and height of the data clip rectangle of the first panel.
 fn data_area(svg: &str) -> (f64, f64) {
     let rect = svg
         .split("<clipPath id=\"panel-0\"><rect ")
@@ -152,11 +144,7 @@ fn data_area(svg: &str) -> (f64, f64) {
     (value("width"), value("height"))
 }
 
-/// A two-coordinate panel has a square data area over equal design-space ranges, also when the
-/// figure leaves a wider place for it. Fixture: [`panel`] with two coordinates in a 660 x 660
-/// figure with a legend.
-///
-/// Regression: the data area filled its rectangular place, which stretched the region shapes.
+/// A two-coordinate panel keeps a square data area over equal ranges in a wider place.
 #[test]
 fn two_coordinate_panel_keeps_a_square_data_area() {
     let plot = component_evolution_svg(
@@ -173,11 +161,7 @@ fn two_coordinate_panel_keeps_a_square_data_area() {
     assert!((width - height).abs() < 0.01, "{width} x {height}");
 }
 
-/// The scene of three coordinates spans the design-space ranges of the panel, not only its
-/// geometry, so successive iterations share one frame. Fixture: [`panel`] with three coordinates
-/// (geometry within `[0.1, 0.9]`) and the limits `[0, 1]` or `[-100, 100]` per coordinate.
-///
-/// Regression: the scene ignored the limits, so both limits gave the same figure.
+/// The three-coordinate scene spans the design-space limits, so iterations share one frame.
 #[test]
 fn three_coordinate_scene_spans_the_design_space() {
     let render = |limits: [f64; 2]| {
@@ -197,11 +181,7 @@ fn three_coordinate_scene_spans_the_design_space() {
     assert!(wide.contains(">100<"), "the box axes lack the tick 100");
 }
 
-/// The scene of three coordinates carries the panel title, and the scene renderer writes it as the
-/// plot title. A plot title in the options as well is an input error, because a figure has one
-/// title line. Fixture: [`panel`] with three coordinates.
-///
-/// Regression: the scene function validated the panel title, but no output showed it.
+/// The three-coordinate scene writes the panel title, and an extra plot title is an input error.
 #[test]
 fn three_coordinate_scene_writes_the_panel_title() {
     let scene = component_evolution_scene(&panel(3), &legend()).unwrap();
@@ -222,13 +202,7 @@ fn three_coordinate_scene_writes_the_panel_title() {
     );
 }
 
-/// A one-coordinate panel draws one row per state and per sample group, each named on the
-/// vertical axis. Its shown legend lists the sample classes and no region key, because the rows
-/// name the region states. Fixture: [`panel`] with one coordinate and the shown [`legend`].
-///
-/// Regression: overlapping intervals and samples; and P20-R3-02, a one-coordinate legend that
-/// listed the region keys "region after growth", "region before trimming", and "region after
-/// trimming" next to the rows that already name these states.
+/// A one-coordinate panel draws one named row per state and sample group and lists no region keys.
 #[test]
 fn one_coordinate_panel_draws_state_and_sample_rows() {
     let plot = component_evolution_svg(
@@ -267,13 +241,7 @@ fn one_coordinate_panel_draws_state_and_sample_rows() {
     }
 }
 
-/// A series legend names the region before trimming with one key, "region before trimming", when
-/// it lists the grown state of exploration and the before-trim state of consolidation. Fixture:
-/// [`panel`] with two coordinates and a shown series legend of the states initial, grown, before
-/// trim, and trimmed.
-///
-/// Regression: P20-R3-01, a series legend with the two keys "region after growth\n(before
-/// trimming)" and "region before trimming" for one region.
+/// A series legend names the region before trimming with one key.
 #[test]
 fn series_legend_names_the_region_before_trimming_once() {
     let series = EvolutionLegend {
@@ -309,10 +277,7 @@ fn series_legend_names_the_region_before_trimming_once() {
     }
 }
 
-/// Three coordinates belong to the scene function, which draws the grown and trimmed surfaces in
-/// their fills; the SVG function rejects them. Fixture: [`panel`] with three coordinates.
-///
-/// Regression: a flattened 3D region.
+/// The SVG function rejects three coordinates, which belong to the scene function.
 #[test]
 fn three_coordinate_input_needs_the_scene_function() {
     let three = panel(3);
@@ -328,11 +293,7 @@ fn three_coordinate_input_needs_the_scene_function() {
     assert_eq!(scene.points.len(), 4);
 }
 
-/// The region-evolution view draws linear axes only, so a symmetric logarithmic scale in
-/// `PlotOptions` is an input error, as in every plot that does not honor the scales. Fixture:
-/// [`panel`] with two coordinates and `x_scale = AxisScale::SymmetricLog`.
-///
-/// Regression: the figure ignores a requested scale silently.
+/// The region-evolution view rejects a scale that is not linear.
 #[test]
 fn evolution_view_rejects_a_scale_that_is_not_linear() {
     let options = PlotOptions {

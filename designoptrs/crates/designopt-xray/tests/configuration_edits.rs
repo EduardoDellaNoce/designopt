@@ -17,8 +17,7 @@ fn domain() -> XRayDomain {
     XRayDomain::new(config).unwrap()
 }
 
-/// A replacement that reorders variables and keeps the pair indices moves each pair with its variable names.
-/// A removed variable selects all pairs again. This protects against a pair that plots a different variable.
+/// A variable reorder moves each pair with its variable names, and a variable removal selects all pairs again.
 #[test]
 fn projection_pairs_follow_variable_names_after_reordering() {
     let mut domain = domain();
@@ -66,10 +65,7 @@ fn work_settings_do_not_change_the_domain_revision() {
     assert_eq!(domain.revision(), 1);
 }
 
-/// A zero normalization factor, a negative weight, and a two-entry weight vector for three performance quantities
-/// each fail `XRayConfig::validate`, naming the field, so no model call sees an invalid conversion policy.
-/// Fixture: the model domain of `domain` with two more performance quantities.
-/// Regression: an invalid policy reaches the model.
+/// `XRayConfig::validate` rejects a zero normalization factor, a negative weight, or a short weight vector, naming the field.
 #[test]
 fn invalid_deficit_options_fail_before_any_evaluation() {
     let mut base = domain().config().clone();

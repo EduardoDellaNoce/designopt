@@ -10,10 +10,9 @@ use designopt_point::programming::{
 };
 use ndarray::{Array1, array};
 
-/// Freeze the regularized affine displacement model from the unmanned aerial vehicle (UAV) seed repair failure.
-/// The objective is 0.4 + ds + 0.5e-8 * (dx0^2 + dx1^2 + ds^2).
-/// Physical design coordinates stay in [0,1]^2. The slack displacement ds is unbounded.
+/// Return the regularized affine epigraph displacement model of the unmanned aerial vehicle (UAV) seed repair failure.
 fn affine_epigraph_displacement_program() -> QuadraticProgram {
+    // The objective is `0.4 + ds + 0.5e-8 (dx0^2 + dx1^2 + ds^2)`, with `dx` in `[0, 1]^2` and a free slack `ds`.
     let mut program = QuadraticProgram::new(
         array![[5e-9, 0.0, 0.0], [0.0, 5e-9, 0.0], [0.0, 0.0, 5e-9]],
         array![0.0, 0.0, 1.0],
@@ -64,10 +63,10 @@ fn affine_epigraph_vertex_keeps_its_original_model_optimality_evidence() {
     assert!(result.unbounded_ray.is_none());
 }
 
-/// A material negative working-set multiplier must prevent an optimality claim at the old epigraph vertex.
-/// The shifted first-coordinate minimum is below its new lower bound, so the analytic optimum uses dx0=-0.85.
+/// A material negative working-set multiplier prevents an optimality claim at the old epigraph vertex.
 #[test]
 fn stalled_epigraph_vertex_cannot_hide_a_material_multiplier_release() {
+    // The shifted first-coordinate minimum is below its new lower bound, so the analytic optimum uses `dx0 = -0.85`.
     let mut program = affine_epigraph_displacement_program();
     program.linear[0] = 8.7e-9;
     program.bounds = ProgramBounds::new(
@@ -163,12 +162,10 @@ fn dependent_equalities_do_not_prevent_linear_feasibility() {
     assert!(result.phase_one_iterations > 0);
 }
 
-/// Reject a tiny-box model that violates an original row by a material fraction of the coordinate width.
-/// Inputs are equality and inequality versions of an impossible one-variable model on [0, 1e-12].
-/// Return no value. The bound width scales the row, so Phase I keeps a unit-sized artificial sum.
-/// Assertions require an infeasible status, a separating certificate, and a failed primal residual.
+/// Simplex final feasibility rejects a tiny-box model that violates a row by a material fraction of the coordinate width.
 #[test]
 fn simplex_final_feasibility_rejects_violations_relative_to_a_narrow_coordinate() {
+    // The bound width scales the row, so Phase I keeps a unit-sized artificial sum.
     let width = 1e-12;
     for equality in [false, true] {
         let mut program = LinearProgram::new(
@@ -205,9 +202,7 @@ fn simplex_final_feasibility_rejects_violations_relative_to_a_narrow_coordinate(
     }
 }
 
-/// Accept equation rounding that lies within the coordinate-width allowance.
-/// Input is the zero-objective equation 49*x=1 on [0,1000], with a 1e-18 feasibility tolerance.
-/// Return no value. Assertions require the rounded equation to pass final numerical feasibility.
+/// Simplex final feasibility accepts equation rounding within the coordinate-width allowance.
 #[test]
 fn simplex_final_feasibility_accepts_row_roundoff_within_the_coordinate_scale() {
     let mut program = LinearProgram::new(
@@ -234,11 +229,10 @@ fn simplex_final_feasibility_accepts_row_roundoff_within_the_coordinate_scale() 
     assert!(result.evidence.primal_residual <= options.feasibility_tolerance);
 }
 
-/// Keep a finite feasible origin qualified when coordinate-scale sums and row values exceed the floating-point range.
-/// Input is the zero objective with x1+x2<=1 on [-1e308,1e308]^2. The tableau origin is the lower corner.
-/// Return no value. Assertions require finite primal evidence and an optimal feasible result.
+/// Simplex final feasibility keeps a finite feasible origin qualified when scaled sums exceed the floating-point range.
 #[test]
 fn simplex_final_feasibility_normalizes_huge_finite_coordinate_allowances() {
+    // The tableau origin of `x1 + x2 <= 1` on `[-1e308, 1e308]^2` is the lower corner.
     let mut program = LinearProgram::new(
         array![0.0, 0.0],
         ProgramBounds::new(array![-1e308, -1e308], array![1e308, 1e308]).unwrap(),
@@ -259,13 +253,11 @@ fn simplex_final_feasibility_normalizes_huge_finite_coordinate_allowances() {
     assert!(result.evidence.primal_residual.is_finite());
 }
 
-/// Protects against a regression to the split-everything simplex, which took 176 pivots on a 100-row, 50-variable
-/// problem where DesignOptPy takes 89, and stopped at the default pivot limit before the optimum.
-/// Input has a shifted coordinate on [2,3], a wide coordinate on [0,10], a free coordinate below 4, and x0+x1<=8.
-/// The tableau works per full bound width, so Dantzig enters the wide coordinate first.
-/// The nonzero lower bound needs no Phase I, because it is the tableau origin. Multipliers stay in caller units.
+/// The simplex pivots in scaled, shifted coordinates and reports its multipliers in caller units.
 #[test]
 fn simplex_pivots_in_scaled_shifted_coordinates_and_reports_caller_units() {
+    // The tableau works per full bound width, so Dantzig enters the wide coordinate first.
+    // The nonzero lower bound is the tableau origin, so it needs no Phase I.
     let bounds =
         ProgramBounds::new(array![2.0, 0.0, f64::NEG_INFINITY], array![3.0, 10.0, 4.0]).unwrap();
     let mut program = LinearProgram::new(array![-1.0, -0.5, -1.0], bounds).unwrap();
@@ -334,7 +326,6 @@ fn linear_infeasible_and_unbounded_outcomes_are_distinct() {
 }
 
 /// Build a zero-objective model with only equality rows, for the certificate and shift tests.
-/// Inputs are the rows, the right-hand sides, and the bounds. Output is the complete linear program.
 fn equality_feasibility_program(
     rows: ndarray::Array2<f64>,
     rhs: Array1<f64>,
@@ -347,12 +338,11 @@ fn equality_feasibility_program(
     program
 }
 
-/// Protects against a false optimum at a stopped basis without dual evidence.
-/// Input is `min -1e-11 * x1 + x2` with `x1 <= x3` and `x >= 0`, so `x = t * [1, 0, 1]` is unbounded with slope `-1e-11`.
-/// The slope of `x1` lies below the relative cost threshold, and the degenerate row `x1 - x3 <= 0` gives it a zero step.
-/// The basis therefore stops at the origin, where no finite dual lower bound exists.
+/// The simplex claims an optimum only with a verified dual bound.
 #[test]
 fn simplex_requires_a_verified_dual_bound_to_claim_an_optimum() {
+    // `x = t * [1, 0, 1]` is unbounded with slope `-1e-11`, below the relative cost threshold, and the degenerate
+    // row `x1 - x3 <= 0` gives a zero step, so the basis stops at the origin without a finite dual bound.
     let bounds = ProgramBounds::new(Array1::zeros(3), Array1::from_elem(3, f64::INFINITY)).unwrap();
     let mut program = LinearProgram::new(array![-1e-11, 1.0, 0.0], bounds).unwrap();
     program.constraints = LinearConstraints::new(
@@ -368,13 +358,11 @@ fn simplex_requires_a_verified_dual_bound_to_claim_an_optimum() {
     assert_eq!(result.evidence.dual_lower_bound, None);
 }
 
-/// Protects against a `NumericalError` from rounding-level pivots on a degenerate barycentric distance program.
-/// Input is the program of region geometry: nonnegative weights `w` of four target vertices with `sum(w) = 1`,
-/// and the L-infinity distance `t` from the source `[0.807927970867, 0.828146393507]` to the weighted point.
-/// The source lies about `1e-6` from a target vertex. Rational arithmetic gives the distance `7.4202298256e-7`.
-/// Without the pivot tolerance, rounding-level pivots damage the tableau, and the endpoint checks refuse the point.
+/// The simplex pivot tolerance solves a degenerate barycentric distance program without a `NumericalError`.
 #[test]
 fn simplex_pivot_tolerance_solves_a_degenerate_distance_program() {
+    // The source lies about `1e-6` from a target vertex; rational arithmetic gives the distance `7.4202298256e-7`.
+    // Without the pivot tolerance, rounding-level pivots damage the tableau, and the endpoint checks refuse the point.
     let targets = [
         [0.949999340241, 0.49922942707],
         [0.807928952294, 0.828145943658],
@@ -415,11 +403,11 @@ fn simplex_pivot_tolerance_solves_a_degenerate_distance_program() {
     assert!((result.objective_value.unwrap() - 7.4202298256e-7).abs() < 1e-15);
 }
 
-/// Protects against a pivot on a rounding-level tableau entry, which stopped this unbounded model at a false basis.
-/// Input has `x = t * [1, 2, 9]` feasible with objective `-51 * t`, so the model is unbounded.
-/// Without the pivot tolerance, the third pivot divides by rounding and stops the tableau at the origin without dual evidence.
+/// The simplex pivot tolerance keeps the unbounded ray of a model with a rounding-level tableau entry.
 #[test]
 fn simplex_pivot_tolerance_keeps_the_unbounded_ray() {
+    // `x = t * [1, 2, 9]` is feasible with objective `-51 t`. Without the pivot tolerance,
+    // the third pivot divides by rounding and stops at the origin without dual evidence.
     let bounds = ProgramBounds::new(Array1::zeros(3), Array1::from_elem(3, f64::INFINITY)).unwrap();
     let mut program = LinearProgram::new(array![2.0, -4.0, -5.0], bounds).unwrap();
     program.constraints = LinearConstraints::new(
@@ -440,12 +428,11 @@ fn simplex_pivot_tolerance_keeps_the_unbounded_ray() {
     );
 }
 
-/// Protects against a lost optimum when the pivot tolerance hides a true small blocking entry.
-/// Input is `min -x` with `x, y >= 0`, `2^-40 x + y <= 1`, and `-x + y <= 0`. The optimum is `x = 2^40`, `y = 0`.
-/// The column of `x` is `[2^-40, -1]`, so the pivot floor `1e-11` hides its only blocking row, and the guarded
-/// tableau proposes a ray that the first row refuses. The plain fallback tableau must still reach the optimum.
+/// The plain fallback tableau reaches the optimum when the pivot tolerance hides a true small blocking entry.
 #[test]
 fn simplex_pivot_tolerance_keeps_a_true_small_blocking_entry() {
+    // The column of `x` is `[2^-40, -1]`, so the pivot floor `1e-11` hides its only blocking row,
+    // and the guarded tableau proposes a ray that the first row refuses. The optimum is `x = 2^40`, `y = 0`.
     let bounds = ProgramBounds::new(Array1::zeros(2), Array1::from_elem(2, f64::INFINITY)).unwrap();
     let mut program = LinearProgram::new(array![-1.0, 0.0], bounds).unwrap();
     let small = 2.0_f64.powi(-40);
@@ -464,22 +451,11 @@ fn simplex_pivot_tolerance_keeps_a_true_small_blocking_entry() {
     assert_eq!(result.evidence.dual_lower_bound, Some(-(2.0_f64.powi(40))));
 }
 
-/// Protects against a guarded `Optimal` at a point that violates a caller row by its whole own scale.
-/// Input is `min y` with `x, y >= 0`, `2 x + 2^-38 y <= 0`, and `5 y = 5`. No point meets both rows.
-/// The column of `y` is `[2^-39, 1]` after row scaling, so the pivot floor `1e-11` hides the first row, and the
-/// guarded tableau stops at `[0, 1]`. That point violates the first row by `2^-38`, which is inside the width-scaled
-/// allowance `1e-10 * (2 * 1 + 2^-38 * 2)`, but the guarded result must meet the row's own scale `1e-10 * 2^-38`.
-/// The plain fallback tableau must then certify `Infeasible`.
-///
-/// The extreme-range variant protects against an own-scale check that a coordinate width erases by underflow.
-/// Input is the same program with `x <= 2^1022` and the first row `x + 2^-100 y <= 0`, which is also infeasible.
-/// The guarded tableau again stops at `[0, 1]`, which violates the row by its whole own scale `2^-100`.
-/// A check that divides this row by the width `2^1022` rounds both the violation and the own scale to zero.
-/// The guarded run must reject the point. The plain tableau then runs. Its row scaling also rounds the coefficient
-/// `2^-100 * 1 / 2^1022` to zero, and the width-scaled allowance of a plain result accepts `[0, 1]`.
-/// So an `Optimal` result is allowed here only from the plain tableau, after the guarded own-scale rejection.
+/// A guarded simplex optimum must meet each caller row within that row's own scale.
 #[test]
 fn simplex_guarded_optimum_must_meet_each_row_within_its_own_scale() {
+    // No point meets both rows. The pivot floor hides the first row, so the guarded tableau stops at `[0, 1]`,
+    // inside the width-scaled allowance but outside the row's own scale `1e-10 * 2^-38`.
     let bounds = ProgramBounds::new(Array1::zeros(2), Array1::from_elem(2, f64::INFINITY)).unwrap();
     let mut program = LinearProgram::new(array![0.0, 1.0], bounds).unwrap();
     program.constraints = LinearConstraints::new(
@@ -501,6 +477,9 @@ fn simplex_guarded_optimum_must_meet_each_row_within_its_own_scale() {
         result.message
     );
 
+    // The width `2^1022` would round both the violation and the own scale `2^-100` of this row to zero.
+    // The guarded run must reject `[0, 1]`; only the plain tableau, whose row scaling also loses
+    // the coefficient, may then return `Optimal`.
     program.bounds =
         ProgramBounds::new(Array1::zeros(2), array![2.0_f64.powi(1022), f64::INFINITY]).unwrap();
     program.constraints = LinearConstraints::new(
@@ -521,11 +500,10 @@ fn simplex_guarded_optimum_must_meet_each_row_within_its_own_scale() {
     );
 }
 
-/// Protects against a false `NumericalError` from a dual solve that dropped the wrong model row after artificial-basis cleanup.
-/// Input has a third row that is twice the first row. The optimum is `x = [0, 4, 5/3]` with objective -12.
-/// The tableau position of the deleted row does not name the redundant model row, so the solve must keep all model rows.
+/// The simplex dual bound survives the deletion of a redundant row after artificial-basis cleanup.
 #[test]
 fn simplex_dual_bound_survives_deleting_a_redundant_row() {
+    // The third row is twice the first row; the tableau position of the deleted row does not name the redundant model row.
     let mut program = equality_feasibility_program(
         array![[1.0, -1.0, 3.0], [2.0, 2.0, 0.0], [2.0, -2.0, 6.0]],
         array![1.0, 8.0, 2.0],
@@ -538,11 +516,11 @@ fn simplex_dual_bound_survives_deleting_a_redundant_row() {
     assert!((result.evidence.dual_lower_bound.unwrap() + 12.0).abs() < 1e-9);
 }
 
-/// Protects against a false `Infeasible` from a certificate that only holds in the rounded tableau rows.
-/// The first input has the exact solution `[2^20, 2^20]`. Its multipliers leave the coefficient `2^-54`, and the combined right-hand side is positive.
-/// The second input is the same model with the third right-hand side moved by one, which is truly infeasible, so the check must not reject every large model.
+/// A simplex infeasibility certificate must hold on the caller rows, not only on the rounded tableau rows.
 #[test]
 fn simplex_infeasibility_needs_a_certificate_that_holds_on_the_caller_rows() {
+    // The first model has the exact solution `[2^20, 2^20]`; its multipliers leave the coefficient `2^-54`.
+    // The second model moves the third right-hand side by one and is truly infeasible.
     let rows = array![[1.0, 1.0], [1.0, 2.0], [2.0, 3.0]];
     let bounds = ProgramBounds::unbounded(2).unwrap();
     let options = SimplexOptions::default();
@@ -561,11 +539,10 @@ fn simplex_infeasibility_needs_a_certificate_that_holds_on_the_caller_rows() {
     assert!(proven.infeasibility_certificate.unwrap().contradiction > 0.0);
 }
 
-/// Protects against a false `Infeasible` from a coefficient remainder inside its error bound.
-/// `[-2^52, 2^52]` satisfies both free-coordinate equations exactly, and `[2^52, 2^52]` satisfies the mirrored `x >= 0` equations.
-/// The Phase-I point cannot bound a coordinate without a bound in the descending direction.
+/// A distant exactly feasible point is not reported infeasible when a coefficient remainder lies inside its error bound.
 #[test]
 fn simplex_distant_feasible_point_is_not_reported_infeasible() {
+    // The Phase-I point cannot bound a coordinate without a bound in the descending direction.
     let (first, second) = (8.0 + 2.0_f64.powi(-49), 5.0 + 2.0_f64.powi(-50));
     let cases = [
         (
@@ -588,11 +565,11 @@ fn simplex_distant_feasible_point_is_not_reported_infeasible() {
     }
 }
 
-/// Protects against an exact-sign rule that refuses every certificate on general real rows.
-/// Both coordinates end Phase I basic, so their coefficients only cancel to rounding level.
-/// The coefficient margin gives them a sign that points to the finite lower bound.
+/// General real rows keep their simplex infeasibility proof on nonnegative coordinates.
 #[test]
 fn simplex_real_rows_keep_their_infeasibility_proof_on_nonnegative_coordinates() {
+    // Both coordinates end Phase I basic, so their coefficients cancel only to rounding level,
+    // and the coefficient margin gives them a sign that points to the finite lower bound.
     let program = equality_feasibility_program(
         array![[0.1, 0.7], [0.3, 0.9], [0.4, 1.6]],
         array![1.0, 2.0, 5.0],
@@ -602,10 +579,10 @@ fn simplex_real_rows_keep_their_infeasibility_proof_on_nonnegative_coordinates()
     assert_eq!(result.status, OptimizationStatus::Infeasible, "{result:?}");
 }
 
-/// Protects against a false `Unbounded` from a tableau column without a leaving row.
-/// The objective equals `-(2 * A[0] + A[1]) / 3`, so its minimum is zero on `A x <= 0`. The proposed direction `[1, 4, 2]` has zero slope.
+/// A simplex ray with a zero slope is not reported unbounded.
 #[test]
 fn simplex_ray_with_a_zero_slope_is_not_reported_unbounded() {
+    // The objective is `-(2 A[0] + A[1]) / 3`, so its minimum on `A x <= 0` is zero, and the direction `[1, 4, 2]` has zero slope.
     let mut program = LinearProgram::new(
         array![2.0, -1.0, 1.0],
         ProgramBounds::new(
@@ -631,11 +608,10 @@ fn simplex_ray_with_a_zero_slope_is_not_reported_unbounded() {
     assert!(result.unbounded_ray.is_none());
 }
 
-/// Protects against an absolute artificial-value limit that refuses a correct answer.
-/// The rows have the exact solution `[2^24, 2^19]`. Rounding on these right-hand sides exceeds the absolute tolerance.
-/// The final relative checks on the caller model qualify the point.
+/// Large right-hand sides reach the exact simplex solution after artificial cleanup.
 #[test]
 fn simplex_large_right_sides_reach_the_exact_solution_after_cleanup() {
+    // Rounding on these right-hand sides exceeds the absolute tolerance, so relative checks on the caller model must qualify `[2^24, 2^19]`.
     let program = equality_feasibility_program(
         array![[-4.0, 5.0], [5.0, 2.0], [4.0, 5.0]],
         array![-64487424.0, 84934656.0, 69730304.0],
@@ -647,8 +623,7 @@ fn simplex_large_right_sides_reach_the_exact_solution_after_cleanup() {
     assert!((result.point[1] - 2.0_f64.powi(19)).abs() < 1e-3);
 }
 
-/// Protects against the same false `Infeasible` through quadratic feasibility repair.
-/// Input is `Q = I`, a zero linear objective, and a start at zero, with the exact feasible point `[2^20, 2^20]`.
+/// Quadratic feasibility repair does not report the feasible model with solution `[2^20, 2^20]` as infeasible.
 #[test]
 fn quadratic_repair_does_not_report_a_feasible_model_as_infeasible() {
     let mut program = QuadraticProgram::new(
@@ -684,8 +659,7 @@ fn quadratic_repair_does_not_report_a_feasible_model_as_infeasible() {
     );
 }
 
-/// Protects against a shift sum that loses its small term near the floating-point limit.
-/// Input fixes `[1, 1e308, -1e308]`, so `x1 + x2 + x3 = 1` holds exactly at the bounds.
+/// The simplex shift keeps its sum correction when the fixed bounds lie near the floating-point limit.
 #[test]
 fn simplex_shift_near_the_range_limit_keeps_its_sum_correction() {
     let fixed = array![1.0, 1e308, -1e308];
@@ -698,11 +672,10 @@ fn simplex_shift_near_the_range_limit_keeps_its_sum_correction() {
     assert_eq!(result.status, OptimizationStatus::Optimal, "{result:?}");
 }
 
-/// Protects against a false `Infeasible` from a shift product lost to sequential subtraction.
-/// Input fixes every coordinate, so `x1 + x2 + x3 = 1` holds exactly at the bounds, in both coordinate orders.
-/// Sequential subtraction gives `1 - 1e16 + 1e16 - 1 = -1`, although the shifted right-hand side is zero.
+/// The simplex shift keeps small products when large products cancel, in both coordinate orders.
 #[test]
 fn simplex_shift_keeps_small_products_when_large_products_cancel() {
+    // Sequential subtraction gives `1 - 1e16 + 1e16 - 1 = -1`, although the shifted right-hand side is zero.
     for fixed in [array![1e16, -1e16, 1.0], array![1.0, 1e16, -1e16]] {
         let program = equality_feasibility_program(
             array![[1.0, 1.0, 1.0]],
@@ -715,11 +688,10 @@ fn simplex_shift_keeps_small_products_when_large_products_cancel() {
     }
 }
 
-/// Protects against a history step that reports the minimum ratio instead of the ratio of the selected row.
-/// Input is `min -x`, `x >= 0`, `x <= 1.05`, then `x <= 1`, with a feasibility tolerance of 0.1.
-/// The ratios tie within the tolerance, so Dantzig selects the first row and moves to 1.05.
+/// A simplex history step is the ratio of the selected row, not the minimum ratio.
 #[test]
 fn simplex_history_step_is_the_ratio_of_the_selected_row() {
+    // The ratios of `x <= 1.05` and `x <= 1` tie within the tolerance 0.1, so Dantzig selects the first row.
     let bounds = ProgramBounds::new(array![0.0], array![f64::INFINITY]).unwrap();
     let mut program = LinearProgram::new(array![-1.0], bounds).unwrap();
     program.constraints = LinearConstraints::new(
@@ -799,13 +771,10 @@ fn quadratic_active_constraint_returns_lagrangian_multipliers() {
     assert!(result.evidence.stationarity_residual.unwrap() < 1e-9);
 }
 
-/// Protects the `tangent_basis` option against a Householder tangent basis that misses the optimum of the default.
-/// Input is the nearest point to `[2, 1, -1, 3]` in `[-1, 2]^4` with `x0 + x1 + x2 + x3 = 3` and `x0 - x1 <= 0.5`.
-/// The working set holds the equality, the inequality, and bound rows, so both bases have a nontrivial tangent space.
-/// Both choices must reach a qualified optimum with the same tight rows, point, and multipliers within rounding.
-/// The iteration counts can differ by rounding, so the test does not compare them.
+/// The Householder `tangent_basis` reaches the qualified optimum, tight rows, and multipliers of the default basis.
 #[test]
 fn quadratic_householder_tangent_basis_reaches_the_default_optimum() {
+    // The iteration counts can differ by rounding, so the test does not compare them.
     let target = array![2.0, 1.0, -1.0, 3.0];
     let mut program = QuadraticProgram::new(
         ndarray::Array2::eye(4),
@@ -1497,11 +1466,10 @@ fn approximately_feasible_origins_cannot_certify_infeasible_models_unbounded() {
     }
 }
 
-/// Protects against a refusal of a true linear ray, and keeps the exact origin rule of the quadratic solver.
-/// A rounded solution of `3 * x1 = 1` is feasible within rounding, so the linear solver reports `Unbounded`.
-/// The quadratic solver needs an exactly feasible origin, so it stays unclassified.
+/// A rounded affine origin gives a linear ray, and the quadratic solver, which needs an exact origin, stays unclassified.
 #[test]
 fn rounded_affine_origin_gives_a_linear_ray_and_an_unclassified_quadratic() {
+    // A rounded solution of `3 x1 = 1` is feasible only within rounding.
     let constraints = LinearConstraints::new(
         ndarray::Array2::zeros((0, 2)),
         array![],
@@ -1538,15 +1506,11 @@ fn rounded_affine_origin_gives_a_linear_ray_and_an_unclassified_quadratic() {
     assert!(quadratic_result.unbounded_ray.is_none());
 }
 
-/// Solve epigraph models whose second-to-last coordinate has a column near 1e-10.
-///
-/// Regression: the working-set test compared whole-vector rounding with that tiny coordinate scale, so
-/// it never reached the multiplier signs. The singular-value multiplier solve also lost the small
-/// singular direction of nearly dependent rows and returned a wrong sign.
-/// Both stopped the solve with `no_representable_progress` instead of the optimum.
-/// Domain: positive curvature, finite box on the design coordinates, free epigraph slack.
+/// The quadratic solver certifies an epigraph vertex whose second-to-last coordinate has a column near `1e-10`.
 #[test]
 fn quadratic_program_certifies_vertex_with_tiny_coordinate_column() {
+    // The working-set test once compared whole-vector rounding with this tiny coordinate scale,
+    // and the singular-value multiplier solve lost the small singular direction of nearly dependent rows.
     let nearly_dependent = array![
         [0.04, 6.6e-10, -1.0],
         [-0.68, -3e-11, -1.0],
@@ -1604,8 +1568,7 @@ fn quadratic_program_certifies_vertex_with_tiny_coordinate_column() {
     }
 }
 
-/// Protects against a regression where acceptance discards the final small correction.
-/// A start inside the stationarity tolerance still reaches the corrected point.
+/// Active-set acceptance applies the final small correction from a start inside the stationarity tolerance.
 #[test]
 fn active_set_acceptance_applies_the_final_small_correction() {
     let bounds = ProgramBounds::unbounded(1).unwrap();
@@ -1620,11 +1583,10 @@ fn active_set_acceptance_applies_the_final_small_correction() {
     assert!((result.point[0] - 1.0).abs() < 1e-14);
 }
 
-/// Protects against a false `Unbounded` from a direction whose row slope lies within rounding.
-/// The free equalities `x1 + (1 + 2^-52) * x2 = 0`, `x1 + x2 = 0` are independent, so they force `x = 0`.
-/// A ray goes to any distance, so a rounding-level slope grows without limit.
+/// The ray check refuses a direction whose row slope lies within rounding.
 #[test]
 fn ray_check_refuses_a_rounding_level_row_slope() {
+    // The free equalities are independent and force `x = 0`; a ray goes to any distance, so a rounding-level slope grows without limit.
     let mut program =
         LinearProgram::new(array![-1.0, 0.0], ProgramBounds::unbounded(2).unwrap()).unwrap();
     program.constraints = LinearConstraints::new(
@@ -1638,8 +1600,7 @@ fn ray_check_refuses_a_rounding_level_row_slope() {
     assert_ne!(result.status, OptimizationStatus::Unbounded, "{result:?}");
 }
 
-/// Protects against a false `Unbounded` when an absolute product sum overflows, because an infinite error bound accepts any residual.
-/// Free coordinates and `[[1e308, 1e308], [1e308, nextafter(1e308)]] * x = 0` force `x = 0`.
+/// The ray check refuses a direction when an absolute product sum overflows to an infinite error bound.
 #[test]
 fn ray_check_refuses_an_overflowing_row_sum() {
     let mut program =
@@ -1655,18 +1616,10 @@ fn ray_check_refuses_an_overflowing_row_sum() {
     assert_ne!(result.status, OptimizationStatus::Unbounded, "{result:?}");
 }
 
-/// The three simplex retention controls keep the pivots, the pivot count, and the result, and the cap keeps the newest records.
-///
-/// The fixture is `min -x2` with `-x1 = 0`, `x1` in `[0, inf)` or `(-inf, inf)`, and `x2` in `[0, 1]`. A full budget
-/// takes two pivots: an artificial-cleanup pivot of Phase I and one Phase II pivot. Budgets 1, 2, and 100 stop in
-/// cleanup or reach the optimum. Each control is compared with the default run of the same budget:
-/// `retain_tableau: false` keeps one record per pivot without tableaus, `history_limit: Some(0)` keeps no record,
-/// and `history_limit: Some(1)` keeps only the newest record, whose iteration equals `n_iterations`.
-/// The default records hold tableaus with one row more than their basis.
-///
-/// Regression: a retention control changes the pivots, the pivot count, or the result, or the cap keeps the wrong records.
+/// The simplex retention controls keep the pivots, the pivot count, and the result, and the cap keeps the newest records.
 #[test]
 fn simplex_retention_controls_keep_the_result_and_the_pivot_count() {
+    // A full budget takes an artificial-cleanup pivot of Phase I and one Phase II pivot.
     for lower in [array![0.0, 0.0], array![f64::NEG_INFINITY, 0.0]] {
         let mut program = LinearProgram::new(
             array![0.0, -1.0],
@@ -1744,17 +1697,10 @@ fn simplex_retention_controls_keep_the_result_and_the_pivot_count() {
 }
 
 /// A representable simplex multiplier stays finite at extreme scales, and an unrepresentable one never gives success.
-///
-/// First program: `min -1e308 x1 + 1e308 x2` with `1e308 x1 = 0`, `1e308 x1 + 1e308 x2 = 0` on `[0, 1]^2`. Its
-/// caller-unit equality multipliers are `[2, -1]` (relative `1e-12`), although the product of a tableau weight and the
-/// objective scale `1e308` overflows before the division by the row scale. Second program: `min -x` with
-/// `1e-310 x <= 1e-310` on `[0, 2]`. Its multiplier `1e310` lies beyond the floating-point range, so it stays an
-/// infinity and the result is not a success.
-///
-/// Regression: the conversion overflows for a representable multiplier, or an unrepresentable multiplier appears as a
-/// finite value or with success.
 #[test]
 fn simplex_multipliers_at_extreme_scales_are_finite_or_unavailable() {
+    // The first program has the multipliers `[2, -1]`, although a tableau weight times the objective scale `1e308` overflows.
+    // The second program has the multiplier `1e310`, beyond the floating-point range.
     let mut program = LinearProgram::new(
         array![-1e308, 1e308],
         ProgramBounds::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap(),

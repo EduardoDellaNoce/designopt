@@ -1,8 +1,5 @@
-//! The linear-program test decides planar commonality: a Chebyshev-center witness or a checked Farkas certificate.
-//!
-//! The fixtures disable the score search, so the linear program alone decides. They protect against
-//! thin overlaps that stay unresolved, disjoint regions with overlapping boxes that stay unresolved,
-//! and false decisions from extreme coefficients or from region classes without linear membership.
+//! Protect the linear-program test of planar commonality: a Chebyshev-center witness or a checked Farkas
+//! certificate, never a false decision. The fixtures disable the score search, so the program alone decides.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -42,9 +39,7 @@ fn linear_program_only() -> CommonDesignOptions {
     }
 }
 
-/// A strip of width 5e-4 holds no retained sample; the Chebyshev center is a verified witness.
-/// It protects against a thin common region reported as a search miss, and against a reason value or
-/// an LP status name that differs from DesignOptPy (`"linear-program"`, `"optimal"`).
+/// A thin strip without retained samples is found feasible at its Chebyshev center, with the DesignOptPy reason and status.
 #[test]
 fn thin_common_region_is_found_feasible() {
     let right = half_plane([0.5, 0.5], [1.0, 0.0]);
@@ -80,10 +75,7 @@ fn thin_common_region_is_found_feasible() {
     assert!(without.linear_program.is_none());
 }
 
-/// Disjoint half-planes are certified empty; half-planes that share one line are not.
-/// A constant caller row that no point meets is certified empty with a negative residual.
-/// It protects against an emptiness proof that excludes a shared boundary point, and against
-/// a certificate residual with the wrong sign.
+/// Disjoint half-planes and an unmet constant row are certified empty with a negative residual; touching half-planes are not.
 #[test]
 fn only_disjoint_regions_are_certified_failed() {
     let mut rng = ChaCha8Rng::seed_from_u64(2);
@@ -139,7 +131,6 @@ fn only_disjoint_regions_are_certified_failed() {
 }
 
 /// Caller rows with extreme coefficients give a correct decision or none, never a false one.
-/// It protects against a false witness or a false emptiness proof from badly scaled rows.
 #[test]
 fn extreme_row_coefficients_give_no_false_decision() {
     let region = half_plane([0.25, 0.5], [1.0, 0.0]);
@@ -166,11 +157,10 @@ fn extreme_row_coefficients_give_no_false_decision() {
 }
 
 /// A row that constraint generation leaves out cannot be violated by an interior answer.
-/// It protects against an `Interior` outcome whose point breaks a left-out row: the generation tolerance
-/// ignores a row whose residual lies between the program value `s` and zero, and a value just below zero
-/// does not prove that such a row holds.
 #[test]
 fn omitted_near_active_row_gives_no_false_interior() {
+    // The generation tolerance ignores a row whose residual lies between the program value `s` and zero,
+    // and a value just below zero does not prove that such a row holds.
     // The region keeps x >= 0, which is the whole square. The caller rows make a strip of width 2e-11.
     let region = half_plane([0.0, 0.5], [1.0, 0.0]);
     let regions: [&dyn CandidateRegion; 1] = [&region];
@@ -215,9 +205,7 @@ fn polygon(center: [f64; 2], radius: f64, sides: usize) -> PlanarRegion {
     PlanarRegion::new(square(), cuts).unwrap()
 }
 
-/// Many cuts are decided like few cuts: disjoint polygons are certified empty, and overlapping
-/// polygons give a witness inside both. It protects against a constraint-generation loop that stops
-/// before every row is met, or that drops a row from the certificate.
+/// Many cuts are decided by the full row set: disjoint polygons are certified empty, and overlapping ones give a witness.
 #[test]
 fn many_cut_regions_are_decided_by_the_full_row_set() {
     let left = polygon([0.3, 0.5], 0.15, 16);
@@ -240,9 +228,7 @@ fn many_cut_regions_are_decided_by_the_full_row_set() {
     }
 }
 
-/// The early test ends a search without the score search: a certificate for disjoint regions, and,
-/// with `WitnessBeforeScoreSearch`, the checked Chebyshev center for a thin overlap.
-/// It protects against an early test that still runs the score search, or that runs the program twice.
+/// The early linear-program test ends a search without the score search and runs the program once.
 #[test]
 fn early_linear_program_skips_the_score_search() {
     let mut rng = ChaCha8Rng::seed_from_u64(4);
@@ -282,8 +268,7 @@ fn early_linear_program_skips_the_score_search() {
     assert!(design[0] > 0.5 && design[0] < 0.5005);
 }
 
-/// A certificate whose multipliers lie on two of three regions also certifies those two regions, so
-/// their later request is pruned without a search. It protects against an empty core that is lost.
+/// A certificate whose multipliers lie on two of three regions also prunes the later request of those two.
 #[test]
 fn certified_empty_core_prunes_its_later_request() {
     let right = half_plane([0.6, 0.5], [1.0, 0.0]);
@@ -312,8 +297,7 @@ fn certified_empty_core_prunes_its_later_request() {
     );
 }
 
-/// A corner region has no linear membership description, so the test does not apply and proves nothing.
-/// It protects against an emptiness proof for a region that the rows do not describe.
+/// A corner region has no linear membership description, so the test proves nothing about it.
 #[test]
 fn region_without_linear_membership_gives_no_emptiness_proof() {
     let planar = half_plane([0.6, 0.5], [1.0, 0.0]);
@@ -422,12 +406,6 @@ fn assert_optional_vector(actual: Option<&Array1<f64>>, expected: &Value, label:
 }
 
 /// Run the linear-program test of every case of one reference file and compare its evidence.
-///
-/// Each case has one bounding-box region whose domain and box equal the bounds, optional caller
-/// inequality and equality rows, and a feasibility tolerance. The decision, the row counts, and the sign
-/// of the certificate residual compare exactly; `point`, `minimax_point`, and the optimum `s` compare with
-/// the absolute tolerance 1e-9. `row_count` of DesignOptPy counts every inequality row and compares with
-/// `row_count`, which counts the rows after constant rows are removed; no case has a constant row.
 fn check_polyhedral_cases(file: &str) {
     for case in reference_vectors(file)["cases"].as_array().unwrap() {
         let label = case["name"].as_str().unwrap();
@@ -451,6 +429,8 @@ fn check_polyhedral_cases(file: &str) {
             expected["decision"],
             "{label}"
         );
+        // DesignOptPy counts every inequality row, and Rust counts the rows after constant rows are removed.
+        // No case has a constant row, so the counts agree.
         assert_eq!(
             evidence.row_count as u64,
             expected["row_count"].as_u64().unwrap(),
@@ -483,41 +463,23 @@ fn check_polyhedral_cases(file: &str) {
     }
 }
 
-/// Caller equality rows join the program and the certificate; their allowance is the feasibility tolerance.
-///
-/// Cases of `G059-polyhedral-equality-rows.json`: (A) the equality `x0 + x1 = 0.5` gives the interior point
-/// `[0.25, 0.25]`; (B) `x0 <= 0.1` with `x0 = 0.6` is certified empty; (C) `x0 = 3` in `[0, 1]` has no
-/// program solution and stays undecided without a point; (D) a gap of `5e-7` between two inequality rows
-/// is undecided with the tolerance `1e-6` and empty with the tolerance 0.
-/// Regression: equality rows ignored, a wrong equality multiplier sign, or a certificate that excludes a
-/// design that the physical check accepts within the tolerance.
+/// Caller equality rows join the program and the certificate, with the feasibility tolerance as their allowance.
 #[test]
 fn equality_rows_match_reference_vectors() {
     check_polyhedral_cases("G059-polyhedral-equality-rows.json");
 }
 
-/// Every program optimum keeps its point as `minimax_point`, also for an empty or undecided test.
-///
-/// Cases of `G060-minimax-point.json`: (E) `x0 <= 0.2` and `x0 >= 0.6` is empty with the minimax point
-/// 0.4 and `s = 0.2`; (F) `x0 <= 0.4` and `x0 >= 0.4` is undecided with the minimax point 0.4 and `s = 0`;
-/// and the minimax points of the equality cases A and B. `point` stays the interior center only.
-/// Regression: the diagnostic point is dropped, or reported as the interior witness.
+/// Every program optimum keeps its point as `minimax_point`, also for an empty or undecided test, and `point` stays interior.
 #[test]
 fn minimax_point_matches_reference_vectors() {
     check_polyhedral_cases("G060-minimax-point.json");
 }
 
 /// The common-design search checks the minimax point of an undecided test like any witness.
-///
-/// Cases of `G325-undecided-linear-program-witness.json`: one bounding-box region on `[0, 1]`, the caller rows
-/// `x <= 0.4` and `x >= 0.4 + 5e-7` (empty only by a margin below the tolerance `1e-6`), no retained rows,
-/// and no score search. (a) The physical residuals are the caller rows: the minimax point `0.4 + 2.5e-7`
-/// meets them within the tolerance, so it is the witness (`LinearProgram`). (b) The physical residual
-/// is 1 everywhere: the point fails the check, and the search stays a miss (`ScoreSearchDisabled`). Both
-/// tests are undecided. The decisions compare exactly and the design with the absolute tolerance 1e-9.
-/// Regression: the point of an undecided test is ignored, or a point that fails its check becomes a witness.
 #[test]
 fn undecided_program_point_matches_reference_vectors() {
+    // The rows `x <= 0.4` and `x >= 0.4 + 5e-7` are empty only by a margin below the tolerance 1e-6, so the
+    // minimax point 0.4 + 2.5e-7 meets them; it fails a physical residual of 1 everywhere.
     for case in reference_vectors("G325-undecided-linear-program-witness.json")["cases"]
         .as_array()
         .unwrap()

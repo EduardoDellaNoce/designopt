@@ -14,8 +14,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-/// The nearest-neighbor model of the fixture: the prediction at `x` is the training value of the nearest
-/// training design (the first on a tie), and the latent and response deviation is the distance to it.
+/// The nearest-neighbor model: the value of the nearest training design, with the distance to it as deviation.
 struct NearestNeighbor {
     points: Array2<f64>,
     values: Array1<f64>,
@@ -51,8 +50,7 @@ fn return_start(problem: &mut AcquisitionProblem<'_>) -> Result<AcquisitionOptim
     ))
 }
 
-/// Return a sampler that gives the fixture trial starts: `[0.1, 0.3, 0.95]`, then `[0.2, 0.7, 0.85]`,
-/// then `[0.4, 0.6, 0.05]` for any later call.
+/// Return a sampler that gives the fixed trial starts of the fixture, one row set per call.
 fn fixture_sampler()
 -> impl FnMut(&DesignBox, usize, &mut dyn RngCore, SamplingPhase) -> Result<Array2<f64>> {
     let calls = Cell::new(0);
@@ -65,9 +63,7 @@ fn fixture_sampler()
     }
 }
 
-/// Run the fixture: minimize `(x - 0.5)^2` on `[0, 1]` with the residuals of `residuals`, the initial
-/// designs `[0.45]` and `[0.55]`, three trial starts per iteration, the start-returning optimizer, two
-/// iterations, tolerance 0, and the given options and trainer (`None`: the built-in fit).
+/// Run the ring-constraint fixture with two iterations and the given options and trainer (`None`: the built-in fit).
 fn fixture_run(
     residuals: &mut dyn ConstraintCallback,
     options: BayesianOptions,
@@ -113,8 +109,7 @@ fn fixture_run(
     .unwrap()
 }
 
-/// Return the bits of the fitted length scale, signal variance, and noise of every model of the records:
-/// the objective model and the inequality models of each record, in record order.
+/// Return the bits of the fitted settings of the objective and inequality models of every record, in record order.
 fn fitted_settings(result: &BayesianOptimizationResult) -> Vec<[u64; 3]> {
     let mut settings = Vec::new();
     for record in &result.history {
@@ -135,16 +130,7 @@ fn fitted_settings(result: &BayesianOptimizationResult) -> Vec<[u64; 3]> {
     settings
 }
 
-/// A trainer that calls `fit_bayesian_model` with its previous model reproduces the built-in warm start.
-///
-/// Fixture: modeled feasibility on the ring constraint `0.04 - (x - 0.5)^2 <= 0`, warm starts, and the
-/// same trial starts, so each run fits the objective and the inequality column several times (five fits).
-/// The built-in fit calls `fit_bayesian_model` with the previous model of the same response. The trainer
-/// receives that model in `BayesianFitContext::previous` and makes the same call, so the observations and
-/// the fitted length scale, signal variance, and noise of every model are equal bit for bit. The same
-/// trainer without warm starts fits other settings, so the fixture detects a lost warm start.
-///
-/// Regression: the trainer path loses the warm start, or the public fit differs from the built-in fit.
+/// A trainer that calls `fit_bayesian_model` with its previous model reproduces the built-in warm start bit for bit.
 #[test]
 fn trainer_that_calls_the_public_fit_reproduces_the_builtin_warm_start() {
     let mut ring = |x: ArrayView1<'_, f64>| {
@@ -176,18 +162,7 @@ fn trainer_that_calls_the_public_fit_reproduces_the_builtin_warm_start() {
     assert_ne!(fitted_settings(&trained), fitted_settings(&cold));
 }
 
-/// Each trainer call names its response and, with warm starts, receives the model of its previous fit.
-///
-/// Fixture: surrogate constraints with one inequality column (`0.04 - (x - 0.5)^2`) and one equality column
-/// (`x - 0.2`), two iterations, and a trainer that returns a new nearest-neighbor model and records its
-/// context. The run fits the objective, then in each iteration the inequality and the equality column, and
-/// refits the objective after each batch: seven fits, named `("objective", None)`, `("inequality", Some(0))`,
-/// and `("equality", Some(0))` by `kind_str` and `column`. With warm starts, the first fit of each response
-/// receives `None`, and each later fit receives the model that the trainer returned at the previous fit of
-/// the same response (the same allocation). Without warm starts, every fit receives `None`.
-///
-/// Regression: a wrong column identity, a previous model of another response, or a previous model without
-/// the option.
+/// Each trainer call names its response and, with warm starts, receives the model of its previous fit of that response.
 #[test]
 fn trainer_receives_the_response_and_its_previous_model() {
     type Call = (

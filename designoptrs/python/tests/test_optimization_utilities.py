@@ -76,7 +76,7 @@ class NativeOptimizationUtilityBehavior(unittest.TestCase):
             bfgs_inverse_update([[1.0]], [1.0], [2.0], curvature_tolerance=1e-12 + 0.0j)  # type: ignore[arg-type]  # Test complex scalar rejection.
 
     def test_direct_secant_damping_and_coordinate_step_diagnostics(self) -> None:
-        """Damping keeps positive model curvature. Each step coordinate has its own spacing tolerance."""
+        """Secant damping keeps positive model curvature, and each step coordinate has its own spacing tolerance."""
         original = np.eye(2)
         step = np.array([1.0, 0.5])
         change = np.array([2.0, 0.5])
@@ -137,11 +137,7 @@ class NativeOptimizationUtilityBehavior(unittest.TestCase):
         self.assertEqual(projected_gradient_norm([5e-161], [1.0], narrow), 1.0)
 
     def test_inverse_update_record_names_the_skip_reason_and_rebuilds_the_update(self) -> None:
-        """The record keeps the plain update decision and explains a skip.
-
-        Regression: the record form returns a different matrix or flag than bfgs_inverse_update, a skip reason
-        differs from the shared names ("no-change", "curvature"), or absent terms read as zero matrices.
-        """
+        """The inverse update record keeps the plain update decision and names its skip reason."""
         identity = np.eye(2)
         step, change = np.array([1.0, 0.5]), np.array([2.0, 0.25])
         plain, applied = bfgs_inverse_update(identity, step, change)
@@ -166,11 +162,7 @@ class NativeOptimizationUtilityBehavior(unittest.TestCase):
             bfgs_inverse_update_with_record(identity, step, change, curvature_tolerance=-1.0)
 
     def test_objective_change_rule_combines_absolute_and_relative_tolerances(self) -> None:
-        """The shared stop rule passes small changes and rejects nonfinite values.
-
-        Regression: the default absolute tolerance differs from 1e-6, the relative branch overflows to a false
-        stop at the float64 limit, a nonfinite value passes, or a negative tolerance is accepted.
-        """
+        """The objective change rule combines absolute and relative tolerances and rejects nonfinite values."""
         self.assertTrue(objective_change_within_tolerance(1.0, 1.0 + 5e-7))
         self.assertFalse(objective_change_within_tolerance(1.0, 1.0 + 2e-6))
         self.assertTrue(objective_change_within_tolerance(

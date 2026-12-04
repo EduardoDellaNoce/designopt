@@ -100,9 +100,7 @@ fn parallel_box_family(
     )
 }
 
-/// Regression: a parallel traversal that recorded candidates in completion order, solved entries past
-/// the budget, or shared a generator between solves would change the best design, the candidates, the
-/// summaries, or the counters of the serial traversal.
+/// A parallel box-family traversal with one or three workers gives the best design, candidates, summaries, and counters of the serial one.
 #[test]
 fn parallel_box_family_equals_the_serial_traversal_for_one_and_three_workers()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -153,8 +151,7 @@ fn parallel_box_family_equals_the_serial_traversal_for_one_and_three_workers()
     Ok(())
 }
 
-/// A custom optimizer that proposes nothing with the stream of entry 0 and fails with any other stream.
-/// One-group assignments (two coordinates) then miss at entry 0 and fail elsewhere. Wider assignments fail.
+/// A custom optimizer that misses one-group assignments with the stream of entry 0 and fails otherwise.
 struct StreamProbe {
     entry_zero_draw: u64,
 }
@@ -182,12 +179,11 @@ impl FamilyContinuousOptimizer for StreamProbe {
     }
 }
 
-/// Regression: the parallel traversal solved only the first request of each assignment ahead of time
-/// and returned the first error among those solves. For the list [A, A, B], a search miss of A at entry 0
-/// needs a new solve of A at entry 1, which fails here, and B fails at entry 2. The serial traversal stops
-/// at entry 1; the parallel traversal returned the error of B, also with one worker.
+/// A failing repeat solve of a search miss stops the parallel traversal with the serial error, also with one worker.
 #[test]
 fn a_failing_repeat_of_a_search_miss_stops_the_parallel_traversal_first() -> Result<()> {
+    // For the list [A, A, B], the miss of A at entry 0 needs a new solve of A at entry 1, which fails before B
+    // fails at entry 2.
     let boxes = vec![
         DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?,
         DesignBox::new(array![0.5, 0.0], array![1.5, 1.0])?,
@@ -252,9 +248,7 @@ fn a_failing_repeat_of_a_search_miss_stops_the_parallel_traversal_first() -> Res
     Ok(())
 }
 
-/// Regression: per-assignment streams that still drew from the caller generator would make each solve
-/// depend on the draws of earlier solves. A drawing method without them in the parallel traversal, or
-/// several workers in the serial traversal, must be an input error rather than a silent serial run.
+/// Per-assignment streams leave the caller generator unchanged, and unsupported shared-stream settings are input errors.
 #[test]
 fn per_assignment_streams_leave_the_caller_generator_unchanged_and_shared_streams_are_rejected()
 -> Result<()> {

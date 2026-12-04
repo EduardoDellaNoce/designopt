@@ -17,10 +17,7 @@ fn tagged(samples: ArrayView2<'_, f64>, tag: &'static str) -> Result<DesignEvalu
     .with_metadata(Some(EvaluationMetadata::new(tag))))
 }
 
-/// The multi-fidelity result holds the selection mask, the low-call metadata that the decision read, and the
-/// high-call metadata. Without a selected row, no high call runs, so the high metadata is `None`.
-///
-/// Regression: the multi-fidelity evaluator drops the member metadata that DesignOptPy returns.
+/// The multi-fidelity result holds the selection mask and both member metadata, with no high metadata without a selected row.
 #[test]
 fn multi_fidelity_metadata_carries_both_members_and_the_mask() -> Result<()> {
     for select in [true, false] {
@@ -69,10 +66,7 @@ fn propose_one(
     })
 }
 
-/// Retained base records and the selected evaluation keep the base metadata of their own call, and the returned
-/// evaluation carries the call diagnostics, shared with `diagnostics()`.
-///
-/// Regression: compensation records drop the base metadata, or the returned evaluation hides the call cost.
+/// Compensation records keep the base metadata of their own call, and the returned evaluation carries the call diagnostics.
 #[test]
 fn compensation_records_keep_the_base_metadata() -> Result<()> {
     let calls = Cell::new(0_usize);
@@ -130,10 +124,7 @@ fn compensation_records_keep_the_base_metadata() -> Result<()> {
     Ok(())
 }
 
-/// With batched starts, a callback derives the metadata of each start from the call metadata and its row.
-/// The selected start keeps that result; without the callback a batched start has no metadata.
-///
-/// Regression: batched starts lose the base metadata that DesignOptPy keeps.
+/// With batched starts, a callback derives each start's metadata from the call metadata, and without it a start has none.
 #[test]
 fn batched_starts_keep_row_metadata_through_the_callback() -> Result<()> {
     for with_callback in [true, false] {

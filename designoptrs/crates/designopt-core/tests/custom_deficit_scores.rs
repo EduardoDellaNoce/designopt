@@ -6,10 +6,7 @@ use designopt_core::{
 };
 use ndarray::{Array1, ArrayView1, ArrayView2, array};
 
-/// Workflow names select native policies under the choice-name rule (`worst_case` names `worst-case`), without
-/// accepting archive spellings such as `WorstCase` or aliases.
-///
-/// Regression: a policy name accepted a near miss or an alias, or rejected a separator variant that DesignOptPy accepts.
+/// Policy names follow the choice-name rule (`worst_case` names `worst-case`) and reject spellings such as `WorstCase`.
 #[test]
 fn workflow_policy_names_preserve_selection_and_reject_unsupported_names() {
     for (policy, name) in [

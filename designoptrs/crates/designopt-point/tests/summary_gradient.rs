@@ -51,18 +51,7 @@ fn start_only(start: [f64; 2]) -> PointTrajectory {
     }
 }
 
-/// The retained policy selects the DesignOptPy record: the first one with a two-entry finite
-/// nonzero gradient whose origin lies in the grid box; an empty gradient, a zero gradient, and an
-/// origin outside the box are skipped, and no usable record gives no arrow.
-///
-/// Fixture: `G132-retained-gradient-selection.json` (grid box `[-1, 1]^2`; records with an empty
-/// gradient, a zero gradient, an origin `[2, 0]`, and an origin `[0.2, -0.4]` with gradient
-/// `[3, 4]`; then the same records without the last one, expected `{"state": "unavailable"}`).
-/// Each record is one trajectory row after the initial row; the empty gradient becomes a
-/// zero-length `RetainedGradient::gradient`. Comparison: the iteration exactly, the origin and the
-/// gradient within absolute `1e-12`; no objective call and `evaluations == 0`.
-/// Regression: an empty gradient drawn as zero, an arrow at an undrawn design, or a derivative
-/// query under the retained policy.
+/// The retained gradient policy selects the record that DesignOptPy selects, without an objective call.
 #[test]
 fn retained_policy_matches_the_selection_vectors() {
     let vectors = reference_vectors("G132-retained-gradient-selection.json");
@@ -121,17 +110,7 @@ fn retained_policy_matches_the_selection_vectors() {
     }
 }
 
-/// The reference policy differentiates the objective at the start design with the requested
-/// stencil and counts the rows it evaluated.
-///
-/// Fixture: a one-row trajectory at `[0.5, -0.25]`, region `[-1, 1]^2`, and the objective
-/// `x0^2 + 3 x1^2` (gradient `[1, -1.5]`), whose calls a closure counts. The central stencil
-/// (default options) is exact for a quadratic up to rounding: tolerance `1e-8`, 4 rows (two probes
-/// per coordinate, no center). The forward stencil with `DEFAULT_FORWARD_GRADIENT_STEP` has an
-/// `O(h)` error: tolerance `1e-6`, 3 rows (the center and one probe per coordinate). Each time
-/// `evaluations` equals the counted calls, and the origin is the start design.
-/// Regression: a wrong gradient, a moved origin, a stencil option without effect, or a row count
-/// that differs from the calls.
+/// The reference gradient policy differentiates the objective at the start design and counts its rows.
 #[test]
 fn reference_policy_returns_the_central_difference_gradient_of_a_quadratic() {
     let calls = Cell::new(0_usize);
@@ -145,6 +124,8 @@ fn reference_policy_returns_the_central_difference_gradient_of_a_quadratic() {
         stencil: FirstDerivativeStencil::Forward,
         ..ReferenceGradientOptions::default()
     };
+    // The central stencil is exact for a quadratic up to rounding and has no center row;
+    // the forward stencil has an `O(h)` error and evaluates the center.
     for (options, tolerance, rows) in [(None, 1e-8, 4), (Some(&forward), 1e-6, 3)] {
         calls.set(0);
         let arrow = summary_gradient(
@@ -168,14 +149,7 @@ fn reference_policy_returns_the_central_difference_gradient_of_a_quadratic() {
     }
 }
 
-/// The retained and none policies make no objective call: an objective or reference options
-/// passed with them are input errors, and the none policy without them gives no arrow.
-///
-/// Fixture: the one-row trajectory and an objective that counts its calls; the policies
-/// `Retained` and `GradientPolicy::None` with that objective, `Retained` with default reference
-/// options, and `GradientPolicy::None` alone. Expect `InvalidInput`, `InvalidInput`,
-/// `InvalidInput`, and `Ok(None)`, and zero calls.
-/// Regression: an input without effect, or a derivative call under a policy that promises none.
+/// The retained and none gradient policies make no objective call and reject an objective or reference options.
 #[test]
 fn retained_and_none_policies_reject_an_objective_and_make_no_call() {
     let calls = Cell::new(0_usize);
@@ -218,13 +192,7 @@ fn retained_and_none_policies_reject_an_objective_and_make_no_call() {
     assert_eq!(calls.get(), 0);
 }
 
-/// The reference policy without an objective is an input error, and the policy names round-trip
-/// under the choice-name rule.
-///
-/// Fixture: the one-row trajectory and the policy `Reference` without an objective; the names
-/// `"retained"`, `"reference"`, `"none"`, `"Reference"` in another letter case, and the near miss `"ref"`.
-/// Regression: a silent missing arrow where the caller asked for a derivative, or a name that
-/// differs from DesignOptPy.
+/// The reference gradient policy without an objective is an input error, and the policy names round-trip.
 #[test]
 fn reference_policy_without_objective_is_an_input_error() {
     let result = summary_gradient(

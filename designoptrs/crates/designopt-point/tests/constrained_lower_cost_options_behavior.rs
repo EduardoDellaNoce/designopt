@@ -1,6 +1,5 @@
 //! Protect the cheaper derivative and merit-search options of constrained methods.
-//!
-//! Each option trades thoroughness for fewer model rows. Its default stays the thorough policy.
+//! Each option trades thoroughness for fewer model rows, and its default stays the thorough policy.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,11 +22,9 @@ fn target(i: usize) -> f64 {
     1.0 + i as f64 / 8.0
 }
 
-/// Minimize the squared distance to `target` in eight coordinates inside the ball `x . x <= 2`.
-///
-/// The input is the sequential solver configuration. The output is the solver result.
-/// The target lies outside the ball, so the optimum is its projection onto the sphere.
+/// Minimize the squared distance to a target outside the ball `x . x <= 2` in eight coordinates.
 fn solve_ball_problem(options: &SequentialOptions) -> Result<ConstrainedOptimizationResult> {
+    // The target lies outside the ball, so the optimum is its projection onto the sphere.
     let n = 8;
     let bounds = PointBounds::new(Array1::from_elem(n, -5.0), Array1::from_elem(n, 5.0))?;
     let mut objective = |x: ArrayView1<'_, f64>| {
@@ -64,10 +61,7 @@ fn optimum_error(point: &Array1<f64>) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// One-sided differences halve the iteration sweeps, and the central final check still certifies the optimum.
-///
-/// This protects against a one-sided option that changes the default stencil, that weakens the
-/// final central stationarity evidence, or that does not reduce the derivative rows.
+/// One-sided differences use fewer derivative rows, and the central final check still certifies the optimum.
 #[test]
 fn one_sided_differences_reach_the_certified_optimum_with_fewer_rows() -> Result<()> {
     let central = SequentialOptions {
@@ -105,10 +99,7 @@ fn one_sided_differences_reach_the_certified_optimum_with_fewer_rows() -> Result
     Ok(())
 }
 
-/// Observation reuse answers the inner start request and a known inner endpoint from storage.
-///
-/// This protects against a reuse that changes the inner results, the design, or the status, or
-/// that saves no model rows, in penalty and augmented-Lagrangian iterations.
+/// Observation reuse keeps the inner results, design, and status of penalty and augmented-Lagrangian runs with fewer rows.
 #[test]
 fn observation_reuse_keeps_the_result_with_fewer_model_rows() -> Result<()> {
     let bounds = PointBounds::new(Array1::from_elem(2, -3.0), Array1::from_elem(2, 3.0))?;
@@ -176,10 +167,6 @@ fn observation_reuse_keeps_the_result_with_fewer_model_rows() -> Result<()> {
 }
 
 /// Observation reuse answers the start request of a custom inner optimizer from the accepted observation.
-///
-/// The custom optimizer evaluates its initial point once and returns it. This protects against a
-/// custom inner adapter that calls both models again at the accepted design, which spends physical
-/// rows that the decided reuse saves, and against a reuse that changes the result.
 #[test]
 fn observation_reuse_answers_the_custom_inner_start_request() -> Result<()> {
     let bounds = PointBounds::new(Array1::from_elem(1, -2.0), Array1::from_elem(1, 2.0))?;
@@ -249,9 +236,6 @@ fn observation_reuse_answers_the_custom_inner_start_request() -> Result<()> {
 }
 
 /// After a zero SQP step, the final stationarity check reuses the derivatives of the last sweep.
-///
-/// This protects against a final check that sweeps the same derivatives again at an unchanged
-/// design, and against a reuse that loses the certified result.
 #[test]
 fn zero_step_final_check_reuses_the_last_derivatives() -> Result<()> {
     let bounds = PointBounds::new(Array1::zeros(1), Array1::from_elem(1, 3.0))?;
@@ -282,9 +266,6 @@ fn zero_step_final_check_reuses_the_last_derivatives() -> Result<()> {
 }
 
 /// A bound-only SQP solve calls its empty residual callback once, at the start.
-///
-/// This protects against residual calls that each charge a constraint row of the budget, and
-/// against a bound-only binding that skips the width check of its first call.
 #[test]
 fn bound_only_solve_checks_its_residual_callback_once() -> Result<()> {
     let bounds = PointBounds::new(Array1::from_elem(2, -2.0), Array1::from_elem(2, 2.0))?;
@@ -345,10 +326,7 @@ fn optimum_distance(point: &Array1<f64>) -> f64 {
     (point[0] - 0.5).abs().max((point[1] + 0.25).abs())
 }
 
-/// Armijo backtracking replaces the golden-section merit search and needs fewer merit samples.
-///
-/// This protects against an Armijo option that the solver ignores, that changes the golden-section
-/// default, or that loses the converged optimum.
+/// Armijo backtracking replaces the golden-section merit search, keeps the optimum, and needs fewer merit samples.
 #[test]
 fn armijo_merit_search_reaches_the_optimum_with_backtracking_records() -> Result<()> {
     let golden = SequentialOptions {

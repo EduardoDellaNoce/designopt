@@ -9,7 +9,7 @@ use ndarray::{Array2, ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Stratified sampling covers every free interval. Factorial sampling retains its documented order.
+/// Stratified sampling covers every free interval, and factorial sampling keeps its documented order.
 #[test]
 fn latin_intervals_and_factorial_combinations_cover_the_box() {
     let bounds = DesignBox::new(array![0.0, 4.0, -1.0], array![1.0, 4.0, 1.0]).unwrap();

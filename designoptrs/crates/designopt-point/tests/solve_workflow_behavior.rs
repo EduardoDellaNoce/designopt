@@ -47,10 +47,7 @@ fn sampling(points: Array2<f64>) -> PointSolver {
     })
 }
 
-/// A refinement that ends at a cheaper qualified design is returned, and both phases stay.
-///
-/// The search samples `x = 0.9` (cost `0.49`); SQP refines to `x = 0.2` (cost 0).
-/// Regression: an improving refinement discarded, or counts that miss a phase.
+/// A refinement that ends at a cheaper qualified design is returned, and the counts include both phases.
 #[test]
 fn refinement_returns_a_qualified_cheaper_design() {
     let result = two_phase(&sampling(array![[0.9]]), PointSolver::default());
@@ -73,9 +70,6 @@ fn refinement_returns_a_qualified_cheaper_design() {
 }
 
 /// A costlier refinement does not replace a qualified search design.
-///
-/// The search samples `x = 0.2` (cost 0); the refinement samples `x = 1.0` (cost `0.64`).
-/// Regression: a costlier refinement wins.
 #[test]
 fn refinement_keeps_a_better_search_design() {
     let result = two_phase(&sampling(array![[0.2]]), sampling(array![[1.0]]));
@@ -84,11 +78,7 @@ fn refinement_keeps_a_better_search_design() {
     assert_eq!(result.objective_value, Some(0.0));
 }
 
-/// Best-feasible selection replaces an infeasible final design by a feasible earlier design.
-///
-/// A custom solver returns `x = 1` (objective `-1`), which violates `x^2 - 0.25 <= 0`, and its
-/// start `x = 0` (objective 0). Regression: an infeasible final design hides a feasible start, or a
-/// replacement claims convergence.
+/// Best-feasible selection replaces an infeasible final design by a feasible earlier design without claiming convergence.
 #[test]
 fn best_feasible_selection_replaces_an_infeasible_final_design() {
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(-x[0]) };
@@ -130,10 +120,7 @@ fn best_feasible_selection_replaces_an_infeasible_final_design() {
     assert_eq!(result.feasible, Some(true));
 }
 
-/// Logging records every call and changes neither the design nor the counts.
-///
-/// SQP minimizes `(x0 - 1)^2 + (x2 - 2)^2` subject to `x0 + x2 - 2 <= 0` with and without
-/// `log_evaluations`. Regression: logging changes the run, or the log misses objective rows.
+/// Evaluation logging records every call and changes neither the design nor the counts.
 #[test]
 fn evaluation_logging_leaves_the_design_and_counts_unchanged() {
     let run = |log_evaluations: bool| -> SolveResult {
@@ -171,18 +158,13 @@ fn evaluation_logging_leaves_the_design_and_counts_unchanged() {
 }
 
 /// A two-phase solve qualifies its returned design once more after the phase selection.
-///
-/// Both phases sample one design that meets the objective threshold 1. The constraint returns
-/// `-1` for its first two calls and `+1` afterwards, as a noisy or stateful model can. Both phase
-/// checks pass, and the refinement design `x = 0.6` is returned; the final query (the third call)
-/// then fails it. Regression: the phase verdict is reported as the final verdict, so a design that
-/// the final check rejects keeps `success` and `feasible == Some(true)`.
 #[test]
 fn two_phase_result_is_qualified_again_after_the_phase_selection() {
     let calls = Cell::new(0_usize);
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
     let mut residuals = |_: ArrayView1<'_, f64>| {
         calls.set(calls.get() + 1);
+        // Both phase checks pass; the final query, the third call, fails the returned design.
         let value = if calls.get() <= 2 { -1.0 } else { 1.0 };
         ConstraintResiduals::new(array![value], array![])
     };
@@ -223,12 +205,7 @@ fn two_phase_result_is_qualified_again_after_the_phase_selection() {
     assert_eq!(result.counts.constraints, 3);
 }
 
-/// A budget denial of the best-feasible candidate batch is an error, not a budget-stop result.
-///
-/// A custom solver returns `x = 1` (objective `-1`) from the start `x = 0` without a callback.
-/// The selection needs both candidates checked against `x - 0.5 <= 0`, but the budget admits one
-/// row. Regression: the denied selection batch returns `Ok` with `MaxEvaluations`, which differs
-/// from the DesignOptPy `EvaluationBudgetExceededError`.
+/// A budget denial of the best-feasible candidate batch is an error, as in DesignOptPy, not a budget-stop result.
 #[test]
 fn denied_best_feasible_batch_is_a_budget_error() {
     let calls = Cell::new(0_usize);
@@ -275,13 +252,6 @@ fn denied_best_feasible_batch_is_a_budget_error() {
 }
 
 /// Invalid refinement options fail before the search phase calls the model.
-///
-/// The search samples one design. Each refinement holds one option value that its solver always
-/// rejects: a negative particle-swarm inertia, the scalar genetic-algorithm reuse switch, an
-/// objective skip at infeasible designs for the genetic algorithm and for CMA-ES (their domain
-/// forms rank finite objectives), and a sampling refinement whose one start row exceeds
-/// `max_evaluations == 0`. Regression: the search phase runs its callbacks before the refinement
-/// options are checked, because `validate` accepts the values that only the domain form rejects.
 #[test]
 fn invalid_refinement_options_fail_before_any_callback() {
     let skip = PopulationFeasibilityOptions {
@@ -364,17 +334,7 @@ fn invalid_refinement_options_fail_before_any_callback() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// A refinement option that the domain solver always rejects fails before any callback.
-///
-/// The search samples one design. Each refinement holds an option that its domain form rejects
-/// before its own first callback: scalar-merit selection for direct sampling, which ranks feasible
-/// first only; scalar-merit selection together with an objective skip at infeasible designs for
-/// differential evolution and particle swarm, because scalar-merit ranking reads every objective;
-/// a merit weight under feasible-first differential evolution, which its ranking would not read;
-/// lazy sampling with explicit sampling points, which supply every row; and decomposition
-/// records for direct sampling, which keeps none. The error keeps the message of the domain form.
-/// Regression: the workflow check accepts an option that the domain form always rejects, so the
-/// search phase calls the model before the refinement phase rejects it.
+/// A refinement option that the domain solver always rejects fails before any callback, with the domain message.
 #[test]
 fn rejected_refinement_constraint_selection_fails_before_any_callback() {
     let scalar_merit = PopulationFeasibilityOptions {
@@ -477,11 +437,7 @@ fn rejected_refinement_constraint_selection_fails_before_any_callback() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// Run two sampling phases at `x = 1` with the objective threshold 1 and a budget of `total` rows.
-///
-/// The objective is `x` on `[0, 2]`. The constraint returns `-1` for its first `feasible_calls`
-/// calls and `+1` afterwards, as a noisy or stateful model can. Output: the result and the number
-/// of constraint calls. The test helper protects no regression of its own.
+/// Run two sampling phases at `x = 1` with a constraint that turns infeasible after `feasible_calls` calls.
 fn threshold_phases_at_one(total: usize, feasible_calls: usize) -> (SolveResult, usize) {
     let calls = Cell::new(0_usize);
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
@@ -520,12 +476,7 @@ fn threshold_phases_at_one(total: usize, feasible_calls: usize) -> (SolveResult,
     (result, calls.get())
 }
 
-/// Under a finite budget, disagreeing observations of the returned design require a counted check.
-///
-/// Both phases observe `x = 1`; the search sees the residual `-1` and the refinement `+1`. The
-/// search design is returned. Its observations disagree, so one counted query (the third call)
-/// decides, as DesignOptPy does. Regression: the witness of the returned phase decides alone, so
-/// the result keeps `success` and `feasible == Some(true)` after two constraint calls.
+/// Under a finite budget, disagreeing observations of the returned design require a counted check, as in DesignOptPy.
 #[test]
 fn disagreeing_observations_of_the_returned_design_need_a_counted_check() {
     let (result, calls) = threshold_phases_at_one(6, 1);
@@ -542,11 +493,7 @@ fn disagreeing_observations_of_the_returned_design_need_a_counted_check() {
     assert_eq!((result.counts.objective, result.counts.constraints), (2, 3));
 }
 
-/// Under a finite budget, agreeing observations of the returned design decide without a query.
-///
-/// Both phases observe the residual `-1` at `x = 1`, and the budget admits exactly their four rows.
-/// Regression: the final check queries the design again, so the denied query turns the result into
-/// `MaxEvaluations` with `feasible == None`.
+/// Under a finite budget, agreeing observations of the returned design decide without a new query.
 #[test]
 fn agreeing_observations_qualify_the_returned_design_without_a_query() {
     let (result, calls) = threshold_phases_at_one(4, usize::MAX);
@@ -559,15 +506,6 @@ fn agreeing_observations_qualify_the_returned_design_without_a_query() {
 }
 
 /// `solve` dispatches the six gradient-method names with their merit policy.
-///
-/// Every name gives a variant through `from_name`, and `as_str` returns the name. Steepest descent
-/// with `penalty_constant = 0.5` on `(x - 2)^2` subject to `x - 1 <= 0`, bounds `[-5, 5]`, start `0`,
-/// returns the infeasible merit minimum `4/3` (within `1e-5`), its native gradient record, and the
-/// counts of the direct `gradient_method_with_constraints` call. Without constraints, steepest descent
-/// with default options converges on `(x - 2)^2` over `[-inf, inf]`.
-///
-/// Regression: a gradient-method name that `solve` cannot dispatch, a merit policy that `solve` drops,
-/// or a gradient-method name that `solve` rejects for an infinite bound.
 #[test]
 fn solve_runs_the_gradient_methods_with_their_merit_policy() {
     for name in [
@@ -647,13 +585,7 @@ fn solve_runs_the_gradient_methods_with_their_merit_policy() {
     assert_eq!(result.status, OptimizationStatus::Converged, "{result:?}");
 }
 
-/// Feasible-start recovery moves an infeasible start before the solver, and a feasible start stays.
-///
-/// SQP minimizes `x` subject to `0.5 - x <= 0` on `[0, 2]` with `random_restarts = 0`. From
-/// `x = 0` the start check fails, recovery reaches feasibility, and SQP starts from the recovered
-/// design and ends at `0.5` (tolerance `1e-5`); the constraint rows of the phase include the
-/// recovery rows and more. From `x = 1.5` the start check passes, so no recovery runs.
-/// Regression: the recovery is skipped, runs at a feasible start, or its rows are not counted.
+/// Feasible-start recovery moves an infeasible start before the solver, counts its rows, and leaves a feasible start.
 #[test]
 fn feasible_start_recovers_an_infeasible_start_before_the_solver() {
     for start in [0.0, 1.5] {
@@ -695,10 +627,6 @@ fn feasible_start_recovers_an_infeasible_start_before_the_solver() {
 }
 
 /// The native limits of feasible-start recovery fail before any callback.
-///
-/// Integer coordinates (with differential evolution, which accepts them) and an infinite bound
-/// (with SQP, which accepts it) each return the documented `InvalidInput` text with zero callback
-/// calls. Regression: a native limit fails late or silently.
 #[test]
 fn feasible_start_rejects_integer_variables_and_infinite_bounds() {
     let cases = [
@@ -744,9 +672,7 @@ fn feasible_start_rejects_integer_variables_and_infinite_bounds() {
     }
 }
 
-/// Minimize `x` subject to `0.5 - x <= 0` (tolerance `1e-6`) on `[0, 1]` from `x = 1` with a
-/// native search, an optional refinement, and an optional returned-design tolerance. The test
-/// helper protects no regression of its own.
+/// Minimize `x` subject to `0.5 - x <= 0` on `[0, 1]` with a native search and an optional refinement.
 fn lower_limit_solve(
     search: &PointSolver,
     refinement: Option<PointSolver>,
@@ -771,13 +697,7 @@ fn lower_limit_solve(
     solve(&mut problem, SolverSelection::Native(search), &workflow)
 }
 
-/// The returned-design tolerance judges the native verdict once more.
-///
-/// Sampling of `[0.4999995, 0.6]` returns `0.4999995`, which the source tolerance `1e-6` accepts.
-/// With `return_constraint_tolerance = 0` the same design fails: `feasible == Some(false)`,
-/// `success == false`, and the status stays (an exhausted sweep is not a converged status). A
-/// value above the source tolerance and a negative value are input errors. Regression: the
-/// returned check ignores the option, or the option can relax the source tolerance.
+/// The returned-design tolerance judges the native verdict once more and cannot relax the source tolerance.
 #[test]
 fn return_constraint_tolerance_judges_the_returned_design() {
     let sampling = sampling(array![[0.4999995], [0.6]]);
@@ -805,11 +725,6 @@ fn return_constraint_tolerance_judges_the_returned_design() {
 }
 
 /// One returned-design tolerance judges both phases, so the phase selection follows one rule.
-///
-/// The search samples `x = 0.5`, the refinement samples the cheaper `x = 0.4999995`. With the
-/// source tolerance both phases pass and the refinement is returned; with
-/// `return_constraint_tolerance = 0` the refinement fails and the feasible search design is
-/// returned. Regression: each phase is judged with its own rule.
 #[test]
 fn return_constraint_tolerance_selects_the_phase_with_one_rule() {
     let search = sampling(array![[0.5]]);
@@ -846,11 +761,6 @@ fn reference_vector(value: &Value) -> Array1<f64> {
 }
 
 /// The tightened bounds and the smallest back-off reproduce DesignOptPy bit for bit.
-///
-/// The cases of `G113-backed-off-bounds.json` cover two-sided, one-sided, fixed, and infinite
-/// coordinates, a collapse to the midpoint, a narrow width, a zero back-off, and the product form
-/// near the largest finite values. Comparison: exact equality (same operation order).
-/// Regression: a wrong width scale, a missed one-sided bound, or a crossing interval.
 #[test]
 fn backed_off_bounds_match_the_reference_vectors() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -872,13 +782,7 @@ fn backed_off_bounds_match_the_reference_vectors() {
     );
 }
 
-/// A back-off returns a design strictly inside the original constraint.
-///
-/// SQP minimizes `x` subject to `0.5 - x <= 0` on `[0, 2]` from `1.5` with `constraint_backoff =
-/// 1e-3`: the tightened problem has `x >= 0.501`, bounds `[0.002, 1.998]`, and tolerance `1e-4`.
-/// The design lies in `[0.5009, 0.5011]`, and an exact returned-design check
-/// (`return_constraint_tolerance = 0`) accepts it. Regression: the back-off is ignored, or the
-/// final check uses the tightened constraints.
+/// A constraint back-off returns a design strictly inside the original constraint.
 #[test]
 fn constraint_backoff_returns_a_design_inside_the_original_constraints() {
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
@@ -909,10 +813,6 @@ fn constraint_backoff_returns_a_design_inside_the_original_constraints() {
 }
 
 /// Invalid back-off requests fail before any callback.
-///
-/// A negative back-off, a back-off tolerance without a back-off, and a back-off with integer
-/// coordinates each return the documented `InvalidInput` with zero callback calls.
-/// Regression: an invalid request runs the model or is silently ignored.
 #[test]
 fn constraint_backoff_rejects_invalid_requests() {
     let cases = [
@@ -958,21 +858,14 @@ fn constraint_backoff_rejects_invalid_requests() {
 }
 
 /// The original-constraint check of a returned tightened refinement is the witness of the design.
-///
-/// Minimize `x` subject to `0.5 - x <= 0` on `[0, 2]` with a budget of 5 rows and
-/// `constraint_backoff = 1e-3`. The search samples `x = 1`; the tightened refinement samples
-/// `x = 0.6`. The stateful constraint returns `-0.5` (call 1, search), `+1` (call 2, tightened
-/// phase), and `-0.1` (call 3, the original-constraint check of the tightened phase). The
-/// refinement is returned and its check decides: `feasible == Some(true)` with 2 objective and 3
-/// constraint rows. Regression: the observations at `0.6` disagree (calls 2 and 3), so without the
-/// rule the final check requests a fourth constraint row, the budget denies it, and the result
-/// reports `MaxEvaluations` with `feasible == None`.
 #[test]
 fn tightened_refinement_check_is_the_witness_of_the_returned_design() {
     let calls = Cell::new(0_usize);
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
     let mut residuals = |_: ArrayView1<'_, f64>| {
         calls.set(calls.get() + 1);
+        // Call 1 is the search, call 2 the tightened phase at `0.6`, call 3 the original-constraint check.
+        // Calls 2 and 3 disagree, so without the witness rule a fourth row would exceed the budget.
         let value = [-0.5, 1.0, -0.1]
             .get(calls.get() - 1)
             .copied()
@@ -1004,13 +897,6 @@ fn tightened_refinement_check_is_the_witness_of_the_returned_design() {
 }
 
 /// Nested back-offs add up, and each log keeps the residuals below its own shift.
-///
-/// Minimize `x` subject to `0.5 - x <= 0` on `[0, 2]` from `1.5` with the outer
-/// `constraint_backoff = 0.1`. A custom solver runs `solve` with sampling of `x = 0.8`, its own
-/// `constraint_backoff = 0.02`, and `log_evaluations`, and returns that result. The nested
-/// tightened residual is `(c + 0.1) + 0.02 = -0.18`, its log holds the outer view `c + 0.1 = -0.2`,
-/// and the outer check reads the original residual `-0.3` (tolerance `1e-15`). Regression: a nested
-/// back-off replaces the outer one, or a log holds shifted residuals of its own solve.
 #[test]
 fn nested_back_offs_add_up() {
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
@@ -1049,6 +935,7 @@ fn nested_back_offs_add_up() {
     drop(problem);
     let tightened = result.final_constraints.as_ref().unwrap().inequality[0];
     assert!(
+        // The nested residual at `x = 0.8` is `(c + 0.1) + 0.02 = -0.18`, and the log holds `c + 0.1 = -0.2`.
         (tightened + 0.18).abs() <= 1e-15,
         "tightened residual {tightened}"
     );

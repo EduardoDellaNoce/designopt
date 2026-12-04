@@ -1,4 +1,4 @@
-//! Behavioral qualification of native response fits and numerical result signals.
+//! Native response model fits and their numerical result signals.
 
 use designopt_surrogate::*;
 use ndarray::{Array2, array};
@@ -174,7 +174,7 @@ fn gaussian_process_distinguishes_response_and_latent_variance_for_all_kernels()
     }
 }
 
-/// A failed optimizer triggers configured fitted recovery. Invalid deviations preserve the last successful fit.
+/// A failed optimizer triggers the configured fitted recovery, and invalid deviations keep the last successful fit.
 #[test]
 fn gaussian_process_reports_fallback_and_keeps_the_last_valid_fit() {
     let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
@@ -220,7 +220,7 @@ fn gaussian_process_reports_fallback_and_keeps_the_last_valid_fit() {
     );
 }
 
-/// Each radial basis interpolates distinct observations. Polynomial tails reproduce affine trends.
+/// Each radial basis with a linear tail reproduces an affine trend, and repeated centers fail.
 #[test]
 fn radial_models_interpolate_and_reject_singular_centers() {
     let x = array![[-1.0], [0.0], [1.0]];
@@ -253,8 +253,7 @@ fn radial_models_interpolate_and_reject_singular_centers() {
     );
 }
 
-/// Protects the checked Cholesky route of positive-definite radial systems without a tail.
-/// Well-separated Gaussian and inverse multiquadric centers interpolate and report full system rank.
+/// Well-separated positive-definite radial systems without a tail interpolate and report full system rank.
 #[test]
 fn positive_definite_radial_systems_interpolate_with_full_rank() {
     let x = array![[-2.0], [0.0], [2.0]];
@@ -425,8 +424,7 @@ fn weighted_trees_and_bootstrap_forests_predict_piecewise_responses() {
     );
 }
 
-/// Protects a regression: without standardization the default gamma used the mean square, 3/14, and the model smoothed the peak away.
-/// scikit-learn `gamma="scale"` uses the variance, so gamma is 1.5 here and its prediction at x=2 is 0.9.
+/// Without standardization, the default support-vector gamma uses the variance of the designs, as scikit-learn does.
 #[test]
 fn support_vector_default_gamma_uses_the_variance_without_standardization() {
     let x = array![[1.0], [2.0], [3.0]];
@@ -440,6 +438,7 @@ fn support_vector_default_gamma_uses_the_variance_without_standardization() {
         model.fit(x.view(), y.view()).unwrap();
         model.predict(array![[2.0]].view()).unwrap().mean[[0, 0]]
     };
+    // scikit-learn `gamma="scale"` gives 1.5 here. The mean square gives 3/14, which smooths the peak away.
     assert_eq!(predict_at_peak(None), predict_at_peak(Some(1.5)));
     close(predict_at_peak(None), 0.9, 1e-4);
 }
@@ -617,8 +616,7 @@ fn gaussian_kernels_preserve_extreme_finite_scaled_distances_and_large_alpha_lim
     close(slow_decay, 1.0, 1e-12);
 }
 
-/// A tree separates an exclusive-or pattern although no single first split lowers the error.
-/// This protects the scikit-learn rule that accepts a zero-decrease split when no decrease is required.
+/// A tree separates an exclusive-or pattern by accepting a first split that does not lower the error.
 #[test]
 fn regression_tree_fits_exclusive_or_pattern() {
     let x = array![[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
@@ -628,9 +626,7 @@ fn regression_tree_fits_exclusive_or_pattern() {
     assert_eq!(tree.predict(x.view()).unwrap().mean, y);
 }
 
-/// Protects against a regression of the network defaults that DesignOptPy also uses.
-/// The base uses hyperbolic-tangent units with standardized inputs and outputs, and the cascade
-/// network keeps its own iteration limit.
+/// The network defaults match DesignOptPy, and the cascade network keeps its own iteration limit.
 #[test]
 fn network_defaults_follow_the_shared_base() {
     let base = NeuralNetworkOptions::default();
@@ -652,10 +648,7 @@ fn network_defaults_follow_the_shared_base() {
     assert!(cascade.standardize_outputs);
 }
 
-/// Protects against a regression to a support-vector solver that stops at its iteration limit.
-/// With C = 100 and epsilon = 0.01 on 80 smooth rows, the earlier exhaustive pair solver used all
-/// 10000 iterations, and the default `allow_nonconvergence = false` turned that into an error.
-/// Second-order working-set selection reaches the default maximal violating pair gap.
+/// Support-vector regression with a large penalty converges within the default iteration limit.
 #[test]
 fn support_vector_regression_converges_with_a_large_penalty() {
     let x = Array2::from_shape_fn((80, 2), |(i, j)| {
@@ -664,6 +657,7 @@ fn support_vector_regression_converges_with_a_large_penalty() {
     let y = Array2::from_shape_fn((80, 1), |(i, _)| {
         (6.0 * x[[i, 0]]).sin() + x[[i, 1]] * x[[i, 1]]
     });
+    // An exhaustive pair solver used all 10000 iterations here, which the default turns into an error.
     let options = SupportVectorRegressionOptions {
         c: 100.0,
         epsilon: 0.01,
@@ -681,13 +675,11 @@ fn support_vector_regression_converges_with_a_large_penalty() {
     assert!(largest_error < 0.05, "{largest_error}");
 }
 
-/// Protects against support-vector regression that reports convergence from a drifted gradient.
-/// Two designs 1e-8 apart and C = 1e16 make the dual variables near 1e15, so each rounded update
-/// changes the stored variables by a different amount than the requested step. The solver used to
-/// certify a gap of 4.3e-7 while the equality residual was 0.89 and the fit missed the data by 1.2.
-/// No point at this scale can meet the 1e-6 tolerance, so the fit must not report convergence.
+/// Support-vector regression does not report convergence from a gradient that roundoff has drifted.
 #[test]
 fn support_vector_regression_does_not_certify_a_gap_that_roundoff_hides() {
+    // Two designs 1e-8 apart and C = 1e16 make the dual variables near 1e15, so each rounded update changes
+    // them by another amount than the requested step. No point at this scale can meet the 1e-6 tolerance.
     let x = array![[0.0], [1e-8], [0.5], [1.0]];
     let y = array![[0.0], [1.0], [0.3], [0.2]];
     let options = SupportVectorRegressionOptions {
@@ -710,10 +702,7 @@ fn support_vector_regression_does_not_certify_a_gap_that_roundoff_hides() {
     assert!(!model.diagnostics[0].converged);
 }
 
-/// Protects the opt-in warm start of network updates and the seeded default.
-/// An update that adds a row on the fitted response starts from the previous parameters, mapped to the new
-/// standardization. It then needs fewer iterations than the seeded start on the same rows, and the default
-/// update and an explicit fit report a seeded start.
+/// Network updates warm-start from the previous parameters only when requested, and then need fewer iterations.
 #[test]
 fn network_updates_warm_start_only_when_requested() {
     let x = Array2::from_shape_fn((60, 2), |(i, j)| {
@@ -727,6 +716,7 @@ fn network_updates_warm_start_only_when_requested() {
     let mut cold = NeuralNetworkSurrogate::new(options.clone());
     cold.fit(x.view(), y.view()).unwrap();
     assert_eq!(cold.warm_started(), Some(false));
+    // The new row lies on the fitted response, so the previous parameters are a good start.
     let new_x = array![[0.37, 0.52]];
     let new_y = cold.predict(new_x.view()).unwrap().mean;
     let mut warm = NeuralNetworkSurrogate::new(NeuralNetworkOptions {
@@ -750,10 +740,7 @@ fn network_updates_warm_start_only_when_requested() {
     assert!(largest_error < 0.15, "{largest_error}");
 }
 
-/// Protects against a regression of the network start to small Gaussian weights with zero biases.
-/// That start made every unit an almost linear, odd function, and the base network left that
-/// symmetric start too slowly: on this smooth two-coordinate response its holdout error was more than
-/// ten times larger. The Glorot uniform start with random biases reaches a small holdout error.
+/// The base network start reaches a small holdout error on a smooth two-coordinate response.
 #[test]
 fn base_network_start_fits_a_smooth_two_coordinate_response() {
     let response = |a: f64, b: f64| (-3.0 * ((a - 0.3).powi(2) + (b - 0.6).powi(2))).exp() + a * b;
@@ -772,12 +759,12 @@ fn base_network_start_fits_a_smooth_two_coordinate_response() {
     let mut model = NeuralNetworkSurrogate::new(NeuralNetworkOptions::default());
     model.fit(x.view(), y.view()).unwrap();
     let prediction = model.predict(grid.view()).unwrap().mean;
+    // A start of small Gaussian weights with zero biases gives a holdout error more than ten times larger.
     let rmse = ((&prediction - &truth).mapv(|e| e * e).sum() / 400.0).sqrt();
     assert!(rmse < 0.02, "{rmse}");
 }
 
-/// Return the validation fixture: 40 rows of `y = sin(3 x) + 0.3 e` on `x = linspace(0, 1, 40)`, with seeded
-/// uniform noise `e` in `[-1, 1)`.
+/// Return 40 rows of `y = sin(3 x) + 0.3 e` on `x = linspace(0, 1, 40)`, with seeded uniform noise `e` in `[-1, 1)`.
 fn noisy_sine_rows() -> (Array2<f64>, Array2<f64>) {
     let mut rng = ChaCha8Rng::seed_from_u64(1);
     let x = Array2::from_shape_fn((40, 1), |(i, _)| i as f64 / 39.0);
@@ -785,15 +772,7 @@ fn noisy_sine_rows() -> (Array2<f64>, Array2<f64>) {
     (x, y)
 }
 
-/// A cascade network with `validation_fraction = 0.25` holds out 10 sorted rows of 40, records one validation loss
-/// per recorded iterate, and returns the parameters of the lowest validation loss: half the mean squared prediction
-/// error over the held-out rows equals `best_validation_loss` (`rtol = 1e-10`; outputs are not standardized, so the
-/// loss is in response units). The best iterate follows training (`best_validation_iteration > 0`). A patience stop
-/// ends exactly `validation_patience` iterates after the best one, reports `ValidationPatience`, and counts as
-/// converged. A second fit with the same seed draws the same division. The default fraction 0 reports no
-/// validation evidence.
-///
-/// Regression: validation early stopping must return the best-validation network and report why it stopped.
+/// Validation early stopping returns the network of the lowest validation loss and reports why it stopped.
 #[test]
 fn network_validation_division_returns_the_lowest_validation_loss() {
     let (x, y) = noisy_sine_rows();
@@ -837,6 +816,7 @@ fn network_validation_division_returns_the_lowest_validation_loss() {
         assert_eq!(losses.len() - 1 - best, 3);
         assert!(diagnostics.converged);
     }
+    // Outputs are not standardized, so the loss is half the mean squared error in response units.
     let held_out = x.select(ndarray::Axis(0), &rows);
     let prediction = model.predict(held_out.view()).unwrap().mean;
     let residual = &prediction - &y.select(ndarray::Axis(0), &rows);
@@ -862,15 +842,12 @@ fn network_validation_division_returns_the_lowest_validation_loss() {
     assert!(evidence.validation_stopped.is_none());
 }
 
-/// Invalid validation settings and a division that leaves no training row return `InvalidInput` before training:
-/// the fractions 1, -0.1, and NaN, the patience 0, and the fraction 0.8 on 2 accepted rows
-/// (`max(1, floor(0.8 * 2 + 0.5)) = 2` held-out rows). The model stays unfitted.
-///
-/// Regression: a division without training rows must fail before any training work.
+/// Invalid validation settings and a division without a training row are input errors before training.
 #[test]
 fn network_validation_needs_a_training_row() {
     let x = array![[0.0], [1.0], [f64::NAN]];
     let y = array![[0.0], [1.0], [2.0]];
+    // The fraction 0.8 on the 2 accepted rows holds out `max(1, floor(0.8 * 2 + 0.5)) = 2` rows.
     for (fraction, patience) in [(1.0, 6), (-0.1, 6), (f64::NAN, 6), (0.25, 0), (0.8, 6)] {
         let mut model = NeuralNetworkSurrogate::cascade_forward(Some(NeuralNetworkOptions {
             validation_fraction: fraction,
