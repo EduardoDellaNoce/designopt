@@ -37,6 +37,7 @@ Documentation exists to be read. Write for a user who reads `help()`, rustdoc, o
 For each paragraph, ask: would a user read this, and does it change what they do or understand? If not, delete it.
 
 - One home per fact. State each fact once per implementation, as close as possible to the code it describes.
+  Put a fact that a caller needs on a public item that `help()` or rustdoc shows, not only on a private module.
   Elsewhere, link to it. Do not copy it.
   DesignOptPy and DesignOptRs are documented independently. Repetition between them is acceptable.
 - Do not restate what the code shows. Explain why: the purpose, the choice over alternatives, the assumptions, and the limits.
@@ -69,8 +70,8 @@ For each paragraph, ask: would a user read this, and does it change what they do
 # Tests
 
 Keep tests to a minimum. Their goal is to increase confidence in changing code safely, not to create additional work.
-- Tests should be used to verify behavior. Do not create tests that verify implementation details.
-  If a code change keeps the same behavior, the test must not fail because of that change.
+- Tests should be used to verify behavior.
+  If a code change keeps the same behavior of the code under test, the test must not fail because of that change.
 - Put each test in the test folder of the component that owns the code under test.
   Name test files and tests after the behavior they protect.
 - Do not give test functions names that can shadow production functions.
@@ -126,6 +127,7 @@ Unless the user explicitly says otherwise, do not read files in `.agent-docs` yo
 - Treat result signals as behavior. A change that can alter a status or flag should ensure it remains the same, unless explicitly told otherwise.
 - When a numeric test decides a category (rank, membership, convergence), report `+inf` as unavailable. Where relevant, state the supported magnitudes of functions.
 - If `help` must excuse a name, an unused input, or a constant field, report it as a code defect. Do not only document it.
+  Exception: an implementation may ignore an input that a callback protocol or an external framework requires. Its doc says so in one phrase, such as "Not used by this policy."
 
 # Terminology
 
