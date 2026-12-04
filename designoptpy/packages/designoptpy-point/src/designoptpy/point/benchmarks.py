@@ -313,19 +313,25 @@ def michalewicz(points: FloatArray, *, steepness: float = 10.0) -> FloatArray:
     points : ndarray of shape (n_samples, n_dimensions)
         Finite designs, one per row.
     steepness : float, default=10.0
-        Exponent m, conventionally positive. The function uses it as given, without validation.
+        Finite real exponent m, conventionally positive, whose double ``2 * m`` is also finite.
 
     Returns
     -------
     ndarray of shape (n_samples,)
         Objective value of each row.
+
+    Raises
+    ------
+    ValueError
+        The points are invalid, or ``steepness`` or ``2 * steepness`` is not a finite real scalar.
     """
 
     samples = _samples(points)
+    exponent = 2.0 * _finite_coefficient(steepness, "steepness")
+    if not np.isfinite(exponent):
+        raise ValueError("2 * steepness must be finite")
     indices = np.arange(1, samples.shape[1] + 1)
-    return -np.sum(
-        np.sin(samples) * np.sin(indices * samples**2 / np.pi) ** (2 * steepness), axis=1
-    )
+    return -np.sum(np.sin(samples) * np.sin(indices * samples**2 / np.pi) ** exponent, axis=1)
 
 
 def styblinski_tang(points: FloatArray) -> FloatArray:
@@ -1178,9 +1184,11 @@ def _hartman_terms(
 
 # Hartman tables: distance weights a, centers p, and term coefficients c. The tables are
 # read-only constants. The three-dimensional and six-dimensional functions share c.
+# The three-dimensional tables are those of Surjanovic and Bingham, Virtual Library of
+# Simulation Experiments (https://www.sfu.ca/~ssurjano/hart3.html), centers to four decimals.
 _HARTMAN_COEFFICIENTS = read_only_array(np.array([1.0, 1.2, 3.0, 3.2]))
 _HARTMAN_THREE_WEIGHTS = read_only_array(
-    np.array([[3.0, 10.0, 30.0], [0.1, 10.0, 35.0], [3.0, 10.0, 30.0], [0.1, 10.0, 36.0]])
+    np.array([[3.0, 10.0, 30.0], [0.1, 10.0, 35.0], [3.0, 10.0, 30.0], [0.1, 10.0, 35.0]])
 )
 _HARTMAN_THREE_CENTERS = read_only_array(
     np.array(
@@ -1198,7 +1206,8 @@ def hartman3(points: FloatArray) -> FloatArray:
     """Evaluate the canonical three-dimensional Hartman benchmark.
 
     ``f(x) = -sum_{i=1..4} c_i * exp(-sum_j a_ij * (x_j - p_ij)**2)``, with fixed tables a,
-    p, and c. Four overlapping Gaussian wells.
+    p, and c. Four overlapping Gaussian wells. On ``[0, 1]**3`` the global minimum is about
+    -3.86278 at (0.114614, 0.555649, 0.852547).
 
     Parameters
     ----------
@@ -1410,7 +1419,7 @@ def perm0db(points: FloatArray, *, beta: float = 10.0) -> FloatArray:
     points : ndarray of shape (n_samples, n_dimensions)
         Finite designs, one per row.
     beta : float, default=10.0
-        Finite coupling coefficient.
+        Finite real coupling coefficient.
 
     Returns
     -------
@@ -1420,12 +1429,11 @@ def perm0db(points: FloatArray, *, beta: float = 10.0) -> FloatArray:
     Raises
     ------
     ValueError
-        The points are invalid, or ``beta`` is not finite.
+        The points are invalid, or ``beta`` is not a finite real scalar.
     """
 
     samples = _samples(points)
-    if not np.isfinite(beta):
-        raise ValueError("beta must be finite")
+    beta = _finite_coefficient(beta, "beta")
     dimensions = samples.shape[1]
     indices = np.arange(1.0, dimensions + 1.0)
     powers = np.arange(1.0, dimensions + 1.0)
@@ -1446,7 +1454,7 @@ def permdb(points: FloatArray, *, beta: float = 0.5) -> FloatArray:
     points : ndarray of shape (n_samples, n_dimensions)
         Finite designs, one per row.
     beta : float, default=0.5
-        Finite coupling coefficient.
+        Finite real coupling coefficient.
 
     Returns
     -------
@@ -1456,12 +1464,11 @@ def permdb(points: FloatArray, *, beta: float = 0.5) -> FloatArray:
     Raises
     ------
     ValueError
-        The points are invalid, or ``beta`` is not finite.
+        The points are invalid, or ``beta`` is not a finite real scalar.
     """
 
     samples = _samples(points)
-    if not np.isfinite(beta):
-        raise ValueError("beta must be finite")
+    beta = _finite_coefficient(beta, "beta")
     dimensions = samples.shape[1]
     indices = np.arange(1.0, dimensions + 1.0)
     powers = np.arange(1.0, dimensions + 1.0)

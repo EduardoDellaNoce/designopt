@@ -644,12 +644,14 @@ pub fn dejong5(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
 /// Evaluate the canonical three-dimensional Hartman Gaussian wells for finite three-coordinate rows.
 /// Return the negative weighted exponential sum. On `[0,1]^3`, the minimum is approximately -3.86278
 /// near (0.114614,0.555649,0.852547). The usual four positive coefficients are retained.
+/// The tables are those of Surjanovic and Bingham, Virtual Library of Simulation Experiments
+/// (<https://www.sfu.ca/~ssurjano/hart3.html>), with centers to four decimals.
 pub fn hartman3(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     let weights = [
         [3.0, 10.0, 30.0],
         [0.1, 10.0, 35.0],
         [3.0, 10.0, 30.0],
-        [0.1, 10.0, 36.0],
+        [0.1, 10.0, 35.0],
     ];
     let centers = [
         [0.3689, 0.1170, 0.2673],

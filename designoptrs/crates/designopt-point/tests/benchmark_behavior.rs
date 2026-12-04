@@ -149,6 +149,13 @@ fn registry_metadata_preserves_limits_roles_and_direct_evaluation() {
 }
 
 #[test]
+/// Hartman-three reaches the published minimum -3.86278 at its published minimizer.
+fn hartman3_matches_the_published_minimum() {
+    let actual = hartman3(array![[0.114614, 0.555649, 0.852547]].view()).unwrap()[0];
+    assert!((actual - (-3.86278)).abs() < 5e-6, "{actual}");
+}
+
+#[test]
 /// Hartman output normalization and Shekel well depths retain the Python source conventions.
 fn localized_well_benchmarks_preserve_reference_scales() {
     assert!(
