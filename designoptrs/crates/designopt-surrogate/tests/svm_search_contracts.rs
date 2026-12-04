@@ -184,18 +184,39 @@ fn svm_search_repeats_selected_pairs_and_counts_fold_fits() {
     assert!(oversized.fit(x.view(), labels.view(), None).is_err());
 }
 
-/// Tied perfect search scores do not stop the search, and the refit that reproduces the training labels wins.
+/// Tied perfect scores do not stop the search, the refit that reproduces the labels wins, and its score stays in [0, 1].
 #[test]
 fn svm_search_breaks_ties_by_training_accuracy() {
-    let x = Array2::from_shape_fn((11, 1), |(i, _)| i as f64 / 10.0);
-    let labels = x.column(0).mapv(|value| value <= 0.5);
-    let model =
-        train_svm_classifier(x.view(), labels.view(), SvmClassifierOptions::default()).unwrap();
-    let evidence = model.diagnostics.as_ref().unwrap();
-    assert_eq!(evidence.search_trials, 50);
-    assert!(evidence.search_score.unwrap() > 1.0 - 1e-12);
-    assert!(evidence.training_score.unwrap() > 1.0 - 1e-12);
-    assert_eq!(model.classify(x.view()).unwrap().labels, labels);
+    for rows in [11, 21] {
+        let x = Array2::from_shape_fn((rows, 1), |(i, _)| i as f64 / (rows - 1) as f64);
+        let labels = x.column(0).mapv(|value| value <= 0.5);
+        let model =
+            train_svm_classifier(x.view(), labels.view(), SvmClassifierOptions::default()).unwrap();
+        let evidence = model.diagnostics.as_ref().unwrap();
+        assert_eq!(evidence.search_trials, 50);
+        assert!(evidence.search_score.unwrap() > 1.0 - 1e-12);
+        let training = evidence.training_score.unwrap();
+        assert!(training > 1.0 - 1e-12 && training <= 1.0);
+        assert_eq!(model.classify(x.view()).unwrap().labels, labels);
+    }
+}
+
+/// A zero-weight row stays out of the fixed fit and its training score, even with an extreme coordinate.
+#[test]
+fn svm_fixed_fit_ignores_zero_weight_rows() {
+    let x = array![[0.0], [0.01], [1e308]];
+    let labels = array![false, true, true];
+    let weights = array![1.0, 1.0, 0.0];
+    let options = SvmClassifierOptions {
+        hyperparameter_trials: None,
+        ..SvmClassifierOptions::default()
+    };
+    let mut model = SvmClassifier::new(options);
+    model
+        .fit(x.view(), labels.view(), Some(weights.view()))
+        .unwrap();
+    let score = model.diagnostics.unwrap().training_score.unwrap();
+    assert!((0.0..=1.0).contains(&score));
 }
 
 /// An explicit static five-fold validation gives the pair, score, fit count, and folds of the default search.

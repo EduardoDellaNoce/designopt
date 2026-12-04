@@ -958,19 +958,29 @@ const SVM_SCORE_TIE_TOLERANCE: f64 = 1e-12;
 /// Return the balanced accuracy of a two-class fit on its training rows, weighted by the observation weights.
 ///
 /// Inputs: the fit, its training rows, labels, and nonnegative weights. Output: the pooled weight of the correctly
-/// labeled rows, where each label has total weight one half. Errors: those of the classification.
+/// labeled rows, where each label has total weight one half, in `[0, 1]`. Only positive-weight rows are classified,
+/// because zero-weight rows did not enter the fit. Errors: those of the classification.
 fn training_score(
     fit: &SvmFit,
     samples: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, bool>,
     weights: ArrayView1<'_, f64>,
 ) -> Result<f64> {
-    let predicted = classify_svm(fit, samples)?.labels;
-    let pooled = class_prior_weights(labels, weights, true)?;
-    let correct: Vec<bool> = (0..labels.len())
-        .map(|row| predicted[row] == labels[row])
+    let active: Vec<usize> = (0..labels.len())
+        .filter(|&row| weights[row] > 0.0)
         .collect();
-    Ok(pooled_score(pooled.view(), &correct))
+    let active_labels = labels.select(Axis(0), &active);
+    let predicted = classify_svm(fit, samples.select(Axis(0), &active).view())?.labels;
+    let pooled = class_prior_weights(
+        active_labels.view(),
+        weights.select(Axis(0), &active).view(),
+        true,
+    )?;
+    let correct: Vec<bool> = (0..active.len())
+        .map(|row| predicted[row] == active_labels[row])
+        .collect();
+    // The pooled sum can round just above one.
+    Ok(pooled_score(pooled.view(), &correct).min(1.0))
 }
 
 /// Largest total byte count of the gamma-independent kernel inputs that one search keeps for all its folds: 128 MiB.
