@@ -7,11 +7,11 @@ use super::{
 };
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_point::bayesian::{
-    AcquisitionFunction, AcquisitionOptimizerOutput, AcquisitionProblem, AcquisitionUncertaintyKind,
-    BayesianCallbacks,
-    BayesianFitContext, BayesianIteration, BayesianOptimizationResult, BayesianOptions,
-    FeasibilityModel, GaussianBasis, GaussianKernel, GaussianProcess, GaussianProcessPrediction,
-    SamplingPhase, SurrogateModel, UncertaintyKind, bayesian_optimization_with_callbacks,
+    AcquisitionFunction, AcquisitionOptimizerOutput, AcquisitionProblem,
+    AcquisitionUncertaintyKind, BayesianCallbacks, BayesianFitContext, BayesianIteration,
+    BayesianOptimizationResult, BayesianOptions, FeasibilityModel, GaussianBasis, GaussianKernel,
+    GaussianProcess, GaussianProcessPrediction, SamplingPhase, SurrogateModel, UncertaintyKind,
+    bayesian_optimization_with_callbacks,
 };
 use designopt_point::constrained::{ConstraintTolerances, NonlinearConstraints};
 use designopt_point::population::PopulationProblem;

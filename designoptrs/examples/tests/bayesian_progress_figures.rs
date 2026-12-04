@@ -15,8 +15,7 @@ use designopt_examples::bayesian_progress::{
 use designopt_plotting::{AxisScale, PlotOptions};
 use designopt_point::bayesian::{
     AcquisitionFunction, AcquisitionUncertaintyKind, BayesianIteration, BayesianOptimizationResult,
-    GaussianProcessPrediction,
-    SurrogateModel, UncertaintyKind,
+    GaussianProcessPrediction, SurrogateModel, UncertaintyKind,
 };
 use designopt_point::{EvaluationCounts, Objective, OptimizationStatus, RowBatchObjective};
 use ndarray::{Array1, Array2, ArrayView2, array};

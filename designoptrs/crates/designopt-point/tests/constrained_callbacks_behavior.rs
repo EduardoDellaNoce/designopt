@@ -676,7 +676,8 @@ fn sqp_rejects_multiplier_seeds_that_no_hessian_reads() -> Result<()> {
         (false, ConstrainedHessianModel::Lagrangian),
     ] {
         let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] * x[0]);
-        let mut residuals = |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0]], array![]);
+        let mut residuals =
+            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0]], array![]);
         let mut constraints =
             NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
         let options = SequentialOptions {

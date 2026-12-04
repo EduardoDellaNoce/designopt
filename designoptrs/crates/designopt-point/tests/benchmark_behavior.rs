@@ -112,10 +112,7 @@ fn registry_metadata_preserves_limits_roles_and_direct_evaluation() {
         ndarray::array![[2.0, 0.0]]
     );
     let actuator = get_benchmark("MicroActuator4D").unwrap();
-    assert_eq!(
-        actuator.a_space_mask,
-        vec![true, true, false, false]
-    );
+    assert_eq!(actuator.a_space_mask, vec![true, true, false, false]);
     assert_eq!(
         actuator.desired_output_lower_limit,
         ndarray::array![1.0, f64::NEG_INFINITY]
