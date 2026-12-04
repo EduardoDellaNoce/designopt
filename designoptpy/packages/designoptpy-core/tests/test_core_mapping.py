@@ -285,6 +285,20 @@ def test_continuous_mapping_interpolates_each_design_row_independently(
     assert_allclose(result.performance, [[1.0], [4.0]], rtol=1e-12, atol=1e-14)
 
 
+def test_continuous_mapping_keeps_its_validated_nodes() -> None:
+    """A continuous mapping rejects field assignment and ignores later edits of caller arrays."""
+    nodes = np.array([0.0, 1.0])
+    mapping = ContinuousVariableMapping(
+        lambda rows: np.array([[row[0](0.5)] for row in rows]), (nodes,)
+    )
+    nodes[1] = 0.0
+    with pytest.raises(FrozenInstanceError):
+        mapping.parameter_points = (nodes,)  # type: ignore[misc]
+    with pytest.raises(ValueError, match="read-only"):
+        mapping.parameter_points[0][1] = 0.0
+    assert_allclose(mapping.response(np.array([[0.0, 2.0]])).performance, [[1.0]], rtol=1e-12)
+
+
 def test_default_pchip_curves_equal_separate_constructions_bit_for_bit() -> None:
     """The default PCHIP curves equal one SciPy construction per design row, bit for bit."""
     # The queries include extrapolation on both sides.
