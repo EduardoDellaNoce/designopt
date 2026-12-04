@@ -1,17 +1,13 @@
 //! Records and the reference relation of the data-to-model lesson `data_to_model_to_solution_space`.
 //!
-//! Behavior: [`LinearModelRecord`] stores a fitted linear model as numbers and text: the intercept flag, the column
-//! names, the coefficient array (the intercept row first when present, then one row per design variable; one column
-//! per measure), the training arrays, and the retained and excluded data rows. [`LinearModelRecord::predict`] rebuilds
-//! the model predictions `[1, x] @ coefficients` (or `x @ coefficients`) without the model type.
-//! [`XRayProblemRecord`] stores an X-Ray problem: the design variables, the quantities of interest, the parameters,
-//! the plot pairs, the design space, and the performance limits. Both records write and read the JSON layouts that
-//! DesignOptPy writes for the same lesson (`model_record.json` and `problem_record.json`), so each implementation reads
-//! the records of the other. [`reference_relation`] is the affine system behind the packaged noisy linear data.
+//! [`LinearModelRecord`] stores a fitted linear model, and [`XRayProblemRecord`] stores an X-Ray problem. Each record
+//! holds numbers and text only, so a later session can rebuild the predictions or the problem without the model
+//! type, the fit, or the workbook. The records write and read the JSON layouts `model_record.json` and
+//! `problem_record.json`. DesignOptPy uses the same layouts, so each implementation reads the records of the other.
+//! [`reference_relation`] is the affine system behind the packaged noisy linear data.
 //!
-//! Theory: a record holds numbers and text only, so a later session can rebuild the predictions or the problem without
-//! the model type, the fit, or the workbook. JSON has no infinity and no NaN, so a nonfinite number is written as the
-//! tag `{"state": "nonfinite", "value": "positive_infinity" | "negative_infinity" | "nan"}`. A real quantity is a JSON
+//! JSON has no infinity and no NaN, so a nonfinite number is written as the tag
+//! `{"state": "nonfinite", "value": "positive_infinity" | "negative_infinity" | "nan"}`. A real quantity is a JSON
 //! float, also when it is whole, and a count or an index is a JSON integer, so equal records give equal JSON values in
 //! both implementations. Key order is not part of a layout: a reader looks up every key by name, and the
 //! `serde_json::Value` objects of this module sort their keys. A reader rejects a missing or an unknown key and every
@@ -44,12 +40,14 @@ const ENTRY_TEXT_KEYS: [&str; 4] = ["name", "display_name", "description", "unit
 
 /// Return the affine reference relation behind the packaged noisy linear data.
 ///
-/// Input: designs `[x1, x2, x3]`, one design per row, any number of rows. Output: one row per design with
+/// `designs` holds `[x1, x2, x3]`, one design per row, any number of rows. The result has one row per design with
 /// `y1_ref = 100 + x1 + 2 x2 + 3 x3` and `y2_ref = 200 + 4 x1 + 5 x2 + 6 x3`. Nonfinite designs give nonfinite rows.
-/// Errors: an input error for a matrix without exactly three columns.
-///
 /// Every row of the packaged data lies within 4.90 of `y1_ref` and within 9.85 of `y2_ref`, so the data behave as this
 /// relation plus bounded noise. The relation is known only for the packaged data.
+///
+/// # Errors
+///
+/// `InvalidInput` for a matrix without exactly three columns.
 pub fn reference_relation(designs: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
     if designs.ncols() != 3 {
         return Err(invalid(
@@ -71,8 +69,8 @@ pub fn reference_relation(designs: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
 
 /// A fitted linear model as numbers and text, so it predicts without the model type.
 ///
-/// The fields are public, so a caller can build a record by hand; [`LinearModelRecord::predict`] and
-/// [`LinearModelRecord::to_json`] check the coefficient shape again. DesignOptPy has the same record and layout.
+/// The fields are public, so a caller can build a record by hand. [`LinearModelRecord::predict`] checks the
+/// coefficient shape again; [`LinearModelRecord::to_json`] writes the fields without a check.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinearModelRecord {
     /// Whether the first coefficient row is a constant term.
@@ -97,13 +95,15 @@ pub struct LinearModelRecord {
 impl LinearModelRecord {
     /// Return the record of a linear model fitted to the complete rows of a data set.
     ///
-    /// Inputs: a fitted `LinearSurrogate` and the data set whose complete rows it was fitted to. Output: the record
-    /// with the coefficients and the training arrays of the model, the column names of the data, the retained rows
-    /// `data.complete_rows()` (the rows finite in every design and measure column), and the other rows as excluded.
+    /// The record holds the coefficients and the training arrays of the model, the column names of the data, the
+    /// retained rows `data.complete_rows()` (the rows finite in every design and measure column), and the other rows
+    /// as excluded. The training rows of the model are not compared value by value.
     ///
-    /// Errors (input errors): the model is not fitted; its training row count differs from the number of complete
-    /// rows (a model fitted to other rows); or its coefficient shape is not `(D + include_intercept, M)` for the data
-    /// columns. The training rows of the model are not compared value by value.
+    /// # Errors
+    ///
+    /// `InvalidInput` when the model is not fitted, when its training row count differs from the number of complete
+    /// rows (a model fitted to other rows), or when its coefficient shape is not `(D + include_intercept, M)` for the
+    /// data columns.
     pub fn from_linear_surrogate(
         model: &LinearSurrogate,
         data: &WorkbookModelData,
@@ -145,10 +145,13 @@ impl LinearModelRecord {
 
     /// Return the model predictions of designs from the stored coefficients.
     ///
-    /// Input: finite designs with `D` columns, one design per row. Output: shape `(n, M)`,
+    /// `designs` holds finite designs with `D` columns, one design per row. The result has the shape `(n, M)`:
     /// `c0 + x1 c1 + ... + xD cD` with an intercept, else `x1 c1 + ... + xD cD`, column by column.
-    /// Errors (input errors): a column count other than `D`, a nonfinite design, or a coefficient array whose row
-    /// count is not `D + include_intercept`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a column count other than `D`, a nonfinite design, or a coefficient array whose row count
+    /// is not `D + include_intercept`.
     pub fn predict(&self, designs: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
         let width = self.design_variable_names.len();
         let offset = usize::from(self.include_intercept);
@@ -179,7 +182,7 @@ impl LinearModelRecord {
 
     /// Return the record in the shared `model_record.json` layout.
     ///
-    /// Output: an object with `record` (`"linear-model"`), `version` (1), `include_intercept`,
+    /// The object holds `record` (`"linear-model"`), `version` (1), `include_intercept`,
     /// `design_variable_names`, `measure_names`, `coefficients`, `training_design_samples`, `training_measures`
     /// (lists of rows of JSON floats or nonfinite tags), `retained_rows`, and `excluded_rows` (JSON integers).
     pub fn to_json(&self) -> Value {
@@ -220,9 +223,11 @@ impl LinearModelRecord {
 
     /// Return the record of a `model_record.json` value, after checking every key.
     ///
-    /// Input: a JSON value in the layout of [`LinearModelRecord::to_json`], for example a file of either
-    /// implementation. Output: the record.
-    /// Errors (input errors that name the key): a value that is not an object; a missing or an unknown key; `record`
+    /// `value` has the layout of [`LinearModelRecord::to_json`], for example a file of either implementation.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` that names the key for: a value that is not an object; a missing or an unknown key; `record`
     /// other than `"linear-model"` or `version` other than 1; a value of the wrong kind; coefficients without one row
     /// per term (`D + include_intercept`) and one column per measure; training arrays with the wrong widths or
     /// unaligned rows; a nonfinite coefficient or training value; `retained_rows` without one index per training row;
@@ -318,9 +323,9 @@ impl LinearModelRecord {
 /// An X-Ray problem definition as numbers and text.
 ///
 /// Each variable and quantity holds its effective display name: the display name, or the name when the workbook cell
-/// is empty, as DesignOptPy records do. `designopt_xray::DesignParameter` has no display name, so [`to_json`] writes
-/// the parameter name there and [`from_json`] checks that the key is text and does not keep it: a DesignOptPy
-/// parameter display name that differs from its name does not survive a Rust read and write.
+/// is empty. `designopt_xray::DesignParameter` has no display name, so [`to_json`] writes the parameter name there
+/// and [`from_json`] checks that the key is text and does not keep it: a parameter display name that differs from
+/// its name, for example in a DesignOptPy record, does not survive a read and write.
 ///
 /// [`to_json`]: XRayProblemRecord::to_json
 /// [`from_json`]: XRayProblemRecord::from_json
@@ -347,8 +352,8 @@ pub struct XRayProblemRecord {
 impl XRayProblemRecord {
     /// Return the problem record of an X-Ray configuration, for example one read from a workbook.
     ///
-    /// Input: a configuration. Output: its variables and performance quantities with effective display names, its
-    /// parameters, its pairs, its design bounds, and its performance limits. The evaluator, the physical quantities,
+    /// The record holds the variables and performance quantities with effective display names, the parameters, the
+    /// pairs, the design bounds, and the performance limits. The evaluator, the physical quantities,
     /// the sample count, and the display options are not part of the record.
     pub fn from_config(config: &XRayConfig) -> Self {
         Self {
@@ -379,7 +384,7 @@ impl XRayProblemRecord {
 
     /// Return the record in the shared `problem_record.json` layout.
     ///
-    /// Output: an object with `record` (`"xray-problem"`), `version` (1), `design_variables`,
+    /// The object holds `record` (`"xray-problem"`), `version` (1), `design_variables`,
     /// `quantities_of_interest`, `parameters` (entries with their effective display names; colors as lowercase
     /// `#rrggbb` text; empty text as `""`), `desired_pairs` (lists of two JSON integers), `design_space`, and
     /// `performance_limits` (objects with `lower` and `upper` lists of JSON floats or nonfinite tags).
@@ -475,11 +480,14 @@ impl XRayProblemRecord {
 
     /// Return the record of a `problem_record.json` value, after checking every key.
     ///
-    /// Input: a JSON value in the layout of [`XRayProblemRecord::to_json`], for example a file of either
-    /// implementation. Output: the record; an empty display name becomes the name.
-    /// Errors (input errors that name the key): a value that is not an object; a missing or an unknown key in the
-    /// record or in an entry; `record` other than `"xray-problem"` or `version` other than 1; a value of the wrong kind;
-    /// an entry that its X-Ray type rejects (`DesignVariable::validate`, `QuantityOfInterest::validate`,
+    /// `value` has the layout of [`XRayProblemRecord::to_json`], for example a file of either implementation. An
+    /// empty display name becomes the name.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` that names the key for: a value that is not an object; a missing or an unknown key in the
+    /// record or in an entry; `record` other than `"xray-problem"` or `version` other than 1; a value of the wrong
+    /// kind; an entry that its X-Ray type rejects (`DesignVariable::validate`, `QuantityOfInterest::validate`,
     /// `DesignParameter::new`), named as `design_variables[i]` and so on; a color that is not `#rrggbb` text; a pair
     /// that does not hold two different variable indices; a design space that differs from the variable bounds; and
     /// performance limits that differ from the quantity limits.

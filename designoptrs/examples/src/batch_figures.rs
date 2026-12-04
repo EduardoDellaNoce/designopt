@@ -1,22 +1,16 @@
-//! Batch figure workflow: the per-run, comparison, and sensitivity figures of a box or component
-//! SSO batch.
+//! Per-run, comparison, and sensitivity figures of a box or component stochastic solution space
+//! optimization (SSO) batch.
 //!
-//! Behavior: [`batch_box_metric_svgs`] and [`batch_component_metric_svgs`] take the declared batch
-//! cases and the completed runs of `designopt_sso::batch`, select the figure families
-//! ([`BatchPlotFamily`]) and the cases of [`BatchFigureOptions`], and return the figures as
-//! [`NamedPlot`] values: the single-run views of each drawn run in the folder of its case
-//! (`<case>/TotalMeasure`, ...), then the comparison views, then one sensitivity view per selection
-//! (`OptionSensitivity/<option>/<reference>/Sensitivity`). Folder names pass through
-//! `designopt_plotting::batch::export_component`. The functions write no file; a lesson saves each
-//! figure with `out.write_svg(&format!("{}.svg", figure.name), &figure.plot)`.
+//! [`batch_box_metric_svgs`] and [`batch_component_metric_svgs`] take the declared batch cases and the
+//! completed runs of `designopt_sso::batch` and return the figures as [`NamedPlot`] values. They write no
+//! file; a lesson saves each figure with `out.write_svg(&format!("{}.svg", figure.name), &figure.plot)`.
 //!
-//! Theory: the figures draw the figure-free series of `batch_box_metric_series` and
-//! `batch_component_metric_series`, so a figure shows exactly the prepared values. A run without
+//! The figures draw the figure-free series of [`batch_box_metric_series`] and
+//! [`batch_component_metric_series`], so a figure shows exactly the prepared values. A run without
 //! retained history has nothing to draw: it is left out and named in the comparison captions. The
 //! sensitivity selections read the executed options of the runs, so an option effect that the
 //! batch case limits removed does not appear. The figures describe observed runs; they do not
 //! prove that a returned region is acceptable, and they do not isolate interacting option effects.
-//! DesignOptPy `plot_batch_box_metrics` and `plot_batch_component_metrics` draw the same families.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -38,13 +32,13 @@ use std::collections::BTreeSet;
 /// Options of the batch figure workflow.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BatchFigureOptions {
-    /// Print width and record cap of every view (see `BatchViewOptions`).
+    /// Print width and record cap of every view. Default: [`BatchViewOptions::default`].
     pub view: BatchViewOptions,
     /// Figure families to draw; a repeated family draws once, and an empty list draws nothing.
     /// Default: individual, comparison, and sensitivity.
     pub plot_families: Vec<BatchPlotFamily>,
     /// Exact IDs of the cases to draw, in any order; `None` draws every case. The figures keep the
-    /// case order. Default `None`.
+    /// case order. Default: `None`.
     pub case_ids: Option<Vec<String>>,
 }
 
@@ -301,28 +295,32 @@ fn with_omitted(scale: &BatchMeasureScale, series: &BatchMetricSeriesResult) -> 
 
 /// Draw the per-run, comparison, and sensitivity figures of a box batch.
 ///
-/// Inputs: `cases`, the declared batch cases (`BatchCase<BatchConfiguration>`, as the batch table
-/// readers return them); `runs`, one completed run per case in case order, such as the results of
-/// `iter_batch_box`; `options`, the families, the case selection, the print width, and the record
-/// cap.
+/// `cases` are the declared batch cases, as the batch table readers return them. `runs` holds one
+/// completed run per case in case order, such as the results of `iter_batch_box`. `options` selects the
+/// families, the cases, the print width, and the record cap.
 ///
-/// Output, in this order: for each drawn run and the individual family, the single-run views of
-/// `designopt_plotting::sso_metric_views` named `<export_component(id)>/<view>` (the run metrics
-/// hold no candidate boxes, so `IntervalBounds` is not drawn, as in DesignOptPy); the comparison
-/// views of `designopt_plotting::batch::batch_comparison_svgs`; one sensitivity view per selection
-/// of `sensitivity_selections` over the drawn cases, read from the executed options of their runs,
-/// named `OptionSensitivity/<export_component(option)>/<export_component(reference ID)>/Sensitivity`.
+/// The figures come in this order:
+///
+/// 1. For each drawn run (individual family), the single-run views of
+///    [`sso_metric_views`], named `<export_component(id)>/<view>`. The run metrics hold no candidate
+///    boxes, so `IntervalBounds` is not drawn.
+/// 2. The comparison views of [`batch_comparison_svgs`].
+/// 3. One sensitivity view per selection of [`sensitivity_selections`] over the drawn cases, read from
+///    the executed options of their runs, named
+///    `OptionSensitivity/<export_component(option)>/<export_component(reference ID)>/Sensitivity`.
+///
 /// A drawn run is a selected run whose series is not `unavailable`; a run without retained history
 /// is left out and named in the comparison captions (`omitted (no retained history): <ID>, <ID>`).
 /// Reference roles, families, and sensitivity groups are formed over the drawn runs. With no drawn
 /// run, no comparison or sensitivity view is drawn; an empty family list draws nothing.
 ///
-/// Errors (`InvalidInput`), in this order: `at least one batch case is required`; `cases and
-/// metrics must have equal length`; `batch identifiers must be nonblank`; `cases must have unique
-/// IDs` for IDs that repeat exactly or after `str::to_lowercase` (the folder-safety rule; DesignOptPy
-/// uses `str.casefold`, which also maps `ß` to `ss`, so Rust accepts `STRASSE` and `straße`, whose
-/// encoded folders differ anyway); `max_points must be positive`; the case-selection errors of
-/// `batch_box_metric_series`; the errors of the history adapter, the selections, and the renderers.
+/// # Errors
+///
+/// `InvalidInput`, in this order: `at least one batch case is required`; `cases and metrics must have
+/// equal length`; `batch identifiers must be nonblank`; `cases must have unique IDs` for IDs that repeat
+/// exactly or after `str::to_lowercase` (case-insensitive file systems); `max_points must be positive`.
+/// Then the case-selection errors of [`batch_box_metric_series`], and the errors of the history adapter,
+/// the selections, and the renderers.
 pub fn batch_box_metric_svgs(
     cases: &[BatchCase<BatchConfiguration>],
     runs: &[BatchBoxRun],
@@ -364,20 +362,21 @@ pub fn batch_box_metric_svgs(
 
 /// Draw the per-run, comparison, and sensitivity figures of a component batch.
 ///
-/// Inputs: `cases`, `runs` (component runs, such as the results of `iter_batch_components`), and
-/// `options` as in [`batch_box_metric_svgs`]; `box_run`, the metrics of a box run of the same
-/// problem, drawn as a neutral dashed reference when it has a retained history; `normalization`,
-/// the box measure that divides every measure (`BoxMeasureNormalization`: the explicit
-/// `comparison`, else the last sampled box measure before trimming or the returned box measure).
+/// `cases`, `runs` (component runs, such as the results of `iter_batch_components`), and `options` are as
+/// in [`batch_box_metric_svgs`]. `box_run` holds the metrics of a box run of the same problem, drawn as a
+/// neutral dashed reference when it has a retained history. `normalization` selects the box measure that
+/// divides every measure ([`BoxMeasureNormalization`]).
 ///
-/// Output: the figures of [`batch_box_metric_svgs`], with the measures divided by the box measure
-/// when one applies: the labels `relative measure V / V_box`, the caption `V_box: <source>,
-/// <value>` with the source `given box measure`, `last sampled box measure before trimming`, or
-/// `returned box measure`, and a dashed guide `V = V_box` at 1. A box run without retained history
-/// (possible with `comparison`) is left out and named `box run` in the comparison captions.
+/// The figures are those of [`batch_box_metric_svgs`], with the measures divided by the box measure when one
+/// applies: the labels `relative measure V / V_box`, the caption `V_box: <source>, <value>` with the source
+/// `given box measure`, `last sampled box measure before trimming`, or `returned box measure`, and a dashed
+/// guide `V = V_box` at 1. A box run without retained history (possible with `comparison`) is left out and
+/// named `box run` in the comparison captions.
 ///
-/// Errors: those of [`batch_box_metric_svgs`] and the normalization errors of
-/// `batch_component_metric_series`.
+/// # Errors
+///
+/// The errors of [`batch_box_metric_svgs`] and the normalization errors of
+/// [`batch_component_metric_series`].
 pub fn batch_component_metric_svgs(
     cases: &[BatchCase<BatchConfiguration>],
     runs: &[BatchComponentRun],

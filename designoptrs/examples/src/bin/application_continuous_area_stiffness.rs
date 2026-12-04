@@ -1,9 +1,10 @@
 //! Compare box, planar, and corner solution spaces for the varying areas of two parallel bars.
-//! From designoptrs, run `cargo run --release -p designopt-examples --bin application_continuous_area_stiffness`.
 //!
 //! The study runs every combination of a division count (area values per bar), a sample count, and a
 //! seed. Each run searches a box and two component solution spaces, then checks each returned region with
 //! independent designs drawn inside it, with a 95 percent Wilson interval of the purity.
+//!
+//! From `designoptrs`, run `cargo run --release -p designopt-examples --bin application_continuous_area_stiffness`.
 //! A call without options runs the full study of `ContinuousAreaStudyOptions::default()`: 4 division
 //! counts and 5 sample counts give 20 runs with 50 iterations per phase. It is a long run.
 //! For a fast first run with small budgets, add `-- --fast-first-run`.
@@ -45,7 +46,7 @@ use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 struct Arguments {
     options: ContinuousAreaStudyOptions,
     run: RunOptions,
-    /// Save the case figures of each run. Default true; a run without a folder saves no figure.
+    /// Save the case figures of each run. Default: true; a run without a folder saves no figure.
     case_figures: bool,
 }
 

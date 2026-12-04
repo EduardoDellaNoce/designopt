@@ -1,4 +1,12 @@
 //! Minimize mapped cantilever mass using explicit response columns and native constrained point optimization.
+//!
+//! A 0.04 m wide steel cantilever carries a tip force. The lesson chooses the height in `[0.02, 0.12]` m
+//! that minimizes mass, with tip deflection at most 0.005 m and stress at most 150 MPa
+//! ([`designopt_examples::beam_point`]). The deflection limit decides the analytic minimum height, so the
+//! lesson can check the solver result. It prints the solver status, the raw response columns, and the
+//! normalized inequalities: a value at or below zero satisfies a requirement. The callback counts and the
+//! actual model calls differ, because the objective and constraint callbacks share one response.
+//!
 //! From `designoptrs`: `cargo run -p designopt-examples --bin application_beam_point -- --diagnostics`.
 //!
 //! A plain run saves `Console Output.txt` into a new run folder
@@ -22,11 +30,8 @@ use ndarray::array;
 const USAGE: &str = "Minimize mapped cantilever mass using explicit \
      response columns and native constrained point optimization.";
 
-/// Minimize mass for a 0.04 m wide steel cantilever by choosing height in [0.02, 0.12] metres.
-/// Deflection is at most 0.005 m and stress is at most 150 MPa. Print raw response channels and normalized residuals.
-/// Deterministic response reuse (the last design, then the retained responses) shares physical evidence between
-/// objective and constraint callbacks; physical work remains separately counted.
-/// Return a numerical error when the solver evidence does not reach the analytic minimum height.
+/// Minimize the beam mass over the height, print the responses, residuals, and work counts, and return a
+/// numerical error when the solver result does not reach the analytic minimum height.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),

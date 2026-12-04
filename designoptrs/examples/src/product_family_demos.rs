@@ -1,18 +1,19 @@
 //! Constructed families and helpers of the product-family lessons (`product_family_*` binaries).
 //!
-//! Behavior: the lessons build small families whose results a reader can check by hand. This module holds the
-//! parts that the lessons or their tests share:
+//! The lessons build small families whose results a reader can check by hand. This module holds their shared
+//! parts:
 //!
 //! - the site families of the clique-policy comparison, with its loop, record type, and evidence file;
 //! - the circular component solution spaces and the sharing cost of the component-sharing lesson;
 //! - the intervals, boxes, box cost, and analytic minimum of the shared-interval and box-family lessons;
-//! - the interval regions and the midpoint rule (`MidpointOptimizer`) of the commonality-frontier lesson;
-//! - the DesignOptPy names of the printed family statuses, and small text and figure helpers.
+//! - the interval regions and the midpoint rule ([`MidpointOptimizer`]) of the commonality-frontier lesson;
+//! - the printed names of the family statuses, and small text and figure helpers.
 //!
 //! Each lesson keeps its defining algorithm calls (grouping, validation, optimization) in its own binary, except for
-//! the clique-policy loop and the interval frontier, which the tests also call.
+//! the clique-policy loop ([`compare_clique_policies`]) and the interval frontier
+//! ([`interval_commonality_frontier`]).
 //!
-//! Theory: a product family covers its products (variants) with groups that share one component design. A group is
+//! A product family covers its products (variants) with groups that share one component design. A group is
 //! valid only with a verified common design, a witness. Constructed data with a finite witness pool, exact box
 //! intersections, or analytic costs gives an exact reference for every count and cost. The lessons compare the
 //! library results with these references, so a reader sees what each method proves and what it only estimates.
@@ -59,10 +60,9 @@ pub const CLIQUE_POLICY_METHODS: [CliqueSelectionMethod; 4] = [
 ];
 
 /// Header of `clique-policy-evidence.csv`: the fields of [`CliquePolicyRecord`] in field order.
-/// DesignOptPy writes the same header.
 pub const CLIQUE_POLICY_CSV_HEADER: &str = "case,variants,requested_method,selected_method,groups,exact_minimum_groups,feasible,subset_results,common_design_searches,cache_hits,search_misses,complete,assigned_products,elapsed_seconds";
 
-/// Message of the input rule of [`site_regions`] and [`exact_minimum_groups`], shared with DesignOptPy.
+/// Message of the input rule of [`site_regions`] and [`exact_minimum_groups`].
 const SITE_MESSAGE: &str = "every product must accept at least one site";
 
 /// One constructed family of the clique-policy comparison.
@@ -74,7 +74,7 @@ pub struct CliquePolicyCase {
     pub allowed: Vec<Vec<bool>>,
 }
 
-/// Return the five families of the comparison, in the comparison order. DesignOptPy uses the same names and rows.
+/// Return the five families of the comparison, in the comparison order.
 ///
 /// - `"shared-small"`: 4 products share one site.
 /// - `"separated-medium"`: 9 products; product `v` accepts site `v mod 3` only.
@@ -128,8 +128,8 @@ pub fn clique_policy_cases() -> Vec<CliquePolicyCase> {
 /// Return the number of sites after the input rule of the site families.
 ///
 /// Rule: `allowed` has at least one row and one column, all rows have one length (a matrix), and every row selects
-/// at least one site. Errors (`InvalidInput`): `"every product must accept at least one site"` for every broken
-/// rule, the message of DesignOptPy, so both helpers and both implementations report one text.
+/// at least one site. Returns `InvalidInput` with `"every product must accept at least one site"` for every broken
+/// rule, so both helpers report one text.
 fn checked_sites(allowed: &[Vec<bool>]) -> Result<usize> {
     let sites = allowed.first().map_or(0, Vec::len);
     if sites == 0
@@ -143,8 +143,7 @@ fn checked_sites(allowed: &[Vec<bool>]) -> Result<usize> {
 }
 
 /// Return the site coordinates of a family with `count` sites: `0.1 + j * (0.9 - 0.1) / (count - 1)`, with the last
-/// site at exactly 0.9, and one site at 0.1. This is the arithmetic of `numpy.linspace(0.1, 0.9, count)`, so the
-/// sites equal the DesignOptPy sites bit for bit. Input: any count; zero gives no site.
+/// site at exactly 0.9, and one site at 0.1. Any count is accepted; zero gives no site.
 pub fn site_coordinates(count: usize) -> Vec<f64> {
     if count <= 1 {
         return vec![0.1; count];
@@ -186,12 +185,14 @@ impl AnalyticalScoreProvider for SiteScore {
 /// With `m` sites at [`site_coordinates`]`(m)`, product `v` gets declared and sampling bounds `[0, 1]`, the score
 /// "distance to the nearest accepted site less `1e-8`", and all `m` sites as retained samples. The retained labels
 /// come from the region's own classification (`DynamicRegion::with_evidence`). Two different sites lie at least
-/// `0.8 / (m - 1)` apart, so site `j` is inside region `v` exactly when `allowed[v][j]`, as the explicit labels of
-/// DesignOptPy say.
+/// `0.8 / (m - 1)` apart, so site `j` is inside region `v` exactly when `allowed[v][j]`.
 ///
-/// Input: `allowed`, one row per product and one column per site, at least one row and one column, rows of one
-/// length, and at least one true entry per row. Output: one region per row, in row order.
-/// Errors (`InvalidInput`): `"every product must accept at least one site"` for every broken rule, checked before
+/// `allowed` has one row per product and one column per site, at least one row and one column, rows of one
+/// length, and at least one true entry per row. The result holds one region per row, in row order.
+///
+/// # Errors
+///
+/// `InvalidInput` with `"every product must accept at least one site"` for every broken rule, checked before
 /// any region exists.
 pub fn site_regions(allowed: &[Vec<bool>]) -> Result<Vec<DynamicRegion>> {
     let sites = site_coordinates(checked_sites(allowed)?);
@@ -226,12 +227,14 @@ pub fn site_regions(allowed: &[Vec<bool>]) -> Result<Vec<DynamicRegion>> {
 /// [`BinaryVectorIter`], so no machine-word limit applies; the work grows as `2^m` for `m` sites (the lesson
 /// families have at most 4).
 ///
-/// Theory: this is the minimum set cover of the products by sites. The witnesses of a site family are sites, so
+/// This is the minimum set cover of the products by sites. The witnesses of a site family are sites, so
 /// every group shares one site, and the products of one site form a valid group. The set-cover minimum is
-/// therefore the exact minimum group count of these families.
+/// therefore the exact minimum group count of these families. `allowed` follows the rule of [`site_regions`].
+/// The result is in `[1, m]`.
 ///
-/// Input: `allowed` with the rule of [`site_regions`]. Output: the exact minimum group count, in `[1, m]`.
-/// Errors (`InvalidInput`): `"every product must accept at least one site"` for every broken rule.
+/// # Errors
+///
+/// `InvalidInput` with `"every product must accept at least one site"` for every broken rule.
 pub fn exact_minimum_groups(allowed: &[Vec<bool>]) -> Result<usize> {
     let sites = checked_sites(allowed)?;
     for size in 1..=sites {
@@ -250,8 +253,6 @@ pub fn exact_minimum_groups(allowed: &[Vec<bool>]) -> Result<usize> {
 }
 
 /// Result of one clique policy on one constructed family: one row of `clique-policy-evidence.csv`.
-///
-/// DesignOptPy `CliquePolicyRecord` has the same fields in the same order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CliquePolicyRecord {
     /// Family name.
@@ -294,7 +295,9 @@ pub struct CliquePolicyRecord {
 /// `evaluation_budget` limits the new common-design searches of the call (`None`: no limit). A budget stop happens
 /// only before a new search, and a partial result makes no claim about its unassigned products.
 ///
-/// Output: the grouping result. Errors: the input errors of `clique_compatible_groups`.
+/// # Errors
+///
+/// The input errors of `clique_compatible_groups`.
 pub fn clique_policy_grouping(
     regions: &[&dyn CandidateRegion],
     method: CliqueSelectionMethod,
@@ -325,17 +328,19 @@ pub fn clique_policy_grouping(
 /// runs [`clique_policy_grouping`], measures its wall-clock time with `std::time::Instant`, and checks the result:
 /// each assigned product must contain the witness of its group, and the result must report the requested method.
 ///
-/// Inputs: the families (rule of [`site_regions`]), the methods, and the evaluation budget of each grouping call
-/// (`None`: no limit). Output: `cases.len() * methods.len()` records, case-major.
+/// The families follow the rule of [`site_regions`]. `evaluation_budget` limits each grouping call (`None`: no
+/// limit). The result holds `cases.len() * methods.len()` records, case-major.
 ///
-/// Errors: `InvalidInput` for a family that breaks the input rule; `Evaluation` when a region classification fails;
+/// A pair of products without a common site is a search miss, not a certified infeasibility: their common
+/// bounds are `[0, 1]`, and the linear-program test does not apply to analytical regions.
+///
+/// # Errors
+///
+/// `InvalidInput` for a family that breaks the input rule; `Evaluation` when a region classification fails;
 /// `Numerical` with `"every assigned group must keep a verified common design"`,
 /// `"the requested clique method must be reported unchanged"`, or
 /// `"a grouping of a nonempty family must report its method"` when a reference check fails. A correct library never
 /// fails these checks.
-///
-/// Theory: a pair of products without a common site is a search miss, not a certified infeasibility: their common
-/// bounds are `[0, 1]`, and the linear-program test does not apply to analytical regions.
 pub fn compare_clique_policies(
     cases: &[CliquePolicyCase],
     methods: &[CliqueSelectionMethod],
@@ -405,11 +410,8 @@ pub fn compare_clique_policies(
 ///
 /// The text has the header [`CLIQUE_POLICY_CSV_HEADER`] and one row per record, in record order. Integers are
 /// decimal, Booleans `true` or `false`, method names those of `CliqueSelectionMethod::as_str`, `elapsed_seconds` has
-/// exactly six decimals, and names are unquoted (they contain no comma). Every line ends with `\n`. DesignOptPy
-/// `write_clique_policy_csv` writes the same text, so a file of either implementation reads the same way. The
-/// caller writes the string as UTF-8 without a byte-order mark.
-///
-/// Input: the records; an empty slice gives the header line only. Output: the file text.
+/// exactly six decimals, and names are unquoted (they contain no comma). Every line ends with `\n`. An empty slice
+/// gives the header line only. The caller writes the string as UTF-8 without a byte-order mark.
 pub fn clique_policy_csv(records: &[CliquePolicyRecord]) -> String {
     let mut text = format!("{CLIQUE_POLICY_CSV_HEADER}\n");
     for record in records {
@@ -436,8 +438,8 @@ pub fn clique_policy_csv(records: &[CliquePolicyRecord]) -> String {
 
 // Printed result names and text helpers of the lessons.
 
-/// Return the DesignOptPy name of a family stop reason: `"completed"`, `"evaluation-budget"`, or `"cancelled"`.
-/// They equal the serialized names, so printed results keep the one spelling of both implementations.
+/// Return the printed name of a family stop reason: `"completed"`, `"evaluation-budget"`, or `"cancelled"`.
+/// The names equal the serialized names.
 pub fn stop_reason_name(reason: FamilyStopReason) -> &'static str {
     match reason {
         FamilyStopReason::Completed => "completed",
@@ -446,7 +448,7 @@ pub fn stop_reason_name(reason: FamilyStopReason) -> &'static str {
     }
 }
 
-/// Return the DesignOptPy name of the checked source of a subproblem: `"candidate"`, `"incumbent"`, or `"none"`.
+/// Return the printed name of the checked source of a subproblem: `"candidate"`, `"incumbent"`, or `"none"`.
 pub fn check_source_name(source: CheckSource) -> &'static str {
     match source {
         CheckSource::Candidate => "candidate",
@@ -455,7 +457,7 @@ pub fn check_source_name(source: CheckSource) -> &'static str {
     }
 }
 
-/// Return the DesignOptPy name of a verification rejection, such as `"membership"` or `"invalid-cost"`.
+/// Return the printed name of a verification rejection, such as `"membership"` or `"invalid-cost"`.
 pub fn rejection_reason_name(reason: RejectionReason) -> &'static str {
     match reason {
         RejectionReason::InvalidDesign => "invalid-design",
@@ -471,7 +473,7 @@ pub fn rejection_reason_name(reason: RejectionReason) -> &'static str {
     }
 }
 
-/// Return the DesignOptPy name of why a family subproblem has no complete pair of checks, such as
+/// Return the printed name of why a family subproblem has no complete pair of checks, such as
 /// `"search-miss-group"` or `"evaluation-budget"`.
 pub fn subproblem_stop_reason_name(reason: SubproblemStopReason) -> &'static str {
     match reason {
@@ -482,8 +484,7 @@ pub fn subproblem_stop_reason_name(reason: SubproblemStopReason) -> &'static str
     }
 }
 
-/// Return assignment group labels as a tuple text, as DesignOptPy prints them: `"(0, 1, 0)"`, and `"(0,)"` for one
-/// product.
+/// Return assignment group labels as a Python tuple text: `"(0, 1, 0)"`, and `"(0,)"` for one product.
 pub fn group_labels(groups: &[usize]) -> String {
     match groups {
         [single] => format!("({single},)"),
@@ -508,7 +509,7 @@ pub fn pattern_mask(pattern: &[bool]) -> String {
 
 /// Return a nonnegative finite value with four significant digits, trailing zeros kept, such as `"2.110"`.
 ///
-/// This is the `{value:#.4g}` text of the DesignOptPy legends for values in `[1e-4, 1e4)`; other values use the
+/// This is the Python `{value:#.4g}` format for values in `[1e-4, 1e4)`; other values use the
 /// shortest round-trip text. Rounding that reaches the next power of ten (9.9996) keeps four significant digits
 /// (`"10.00"`).
 pub fn four_significant_digits(value: f64) -> String {
@@ -530,9 +531,9 @@ pub fn four_significant_digits(value: f64) -> String {
 
 /// Return a lesson count read from the command line, or an input error with `message`.
 ///
-/// Inputs: the text of the value, the accepted range, and the domain message of the lesson input (the DesignOptPy
-/// message, such as `"number_variants must be an integer from 1 through 5"`). A value that is not a nonnegative
-/// integer, or that lies outside `accepted`, gives `InvalidInput(message)`, so the domain message is the only message.
+/// `message` is the domain message of the lesson input, such as `"number_variants must be an integer from 1 through
+/// 5"`. A value that is not a nonnegative integer, or that lies outside `accepted`, gives `InvalidInput(message)`,
+/// so the domain message is the only message.
 pub fn checked_count(
     value: &str,
     accepted: std::ops::RangeInclusive<usize>,
@@ -546,9 +547,8 @@ pub fn checked_count(
 }
 
 /// Return `value` in exponent notation with `decimals` mantissa decimals, an exponent sign, and at least two exponent
-/// digits, such as `"3.1e-13"` or `"0.00e+00"`: the `{value:.Ne}` text of DesignOptPy. Rust writes `3.1e-13` as
-/// `3.1e-13` but `1.0e0` without a sign and padding, so this helper keeps the printed numbers of both
-/// implementations alike. Nonfinite values give the Rust text (`NaN`, `inf`).
+/// digits, such as `"3.1e-13"` or `"0.00e+00"`: the Python `{value:.Ne}` format. The Rust `{:e}` format writes
+/// `1.0e0` without an exponent sign and padding. Nonfinite values give the Rust text (`NaN`, `inf`).
 pub fn scientific(value: f64, decimals: usize) -> String {
     let text = format!("{value:.decimals$e}");
     let Some((mantissa, exponent)) = text.split_once('e') else {
@@ -562,8 +562,8 @@ pub fn scientific(value: f64, decimals: usize) -> String {
 
 // Figure helpers of the geometry lessons.
 
-/// Marker shapes of the marker layers, in turn: circle, square, diamond, triangle-up (Matplotlib `o`, `s`, `D`,
-/// `^`), so marker layer `k` gets shape `k mod 4` in both implementations.
+/// Marker shapes of the marker layers, in turn: circle, square, diamond, triangle-up, so marker layer `k` gets
+/// shape `k mod 4`.
 pub const MARKER_SHAPES: [MarkerShape; 4] = [
     MarkerShape::Circle,
     MarkerShape::Square,
@@ -583,13 +583,13 @@ pub fn item_pattern(index: usize) -> LinePattern {
 
 /// Return the figure height that leaves the default data area for `labeled` legend entries.
 ///
-/// Inputs: `base`, the figure height of the default run in pixels (the height of its figure shape, such as 480 for
-/// a square figure); `labeled`, the labeled legend entries of this run; `default_labeled`, the entry count of the
-/// default run. Output: `base` for at most `default_labeled` entries, and 21 more pixels for every two entries
-/// above it. The legend sits above the axes, its rows are 1.5 times the 14-pixel legend font high (21 pixels), and
-/// two entries of these lessons fit in one row. A legend that leaves less than 60 pixels of data height is a layout
-/// error, so without this growth a valid large input could not draw its figure. The lessons draw at most 64
-/// labeled entries, the limit of `overlay_svg`; the arithmetic saturates.
+/// `base` is the figure height of the default run in pixels (the height of its figure shape, such as 480 for
+/// a square figure); `labeled` is the number of labeled legend entries of this run; `default_labeled` is the entry
+/// count of the default run. The result is `base` for at most `default_labeled` entries, and 21 more pixels for
+/// every two entries above it. The legend sits above the axes, its rows are 1.5 times the 14-pixel legend font
+/// high (21 pixels), and two entries of these lessons fit in one row. A legend that leaves less than 60 pixels of
+/// data height is a layout error, so without this growth a valid large input could not draw its figure. The
+/// lessons draw at most 64 labeled entries, the limit of `overlay_svg`; the arithmetic saturates.
 pub fn legend_height(base: u32, labeled: usize, default_labeled: usize) -> u32 {
     let extra_rows = labeled.saturating_sub(default_labeled).div_ceil(2);
     base.saturating_add(21u32.saturating_mul(u32::try_from(extra_rows).unwrap_or(u32::MAX)))
@@ -608,10 +608,10 @@ pub fn rectangle(lower: [f64; 2], upper: [f64; 2]) -> Vec<[f64; 2]> {
 
 // Circular component solution spaces of the lesson product_family_component_sharing.
 
-/// Circle centers `c_i` of the five products, one row per product. DesignOptPy `CIRCLE_CENTERS`.
+/// Circle centers `c_i` of the five products, one row per product.
 pub const CIRCLE_CENTERS: [[f64; 2]; 5] =
     [[0.3, 0.3], [0.7, 0.7], [0.4, 0.6], [0.6, 0.8], [0.5, 0.5]];
-/// Circle radii `r_i` of the five products. DesignOptPy `CIRCLE_RADII`.
+/// Circle radii `r_i` of the five products.
 pub const CIRCLE_RADII: [f64; 5] = [0.1, 0.2, 0.3, 0.4, 0.1];
 
 /// Score of a circular component solution space: `||x - c||^2 - r^2`, inside at or below zero.
@@ -646,10 +646,11 @@ impl AnalyticalScoreProvider for CircleScore {
 /// also limits membership (it is the membership box of the region). The circle lies inside it, so the box changes no
 /// membership decision, but it makes the box intersection of the common bounds a valid proof: two circles whose
 /// boxes do not meet cannot share a design. The bounds are computed as `c - r` and `c + r` in floating point
-/// (`0.3 - 0.1 = 0.19999999999999998`), as in DesignOptPy.
+/// (`0.3 - 0.1 = 0.19999999999999998`). The result holds one region per product, in product order.
 ///
-/// Input: `number_variants`, an integer from 1 through 5. Output: one region per product, in product order.
-/// Errors (`InvalidInput`): `"number_variants must be an integer from 1 through 5"`.
+/// # Errors
+///
+/// `InvalidInput` with `"number_variants must be an integer from 1 through 5"`.
 pub fn circle_regions(number_variants: usize) -> Result<Vec<DynamicRegion>> {
     if !(1..=CIRCLE_RADII.len()).contains(&number_variants) {
         return Err(DesignOptError::InvalidInput(
@@ -686,8 +687,11 @@ pub fn circle_regions(number_variants: usize) -> Result<Vec<DynamicRegion>> {
 /// weighted norm term counts each product that uses a design. On `[0, 1]^2` the largest norm is `sqrt(2)`, so the
 /// weights make both terms of the same order. It shows a tradeoff; it is not a calibrated manufacturing cost.
 ///
-/// Inputs: a finite packed design of `2 k` entries and the canonical assignment of the products to `k` groups.
-/// Output: the nonnegative cost. Errors (`InvalidInput`): `"design must hold two coordinates per group"`.
+/// The design is finite with `2 k` entries; the assignment is canonical with `k` groups. The cost is nonnegative.
+///
+/// # Errors
+///
+/// `InvalidInput` with `"design must hold two coordinates per group"`.
 pub fn sharing_cost(design: ArrayView1<'_, f64>, assignment: &AssignmentScheme) -> Result<f64> {
     let groups = assignment.number_of_groups();
     if design.len() != 2 * groups {
@@ -719,7 +723,6 @@ fn weighted_norms(design: ArrayView1<'_, f64>, assignment: &AssignmentScheme, wi
 // product_family_box_optimization.
 
 /// Good intervals `[lower, upper]` of the six products of the shared-interval lesson, one row per product.
-/// DesignOptPy `SHARED_INTERVALS` holds the same values as a `(2, 6)` matrix (lower bounds first).
 pub const SHARED_INTERVALS: [[f64; 2]; 6] = [
     [1.0, 7.0],
     [2.0, 3.0],
@@ -729,7 +732,7 @@ pub const SHARED_INTERVALS: [[f64; 2]; 6] = [
     [8.0, 9.0],
 ];
 
-/// Lower box corners of the six products of the box-family lesson, one row per product. DesignOptPy `BOX_LOWER`.
+/// Lower box corners of the six products of the box-family lesson, one row per product.
 pub const BOX_LOWER: [[f64; 3]; 6] = [
     [0.2, 0.2, 0.2],
     [0.2, 0.5, 0.4],
@@ -739,7 +742,7 @@ pub const BOX_LOWER: [[f64; 3]; 6] = [
     [0.25, 0.55, 0.1],
 ];
 
-/// Upper box corners of the six products of the box-family lesson, one row per product. DesignOptPy `BOX_UPPER`.
+/// Upper box corners of the six products of the box-family lesson, one row per product.
 pub const BOX_UPPER: [[f64; 3]; 6] = [
     [0.8, 0.3, 0.7],
     [0.8, 0.6, 0.5],
@@ -750,7 +753,7 @@ pub const BOX_UPPER: [[f64; 3]; 6] = [
 ];
 
 /// Zero-based design coordinates of each component of the box-family lesson: component 1 uses `x1` and `x2`,
-/// component 2 uses `x3`. DesignOptPy `BOX_COMPONENTS`.
+/// component 2 uses `x3`.
 pub const BOX_COMPONENTS: [&[usize]; 2] = [&[0, 1], &[2]];
 
 /// Return the illustrative component cost `k / 6 + sum_g n_g ||x_g|| / (0.8 sqrt(2))` of the box-family lesson.
@@ -759,9 +762,12 @@ pub const BOX_COMPONENTS: [&[usize]; 2] = [&[0, 1], &[2]];
 /// number of groups and `n_g` the number of products in group `g`. The group-count term penalizes distinct component
 /// variants; the weighted norm term counts each product that uses a design. It is not a calibrated cost.
 ///
-/// Inputs: a finite packed design of `k w` entries and the canonical assignment of the products to `k` groups.
-/// Output: the nonnegative cost. Errors (`InvalidInput`): `"design must hold one equal block per group"` when the
-/// design length is not a positive multiple of `k`.
+/// The design is finite with `k w` entries; the assignment is canonical with `k` groups. The cost is nonnegative.
+///
+/// # Errors
+///
+/// `InvalidInput` with `"design must hold one equal block per group"` when the design length is not a positive
+/// multiple of `k`.
 pub fn box_family_cost(design: ArrayView1<'_, f64>, assignment: &AssignmentScheme) -> Result<f64> {
     let groups = assignment.number_of_groups();
     if groups == 0 || design.is_empty() || !design.len().is_multiple_of(groups) {
@@ -776,14 +782,17 @@ pub fn box_family_cost(design: ArrayView1<'_, f64>, assignment: &AssignmentSchem
 /// Return the exact minimum cost of an assignment of the box-family lesson: [`box_family_cost`] at its packed lower
 /// bounds.
 ///
-/// Theory: inside a group box with nonnegative coordinates, every coordinate is at least its lower bound, so the norm
+/// Inside a group box with nonnegative coordinates, every coordinate is at least its lower bound, so the norm
 /// `||x_g||` is smallest at the lower corner. The group-count term does not depend on the design. The sum of the group
 /// terms is therefore smallest when every block is at its lower corner, and no feasible design of the assignment
 /// costs less. The lesson boxes lie in the nonnegative orthant, so the rule holds for them.
 ///
-/// Inputs: the packed lower bounds of the assignment (one block per group in group-label order: the lower corner of
-/// each group's box intersection, every entry nonnegative) and the canonical assignment. Output: the minimum cost.
-/// Errors: those of [`box_family_cost`].
+/// `lower` holds the packed lower bounds of the assignment: one block per group in group-label order, the
+/// lower corner of each group's box intersection, every entry nonnegative.
+///
+/// # Errors
+///
+/// The errors of [`box_family_cost`].
 pub fn analytic_minimum_cost(
     lower: ArrayView1<'_, f64>,
     assignment: &AssignmentScheme,
@@ -794,21 +803,21 @@ pub fn analytic_minimum_cost(
 // Interval products of the lesson product_family_commonality_frontier.
 
 /// Explicit pattern checks of the frontier validation. Three products have seven nonempty subsets, so the budget
-/// permits every pattern. DesignOptPy `FRONTIER_CHECK_BUDGET`.
+/// permits every pattern.
 pub const FRONTIER_CHECK_BUDGET: usize = 7;
 
 /// Solver replacement for exact intervals: the proposal is the midpoint of the search bounds.
 ///
-/// Behavior: [`FamilyContinuousOptimizer::optimize`] returns `0.5 * (lower + upper)` of `request.bounds`, the common
+/// [`FamilyContinuousOptimizer::optimize`] returns `0.5 * (lower + upper)` of `request.bounds`, the common
 /// bounds of the searched subset, with `reported_iterations = Some(0)` and a short `detail`. The rule evaluates
 /// nothing, so it calls no model, draws no random number, and reads none of the iteration or evaluation limits of
 /// `request.options`, none of `request.initial_designs`, and not `request.feasibility_tolerance`: it defines its
 /// proposal by the bounds alone. The family workflow then verifies the start of the search and the proposal
 /// independently. The native score search starts at the midpoint of the search bounds, so the proposal equals the
 /// start, and the verified start is kept on this exact tie (`CheckSource::Incumbent`); each witness therefore has the
-/// reason `ScoreSearchStart`. DesignOptPy `midpoint_optimizer` gives the same witnesses with the same source.
+/// reason `ScoreSearchStart`.
 ///
-/// Theory: for one-dimensional intervals, the common bounds of a subset are exactly its intersection. The midpoint of
+/// For one-dimensional intervals, the common bounds of a subset are exactly its intersection. The midpoint of
 /// a nonempty intersection lies inside every member interval, so the rule always finds a witness when one exists.
 /// This exact case replaces a numerical solver, which would need iterations and tolerances to reach the same point.
 /// [`FamilyContinuousOptimizer::is_repeatable`] returns `true`: the output depends on the bounds only.
@@ -842,8 +851,12 @@ impl FamilyContinuousOptimizer for MidpointOptimizer {
 /// Each region is an analytical region without a score function whose declared bounds are the interval, and whose
 /// membership box is that interval (`consider_sampling_box = true`), so the box decides membership exactly.
 ///
-/// Input: finite ordered intervals `[lower, upper]` of positive width, one per product. Output: one region per
-/// interval. Errors (`InvalidInput`): an interval that is not finite, ordered, and of positive width.
+/// `bounds` holds finite ordered intervals `[lower, upper]` of positive width, one per product. The result
+/// holds one region per interval.
+///
+/// # Errors
+///
+/// `InvalidInput` for an interval that is not finite, ordered, and of positive width.
 pub fn interval_regions(bounds: &[[f64; 2]]) -> Result<Vec<DynamicRegion>> {
     bounds
         .iter()
@@ -869,9 +882,12 @@ pub fn interval_regions(bounds: &[[f64; 2]]) -> Result<Vec<DynamicRegion>> {
 /// intersection is certified infeasible, and every superset of it is pruned without a search. The search draws no
 /// random number; the fixed generator only satisfies the signature.
 ///
-/// Input: the intervals of [`interval_regions`]. Output: the validation result with the witnessed patterns, their
-/// witnesses and common bounds, the certified-infeasible and unresolved patterns, and the stop status, in level order.
-/// Errors: the input errors of [`interval_regions`] and of the validation.
+/// `bounds` follows [`interval_regions`]. The validation result holds the witnessed patterns, their witnesses
+/// and common bounds, the certified-infeasible and unresolved patterns, and the stop status, in level order.
+///
+/// # Errors
+///
+/// The input errors of [`interval_regions`] and of the validation.
 pub fn interval_commonality_frontier(bounds: &[[f64; 2]]) -> Result<CommonalityValidationResult> {
     let regions = interval_regions(bounds)?;
     let refs: Vec<&dyn CandidateRegion> = regions

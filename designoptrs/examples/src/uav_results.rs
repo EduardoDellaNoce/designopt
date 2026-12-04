@@ -1,24 +1,24 @@
-//! Saved results of the quadrotor product-family study (`uav_product_family`): the plain figure record
-//! [`UavFigureData`], its JSON form inside `Results.json`, the per-product checkpoints, and the settings record.
+//! Saved results of the quadrotor product-family study ([`crate::uav_product_family`]): the figure
+//! record [`UavFigureData`], its JSON form inside `Results.json`, the per-product checkpoints, and
+//! the settings record.
 //!
-//! Behavior: [`UavFigureData`] holds every value that a figure of `uav_figures` draws, as plain data: the product
-//! names, the economies-of-scale exponent, and per component the catalogue hull, the box, component, and compensation
-//! space of each product (polytopes as vertices and faces), the assignments of each family search with their costs,
-//! designs, and group bounds, the independent cost, the metaheuristic runs, and per product the run histories of its
-//! SSO searches. [`UavFigureData::from_study`] builds it from a completed study, with the geometry code of
-//! `uav_figures`; [`UavFigureData::to_json`] writes it with the value helpers of [`crate::run_results`], and
-//! [`UavFigureData::from_json`] reads it back with checks of every length and width that a figure relies on. A live
-//! run builds the record, saves it in `Results.json`, and draws from it; the binary option `--redraw FILE` reads it
-//! from a saved file ([`read_uav_figure_data`]) and draws the same figures. [`settings_value`], [`preview_results`],
-//! [`complete_results`], and [`checkpoint_results`] build the `settings` and `results` values of the study files.
+//! [`UavFigureData`] holds every value that a figure of [`crate::uav_figures`] draws, as plain data:
+//! the product names, the economies-of-scale exponent, per component the catalogue hull and the
+//! box, component, and compensation space of each product (polytopes as vertices and faces), the
+//! assignments of each family search, the independent cost, the metaheuristic runs, and per product
+//! the run histories of its SSO searches. A live run builds the record
+//! ([`UavFigureData::from_study`]), saves it in `Results.json` ([`UavFigureData::to_json`]), and
+//! draws from it. The binary option `--redraw FILE` reads it back ([`read_uav_figure_data`]) and
+//! draws the same figures. [`settings_value`], [`preview_results`], [`complete_results`], and
+//! [`checkpoint_results`] build the `settings` and `results` values of the study files.
 //!
-//! Theory: the live objects of a run (regions with caches, evaluators, solver records, random streams) have no file
-//! form, so the files keep their numerical outcomes. A region is saved as the polytope that the figures draw, so a
-//! saved region draws and can be inspected, but it is no classifier object; no resume path exists. One drawing path
-//! reads only this record, so a redraw gives the figures of the run, and a file that DesignOptPy writes
-//! (`uav_product_family_results.py`, the same JSON keys) redraws here too. The JSON keys are the shared contract of
-//! both implementations; a few Rust field names differ where a key is a Rust keyword (`box`) or where the Rust record
-//! already exists (`SearchRunMetrics::history` holds the key `metrics`).
+//! The live objects of a run (regions with caches, evaluators, solver records, random streams)
+//! have no file form, so the files keep their numerical outcomes. A region is saved as the polytope
+//! that the figures draw: it can be drawn and inspected, but it is no classifier, and a run cannot
+//! resume from a file. The figures read only this record, so a redraw gives the figures of the run.
+//! `--redraw` also reads the results files that DesignOptPy writes, because the JSON keys are the
+//! same. A Rust field name differs from its key where the key is a Rust keyword (`box`) or where a
+//! Rust record already exists (`SearchRunMetrics::history` holds the key `metrics`).
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -50,9 +50,9 @@ use crate::uav_product_family::{
 };
 use crate::uav_seed_search::{SeedRepairOptions, UavProblem};
 
-/// Largest number of products in the figure data: one per color of [`PRODUCT_COLORS`], because the figures give
-/// each product, and each group of an assignment, its own color. The study itself always has five products.
-/// DesignOptPy has the same bound (`MAXIMUM_PRODUCTS`).
+/// Largest number of products in the figure data: one per color of [`PRODUCT_COLORS`], because the
+/// figures give each product, and each group of an assignment, its own color. The study itself
+/// always has five products.
 pub const MAXIMUM_PRODUCTS: usize = PRODUCT_COLORS.len();
 
 /// Message of a results file without figure data.
@@ -63,8 +63,7 @@ pub const NO_FIGURE_DATA: &str =
 ///
 /// With two coordinates it has one face, the vertex indices in boundary order without a repeated vertex (the outline
 /// closes implicitly). With three coordinates it has one face per facet, the facet vertices in drawing order
-/// (merged coplanar triangles, angular order). The drawing path draws only the faces; it computes no hull.
-/// DesignOptPy `Polytope` has the same fields.
+/// (merged coplanar triangles, angular order). The figures draw only the faces; they compute no hull.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Polytope {
     /// Extreme points, one per row, in the physical component coordinates; they set the limits of 3D axes.
@@ -116,7 +115,7 @@ pub struct FamilyGeometry {
     pub assignments: Vec<AssignmentGeometry>,
 }
 
-/// The metaheuristic (GA) runs of one component (step 6).
+/// The genetic algorithm (GA) runs of one component (step 6, the metaheuristic study).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetaheuristicSummary {
     /// Name of the component, such as `motor`.
@@ -272,18 +271,16 @@ fn search_run(mut history: SsoRunHistory) -> SearchRunMetrics {
 impl UavFigureData {
     /// Build the figure data of a completed study.
     ///
-    /// Input: the results of a completed study (P43 `UavFigureInputs`). Output: the record. Each region and catalogue
-    /// hull is reconstructed once with `region_geometry` and `catalogue_hull_geometry` (the P43 geometry); a region
-    /// without area or volume, or a hull that cannot be rebuilt, is `None`. An assignment with group bounds is
-    /// `searched`; its group bounds are the blocks of its packed bounds, with the midpoint as the start of a box group
-    /// and the commonality witness of the group members as the start of a region group. An assignment without a
-    /// verified design has the cost `+inf`. The run histories come from `box_run_history` and
-    /// `component_run_history`, with the target moved into `target_accepted_fraction`.
+    /// Each region and catalogue hull is reconstructed once with [`region_geometry`] and
+    /// [`catalogue_hull_geometry`]; a region without area or volume, or a hull that cannot be
+    /// rebuilt, is `None`. An assignment with group bounds is `searched`. A box group starts at the
+    /// midpoint of its bounds, a region group at the commonality witness of its members. An
+    /// assignment without a verified design has the cost `+inf`.
     ///
-    /// Errors: `InvalidInput("the figures need one solution space per product and one family result per
-    /// component")` when the result lists do not hold one entry per product and component;
-    /// `InvalidInput("assignment bounds must hold one box per group")` for bounds of another width; the errors of
-    /// the history conversion.
+    /// # Errors
+    ///
+    /// `InvalidInput` when the result lists do not hold one entry per product and component, or for
+    /// assignment bounds without one box per group; the errors of the history conversion.
     pub fn from_study(inputs: &UavFigureInputs<'_>) -> Result<Self> {
         let products = inputs.problem.variant_names.len();
         let all = QuadrotorComponent::all();
@@ -471,14 +468,15 @@ impl UavFigureData {
         })
     }
 
-    /// Return the JSON form of the figure data (the value of the key `figure_data` of `Results.json`).
+    /// Return the JSON form of the figure data: the value of the key `figure_data` of
+    /// `Results.json`.
     ///
-    /// Output: `{"products", "economies_of_scale_factor", "components", "search_metrics"}` with the keys of the shared
-    /// contract. Every float goes through the helpers of [`crate::run_results`], so a NaN or an infinity is a
-    /// nonfinite tag and a missing value the unavailable tag; counts and indices are JSON integers. A run history
-    /// writes the field list of `METRIC_FIELDS` of DesignOptPy: an empty series or `None` is unavailable, the counts
-    /// are integers, `time_elapsed_<stage>` follows the stage table of the kind, and the B-space counts are floats
-    /// with the NaN tag for a missing count.
+    /// The object has the keys `products`, `economies_of_scale_factor`, `components`, and
+    /// `search_metrics`. Every float goes through the helpers of [`crate::run_results`], so a NaN or
+    /// an infinity is a nonfinite tag and a missing value is the unavailable tag; counts and indices
+    /// are JSON integers. A run history writes the metric fields of its kind: an empty series or
+    /// `None` is unavailable, and `time_elapsed_<stage>` follows the stage table of the kind. The
+    /// B-space counts are floats with the NaN tag for a missing count.
     pub fn to_json(&self) -> Value {
         let components: Vec<Value> = self
             .components
@@ -529,14 +527,14 @@ impl UavFigureData {
         })
     }
 
-    /// Read figure data from its JSON form, with tags as [`crate::run_results::read_run_results`] keeps them.
+    /// Read figure data from its JSON form, with tags as [`read_run_results`] keeps them.
     ///
-    /// Input: the value of the key `figure_data` of a results file. Output: the record. Unavailable tags read as
-    /// `None` (optional fields) or as empty series (the required series of a run history); nonfinite tags read as NaN
-    /// or infinities; numbers accept JSON integers and floats.
+    /// `value` is the value of the key `figure_data` of a results file. Unavailable tags read as
+    /// `None` (optional fields) or as empty series (the required series of a run history);
+    /// nonfinite tags read as NaN or infinities; numbers accept JSON integers and floats.
     ///
-    /// Checks, with `n` products and the width `w` of a component (the number of its design columns), so a malformed
-    /// file fails here, before a redraw creates its run folder (the DesignOptPy rules of `figure_data_from_mapping`):
+    /// A malformed file fails here, before a redraw creates its run folder. The checks, with `n`
+    /// products and the width `w` of a component (the number of its design columns):
     /// - `products` holds 1 to [`MAXIMUM_PRODUCTS`] names, one per product color;
     /// - `name` is one of the five component names, and `columns` are its design columns (`component_columns`), so
     ///   `w` is 2 or 3;
@@ -550,8 +548,10 @@ impl UavFigureData {
     ///   `component`; every recorded series has one row per entry of `phase`; a B-space count is a nonnegative whole
     ///   number or the NaN tag.
     ///
-    /// Errors: `InvalidInput("the figure data of the results file is malformed at <key path>")`, with the key path of
-    /// the first failing value, such as `figure_data.components[1].spaces[0].box.lower`.
+    /// # Errors
+    ///
+    /// `InvalidInput("the figure data of the results file is malformed at <key path>")`, with the
+    /// key path of the first failing value, such as `figure_data.components[1].spaces[0].box.lower`.
     pub fn from_json(value: &Value) -> Result<Self> {
         let root = Reader::new(value, "figure_data".into());
         let products_reader = root.key("products")?;
@@ -754,8 +754,8 @@ fn assignment_value(assignment: &AssignmentGeometry) -> Value {
 
 /// Return the JSON form of the B-space counts of one product.
 ///
-/// The counts are floats, as DesignOptPy writes its float array, and a missing count is the NaN tag; the subtotal
-/// and the end of exploration are integers or the unavailable tag.
+/// The counts are floats, and a missing count is the NaN tag; the subtotal and the end of
+/// exploration are integers or the unavailable tag.
 fn series_value(series: &EvaluationSeries) -> Value {
     json!({
         "iteration_evaluations": numbers(
@@ -796,8 +796,8 @@ fn matrix_series(values: Option<&Array2<f64>>) -> Value {
 
 /// Return the JSON form of the run history of one search: `{"kind", "target_accepted_fraction", "metrics"}`.
 ///
-/// The metrics hold the field list of the DesignOptPy `METRIC_FIELDS` of the kind: the common fields, then the box
-/// interval sizes or the component measures and the padding ratio, then `time_elapsed_<stage>` for every stage of the
+/// The metrics hold the field list of the kind: the common fields, then the box interval sizes or
+/// the component measures and the padding ratio, then `time_elapsed_<stage>` for every stage of the
 /// stage table of the kind and `time_elapsed_iteration`.
 fn run_value(run: &SearchRunMetrics) -> Value {
     let history = &run.history;
@@ -1233,14 +1233,15 @@ fn read_run(reader: &Reader<'_>, kind: SsoRunKind) -> Result<Option<SearchRunMet
     }))
 }
 
-/// Read the figure data of a `Results.json` file of the study.
+/// Read the figure data of a complete run from a `Results.json` file of the study.
 ///
-/// Input: the path of the file. Output: the figure data of a complete run. The file is read with
-/// [`read_run_results`] (size limit, strict JSON, envelope and tag checks).
+/// The file is read with [`read_run_results`] (size limit, strict JSON, envelope and tag checks).
 ///
-/// Errors: the errors of [`read_run_results`]; `InvalidInput(NO_FIGURE_DATA)` ("the results file holds no figure
-/// data; it describes a preview or an unfinished run") when `results.status` is not `complete` or `figure_data` is
-/// not an object; the errors of [`UavFigureData::from_json`].
+/// # Errors
+///
+/// The errors of [`read_run_results`]; `InvalidInput` with the message [`NO_FIGURE_DATA`] when
+/// `results.status` is not `complete` or `figure_data` is not an object; the errors of
+/// [`UavFigureData::from_json`].
 pub fn read_uav_figure_data(path: &Path) -> Result<UavFigureData> {
     let document = read_run_results(path)?;
     let results = &document["results"];
@@ -1254,12 +1255,13 @@ pub fn read_uav_figure_data(path: &Path) -> Result<UavFigureData> {
 
 /// Return the effective study settings as the `settings` value of the study files.
 ///
-/// Inputs: the study options and whether the run reads a caller catalogue folder. Output: one entry per option field
-/// under its Rust name; `seed_repair` and `figures` are nested objects with every field of their records
-/// (`seed_repair.solver` holds the native sequential quadratic programming controls with their nested records, and
-/// `seed_repair.line_search` the Armijo backtracking controls; a choice without a record is its Rust variant name); a
-/// `None` value is the unavailable tag; `shape_definition` is its option name and `workers` its thread count. A catalogue folder is never
-/// written as a path: the key `catalogue` holds `"bundled"` or `"custom"`. Readers do not interpret the settings; their
+/// The object has one entry per option field under its Rust name. `seed_repair` and `figures` are
+/// nested objects with every field of their records: `seed_repair.solver` holds the native
+/// sequential quadratic programming controls with their nested records, `seed_repair.line_search`
+/// the Armijo backtracking controls, and a choice without a record is its Rust variant name. A
+/// `None` value is the unavailable tag; `shape_definition` is its option name and `workers` its
+/// thread count. A catalogue folder is never written as a path: the key `catalogue` holds
+/// `"bundled"` or `"custom"` (`custom_catalogue`). Readers do not interpret the settings, so their
 /// field names are those of this implementation.
 pub fn settings_value(options: &UavStudyOptions, custom_catalogue: bool) -> Value {
     let figures = &options.figures;
@@ -1562,15 +1564,15 @@ pub fn preview_results(problem: &UavProblem, preview: &StoredDesignPreview) -> V
 
 /// Return the `results` value of `Results.json` of a complete run.
 ///
-/// Inputs: the problem, the stored-design preview, the qualified seeds of step 1 (`5 x 13`), the seconds of each step
-/// that ran (keys `seeds`, `solution_spaces`, `family`, `compensation`, `commonality_heuristic`, `metaheuristic`,
-/// `independent`, and, after the figures, `figures`), the cost summary, and the figure data.
-/// Output: the keys of [`preview_results`] with the status `complete`, then `seeds`, `step_seconds`, `cost_summary`, and
-/// `figure_data`. `cost_summary` holds `{"individual_total", "searches": [{"kind", "total", "component_minimum",
-/// "unavailable_components", "relative_difference"}]}` with the keys of DesignOptPy: `kind` is the search name,
-/// `relative_difference` the percent difference, and `unavailable_components` the names of the components without a
-/// finite cost. The Rust study also lists the search `metaheuristic` when step 6 ran, because the binary prints it;
-/// DesignOptPy lists the box, component, and compensation searches only. Readers do not interpret `cost_summary`.
+/// `seeds` holds the qualified seeds of step 1 (`5 x 13`). `step_seconds` holds the seconds of each
+/// step that ran (keys `seeds`, `solution_spaces`, `family`, `compensation`,
+/// `commonality_heuristic`, `metaheuristic`, `independent`, and, after the figures, `figures`).
+/// The output has the keys of [`preview_results`] with the status `complete`, then `seeds`,
+/// `step_seconds`, `cost_summary`, and `figure_data`. `cost_summary` holds `{"individual_total",
+/// "searches": [{"kind", "total", "component_minimum", "unavailable_components",
+/// "relative_difference"}]}`: `kind` is the search name, `relative_difference` the percent
+/// difference, and `unavailable_components` the names of the components without a finite cost.
+/// The search `metaheuristic` is listed when step 6 ran. Readers do not interpret `cost_summary`.
 pub fn complete_results(
     problem: &UavProblem,
     preview: &StoredDesignPreview,
@@ -1619,13 +1621,17 @@ pub fn complete_results(
 
 /// Return the `results` value of the checkpoint `checkpoint-product-<p>.json` of one finished product.
 ///
-/// Inputs: the one-based product number, the product name, the qualified seeds of step 1 (`5 x 13`), and the searches
-/// of the product. Output: `{"status": "checkpoint", "product_number", "product_name", "seeds", "box": {"lower",
-/// "upper"}, "component_regions", "box_seconds", "component_seconds", "search_metrics": {"box", "component"}}`. The box
-/// has the 13 design coordinates; `component_regions` holds the five component regions as polytopes in component
-/// coordinates, in component order, or the unavailable tag for a region without area or volume; the run histories have
-/// the form of the figure data. Each checkpoint holds its own product only, so no data repeats across files.
-/// Errors: the errors of the history conversion.
+/// `product_number` is one-based, and `seeds` holds the qualified seeds of step 1 (`5 x 13`). The
+/// output is `{"status": "checkpoint", "product_number", "product_name", "seeds", "box": {"lower",
+/// "upper"}, "component_regions", "box_seconds", "component_seconds", "search_metrics": {"box",
+/// "component"}}`. The box has the 13 design coordinates; `component_regions` holds the five
+/// component regions as polytopes in component coordinates, in component order, or the
+/// unavailable tag for a region without area or volume; the run histories have the form of the
+/// figure data. Each checkpoint holds its own product only, so no data repeats across files.
+///
+/// # Errors
+///
+/// The errors of the history conversion.
 pub fn checkpoint_results(
     product_number: usize,
     product_name: &str,

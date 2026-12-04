@@ -1,4 +1,20 @@
 //! Use native differential evolution through the owned compensation objective.
+//!
+//! In solution-compensation spaces, each fixed A-space design needs a B-space (compensation) design that makes the
+//! complete design valid. The SSO crate searches the B-space with a local method by default.
+//! [`GlobalCompensationOptimizer`] replaces it with a population search, differential evolution, which can reach
+//! valid designs that a local search started at one point misses.
+//!
+//! Differential evolution ranks members by one scalar. The adapter maps each candidate to a scalar in three
+//! disjoint bands: valid candidates first, then physically feasible candidates, then physically infeasible ones.
+//! Inside the two feasible bands the scalar ranks the performance score; inside the infeasible band it ranks the
+//! physical violation. The arctangent bounds each score, so a large score cannot move a candidate into another
+//! band; equal bounded scores can tie in the replacement rule. Independently of the scalar, the adapter keeps the
+//! best candidate under the complete order: validity, physical feasibility, physical violation when both are
+//! infeasible, then performance. It returns that candidate.
+//!
+//! A finite population can miss narrow or disconnected sets of valid designs. More population work can improve
+//! discovery without guaranteeing it.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,23 +34,29 @@ use ndarray::{Array2, ArrayView1};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Explicit global compensation policy. It does not replace the SSO crate's available local default.
+/// Settings of [`GlobalCompensationOptimizer`]. The SSO crate keeps its local default; this policy applies only
+/// where a caller installs the adapter.
 #[derive(Debug, Clone)]
 pub struct GlobalCompensationOptions {
-    /// Native differential-evolution settings, including its independent objective-call budget.
+    /// Differential-evolution settings, including its own objective-call budget. Default: 24 members, 40
+    /// generations, at most 2000 objective calls, no population tolerance, and the other library defaults.
     pub global: DifferentialEvolutionOptions,
-    /// Optional bounded B-space initialization rows. Missing members use the point solver's sampler.
+    /// Initial population rows in B-space coordinates, inside the bounds. Missing members use the sampler of the
+    /// point solver. Default `None`: the `initial` design is the one given row, and the sampler draws the other
+    /// members.
     pub initial_population: Option<Array2<f64>>,
-    /// Native seed used afresh for each fixed A row. This permits reproducible paired comparisons.
+    /// Seed of a new generator for each fixed A-space design, so paired comparisons repeat. Default 0.
     pub seed: u64,
-    /// Stop the search at the first valid design. False keeps searching for a better margin.
+    /// Stop the search at the first valid design, including a valid `initial` design, which then needs no
+    /// population. False keeps searching for a better margin. Default true.
     pub stop_when_valid: bool,
-    /// Retain the native population result and its configured histories. Work summaries always remain available.
+    /// Retain the population result and its configured histories in
+    /// [`GlobalCompensationDiagnostics::global_result`]. The work counts are always kept. Default false.
     pub retain_diagnostics: bool,
 }
 
 impl Default for GlobalCompensationOptions {
-    /// Use 24 members, 40 generations, at most 2000 global objective calls, and optional local polishing.
+    /// Return the settings that the field docs of [`GlobalCompensationOptions`] state.
     fn default() -> Self {
         let mut global = DifferentialEvolutionOptions::default();
         global.population.population_size = 24;
@@ -51,35 +73,39 @@ impl Default for GlobalCompensationOptions {
     }
 }
 
-/// Latest adapter attempt. These counts are requests; the enclosing ledger counts actual admitted leaf rows.
+/// Work of the latest optimizer call.
+///
+/// The counts are requests to the objective. The SSO compensation search counts the model rows that it admits.
 #[derive(Debug, Clone)]
 pub struct GlobalCompensationDiagnostics {
-    /// Calls through CompensationObjective, including memoized requests when deterministic reuse is enabled.
+    /// Calls through `CompensationObjective`, including memoized requests when deterministic reuse is enabled.
     pub oracle_requests: usize,
-    /// Actual point-solver objective calls. Its supplied callbacks always route through CompensationObjective.
+    /// Objective calls of differential evolution. Each one is also a `CompensationObjective` request.
     pub global_objective_calls: usize,
-    /// Completed native differential-evolution generations.
+    /// Completed differential-evolution generations.
     pub global_generations: usize,
-    /// Native global stopping evidence. None means that a typed callback or configuration failure interrupted it.
+    /// Stop reason of differential evolution. `None` when the search did not run (a valid `initial` design with
+    /// [`GlobalCompensationOptions::stop_when_valid`]) or when an error interrupted it.
     pub global_stop: Option<PopulationStop>,
-    /// Whether a final owned-evidence proposal was returned. This does not establish optimality.
+    /// Whether the call returned a design. This does not establish optimality.
     pub completed: bool,
-    /// Full adapter elapsed seconds.
+    /// Wall-clock seconds of the whole call.
     pub elapsed_seconds: f64,
-    /// Optional global populations and history, using the caller's configured native retention controls.
+    /// Population result and history, with the retention settings of [`GlobalCompensationOptions::global`].
+    /// `None` without [`GlobalCompensationOptions::retain_diagnostics`].
     pub global_result: Option<PopulationResult>,
 }
 
-/// Native global search adapter with optional latest-call diagnostics.
+/// Differential-evolution search of the B-space for the SSO compensation search ([module](self)).
 #[derive(Debug, Clone, Default)]
 pub struct GlobalCompensationOptimizer {
-    /// Explicit population, initialization, polishing, and retention policy.
+    /// Population, initialization, and retention settings.
     pub options: GlobalCompensationOptions,
-    /// Evidence from the latest attempted optimizer call, including failed work-limit attempts.
+    /// Work of the latest optimizer call, also of a failed call. `None` before the first call.
     pub diagnostics: Option<GlobalCompensationDiagnostics>,
 }
 
-/// Track all owned candidate evidence without caching or charging model work a second time.
+/// Count the requests and keep the best candidate, without a cache and without a second model call.
 struct TrackedObjective<'a> {
     inner: &'a mut dyn CompensationObjective,
     requests: usize,
@@ -87,8 +113,8 @@ struct TrackedObjective<'a> {
 }
 
 impl CompensationObjective for TrackedObjective<'_> {
-    /// Request one bounded actual candidate and retain its full lexicographic evidence if better.
-    /// Propagate the original evaluation failure unchanged.
+    /// Evaluate one B-space design and keep the candidate when it is better under the complete order.
+    /// An evaluation error propagates unchanged.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<CompensationCandidate> {
         self.requests += 1;
         let candidate = self.inner.evaluate(point)?;
@@ -104,19 +130,16 @@ impl CompensationObjective for TrackedObjective<'_> {
 }
 
 impl CompensationOptimizer for GlobalCompensationOptimizer {
-    /// Search bounded finite B-space coordinates using native differential evolution.
-    /// `initial` and optional population rows use B-coordinate order. Return a proposal backed by owned actual candidate evidence.
-    /// A model failure propagates its original error.
+    /// Search the bounded finite B-space with differential evolution and return the best evaluated candidate.
     ///
-    /// Separate scalar bands prioritize satisfying candidates, then physical feasibility, then physical violation reduction.
-    /// Within a physical-feasibility band, the scalar ranks the declared performance score.
-    /// Arctangent bounds each score so score magnitude cannot overturn a class priority.
-    /// Equal compressed scores can tie in the population replacement rule, including secondary performance ties for infeasible designs.
-    /// Independently retain the best actual candidate using the complete satisfaction/physical-violation/performance ordering.
-    /// The SSO adapter independently resolves the returned proposal and performs its configured final verification.
-    /// Use `CompensationOptions.selection_policy = PhysicalViolationThenPerformance` to align its outer evidence ranking with this adapter.
+    /// `initial` and the population rows use the B-space coordinate order. The ranking follows the
+    /// [module](self). The SSO compensation search resolves the returned design and runs its configured final
+    /// verification. Set `CompensationOptions.selection_policy = PhysicalViolationThenPerformance` so that its
+    /// ranking matches this adapter. The termination is always `CustomReturned`.
     ///
-    /// A finite population can miss narrow or disconnected satisfying sets. More population work can improve discovery without guaranteeing it.
+    /// # Errors
+    ///
+    /// A model error propagates unchanged; the errors of `differential_evolution`.
     fn optimize(
         &mut self,
         objective: &mut dyn CompensationObjective,
@@ -214,8 +237,9 @@ impl CompensationOptimizer for GlobalCompensationOptimizer {
     }
 }
 
-/// Return a bounded scalar with disjoint satisfaction and physical-feasibility classes.
-/// Positive or negative infinity keeps its limiting arctangent rank. Labels always determine the class.
+/// Return the bounded ranking scalar of a candidate ([module](self)): valid in `[-4.5, -3.5]`, physically
+/// feasible in `[-2.5, -1.5]`, physically infeasible in `[-0.5, 0.5]`.
+/// An infinite score keeps its limiting arctangent rank. The labels always determine the band.
 fn population_rank(candidate: &CompensationCandidate) -> f64 {
     if candidate.valid {
         -4.0 + candidate.score.atan() / std::f64::consts::PI
@@ -226,7 +250,7 @@ fn population_rank(candidate: &CompensationCandidate) -> f64 {
     }
 }
 
-/// Compare complete actual evidence: satisfaction, physical feasibility, physical violation when needed, then performance.
+/// Compare candidates: validity, physical feasibility, physical violation when both are infeasible, then performance.
 fn compare_candidates(first: &CompensationCandidate, second: &CompensationCandidate) -> Ordering {
     (!first.valid)
         .cmp(&!second.valid)

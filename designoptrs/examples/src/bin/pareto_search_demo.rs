@@ -18,10 +18,8 @@
 //!
 //! Options (each checked before the run folder opens): `--seed N` (default 1, a nonnegative integer),
 //! `--max-iterations N` (generation limit, default 100, a nonnegative integer), and
-//! `--population-size N` (default 40, at least 2). They set all three searches, as the keywords of the
-//! DesignOptPy `pareto_search_demo`; the targets stay 0.8 and 0.82. `--help` lists the options. Native
-//! seeds do not reproduce the NumPy draws of DesignOptPy, so the archives differ; the front checks hold
-//! for every seed.
+//! `--population-size N` (default 40, at least 2). They set all three searches; the targets stay 0.8 and
+//! 0.82. `--help` lists the options. The archives change with the seed; the front checks hold for every seed.
 //! Experiment: `-- --max-iterations 200` moves the archive closer to the front and fills its gaps.
 //! "Feasible" in this lesson refers to the constraint and the bounds of the optimization problem only.
 
@@ -50,11 +48,10 @@ const HYPERVOLUME_TARGETS: [f64; 2] = [0.8, 0.82];
 
 /// Return one search of the demo as an object of the `results` part of `Results.json`.
 ///
-/// Input: one search and its front check. Output: the keys of DesignOptPy: `status` (text),
-/// `solver_success` and `useful_completion` (Booleans), `feasible` (Boolean, or the unavailable tag when
-/// the final check was unavailable), `archive_size` (the archive designs, an integer), and
-/// `front_design_deviation`, `front_residual`, `archive_hypervolume`, and `final_hypervolume` (floats, or
-/// the unavailable tag for an empty archive or a search without a target).
+/// Input: one search and its front check. Output: the keys `status` (text), `solver_success` and `useful_completion`
+/// (Booleans), `feasible` (Boolean, or the unavailable tag when the final check was unavailable), `archive_size` (the
+/// archive designs, an integer), and `front_design_deviation`, `front_residual`, `archive_hypervolume`, and
+/// `final_hypervolume` (floats, or the unavailable tag for an empty archive or a search without a target).
 fn search_record(demo: &ParetoDemoResult) -> Value {
     json!({
         "status": demo.status,

@@ -4,6 +4,35 @@
 //! convergence views in `sphere_metrics/`, and `Results.json` in a new run folder below `RESULTS`, then opens the
 //! figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
 //! `--help` lists the options.
+//!
+//! Part 1, the disk: a design `[x1, x2]` is good when `x1^2 + x2^2 <= 1`. The search starts at the origin in
+//! `[-1.2, 1.2]^2`. The largest square inside the circle has the half-width `1/sqrt(2)` and the area 2.
+//!
+//! Part 2, the sphere: a design `[x1, x2, x3]` is good when its distance from the origin is at most 5. The search
+//! starts at `[3, 0, 0]` in `[-6, 6]^3` with 100 samples and 20 exploration and 20 consolidation iterations. The
+//! search grows a box around a good design in the exploration phase and trims faces until the sampled bad designs
+//! are outside. In two variables, the square `[-2, 2]^2` can grow to `[-4, 4]^2` inside the disk of radius 5; its
+//! corner `(4, 4)` has the squared distance 32 > 25, and the rectangle `[-3, 3] x [-4, 4]` is one good trim with
+//! corners on the circle and area 48. The consolidation phase samples again and trims without growth. A completed
+//! search does not establish purity or convergence, because its samples are finite.
+//!
+//! Analytic cube: a centered cube with the half-width `a` has its farthest corner at the distance `sqrt(3) * a`,
+//! so `a = 5/sqrt(3) = 2.8868` and the volume is `(10/sqrt(3))^3 = 192.4501`. No box inside the ball is larger.
+//!
+//! The comparison table prints the volume, the reference, their ratio, and the sampled purity of 10000 new uniform
+//! designs in each box, drawn from separate generators (seeds 912 and 913), so validation never reuses the search
+//! evidence. Without physical feasibility requirements the acceptable designs are the good designs, and a box
+//! volume is exact, so a ratio above one proves that the box holds bad designs, even when its sampled purity is
+//! close to one. Sampled purity is a Monte Carlo estimate with the standard error `sqrt(p * (1 - p) / n)`, at most
+//! 0.005 for 10000 designs; a purity of one does not prove that every design in the box is good.
+//!
+//! Projections (saved runs): each panel varies one coordinate pair over the design space and draws the third
+//! coordinate inside the returned box. The designs continue the generator of the sphere search after the search,
+//! so the projection count never changes the box. A projection is a view: other completions of the two displayed
+//! coordinates can have other labels.
+//!
+//! Both searches start from the seed 12, so a change of one search's options cannot change the other search. A saved
+//! run also retains the history of both searches for `Results.json`; retention never changes a search.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -33,7 +62,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde_json::json;
 
-/// Seed of both searches. Native seeds do not reproduce NumPy samples.
+/// Seed of both searches.
 const SEED: u64 = 12;
 /// Radius of the ball of good designs in the sphere part.
 const SPHERE_RADIUS: f64 = 5.0;
@@ -47,8 +76,8 @@ const PROJECTION_PAIRS: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
 /// Return the deficit `(distance - 5) / 5` of each finite three-column design row.
 ///
 /// The distance is the Euclidean distance from the origin. A design is good when its deficit is at most zero,
-/// so the good designs fill the ball of radius 5. The division by the limit magnitude 5 is the normalization of
-/// the DesignOptPy `MappingEvaluator`, so `[3, 4, 0]` gives 0 and `[6, 0, 0]` gives 0.2 in both languages.
+/// so the good designs fill the ball of radius 5. The division by the limit magnitude 5 normalizes the deficit, so
+/// `[3, 4, 0]` gives 0 and `[6, 0, 0]` gives 0.2.
 /// There is no physical feasibility requirement.
 fn sphere_distance(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     let deficits = Array2::from_shape_fn((samples.nrows(), 1), |(row, _)| {
@@ -62,36 +91,6 @@ const USAGE: &str = "Grow and trim a box inside a disk and a box inside a sphere
      of good designs, and compare each with its analytic reference.";
 
 /// Search a box in the unit disk and a box in the radius-5 sphere, then compare both with their analytic references.
-///
-/// Part 1, the disk: a design `[x1, x2]` is good when `x1^2 + x2^2 <= 1`. The search starts at the origin in
-/// `[-1.2, 1.2]^2`. The largest square inside the circle has the half-width `1/sqrt(2)` and the area 2.
-///
-/// Part 2, the sphere: a design `[x1, x2, x3]` is good when its distance from the origin is at most 5. The search
-/// starts at `[3, 0, 0]` in `[-6, 6]^3` with 100 samples and 20 exploration and 20 consolidation iterations. The
-/// search grows a box around a good design in the exploration phase and trims faces until the sampled bad designs
-/// are outside. In two variables, the square `[-2, 2]^2` can grow to `[-4, 4]^2` inside the disk of radius 5; its
-/// corner `(4, 4)` has the squared distance 32 > 25, and the rectangle `[-3, 3] x [-4, 4]` is one good trim with
-/// corners on the circle and area 48. The consolidation phase samples again and trims without growth. A completed
-/// search does not establish purity or convergence, because its samples are finite.
-///
-/// Analytic cube: a centered cube with the half-width `a` has its farthest corner at the distance `sqrt(3) * a`,
-/// so `a = 5/sqrt(3) = 2.8868` and the volume is `(10/sqrt(3))^3 = 192.4501`. No box inside the ball is larger.
-///
-/// The comparison table prints the volume, the reference, their ratio, and the sampled purity of 10000 new uniform
-/// designs in each box, drawn from separate generators (seeds 912 and 913), so validation never reuses the search
-/// evidence. Without physical feasibility requirements the acceptable designs are the good designs, and a box
-/// volume is exact, so a ratio above one proves that the box holds bad designs, even when its sampled purity is
-/// close to one. Sampled purity is a Monte Carlo estimate with the standard error `sqrt(p * (1 - p) / n)`, at most
-/// 0.005 for 10000 designs; a purity of one does not prove that every design in the box is good.
-///
-/// Projections (saved runs): each panel varies one coordinate pair over the design space and draws the third
-/// coordinate inside the returned box. The designs continue the generator of the sphere search after the search,
-/// so the projection count never changes the box. A projection is a view: other completions of the two displayed
-/// coordinates can have other labels.
-///
-/// Both searches start from the seed 12, so a change of one search's options cannot change the other search.
-/// Native seeds do not reproduce the NumPy samples of the DesignOptPy lesson, so the boxes differ. A saved run also
-/// retains the history of both searches for `Results.json`; retention never changes a search.
 fn main() -> Result<()> {
     let started = Instant::now();
     let Some(mut run) = RunOptions::from_env(
@@ -105,7 +104,7 @@ fn main() -> Result<()> {
     else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records, so the SSO iteration records appear live here too.
+    // Show INFO records, so the SSO iteration records appear live in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     // The search records of `Results.json` need the history of every iteration.

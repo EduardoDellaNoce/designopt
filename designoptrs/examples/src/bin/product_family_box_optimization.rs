@@ -19,12 +19,11 @@
 //!
 //! A plain run saves `Console Output.txt` and `box_family_designs.svg` (the component-1 boxes and the verified group
 //! designs of each costed component-1 assignment) into a new run folder
-//! `RESULTS/product_family_box_optimization/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens the figure
-//! index. `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY` replaces
-//! `RESULTS` as the parent of the run folder. Options: `--number-variants N` (1 to 6, default 3),
-//! `--evaluation-budget N` (processed assignments across both components, component 1 first; default 4), and
-//! `--solver-iterations N` (iteration limit of native sequential quadratic programming in each cost subproblem;
-//! default 5). `--help` lists them.
+//! `RESULTS/product_family_box_optimization/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens the figure index.
+//! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS`
+//! as the parent of the run folder. Options: `--number-variants N` (1 to 6, default 3), `--evaluation-budget N`
+//! (processed assignments across both components, component 1 first; default 4), and `--solver-iterations N` (iteration
+//! limit of sequential quadratic programming in each cost subproblem; default 5). `--help` lists them.
 //!
 //! Printed product and component numbers are one-based ("product 1", "component 1"). Arrays, pattern masks,
 //! coordinate indices, and assignment group labels are zero-based, as the library returns them; mask `101` selects
@@ -53,7 +52,7 @@ use ndarray::{Array1, Array2, ArrayView1, Axis};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Domain message of `--number-variants`, the DesignOptPy message of `number_variants`.
+/// Domain message of `--number-variants`.
 const VARIANTS_MESSAGE: &str = "number_variants must be an integer from 1 through 6";
 /// Domain message of `--evaluation-budget`.
 const BUDGET_MESSAGE: &str = "evaluation_budget must be a nonnegative integer";
@@ -68,7 +67,7 @@ struct Arguments {
     number_variants: usize,
     /// Processed assignments across both components.
     evaluation_budget: usize,
-    /// Positive iteration limit of the native sequential quadratic programming solves.
+    /// Positive iteration limit of the sequential quadratic programming solves.
     solver_iterations: usize,
     run: RunOptions,
 }
@@ -165,7 +164,7 @@ fn main() -> Result<()> {
     };
     let count = arguments.number_variants;
     let mut run = arguments.run;
-    // The DesignOptPy counterpart displays INFO records, so library INFO records appear here too.
+    // Show library INFO records in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let boxes: Vec<DesignBox> = (0..count)
@@ -197,8 +196,8 @@ fn main() -> Result<()> {
     let mut lower = Vec::new();
     let mut upper = Vec::new();
     for (result, coordinates) in commonality.iter().zip(&components) {
-        // `box_commonality` lists every tested pattern. An empty intersection (`None`) is infeasible and left out, as
-        // DesignOptPy lists the feasible patterns only; the library order of the others stays.
+        // `box_commonality` lists every tested pattern. An empty intersection (`None`) is infeasible and left out, so
+        // the lesson lists the feasible patterns only; the library order of the others stays.
         let mut rows = Vec::new();
         let mut low = Vec::new();
         let mut high = Vec::new();
@@ -257,7 +256,7 @@ fn main() -> Result<()> {
     let heuristic = group_boxes(&boxes, Some(&components))?;
 
     // Step 4: optimize the assignments of both components with one shared budget. The prepared bounds are the group
-    // intersections, so each solve starts at their midpoint. Native sequential quadratic programming draws nothing;
+    // intersections, so each solve starts at their midpoint. Sequential quadratic programming draws nothing;
     // the seeded generator only satisfies the signature. The method is named explicitly, because the `Default` of
     // `ContinuousSearchOptions` is differential evolution.
     let assignments: Vec<Vec<AssignmentScheme>> = vectorization

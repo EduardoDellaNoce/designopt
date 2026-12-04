@@ -1,4 +1,12 @@
 //! Find shared beam-height choices for three product variants using interval intersections and native region search.
+//!
+//! Each variant accepts a permissible interval of beam heights. Variants whose intervals overlap can share
+//! one height, so a product family needs as few distinct heights as the intervals allow. In one dimension,
+//! a greedy grouping of the intervals finds and certifies the minimum group count: here two groups, where
+//! the first two variants share `[0.03, 0.04]` m. A numerical region search then finds a shared height of
+//! the first two variants and verifies it. A search that finds no shared height does not prove that none
+//! exists. The intervals are assumed inputs; their geometry does not establish structural suitability.
+//!
 //! From `designoptrs`: `cargo run -p designopt-examples --bin application_product_family -- --diagnostics`.
 //!
 //! A plain run saves `Console Output.txt` and the interval figure (SVG) into a new run folder
@@ -26,10 +34,8 @@ use rand_chacha::ChaCha8Rng;
 const USAGE: &str = "Find shared beam-height choices for three product \
      variants using interval intersections and native region search.";
 
-/// Group three permissible beam-height intervals in metres, then verify a common design for the first two variants.
-/// Intervals are assumed application inputs. Their geometry does not establish structural suitability.
-/// One-dimensional greedy interval grouping certifies the minimum group count. General numerical search misses do not certify infeasibility.
-/// Save the three permissible intervals as an SVG figure in the run folder.
+/// Group three permissible beam-height intervals in metres, verify a common design for the first two
+/// variants, and save the three intervals as an SVG figure.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),

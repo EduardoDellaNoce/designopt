@@ -1,14 +1,13 @@
 //! Shared reference comparisons and results-file records of the tutorial lessons.
 //!
-//! Behavior: the lessons print one reference comparison table with [`say_reference_comparisons`] and build
+//! The lessons print one reference comparison table with [`say_reference_comparisons`] and build
 //! the values of `Results.json` ([`crate::run_results`]) with the record builders of this module. A
 //! comparison row ([`ReferenceComparison`]) holds the volume of a computed region, the volume of its
 //! analytic reference, their ratio, and the sampled purity of new validation designs. The builders return
 //! `serde_json::Value` objects whose counts are JSON integers and whose floats come from the
 //! [`crate::run_results`] helpers, so a missing or nonfinite measure is the unavailable tag and never zero.
-//! DesignOptPy has the same builders with the same names and keys (`examples/tutorials/_lesson_records.py`).
 //!
-//! Theory: a reference comparison sets a computed region beside the largest good region of the same shape,
+//! A reference comparison sets a computed region beside the largest good region of the same shape,
 //! when the problem has such an analytic reference. Without physical feasibility requirements, the
 //! acceptable designs are the good designs. Then a ratio above one of an exact volume, such as a box volume,
 //! proves that the region holds bad designs, so a larger region is not a better region. A Monte Carlo volume
@@ -52,19 +51,23 @@ pub struct ReferenceComparison {
 
 /// Return one comparison row from a region measure, a reference, and validation labels.
 ///
-/// Inputs: `name`, the region label; `volume`, a finite, nonnegative region measure or `None` when
-/// unavailable; `reference_volume`, a finite, positive analytic reference measure or `None` without a
-/// reference; `labels`, the acceptance label of each evaluated validation design, at most
-/// `validation_sample_count` labels (an empty slice gives the purity `None`); `validation_sample_count`, the
-/// requested number of validation designs; `useful`, the usefulness label of each evaluated validation design,
-/// aligned with `labels`, or `None` when the lesson does not label usefulness.
+/// - `name`: the region label.
+/// - `volume`: a finite, nonnegative region measure, or `None` when unavailable.
+/// - `reference_volume`: a finite, positive analytic reference measure, or `None` without a reference.
+/// - `labels`: the acceptance label of each evaluated validation design, at most `validation_sample_count` labels.
+///   An empty slice gives the purity `None`.
+/// - `validation_sample_count`: the requested number of validation designs.
+/// - `useful`: the usefulness label of each evaluated validation design, aligned with `labels`, or `None` when
+///   the lesson does not label usefulness.
 ///
-/// Output: the row. `volume_ratio` is `volume / reference_volume` when both are available, `purity` the
-/// fraction of `true` labels, and `useful_fraction` the fraction of `true` usefulness labels when `useful` is
-/// given and nonempty. A missing value stays `None`: a ratio or a purity is never invented for missing
-/// evidence, and zero never stands for unavailable.
+/// `volume_ratio` is `volume / reference_volume` when both are available, `purity` the fraction of `true` labels,
+/// and `useful_fraction` the fraction of `true` usefulness labels when `useful` is given and nonempty. A missing
+/// value stays `None`: a ratio or a purity is never invented for missing values, and zero never stands for
+/// unavailable.
 ///
-/// Errors (`InvalidInput`): `volume must be finite and nonnegative; received {volume}`,
+/// # Errors
+///
+/// `InvalidInput`: `volume must be finite and nonnegative; received {volume}`,
 /// `reference_volume must be finite and positive; received {value}`,
 /// `labels hold {n} designs, more than validation_sample_count {count}`, and
 /// `useful must hold one label per validation design`.
@@ -124,21 +127,21 @@ fn true_fraction(labels: &[bool]) -> Option<f64> {
 
 /// Print the reference comparison table of the rows through the console record of a run.
 ///
-/// Behavior: the function prints a blank line, the header
+/// The function prints a blank line, the header
 /// `Size and sampled purity of the result (N uniform validation samples per region)`, the column names
 /// Region, Volume, Reference, Ratio, and Purity, one line per row, and a blank line. Volume and reference use
-/// four significant digits (`format_general(value, 4)`, the `%.4g` text of DesignOptPy), the ratio three
+/// four significant digits (`format_general(value, 4)`, the `%.4g` format), the ratio three
 /// decimals, and the purity four decimals. A row without a reference prints `none` for the reference and `-`
 /// for the ratio; an unavailable volume or purity prints `-`. When at least one row has a reference, two lines
 /// that explain the ratio follow the rows: a ratio above 1 proves bad designs only for an exact volume, because
-/// a Monte Carlo volume estimate can exceed the reference by sampling error alone. The text equals the
-/// DesignOptPy table for the same numbers.
+/// a Monte Carlo volume estimate can exceed the reference by sampling error alone. Every line goes to the console
+/// and to `Console Output.txt`. `rows` must share one `validation_sample_count`, because the header states one
+/// count.
 ///
-/// Inputs: `out`, the run output; `rows`, nonempty rows that share one `validation_sample_count`, because the
-/// header states one count. Output: nothing; every line goes to the console and to `Console Output.txt`.
+/// # Errors
 ///
-/// Errors (`InvalidInput`): `rows must not be empty` and `rows must share one validation_sample_count`, before
-/// any line is printed.
+/// `InvalidInput`: `rows must not be empty` and `rows must share one validation_sample_count`, before any line is
+/// printed.
 pub fn say_reference_comparisons(out: &RunOutput, rows: &[ReferenceComparison]) -> Result<()> {
     let Some(first) = rows.first() else {
         return Err(invalid("rows must not be empty".into()));
@@ -190,8 +193,8 @@ pub fn say_reference_comparisons(out: &RunOutput, rows: &[ReferenceComparison]) 
 
 /// Return the bounds of a box as a results-file record.
 ///
-/// Input: a box. Output: `{"lower": [...], "upper": [...]}` with one float per variable; an infinite bound is
-/// its nonfinite tag.
+/// The record is `{"lower": [...], "upper": [...]}` with one float per variable; an infinite bound is its
+/// nonfinite tag.
 pub fn bounds_record(design_box: &DesignBox) -> Value {
     object([
         ("lower", numbers(design_box.lower().iter().copied())),
@@ -201,19 +204,20 @@ pub fn bounds_record(design_box: &DesignBox) -> Value {
 
 /// Return the search record of a box search for the results file.
 ///
-/// Input: a completed box search that retained its history (`BoxSsoOptions::retain_history`). The history
-/// comes from `designopt_sso::batch::postprocess_box`.
+/// The search must have retained its history (`BoxSsoOptions::retain_history`). The history comes from
+/// `designopt_sso::batch::postprocess_box`.
 ///
-/// Output: an object with `termination_reason` and `termination_reasons` (the hyphenated text values, such as
+/// The record holds `termination_reason` and `termination_reasons` (the hyphenated text values, such as
 /// `consolidation-complete`), `iterations` (`n_iterations`), `evaluated_rows` (both JSON integers),
 /// `final_measure` (unavailable when it is not finite), `box` ([`bounds_record`] of the returned box), and
 /// `history` with one list entry per iteration: `phase` (`exploration` or `consolidation`), `evaluations`
 /// (evaluated rows), `purity` (acceptable fraction of the evaluated rows before trimming), and
-/// `measure_before_trim` and `measure_after_trim` (unavailable when not finite). The keys equal those of
-/// DesignOptPy.
+/// `measure_before_trim` and `measure_after_trim` (unavailable when not finite).
 ///
-/// Errors: `InvalidInput` (`box search record requires retained history`) when the run retained no history;
-/// the errors of `postprocess_box`.
+/// # Errors
+///
+/// `InvalidInput` (`box search record requires retained history`) when the run retained no history, and the
+/// errors of `postprocess_box`.
 pub fn box_search_record(result: &BoxOptimizationResult) -> Result<Value> {
     let metrics = postprocess_box(result)?;
     let Some(history) = metrics.history else {
@@ -255,18 +259,20 @@ pub fn box_search_record(result: &BoxOptimizationResult) -> Result<Value> {
 
 /// Return the search record of a component search for the results file.
 ///
-/// Input: a completed component search that retained its iterations (`ComponentSsoOptions::retain_iterations`).
+/// The search must have retained its iterations (`ComponentSsoOptions::retain_iterations`).
 /// The history comes from `designopt_sso::batch::postprocess_components`.
 ///
-/// Output: the keys of [`box_search_record`] without `box`, plus `component_indices` (the zero-based design
+/// The record holds the keys of [`box_search_record`] without `box`, plus `component_indices` (the zero-based design
 /// variables of each component, for example `[[0, 2], [1]]`) and `component_measures` (one entry per
 /// component: `final_component_measures[i].value`, unavailable when absent or not finite). When the initial
 /// measurement was unavailable, `final_component_measures` is empty, and every component measure is
 /// unavailable; the builder estimates no new measure. `final_measure` and the history measures are
 /// unavailable when absent or not finite.
 ///
-/// Errors: `InvalidInput` (`component search record requires retained iterations`) when the run retained no
-/// iterations; the errors of `postprocess_components`.
+/// # Errors
+///
+/// `InvalidInput` (`component search record requires retained iterations`) when the run retained no
+/// iterations, and the errors of `postprocess_components`.
 pub fn component_search_record(result: &ComponentOptimizationResult) -> Result<Value> {
     let metrics = postprocess_components(result)?;
     let Some(history) = metrics.history else {
@@ -325,7 +331,7 @@ pub fn component_search_record(result: &ComponentOptimizationResult) -> Result<V
 
 /// Return one comparison row as a results-file record.
 ///
-/// Input: a comparison row. Output: an object with the keys `name`, `volume`, `reference_volume`,
+/// The record holds the keys `name`, `volume`, `reference_volume`,
 /// `volume_ratio`, `purity`, and `validation_sample_count` (a JSON integer), and `useful_fraction` only when it
 /// is available. Unavailable values are the unavailable tag.
 pub fn comparison_record(row: &ReferenceComparison) -> Value {
@@ -350,7 +356,7 @@ pub fn comparison_record(row: &ReferenceComparison) -> Value {
 
 /// Return replicate statistics as a results-file record.
 ///
-/// Input: statistics from `descriptive_statistics` or `paired_difference_statistics`. Output: an object with
+/// `statistics` comes from `descriptive_statistics` or `paired_difference_statistics`. The record holds
 /// the keys `count` and `missing` (JSON integers) and `mean`, `sample_variance`, `standard_error`, `minimum`,
 /// and `maximum`; an unavailable estimate is the unavailable tag.
 pub fn statistics_record(statistics: &DescriptiveStatistics) -> Value {
@@ -384,9 +390,8 @@ struct HistoryEntry {
 
 /// Return the per-iteration history lists of a search record.
 ///
-/// Input: the iterations in order. Output: an object with the lists `phase`, `evaluations`, `purity`,
-/// `measure_before_trim`, and `measure_after_trim`. A nonfinite or missing measure is unavailable; a NaN
-/// purity keeps its nonfinite tag, as DesignOptPy writes it.
+/// The object holds the lists `phase`, `evaluations`, `purity`, `measure_before_trim`, and `measure_after_trim`,
+/// in iteration order. A nonfinite or missing measure is unavailable; a NaN purity keeps its nonfinite tag.
 fn history_record(entries: impl Iterator<Item = HistoryEntry>) -> Value {
     let (mut phase, mut evaluations, mut purity, mut before, mut after) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -408,22 +413,21 @@ fn history_record(entries: impl Iterator<Item = HistoryEntry>) -> Value {
 
 /// Return a measure as a results-file value: the float when it is finite, otherwise the unavailable tag.
 ///
-/// A missing, NaN, or infinite measure is unavailable evidence, the rule of DesignOptPy `_optional_measure`.
+/// A missing, NaN, or infinite measure is unavailable.
 fn finite_measure(value: Option<f64>) -> Value {
     optional_number(value.filter(|measure| measure.is_finite()))
 }
 
 /// Return the text value of a box-search termination reason, such as `consolidation-complete`.
 ///
-/// Input: a reason. Output: its hyphenated serialized name, which equals the DesignOptPy value that the lessons
-/// print and save. The reasons derive kebab-case `Serialize` and have no `as_str`.
+/// The text is the hyphenated serialized name that the lessons print and save.
 pub fn box_reason_text(reason: SsoTerminationReason) -> String {
     serialized_text(serde_json::to_value(reason)).unwrap_or_else(|| format!("{reason:?}"))
 }
 
 /// Return the text value of a component-search termination reason, such as `consolidation-complete`.
 ///
-/// Input: a reason. Output: its hyphenated serialized name, which equals the DesignOptPy value.
+/// The text is the hyphenated serialized name.
 pub fn component_reason_text(reason: ComponentTerminationReason) -> String {
     serialized_text(serde_json::to_value(reason)).unwrap_or_else(|| format!("{reason:?}"))
 }

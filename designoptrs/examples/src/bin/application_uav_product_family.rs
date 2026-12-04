@@ -1,11 +1,11 @@
 //! Design a family of five quadrotor products with solution spaces, in seven steps.
-//! From designoptrs, run
+//! From `designoptrs`, run
 //! `cargo run --release -p designopt-examples --bin application_uav_product_family`.
-//! The study uses the bundled quadrotor catalogue of the `applications` module. `--catalogue-folder DIRECTORY`
-//! reads the five component facet files of DIRECTORY instead.
+//! The study uses the bundled quadrotor catalogue of [`designopt_examples::applications`].
+//! `--catalogue-folder DIRECTORY` reads the five component facet files of DIRECTORY instead.
 //! `--preview` evaluates the stored design of each product with the model, prints the responses, and runs no step.
 //!
-//! The steps follow the `uav_product_family` module of this crate:
+//! The steps follow [`designopt_examples::uav_product_family`]:
 //! 1. Seeds: check the stored start of each product and repair it when it fails.
 //! 2. Solution spaces: grow a box space and a component space around each seed.
 //! 3. Product-family design: search the assignments of each component inside the box spaces and
@@ -25,18 +25,18 @@
 //! The full study is long; the component searches of step 2 take most of the time.
 //! For a first look, add `--fast-first-run`. It runs every step with small budgets. Its regions are
 //! much smaller, so fewer products share a design, and its costs differ from the full study.
-//! Options replace single settings (see `print_usage`). `--fast-first-run` applies
+//! Options replace single settings; `--help` lists them. `--fast-first-run` applies
 //! first, so other options change its budgets.
 //!
 //! A plain run saves `Console Output.txt`, the SVG figures (for each component the solution spaces, the cost
 //! comparison, one figure per searched assignment, and the GA run distributions; for each product the convergence
-//! figures of its SSO searches and, with `--compensation`, its B-space work counts; see the `uav_figures` module),
-//! and the results files into a new run folder `RESULTS/application_uav_product_family/YYYY-MM-DD_HH-MM-SS` below
+//! figures of its SSO searches and, with `--compensation`, its B-space work counts; see
+//! [`designopt_examples::uav_figures`]), and the results files into a new run folder `RESULTS/application_uav_product_family/YYYY-MM-DD_HH-MM-SS` below
 //! the current folder, then opens the figure index. `--no-show` saves without opening the index, `--no-save` writes
 //! no file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
 //!
-//! Results files (see the `uav_results` module): after the box and component searches of each product (step 2),
-//! the run writes `checkpoint-product-<p>.json` with that product's seeds, box space, component regions, run times,
+//! Results files (see [`designopt_examples::uav_results`]): after the box and component searches of each product
+//! (step 2), the run writes `checkpoint-product-<p>.json` with that product's seeds, box space, component regions, run times,
 //! and run histories, so a later failed product keeps the finished products. A complete run writes `Results.json`
 //! after the cost summary, before the figures, with the settings, the stored-design responses, the seeds, the step
 //! times, the cost summary, and the figure data; when it draws figures, it writes the file again after them, with
@@ -45,8 +45,8 @@
 //! a saved run again into a new run folder without running any step: from `designoptrs`,
 //! `cargo run --release -p designopt-examples --bin application_uav_product_family -- --redraw
 //! RESULTS/application_uav_product_family/<timestamp>/Results.json`. The file is read and checked before the run
-//! folder exists, so a bad file creates no folder. A file that DesignOptPy writes (`uav_product_family.py`) redraws
-//! too. `--redraw` accepts the run options (`--output`, `--no-show`, `--figure-formats`) and the figure flags
+//! folder exists, so a bad file creates no folder. A `Results.json` of the DesignOptPy example `uav_product_family.py`
+//! redraws too. `--redraw` accepts the run options (`--output`, `--no-show`, `--figure-formats`) and the figure flags
 //! (`--no-case-figures`, `--figure-size`, `--no-metaheuristic-median`, `--no-metaheuristic-runtime`,
 //! `--no-cost-parameters-in-title`); every other option is a study option and an input error, also `--no-figures`,
 //! and `--no-save` is an input error because the redraw saves SVG files only.
@@ -70,7 +70,7 @@
 //!
 //! `--share-ga-assignments` lets the later GA runs of one component reuse the assignments that its
 //! earlier runs solved. The GA choices and costs stay the same, but the later runs do less work, so
-//! the step 6 run times no longer describe independent runs. It runs the GA runs in order on one thread,
+//! the step 6 run times do not describe independent runs. It runs the GA runs in order on one thread,
 //! so it cannot be combined with `--threads` above 1.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
@@ -80,11 +80,11 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use designopt_core::DesignOptError;
+use designopt_core::parallel::WorkerCount;
 use designopt_examples::applications::{
     QuadrotorComponent, bundled_quadrotor_catalogues, load_quadrotor_catalogues,
 };
-use designopt_core::DesignOptError;
-use designopt_core::parallel::WorkerCount;
 use designopt_examples::uav_figures::{FigureSelection, UavFigureInputs, write_family_figures};
 use designopt_examples::uav_product_family::{
     ComponentFamilySearch, ComponentMetaheuristic, UavStudyOptions, box_family_design,
@@ -547,7 +547,7 @@ fn print_metaheuristic(
     }
 }
 
-/// Run the seven steps for the five products and print the evidence of each step as it occurs.
+/// Run the seven steps for the five products and print the results of each step as they occur.
 /// The options and the catalogues are read before the run folder is created, so invalid input creates no folder.
 /// `--preview` stops after the stored-design lines. A saved run writes the figures of each component at its end,
 /// unless `--no-figures` is given.
@@ -637,7 +637,7 @@ fn main() -> Result<(), Error> {
         }
     );
     // Each product of step 2 and each GA run of step 6 draws from its own stream.
-    // Steps 3 to 5 and step 4 share the study stream.
+    // Steps 3, 4, and 5 share the study stream.
     let mut rng = study_stream(options.random_seed);
     let mut progress = |line: &str| say!(out, "{line}");
 

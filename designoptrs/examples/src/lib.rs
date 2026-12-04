@@ -37,49 +37,31 @@ use designopt_plotting::output::{create_run_folder, open_in_default_viewer, writ
 use designopt_plotting::{FigureFormat, SvgPlot};
 use ndarray::{Array2, ArrayView2};
 
-// Quadrotor model, fleet costs, and the bundled component catalogue of the UAV lessons.
 pub mod applications;
-// Per-run, comparison, and sensitivity figures of SSO batches (P21).
 pub mod batch_figures;
-// Progress frames of retained one-variable runs of `designopt_point::bayesian`.
 pub mod bayesian_progress;
 pub mod bead;
-// Bead-slide study: minimum-time curve, cycloid reference, and box and component solution spaces (P39).
 pub mod bead_slide_solution_spaces;
 pub mod beam_point;
 pub mod continuous_area_stiffness;
 pub mod crash_xray;
-// Model and problem records and the reference relation of the data-to-model lesson (P40).
 pub mod data_to_model;
-// Two-ellipse requirement-space model of the performance and physical feasibility ellipses (P39).
 pub mod ellipses;
 pub mod global_compensation;
-// Shared reference comparison table and results-file records of the tutorial lessons (P35).
 pub mod lesson_records;
-// Pareto search lesson with a known constrained front and its exact hypervolume (P32).
 pub mod pareto_search_demo;
-// Independent check, comparison table, and comparison figures of the point-optimization lessons (P32).
 pub mod point_lessons;
-// Stage views of retained differential-evolution, genetic-algorithm, and particle-swarm runs.
 pub mod population_stages;
-// Constructed families, the clique-policy comparison, and printed result names of the product-family lessons (P34).
 pub mod product_family_demos;
-pub mod progress_blocks;
-// Conversion of retained point and population results to the progress views of designopt-plotting (P32).
-pub mod progress_views;
-// Five worked programming demos (LP, QP, SLP, SQP, MMA) with hand-derived references (P32).
 pub mod programming_solver_demos;
+pub mod progress_blocks;
+pub mod progress_views;
 mod run_log;
-// The structured results file `Results.json` of a run folder and the helpers that build its values (P35).
 pub mod run_results;
-// Conversion of SSO results to plot inputs and the component-evolution figures (P20).
 pub mod sso_figures;
-// Movable-node truss optimization lesson, component solution-space study, and their figures (P41).
 pub mod truss_movable_nodes;
-// Figures of the quadrotor product-family study: geometry, plot inputs, and figure assembly (P43).
 pub mod uav_figures;
 pub mod uav_product_family;
-// Saved results of the UAV product-family study: figure data, checkpoints, and settings (P60).
 pub mod uav_results;
 pub mod uav_seed_search;
 
@@ -90,32 +72,33 @@ pub const CONSOLE_OUTPUT_FILE: &str = "Console Output.txt";
 pub const ARCHIVE_FOLDER: &str = "Files";
 
 /// Raster pixels per SVG pixel of the PNG copies: 200 pixels per inch at the 100 SVG pixels per inch of the
-/// figure sizes, the 200 DPI raster resolution of DesignOptPy. A 640-pixel figure gives a 1280-pixel PNG. The SVG
-/// keeps its nominal size, because a vector figure has no resolution. A figure whose copy at this scale exceeds the
-/// raster limits gets the largest scale that fits ([`RunOutput::write_svg`]).
+/// figure sizes. A 640-pixel figure gives a 1280-pixel PNG. The SVG keeps its nominal size, because a vector
+/// figure has no resolution. A figure whose copy at this scale exceeds the raster limits gets the largest scale
+/// that fits ([`RunOutput::write_svg`]).
 #[cfg(feature = "figure-export")]
 const PNG_SCALE: f64 = 2.0;
 
 /// Panel size in pixels, `[width, height]`, of the figures that keep their size: 640 x 480.
 ///
-/// The progress views, the result dashboards, the Pareto archive view, the rows of projection panels, the tile grid
-/// of tutorial 09, the side-by-side region panels of the area-stiffness study, the side-by-side panels of the
-/// mapping-parity comparison, and the truss drawings keep this size instead of a figure shape of
-/// `designopt_plotting::style::figure_size`: the panel count of a multi-panel figure sets its frame, and a truss
-/// drawing is drawn to scale. The lessons pass it where they would otherwise take the default (landscape) plot size.
+/// Multi-panel figures and to-scale drawings use this size instead of a figure shape of
+/// `designopt_plotting::style::figure_size`: the panel count of a multi-panel figure sets its frame,
+/// and a truss drawing is drawn to scale.
 pub const PANEL_SIZE: [u32; 2] = [640, 480];
 
 /// Return the height of a view that goes below a grid title inside a frame, so the titled figure keeps the frame size.
 ///
-/// Inputs: `frame`, the `[width, height]` in pixels of the saved figure, such as the 480 x 480 square shape (width 240
-/// to 8192, height 100 to 8192); `title_font_size`, the size in pixels of the title of
-/// `designopt_plotting::svg_grid_with_title`, finite and positive. Output: `frame[1]` less the title band of that
-/// grid, `ceil(title_font_size + 16)` pixels (34 pixels at 18, so 446 pixels in a 480-pixel frame). A square figure
-/// whose title is too long for one line puts a part of it into the grid title; with this view height the band takes
-/// its room inside the square instead of above it. The band comes from `designopt_plotting::svg_grid_size`, so both
-/// functions use one rule.
-/// Errors (`InvalidInput`): the errors of `svg_grid_size` for the frame size or the title size, and "the grid title
-/// leaves less than 100 pixels for the view" when the view would be shorter than the panel minimum of the grid.
+/// A square figure whose title is too long for one line puts a part of it into the grid title of
+/// `designopt_plotting::svg_grid_with_title`. With this view height, the title band takes its room inside the
+/// frame instead of above it. The band height comes from `designopt_plotting::svg_grid_size`, so both functions
+/// use one rule: `ceil(title_font_size + 16)` pixels (34 pixels at 18, so 446 pixels in a 480-pixel frame).
+///
+/// `frame` is the `[width, height]` of the saved figure in pixels (width 240 to 8192, height 100 to 8192).
+/// `title_font_size` is the title size in pixels, finite and positive. The result is `frame[1]` less the band.
+///
+/// # Errors
+///
+/// `InvalidInput` for the errors of `svg_grid_size` for the frame size or the title size, and when the view
+/// would be shorter than the 100-pixel panel minimum of the grid.
 pub fn height_below_title(frame: [u32; 2], title_font_size: f64) -> Result<u32> {
     let [_, titled] = designopt_plotting::svg_grid_size(frame, 1, 1, Some(title_font_size))?;
     let band = titled - frame[1];
@@ -173,11 +156,9 @@ pub struct RunOptions {
     pub results_folder: Option<PathBuf>,
     /// Open the figure index of a saved run at its end. Default true for a lesson with figures.
     pub show: bool,
-    /// Lowest level of library records that the run shows and records. Default `Warn`, the threshold of a
-    /// DesignOptPy example that does not call `logging.basicConfig`: the root logger then keeps its default level
-    /// WARNING, so INFO and DEBUG records are dropped. A lesson whose DesignOptPy counterpart calls
-    /// `logging.basicConfig(level=logging.INFO)` sets `Info`. The level is process-wide; the last started run sets it.
-    /// No command-line option sets it, because the DesignOptPy examples set their level in code.
+    /// Lowest level of library records that the run shows and records. Default `Warn`, so INFO and DEBUG
+    /// records are dropped. A lesson that shows live progress records sets `Info` in code; no command-line
+    /// option sets it. The level is process-wide; the last started run sets it.
     pub log_level: log::LevelFilter,
     /// Relative names of input files to copy into [`ARCHIVE_FOLDER`] of a saved run. Default empty.
     ///
@@ -187,28 +168,21 @@ pub struct RunOptions {
     pub archive_files: Vec<PathBuf>,
     /// Folders searched in order for each archive file. Default `["."]`, the current folder.
     /// Lessons set `PathBuf::from(env!("CARGO_MANIFEST_DIR"))` to archive their bundled data.
-    ///
-    /// DesignOptPy always searches the `RunArchive.root` folder before its `search_folders`.
-    /// This list replaces the default instead, so a lesson names every folder that it searches.
+    /// A list replaces the default, so a lesson names every folder that it searches.
     pub archive_search_folders: Vec<PathBuf>,
     /// File formats of each saved figure, `--figure-formats LIST` for a lesson with figures. Default `[Svg]`.
     ///
     /// The list holds distinct formats and always SVG, because the figure index shows the SVG files. With the
     /// Cargo feature `figure-export`, `Png` adds a PNG copy of each SVG at 2 raster pixels per SVG pixel (200
-    /// pixels per inch at the 100 SVG pixels per inch of the figure sizes, the 200 DPI resolution of DesignOptPy),
-    /// written next to the SVG with the same stem; a figure beyond the raster limits at that scale gets the largest
-    /// scale that fits ([`RunOutput::write_svg`]). No build writes `Pdf`: no PDF converter matches the SVG renderer of
-    /// `designopt-plotting` (see `FigureFormat::is_available`). DesignOptPy saves PNG and PDF by default
-    /// (`UavFigureOptions.formats`); SVG stays the default here, because PNG needs an optional renderer and the
-    /// system fonts.
+    /// pixels per inch), written next to the SVG with the same stem; a figure beyond the raster limits at that
+    /// scale gets the largest scale that fits ([`RunOutput::write_svg`]). No build writes `Pdf`: no PDF converter
+    /// matches the SVG renderer of `designopt-plotting` (see `FigureFormat::is_available`). SVG is the default,
+    /// because PNG needs an optional renderer and the system fonts.
     ///
-    /// `--figure-formats LIST` takes the names `svg`, `png`, and `pdf` (choice-name rule), separated by commas without spaces.
+    /// `--figure-formats LIST` takes the names `svg`, `png`, and `pdf`, separated by commas without spaces.
     /// [`RunOptions::accept`] and, for a list set in code, [`RunOptions::start`] return an input error, before
-    /// anything is created, for an empty or unknown name (`unknown figure format "gif"; --figure-formats takes svg,
-    /// png, and pdf`), a repeated name, a list without `svg` (`--figure-formats must include svg; the figure index
-    /// shows SVG files`), `png` in a build without the feature (`--figure-formats png needs the figure-export
-    /// feature: cargo run --features figure-export ...`), and `pdf`, which no build writes: its message names the
-    /// missing PDF backend and says that SVG and PNG are available.
+    /// anything is created, for an empty or unknown name, a repeated name, a list without `svg`, `png` in a
+    /// build without the feature, and `pdf`.
     pub figure_formats: Vec<FigureFormat>,
     /// True after `--no-save` or `--output`, so a second choice of the save location is an input error.
     save_choice_read: bool,
@@ -240,15 +214,17 @@ impl RunOptions {
 
     /// Read one common option, so a lesson with its own options can delegate the common ones.
     ///
-    /// Inputs: `argument` is the current command-line word. `following` yields the later words;
-    /// the function takes the DIRECTORY of `--output` from it and leaves it unchanged otherwise.
-    /// Output: `Ok(true)` when `argument` is a common option of this lesson and was applied,
-    /// `Ok(false)` when it is not, for example a lesson option or an unknown word.
-    /// A lesson rejects a word that neither it nor this function accepts.
+    /// `argument` is the current command-line word. `following` yields the later words; the function takes the
+    /// value of `--output` or `--figure-formats` from it and leaves it unchanged otherwise.
+    /// Return `Ok(true)` when `argument` is a common option of this lesson and was applied, and `Ok(false)` when it
+    /// is not, for example a lesson option or an unknown word. A lesson rejects a word that neither it nor this
+    /// function accepts.
     ///
-    /// Errors: an input error for `--output` without a directory, and for a second `--no-save`
-    /// or `--output`; for `--figure-formats` without a list, a second `--figure-formats`, and a list that breaks
-    /// the rules of [`RunOptions::figure_formats`].
+    /// # Errors
+    ///
+    /// `InvalidInput` for `--output` without a directory, a second `--no-save` or `--output`, `--figure-formats`
+    /// without a list, a second `--figure-formats`, and a list that breaks the rules of
+    /// [`RunOptions::figure_formats`].
     pub fn accept<T: Into<OsString>>(
         &mut self,
         argument: impl AsRef<OsStr>,
@@ -324,7 +300,11 @@ impl RunOptions {
     }
 
     /// Read `arguments` (the command-line words without the program name) for a lesson without its own options.
-    /// Return the changed options, or an input error for a word that is not a common option of this lesson.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a word that is not a common option of this lesson, and the errors of
+    /// [`RunOptions::accept`].
     pub fn parse<T: Into<OsString>>(
         mut self,
         arguments: impl IntoIterator<Item = T>,
@@ -344,15 +324,15 @@ impl RunOptions {
     /// Return the help text of this lesson: `usage`, an empty line, and one line for each common option that the
     /// lesson accepts.
     ///
-    /// Input: `usage`, the text that names the lesson, for example the first sentence of its file header. A lesson
-    /// with its own options ends `usage` with an empty line and one line for each of its options, so its options
-    /// come before the common ones.
+    /// `usage` names the lesson, for example with the first sentence of its file header. A lesson with its own
+    /// options ends `usage` with an empty line and one line for each of its options, so its options come before
+    /// the common ones.
     ///
-    /// Output: the text without a final line break. The option lines follow the order and the words of the options
-    /// table of the README: `--diagnostics` (only with the capability `diagnostics`), `--no-show` (only with
-    /// figures), `--no-save`, `--output DIRECTORY`, `--figure-formats LIST` (only with figures), and `--help, -h`.
-    /// Each option fills a column of 30 characters before its effect. So the text offers exactly the common options
-    /// that [`RunOptions::accept`] takes for this lesson, and the help words.
+    /// The text has no final line break. The option lines are `--diagnostics` (only with the capability
+    /// `diagnostics`), `--no-show` (only with figures), `--no-save`, `--output DIRECTORY`,
+    /// `--figure-formats LIST` (only with figures), and `--help, -h`. Each option fills a column of 30
+    /// characters before its effect. The text offers exactly the common options that [`RunOptions::accept`]
+    /// takes for this lesson.
     pub fn help_text(&self, usage: &str) -> String {
         let mut options = Vec::new();
         if self.capabilities.diagnostics {
@@ -388,16 +368,17 @@ impl RunOptions {
 
     /// Read the process arguments of the lesson `name`, which has no options of its own.
     ///
-    /// Inputs: `name`, the run name (lessons pass `env!("CARGO_BIN_NAME")`); `capabilities`, the common options that
-    /// the lesson uses; `usage`, the first lines of the help text (see [`RunOptions::help_text`]).
+    /// `name` is the run name (lessons pass `env!("CARGO_BIN_NAME")`), `capabilities` the common options that the
+    /// lesson uses, and `usage` the first lines of the help text (see [`RunOptions::help_text`]).
     ///
-    /// Output: `Ok(None)` when any process word is `--help` or `-h`. The function then prints
+    /// Return `Ok(None)` when any process word is `--help` or `-h`. The function then prints
     /// [`help_text(usage)`](Self::help_text) to standard output and checks no other word, so a help request never
-    /// starts a run, even beside an unknown word. The help prints before a run starts, so no run folder records it.
-    /// Otherwise `Ok(Some(options))` with the options of [`RunOptions::parse`].
+    /// starts a run, even beside an unknown word. No run folder records the help text.
+    /// Otherwise return `Ok(Some(options))` with the options of [`RunOptions::parse`]. No file is created.
     ///
-    /// Errors: the input errors of [`RunOptions::parse`], for example an option outside `capabilities`. No file is
-    /// created.
+    /// # Errors
+    ///
+    /// The errors of [`RunOptions::parse`], for example for an option outside `capabilities`.
     pub fn from_env(name: &str, capabilities: Capabilities, usage: &str) -> Result<Option<Self>> {
         let options = Self::new(name, capabilities);
         let words: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -435,21 +416,20 @@ impl RunOptions {
     /// backend was installed first, the function keeps it and its threshold, and library records do not reach
     /// the transcript. Nothing restores the process threshold after a run.
     ///
-    /// Differences from the DesignOptPy `RunArchive`: it attaches its file handler after it copies the archive
-    /// files, so its missing-file warning reaches the console but not `Console Output.txt`; this run records it.
-    /// `std::fs::copy` copies the file content and its permissions, not the time stamps that `shutil.copy2` keeps.
+    /// An archive copy keeps the file content and its permissions, not its time stamps.
+    /// Return the [`RunOutput`] that the lesson uses for its console lines, figures, and final step.
     ///
-    /// Output: the [`RunOutput`] that the lesson uses for its console lines, figures, and final step.
-    /// Errors:
-    /// - before anything is created: an input error for figure formats that break the rules of
-    ///   [`figure_formats`](Self::figure_formats);
-    /// - before the run folder exists: an input error for an archive name that is absolute, empty, or contains
+    /// # Errors
+    ///
+    /// - Before anything is created: `InvalidInput` for figure formats that break the rules of
+    ///   [`figure_formats`](Self::figure_formats).
+    /// - Before the run folder exists: `InvalidInput` for an archive name that is absolute, empty, or contains
     ///   `..`; for a found file that resolves outside its search folder, for example through a link; and for two
     ///   found names with the same destination, compared without letter case as on the Windows and macOS file
-    ///   systems. An I/O error when a found archive file cannot be resolved;
-    /// - an input or I/O error when the run folder cannot be created;
-    /// - an I/O error when a copy fails; the function then removes the new run folder;
-    /// - an I/O error when `Console Output.txt` cannot be created; the run folder then stays.
+    ///   systems. `Io` when a found archive file cannot be resolved.
+    /// - `InvalidInput` or `Io` when the run folder cannot be created.
+    /// - `Io` when a copy fails; the function then removes the new run folder.
+    /// - `Io` when `Console Output.txt` cannot be created; the run folder then stays.
     pub fn start(self) -> Result<RunOutput> {
         let started = Instant::now();
         check_figure_formats(&self.figure_formats)?;
@@ -513,10 +493,9 @@ impl RunOptions {
 
 /// Read the comma-separated figure formats of `--figure-formats`, such as `svg,png`.
 ///
-/// Input: the list text, with the shared names `svg`, `png`, and `pdf` (choice-name rule) and no spaces.
+/// Input: the list text, with the names `svg`, `png`, and `pdf` and no spaces.
 /// Output: the formats in list order, after the checks of [`check_figure_formats`].
-/// Errors (`InvalidInput`): an empty or unknown name, and the errors of [`check_figure_formats`]; the messages are
-/// listed at [`RunOptions::figure_formats`].
+/// Errors (`InvalidInput`): an empty or unknown name, and the errors of [`check_figure_formats`].
 fn parse_figure_formats(list: &str) -> Result<Vec<FigureFormat>> {
     let mut formats = Vec::new();
     for name in list.split(',') {
@@ -535,7 +514,7 @@ fn parse_figure_formats(list: &str) -> Result<Vec<FigureFormat>> {
 /// (`FigureFormat::is_available`).
 ///
 /// Errors (`InvalidInput`): a repeated format, a list without SVG, PNG without the feature `figure-export`, and PDF
-/// in every build; the messages are listed at [`RunOptions::figure_formats`].
+/// in every build.
 fn check_figure_formats(formats: &[FigureFormat]) -> Result<()> {
     for (index, format) in formats.iter().enumerate() {
         if formats[..index].contains(format) {
@@ -786,19 +765,19 @@ impl RunOutput {
     /// The console line is `SVG: PATH (N items; M skipped)` with `SvgPlot::plotted` and `SvgPlot::skipped`.
     /// When the figure culls back faces of closed surfaces, which `N` counts, the line adds
     /// `; K hidden back faces not drawn` (`SvgPlot::hidden_back_faces`) before the parenthesis closes.
+    ///
     /// With PNG in [`RunOptions::figure_formats`] (feature `figure-export`), the function then writes the PNG copy
     /// with the same stem, at 2 raster pixels per SVG pixel, and prints `PNG: PATH`. A PNG copy holds at most 16384
-    /// pixels per side and 16,777,216 pixels in total (`designopt_plotting::png_raster_size`). For a figure whose
-    /// copy at scale 2 exceeds these limits, the function takes the largest smaller scale that fits
-    /// (`designopt_plotting::png_fitting_scale`, a multiple of 0.01) and prints
-    /// `PNG: PATH (WxH pixels, scale S: the raster limit)`, for example
-    /// `(4890x3429 pixels, scale 1.91: the raster limit)` for a 2560 x 1795 figure. A very large figure can get a
-    /// scale below 1, so its copy has fewer pixels than the SVG. The figure index keeps listing the SVG files.
-    /// A failed PNG copy does not stop the run: the function prints `PNG: PATH not written: ERROR` with the error of
-    /// `FigureExporter::write_png` (for example a renderer panic, which that function returns as an I/O error) and
-    /// returns `Ok`, because the SVG file, the figure itself, is written.
-    /// Errors: an input error when the lesson does not declare figures, or when `file_name` is not a
-    /// relative `.svg` path inside the run folder. An I/O error when writing the SVG file fails.
+    /// pixels per side and 16,777,216 pixels in total (`designopt_plotting::png_raster_size`). A larger copy gets
+    /// the largest scale that fits, a multiple of 0.01 (`designopt_plotting::png_fitting_scale`), which can be
+    /// below 1. The line then reads `PNG: PATH (WxH pixels, scale S: the raster limit)`. A failed PNG copy does
+    /// not stop the run: the function prints `PNG: PATH not written: ERROR` and returns `Ok`, because the SVG
+    /// file, the figure itself, is written.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when the lesson does not declare figures, or when `file_name` is not a relative `.svg` path
+    /// inside the run folder. `Io` when writing the SVG file fails.
     pub fn write_svg(&self, file_name: &str, plot: &SvgPlot) -> Result<()> {
         if !self.figures {
             return Err(DesignOptError::InvalidInput(format!(
@@ -884,12 +863,14 @@ impl RunOutput {
     /// file or the new file, never a partial one. A lesson writes the file after its figures, as its last
     /// result file; [`RunOutput::finish`] writes `index.html` later.
     ///
-    /// Errors: the `InvalidInput` errors of [`run_results::run_results_document`] (a `null` value, a misused
-    /// key `state`, a `settings` or `results` value that is not an object), before any file is written. An I/O
-    /// error that names the path when the write or the rename fails; the temporary file is removed first, and a
-    /// previous `Results.json` stays unchanged.
-    ///
     /// This is [`RunOutput::write_results_as`] with the file name [`run_results::RUN_RESULTS_FILE`].
+    ///
+    /// # Errors
+    ///
+    /// The `InvalidInput` errors of [`run_results::run_results_document`] (a `null` value, a misused key `state`,
+    /// a `settings` or `results` value that is not an object), before any file is written. `Io`, naming the path,
+    /// when the write or the rename fails; the temporary file is removed first, and a previous `Results.json`
+    /// stays unchanged.
     pub fn write_results(
         &self,
         settings: serde_json::Value,
@@ -910,9 +891,11 @@ impl RunOutput {
     /// operation, so a rejected name writes nothing. Then it behaves as [`RunOutput::write_results`]: it builds
     /// and checks the document (also without a run folder), stages the text in `.<file_name>.tmp`, renames it to
     /// `<file_name>`, and prints `Results: <path>`. The run name and the elapsed time of the envelope are those of
-    /// the run. DesignOptPy `write_run_results(..., file_name=...)` applies the same name rule.
+    /// the run.
     ///
-    /// Errors: `InvalidInput("file_name must be a plain .json file name")` for another name; the errors of
+    /// # Errors
+    ///
+    /// `InvalidInput("file_name must be a plain .json file name")` for another name, and the errors of
     /// [`RunOutput::write_results`].
     pub fn write_results_as(
         &self,
@@ -966,10 +949,12 @@ impl RunOutput {
     /// When showing, the default viewer opens the index without blocking. A viewer that does not start
     /// prints a note and does not fail the run. Without SVG files or without a run folder, nothing opens.
     ///
-    /// The function then closes `Console Output.txt`, so later library records no longer reach it.
+    /// The function then closes `Console Output.txt`, so later library records do not reach it.
     ///
-    /// Errors: an I/O error when the index cannot be written, or when a line could not be appended to
-    /// `Console Output.txt` during the run.
+    /// # Errors
+    ///
+    /// `Io` when the index cannot be written, or when a line could not be appended to `Console Output.txt`
+    /// during the run.
     pub fn finish(self) -> Result<()> {
         if let Some(folder) = &self.folder {
             let timestamp = folder
@@ -1028,13 +1013,20 @@ impl Default for BeamParameters {
 
 impl BeamParameters {
     /// Map finite `[width, height]` rows, in metres, to `[mass, tip deflection, peak stress]`.
-    /// Outputs use kilograms, metres, and pascals. Nonpositive dimensions explicitly reject a row with positive infinity.
-    /// Positive parameters and finite representable arithmetic are required. No physical-feasibility channels are added.
+    ///
+    /// Outputs use kilograms, metres, and pascals. A row with a nonpositive dimension gets positive infinity in
+    /// every column, which rejects it. The response has no physical feasibility columns.
     ///
     /// A rectangular section has area `b*h` and second moment of area `b*h^3/12`.
     /// Linear beam theory gives deflection `F*L^3/(3*E*I)` and stress `6*F*L/(b*h^2)`.
     /// These formulas assume small deflection, linear elasticity, and a slender beam under a static tip load.
     /// They do not assess local buckling, joints, fatigue, or material yield after plastic deformation.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a sample matrix without two finite columns, and for a nonpositive or nonfinite length,
+    /// modulus, or density, or a negative or nonfinite force. `Numerical` when a response of a positive row is
+    /// not finite.
     pub fn map(&self, samples: ArrayView2<'_, f64>) -> Result<MappingResponse> {
         if samples.ncols() != 2 || samples.iter().any(|value| !value.is_finite()) {
             return Err(DesignOptError::InvalidInput(
@@ -1071,8 +1063,14 @@ impl BeamParameters {
 }
 
 /// Return the dimensionless unit-disk deficit `x^2 + y^2 - 1` for each finite two-column row.
-/// Nonpositive deficits satisfy the inclusive circular requirement. There are no physical-feasibility requirements.
-/// A circle provides an analytic reference for sampled regions: its largest axis-aligned inscribed square has area two.
+///
+/// Nonpositive deficits satisfy the inclusive circular requirement. There are no physical feasibility
+/// requirements. A circle provides an analytic reference for sampled regions: its largest axis-aligned
+/// inscribed square has area two.
+///
+/// # Errors
+///
+/// `InvalidInput` for a sample matrix without two finite columns.
 pub fn unit_disk(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     if samples.ncols() != 2 || samples.iter().any(|value| !value.is_finite()) {
         return Err(DesignOptError::InvalidInput(
@@ -1086,16 +1084,21 @@ pub fn unit_disk(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
 }
 
 /// Map finite `[force_1, force_2, mass, distance_1, distance_2]` rows to three crash measures.
-/// Inputs use newtons, kilograms, and metres. Shared impact speed uses metres per second.
-/// Forces, distances, and speed must be nonnegative. Mass must be positive.
-/// Return `[energy balance, peak acceleration, deformation order]` in joules, metres per second squared, and newtons.
-/// Invalid input or nonfinite computed responses return a typed error. Physical-feasibility columns are absent.
+///
+/// Inputs use newtons, kilograms, and metres; the shared impact `speed` uses metres per second.
+/// Return `[energy balance, peak acceleration, deformation order]` in joules, metres per second squared, and
+/// newtons. The response has no physical feasibility columns.
 ///
 /// The energy balance subtracts available constant-force absorption work from initial kinetic energy.
 /// A negative balance means absorption margin. It does not mean negative physical kinetic energy.
 /// Newton's second law gives peak acceleration `max(force_1, force_2) / mass`.
 /// The order signal `force_1 - force_2` is nonpositive when the first structure collapses first.
 /// This static energy model does not resolve crash dynamics. Near zero, cancellation limits balance-sign accuracy.
+///
+/// # Errors
+///
+/// `InvalidInput` for a sample matrix without five finite columns, a negative or nonfinite speed, a negative
+/// force or distance, or a nonpositive mass. `Numerical` when a response is not finite.
 pub fn crash_measures(samples: ArrayView2<'_, f64>, speed: f64) -> Result<MappingResponse> {
     if samples.ncols() != 5
         || samples.iter().any(|value| !value.is_finite())

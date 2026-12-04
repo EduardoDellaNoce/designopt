@@ -1,5 +1,4 @@
 //! Quadrotor physical responses, empirical component costs, and component catalogue boundaries.
-//! The UAV lessons of this crate use them.
 //!
 //! A design row holds 13 component properties in source units: motor (rpm/V, A, g), frame (inch, g),
 //! electronic speed controller (A, g), battery (mAh, A, g), and propeller (inch, inch, g).
@@ -24,7 +23,7 @@
 //! Catalogue membership. Each component must lie inside the convex hull of tabulated products, given
 //! as inward facet inequalities ([`CatalogueHull`]). The score of a design is the largest outward
 //! projection `-(query-facet_point).inward_normal` minus an allowance, so a nonpositive score is inside.
-//! Normals keep their stored scale, so a score is not a Euclidean distance. The default allowance
+//! Normals keep their stored scale, so a score is not a Euclidean distance. The local-roundoff allowance
 //! ([`CatalogueTolerance::LocalRoundoff`]) is a few floating-point spacings of the local projection
 //! scale, so rounding cannot move a design that lies on a facet to the outside. Every evaluation
 //! needs all five hulls: the bundled catalogue ([`bundled_quadrotor_catalogues`]), a caller folder

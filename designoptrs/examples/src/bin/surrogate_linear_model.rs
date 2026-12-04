@@ -23,9 +23,8 @@
 //!
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
 //! `--help` lists the options.
-//! The lesson draws no figure. It uses seed 4 of a `ChaCha8Rng`, the seed of the DesignOptPy lesson. Native seeds do
-//! not reproduce NumPy samples, so the printed values differ from the DesignOptPy run; the slope sums and the shifted
-//! intercepts agree within their noise.
+//! The lesson draws no figure. It uses seed 4 of a `ChaCha8Rng`. Change the seed: the individual coefficients change a
+//! lot, but the slope sums and the shifted intercepts stay within their noise.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -67,7 +66,7 @@ fn main() -> Result<()> {
     else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records, so library records at INFO appear here too.
+    // Show library INFO records in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let mut rng = ChaCha8Rng::seed_from_u64(4);

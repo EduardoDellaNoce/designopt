@@ -1,48 +1,71 @@
-//! Movable-node truss studies: the optimization lesson, the component solution-space study, and
+//! Movable-node truss studies: an optimization lesson, a component solution space study, and
 //! their shared model, limit, and figure helpers.
 //!
-//! Behavior: a movable node is a truss node whose coordinates a design chooses; the coordinates of
-//! the movable nodes are the design variables. The catalogue entries of
+//! A movable node is a truss node whose coordinates a design chooses. The coordinates of the
+//! movable nodes are the design variables, node-major. The catalogue entries of
 //! `designopt_truss::movable_node_truss_study` give the truss, its bar properties, units, start,
 //! and design spaces. The module has four parts.
 //!
-//! - Shared helpers: [`movable_node_mapping`] is the truss model as a bottom-up mapping
-//!   (displacement in the load direction, mass, and the stress of each bar, with one
-//!   structural-rejection column); [`movable_node_layout`] gives one component per movable node;
-//!   [`movable_node_requirement_limits`] sets the limits of a displacement, mass, or combined study
-//!   from the initial responses; [`movable_node_displacements`] solves the deformation of one
-//!   drawn design.
+//! - Shared helpers: [`movable_node_mapping`] is the truss model as a bottom-up mapping;
+//!   [`movable_node_layout`] gives one component per movable node;
+//!   [`movable_node_requirement_limits`] sets the limits of a study from the initial responses;
+//!   [`movable_node_displacements`] solves the deformation of one drawn design.
 //! - The optimization lesson [`run_movable_node_optimization`]: minimum displacement, minimum
 //!   mass, and the best combined margin score with a point solver.
-//! - The solution-space study [`run_movable_node_study`]: a box and planar-trimming and
-//!   corner-removal component solution spaces for up to three requirement studies, with optional
-//!   genetic-algorithm reference searches and independent validation draws.
-//! - The figures: [`movable_node_truss_figure`] draws a truss figure with its region layers, and
-//!   [`write_movable_node_figure`] saves it and, for a spatial truss, one camera turn: one GIF
-//!   file at half the figure size (Cargo feature `gif-export`, on by default), and also SVG frames
-//!   for a figure without region layers. [`movable_node_study_figures`] gives the metric and
-//!   comparison views of one study.
+//! - The solution space study [`run_movable_node_study`]: a box solution space and planar-trimming
+//!   and corner-removal component solution spaces for up to three requirement studies, with
+//!   optional genetic-algorithm reference searches and independent validation draws.
+//! - The figures: [`movable_node_truss_figure`] draws a truss with its region layers,
+//!   [`write_movable_node_figure`] saves it with one camera turn for a spatial truss, and
+//!   [`movable_node_study_figures`] gives the metric and comparison views of one study.
 //!
 //! The library prints nothing. The binaries `application_truss_movable_node_optimization` and
 //! `application_truss_movable_node_solution_spaces` print the lines that the progress callbacks
-//! send and save the figures. [`optimization_results_settings`], [`optimization_results_record`],
-//! [`study_results_settings`], and [`study_results_record`] build the `settings` and `results`
-//! objects of the `Results.json` file of the two binaries under the DesignOptPy keys; they write
-//! no file. DesignOptPy has the same studies in
-//! `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`, and
-//! `truss_movable_node_figures.py`.
+//! send and save the figures. [`optimization_results_record`] and [`study_results_record`] (with
+//! their `*_settings` companions) build the objects of their `Results.json` files.
 //!
-//! Theory: the requirement limits are the responses of the initial truss, so the initial truss
-//! lies on the boundary of every study. A component solution space is a Cartesian product of one
-//! region per movable node: each node may take any position in its own region, whatever the other
-//! nodes take, so each region lies in the coordinates of the node that it moves and is drawn at
-//! that node. Native seeds (`ChaCha8Rng`) do not reproduce NumPy samples, so the regions and the
-//! genetic-algorithm results differ from DesignOptPy; the deterministic rules (limits, scores,
-//! view angles, rotation schedule) agree with DesignOptPy reference vectors.
+//! # Theory
 //!
-//! Host difference: the Rust truss model reports near-singular geometries through its acceptance
-//! rule (`TrussError::DesignRejected` gives a rejected row) and through optional diagnostics, not
-//! through a warning record, so the minimum-mass searches print no conditioning warning.
+//! Requirement limits. The limits are the responses of the initial truss, so the initial truss
+//! lies on the boundary of every study: a good design is never more flexible or heavier than the
+//! initial truss. The lower limits 0 are physical, because displacement and mass are nonnegative.
+//! With the limits `[0, y0]`, the relative deficit of a response `y` is `max(-y / y0, y / y0 - 1)`.
+//! The bar stresses have no limits, so they are diagnostics.
+//!
+//! Combined score. A margin is a negative deficit taken with a positive sign; a margin of 0.1
+//! means a response 10 percent below the initial one. A good design gets the score
+//! `-sqrt(margin_d * margin_m)`, the negative geometric mean of its displacement and mass margins.
+//! A bad design gets the Euclidean norm of its positive deficits, and a rejected geometry `+inf`.
+//! This is the default scoring of `optimize_performance_score`.
+//!
+//! Kink at the initial truss. At the initial truss both margins are zero, so the score is 0. Near
+//! it, the score falls only along directions that lower displacement and mass together, and it
+//! rises in proportion to the step along any other direction. The score has no gradient there (a
+//! kink). A gradient method with finite differences can shorten its step below its tolerance and
+//! stop at the initial truss, although that truss is not a local minimum. The combined problem
+//! therefore starts at the minimum-displacement design: there only the mass limit can be violated,
+//! the score equals the smooth mass deficit, and it keeps falling into the good region.
+//!
+//! Component solution spaces. A component solution space is a Cartesian product of one region per
+//! movable node. Each node may take any position in its own region, whatever positions the other
+//! nodes take. Each region lies in the coordinates of the node that it moves, so the figures draw
+//! it at that node.
+//!
+//! Common random numbers. Each search method of one study starts a new ChaCha8 generator from the
+//! same seed, so the methods are compared on the same random numbers.
+//!
+//! Validation. The validation draws are uniform in a returned region; a component product is
+//! sampled one component at a time by rejection sampling. The empirical purity estimates the
+//! fraction of the region volume that holds valid designs, and its 95 percent Wilson score
+//! interval describes the finite-sample uncertainty.
+//!
+//! # Limits
+//!
+//! Each optimization result is a local optimum; a termination status does not certify a global
+//! optimum. A finite validation sample proves nothing about every design of a region. With fixed
+//! iteration counts, a search termination reason describes only the last consolidation batch.
+//! The deformation in the figures comes from a linear solve and is magnified, and the region
+//! drawings classify a grid, so they are sampled displays that certify nothing.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -113,10 +136,10 @@ pub const ROTATION_FRAMES_PER_SECOND: f64 = 30.0;
 /// direction (1280 by 960 pixels for a 2560 by 1920 figure), a quarter of the pixels.
 pub const ROTATION_GIF_SCALE: f64 = 0.5;
 
-/// The validation generator starts from `(seed + 104729) mod 2^32` by default, apart from the
-/// search draws, which start from the seed itself.
+/// Offset of the default validation seed `(seed + 104729) mod 2^32`, so the validation draws do
+/// not repeat the search draws, which start from the seed itself.
 const VALIDATION_SEED_OFFSET: u64 = 104_729;
-/// Seeds and validation seeds lie in `[0, 2^32)`, the seed domain of DesignOptPy.
+/// Seeds and validation seeds lie in `[0, 2^32)`.
 const SEED_LIMIT: u64 = 1 << 32;
 /// Legend text of the box layer of a truss figure.
 const BOX_LABEL: &str = "box solution space";
@@ -159,7 +182,12 @@ impl MovableNodeStudyKind {
         }
     }
 
-    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error for any other text.
+    /// Read a stable name (see [`Self::name`]) under the choice-name rule of
+    /// `designopt_core::choice_names`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for any other text.
     pub fn from_name(name: &str) -> Result<Self> {
         Self::ALL
             .into_iter()
@@ -173,7 +201,7 @@ impl MovableNodeStudyKind {
 }
 designopt_core::assert_choice_names!(MovableNodeStudyKind, name);
 
-/// Component method of the solution-space study.
+/// Component method of the solution space study.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MovableNodeComponentMethod {
     /// Planar trimming, `planar`: each node region is cut with planes.
@@ -194,7 +222,12 @@ impl MovableNodeComponentMethod {
         }
     }
 
-    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error for any other text.
+    /// Read a stable name (see [`Self::name`]) under the choice-name rule of
+    /// `designopt_core::choice_names`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for any other text.
     pub fn from_name(name: &str) -> Result<Self> {
         Self::ALL
             .into_iter()
@@ -216,7 +249,7 @@ impl MovableNodeComponentMethod {
 }
 designopt_core::assert_choice_names!(MovableNodeComponentMethod, name);
 
-/// Search method of one record of the solution-space study.
+/// Search method of one record of the solution space study.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MovableNodeSearchMethod {
     /// The box search, `box`.
@@ -246,9 +279,9 @@ impl MovableNodeSearchMethod {
         }
     }
 
-    /// Return the color of the method in every figure. The box is the reference against which
-    /// the component regions are compared, so it takes the neutral color; green and red stay
-    /// reserved for good and bad designs, and blue is the optimized truss.
+    /// Return the color of the method in every figure. The box is the reference of the
+    /// comparison, so it takes the neutral color; green and red stay reserved for good and bad
+    /// designs, and blue is the optimized truss.
     fn color(self) -> [u8; 3] {
         match self {
             Self::Box => NEUTRAL_COLOR,
@@ -257,7 +290,7 @@ impl MovableNodeSearchMethod {
         }
     }
 
-    /// Return the comparison marker of the method: the DesignOptPy markers `x`, `o`, and `d`.
+    /// Return the comparison marker of the method: a cross, a circle, or a thin diamond.
     fn marker(self) -> MarkerShape {
         match self {
             Self::Box => MarkerShape::Cross,
@@ -291,7 +324,7 @@ impl MovableNodeSolver {
     /// Every solver.
     pub const ALL: [Self; 2] = [Self::Sqp, Self::GeneticAlgorithm];
 
-    /// Return the stable name: `sqp` or `genetic-algorithm`, the names of DesignOptPy `solve`.
+    /// Return the stable name: `sqp` or `genetic-algorithm`.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Sqp => "sqp",
@@ -299,7 +332,12 @@ impl MovableNodeSolver {
         }
     }
 
-    /// Read a stable name (see `name`). The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error for any other text.
+    /// Read a stable name (see [`Self::name`]) under the choice-name rule of
+    /// `designopt_core::choice_names`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for any other text.
     pub fn from_name(name: &str) -> Result<Self> {
         Self::ALL
             .into_iter()
@@ -315,19 +353,17 @@ designopt_core::assert_choice_names!(MovableNodeSolver, name);
 
 /// Return the truss model of a movable-node study as a bottom-up mapping.
 ///
-/// Input: a catalogue entry of `designopt_truss::movable_node_truss_study`. Output: a closure that
-/// maps finite design rows of shape `(n_samples, n_movable_coordinates)`, node-major, to the
-/// performance columns `displacement_in_load_direction` (`study.units.length`), `mass`
-/// (`study.units.mass`), and `stress[i]` (`study.units.stress`) of every bar `i`, and one physical
-/// feasibility column: `-inf` for an accepted geometry and `+inf` for a rejected one (a
+/// The closure maps finite design rows of shape `(n_samples, n_movable_coordinates)`, node-major,
+/// to the performance columns `displacement_in_load_direction` (`study.units.length`), `mass`
+/// (`study.units.mass`), and `stress[i]` (`study.units.stress`) of every bar `i`. It adds one
+/// physical feasibility column: `-inf` for an accepted geometry and `+inf` for a rejected one (a
 /// zero-length bar, a collapsed node, or a mechanism). A rejected row has `+inf` in every
-/// performance column. A closure is a `BottomUpMapping`, so the point workflows and
-/// `MappedDesignEvaluator` take it directly.
+/// performance column. The point workflows and `MappedDesignEvaluator` take the closure directly.
+/// The model has no buckling column, because the catalogue gives no second moment of area.
 ///
-/// The closure calls `evaluate_movable_node_truss` with the bar area, the Young's modulus, and the
-/// density of the entry. No second moment of area is given, so the model has no buckling column.
-/// Errors of a call: the input and numerical errors of `evaluate_movable_node_truss`, converted to
-/// `DesignOptError`.
+/// # Errors
+///
+/// A call returns the input and numerical errors of `evaluate_movable_node_truss`.
 pub fn movable_node_mapping(
     study: &MovableNodeTrussStudy,
 ) -> impl FnMut(ArrayView2<'_, f64>) -> Result<MappingResponse> + '_ {
@@ -348,13 +384,13 @@ fn movable_node_properties(study: &MovableNodeTrussStudy) -> MovableNodeProperti
 
 /// Return one component per movable node of a movable-node study.
 ///
-/// Input: a catalogue entry. Output: component `j` holds the `d` design columns `d * j` to
-/// `d * j + d - 1` of the `j`-th movable node row, in row order, where `d` is 2 (planar) or 3
-/// (spatial). A component is a group of design variables.
+/// A component is a group of design variables. Component `j` holds the design columns `d * j` to
+/// `d * j + d - 1` of the `j`-th movable node row, where `d` is 2 (planar) or 3 (spatial).
 ///
-/// Errors: `InvalidInput("the movable-node studies need complete movable coordinate rows")` when
-/// a node row has fixed and movable (NaN) coordinates. Every movable node of the seven catalogue
-/// entries has a complete row, so the design columns of one node are contiguous.
+/// # Errors
+///
+/// `InvalidInput` when a node row has both fixed and movable (NaN) coordinates. Every catalogue
+/// entry has complete movable rows.
 pub fn movable_node_layout(study: &MovableNodeTrussStudy) -> Result<ComponentLayout> {
     let positions = study.definition.node_positions();
     let dimension = positions.ncols();
@@ -376,23 +412,17 @@ pub fn movable_node_layout(study: &MovableNodeTrussStudy) -> Result<ComponentLay
     )
 }
 
-/// Return the performance limits of one requirement study of a movable-node truss.
+/// Return the `(lower, upper)` performance limits of one requirement study.
 ///
-/// Inputs: `initial_performance`, the response row of the initial truss `[d0, m0, stress...]`
-/// with a finite positive displacement `d0` and mass `m0` and at least two entries; `kind`, the
-/// study. Output: `lower = [0, 0, -inf, ...]`, one entry per response, and `upper` with `+inf`
-/// everywhere except `upper[0] = d0` (displacement and combined studies) and `upper[1] = m0` (mass
-/// and combined studies).
+/// `initial_performance` is the response row of the initial truss `[d0, m0, stress...]`. The
+/// output has one entry per response: `lower = [0, 0, -inf, ...]`, and `upper` is `+inf` except
+/// `upper[0] = d0` (displacement and combined studies) and `upper[1] = m0` (mass and combined
+/// studies). The module documentation explains the choice (Theory, requirement limits).
 ///
-/// Errors: `InvalidInput` for a row of fewer than two entries, or a `d0` or `m0` that is not finite
-/// and positive.
+/// # Errors
 ///
-/// Theory: the limits are the responses of the initial truss, so the initial truss lies on the
-/// boundary of every study: a good design is never more flexible or heavier than the initial
-/// truss. The lower limits 0 are physical, because displacement and mass are nonnegative. They
-/// also set the normalization of the relative deficits: with the limits `[0, y0]`, the relative
-/// deficit of a response `y` is `max(-y / y0, y / y0 - 1)`. The stress columns have no limits, so
-/// they are diagnostics.
+/// `InvalidInput` for a row of fewer than two entries, or a `d0` or `m0` that is not finite and
+/// positive.
 pub fn movable_node_requirement_limits(
     initial_performance: ArrayView1<'_, f64>,
     kind: MovableNodeStudyKind,
@@ -445,18 +475,17 @@ fn study_evaluator<'s>(
     )
 }
 
-/// Return the static three-dimensional view of a spatial study from its camera position.
+/// Return the static `(azimuth, elevation)` view of a spatial study, in degrees.
 ///
-/// Input: a catalogue entry. Output: `(azimuth, elevation)` in degrees, or `None` when the entry
-/// has no camera position (every planar entry and `18-coordinate-spatial`), the initial node
-/// positions cannot be filled, or the camera sits at the target.
-///
-/// The target `c` is the center of the bounding box of the node positions at the initial design:
-/// per coordinate, `(min + max) / 2`. With `v = camera_position - c`, the azimuth is
-/// `degrees(atan2(v_y, v_x))` and the elevation is `degrees(atan2(v_z, hypot(v_x, v_y)))`. The
-/// scene views are orthographic, so only the direction from the target to the camera matters, not
-/// its distance. For `9-coordinate-spatial`, the view is about (-72.5, 30.0) degrees; for
+/// The target `c` is the center of the bounding box of the initial node positions. With
+/// `v = camera_position - c`, the azimuth is `degrees(atan2(v_y, v_x))` and the elevation is
+/// `degrees(atan2(v_z, hypot(v_x, v_y)))`. The scene views are orthographic, so only the direction
+/// of `v` matters. For `9-coordinate-spatial` the view is about (-72.5, 30.0) degrees; for
 /// `36-coordinate-spatial`, about (-65.4, 30.5) degrees.
+///
+/// Return `None` when the entry has no camera position (every planar entry and
+/// `18-coordinate-spatial`), the initial node positions cannot be filled, or the camera sits at
+/// the target.
 pub fn movable_node_view_angles(study: &MovableNodeTrussStudy) -> Option<(f64, f64)> {
     let camera = study.camera_position?;
     let positions = movable_node_positions(
@@ -487,18 +516,16 @@ pub fn movable_node_view_angles(study: &MovableNodeTrussStudy) -> Option<(f64, f
 
 /// Return the node displacements of one design, or `None` when it has no equilibrium.
 ///
-/// Inputs: a catalogue entry and one finite design of `n_movable_coordinates` values, node-major.
-/// Output: `Ok(Some(displacements))` of shape `(n_nodes, n_dimensions)` in `study.units.length`,
-/// or `Ok(None)` when the truss analysis rejects the geometry (`TrussError::DesignRejected`), for
-/// example a rejected optimum of a stochastic solver or a sampled truss with a collapsed node.
+/// `design` holds one finite value per movable coordinate, node-major. The output has shape
+/// `(n_nodes, n_dimensions)` in `study.units.length`, from a linear equilibrium solve. `Ok(None)`
+/// means that the truss analysis rejects the geometry (`TrussError::DesignRejected`), for example
+/// a sampled truss with a collapsed node. The evaluator rejects such a row instead of failing, so
+/// one rejected design does not abort the figures: the binaries draw it without deformation.
 ///
-/// Errors: the input and numerical errors of `movable_node_positions`, `TrussModel::new`, and
+/// # Errors
+///
+/// The input and numerical errors of `movable_node_positions`, `TrussModel::new`, and
 /// `analyze_truss`.
-///
-/// The function fills the movable coordinates with `movable_node_positions` and solves the linear
-/// equilibrium with `analyze_truss`. The evaluator rejects such a row instead of failing, so one
-/// rejected design must not abort the figures: the caller draws it without deformation and prints
-/// `"{what} has no equilibrium; it is drawn without deformation."`.
 pub fn movable_node_displacements(
     study: &MovableNodeTrussStudy,
     design: ArrayView1<'_, f64>,
@@ -522,9 +549,8 @@ pub fn movable_node_displacements(
 
 /// Options of the movable-node optimization lesson.
 ///
-/// `Default::default()` is the full lesson: `16-coordinate-planar` with sequential quadratic
-/// programming (SQP) and its solver default limit of 100 iterations per problem.
-/// [`MovableNodeOptimizationOptions::fast_first_run`] stops each problem after 5 iterations.
+/// `Default::default()` is the full lesson. [`MovableNodeOptimizationOptions::fast_first_run`]
+/// stops each problem after 5 iterations.
 #[derive(Debug, Clone)]
 pub struct MovableNodeOptimizationOptions {
     /// Catalogue entry. Default `16-coordinate-planar`.
@@ -537,8 +563,7 @@ pub struct MovableNodeOptimizationOptions {
     /// Largest number of model rows of each problem (`EvaluationBudget::total`). `None` (default)
     /// sets no budget.
     pub max_evaluations: Option<usize>,
-    /// Seed of the genetic algorithm, in `[0, 2^32)`. Default 4. SQP draws nothing. Native seeds do
-    /// not reproduce NumPy samples.
+    /// Seed of the genetic algorithm, in `[0, 2^32)`. Default 4. SQP draws nothing.
     pub seed: u64,
 }
 
@@ -557,9 +582,9 @@ impl Default for MovableNodeOptimizationOptions {
 }
 
 impl MovableNodeOptimizationOptions {
-    /// Return the small settings of a fast first run: at most 5 solver iterations per problem.
-    /// The other settings keep their defaults. The problems then stop at their iteration limit,
-    /// so the designs are not yet optimal.
+    /// Return the settings of a fast first run: at most 5 solver iterations per problem, other
+    /// settings at their defaults. Tradeoff: the problems stop at their iteration limit, so the
+    /// designs are not yet optimal.
     pub fn fast_first_run() -> Self {
         Self {
             max_iterations: Some(5),
@@ -567,8 +592,11 @@ impl MovableNodeOptimizationOptions {
         }
     }
 
-    /// Check every setting against its documented domain. Return an input error for a seed of
-    /// at least `2^32`. Both solvers have an iteration limit, so every `max_iterations` applies.
+    /// Check every setting against its documented domain.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a seed of at least `2^32`.
     pub fn validate(&self) -> Result<()> {
         if self.seed >= SEED_LIMIT {
             return Err(DesignOptError::InvalidInput(
@@ -634,7 +662,7 @@ pub struct MovableNodeOptimization {
     /// Responses of the initial truss: displacement, mass, and the stress of each bar.
     pub initial_performance: Array1<f64>,
     /// Minimum-displacement result over the displacement design space. Its objective is the
-    /// displacement, `None` when the budget denied the first batch, `+inf` for a rejected design.
+    /// displacement: `None` when the budget denied the first batch, `+inf` for a rejected design.
     pub displacement: MappedOptimizationResult,
     /// Minimum-mass result over the mass design space, with the objective rules of `displacement`.
     pub mass: MappedOptimizationResult,
@@ -651,8 +679,11 @@ pub struct MovableNodeOptimization {
     pub elapsed_seconds: f64,
 }
 
-/// Solve the three problems without progress output. Inputs, outputs, and errors follow
-/// [`run_movable_node_optimization_with_progress`].
+/// Solve the three problems of the lesson without progress output.
+///
+/// # Errors
+///
+/// See [`run_movable_node_optimization_with_progress`].
 pub fn run_movable_node_optimization(
     options: &MovableNodeOptimizationOptions,
 ) -> Result<MovableNodeOptimization> {
@@ -661,42 +692,23 @@ pub fn run_movable_node_optimization(
 
 /// Solve the displacement, mass, and combined problems of a movable-node truss.
 ///
-/// Behavior: evaluate the initial truss, minimize the displacement over the displacement design
-/// space and the mass over the mass design space, both from the initial truss, and then minimize
-/// the combined performance score over the displacement design space from the displacement
-/// design. After each problem, send its lines to `progress` at once: the optimum with the units of
-/// the study, then `"  status {status}, success {true|false}, {n} model evaluations."`. A combined
-/// score that is not negative (or unavailable) adds
-/// `"  The combined design did not leave the initial truss: its score is not negative."`. An
-/// unavailable objective prints `unavailable`; values use six significant digits
-/// (`format_general(value, 6)`). An error from `progress` stops the lesson and is returned.
+/// The lesson minimizes the displacement over the displacement design space and the mass over the
+/// mass design space, both from the initial truss. It then minimizes the combined score (module
+/// documentation, Theory) over the displacement design space from the minimum-displacement design,
+/// which avoids the kink of the score at the initial truss. If the displacement solve does not
+/// leave the initial truss, the combined solve starts at the kink and can stop there with score 0.
 ///
-/// Inputs: `options` (see [`MovableNodeOptimizationOptions`]). Output: the lesson record.
-/// Errors: the input errors of `options.validate()` and of [`movable_node_layout`], and the errors
-/// of the truss model and of the point workflows. An ordinary solver stop is `Ok` with its status.
+/// After each problem, `progress` receives its lines: the optimum in the units of the study, then
+/// `"  status {status}, success {true|false}, {n} model evaluations."`. A combined score that is
+/// not negative (or unavailable) adds
+/// `"  The combined design did not leave the initial truss: its score is not negative."`. Values
+/// use six significant digits; an unavailable objective prints `unavailable`.
 ///
-/// Score (theory). With the limits `[0, y0]` of a response `y`, the relative deficit is
-/// `max(-y / y0, y / y0 - 1)`: `y / y0 - 1` while `y >= y0 / 2`. A margin is a negative deficit
-/// taken with a positive sign; a margin of 0.1 means a response 10 percent below the initial one.
-/// A good design (both deficits at most zero) gets the score `-sqrt(margin_d * margin_m)`, the
-/// negative geometric mean of its margins. A bad design gets the Euclidean norm of its positive
-/// deficits, and a rejected design `+inf`. The stress columns have no limits, so they are neutral.
-/// This is the default scoring of `optimize_performance_score`.
+/// # Errors
 ///
-/// Why the combined problem starts at the displacement design. At the initial truss both margins
-/// are zero, so the score is 0. Near it, the score falls only along directions that lower
-/// displacement and mass together, and rises in proportion to the step along any other direction.
-/// The score has no gradient there; such a point is called a kink. A gradient method with finite
-/// differences can step out of the improving directions, shorten its step below its tolerance,
-/// and stop at the initial truss with score 0, although the initial truss is not a local minimum.
-/// The displacement design has a positive displacement margin; near it only the mass limit can be
-/// violated, the score equals the smooth mass deficit, and it keeps falling into the good region.
-/// The limits stay at the initial responses, so a good combined design is never more flexible or
-/// heavier than the initial truss.
-///
-/// Limits: each result is a local optimum; a termination status does not certify a global
-/// optimum. Stresses are diagnostics without limits. If the displacement solve does not leave the
-/// initial truss, the combined solve starts at the kink and can stop there with score 0.
+/// The input errors of `options.validate()` and of [`movable_node_layout`], the errors of the
+/// truss model and of the point workflows, and the first error of `progress`, which stops the
+/// lesson. An ordinary solver stop is `Ok` with its status.
 pub fn run_movable_node_optimization_with_progress(
     options: &MovableNodeOptimizationOptions,
     progress: &mut dyn FnMut(&str) -> Result<()>,
@@ -895,12 +907,11 @@ pub fn optimization_summary_table(lesson: &MovableNodeOptimization) -> String {
     table
 }
 
-/// Options of the movable-node component solution-space study.
+/// Options of the movable-node component solution space study.
 ///
-/// `Default::default()` is the full study of the DesignOptPy defaults: the 36-coordinate spatial
-/// truss, the displacement study with the box and planar trimming, and the catalogue budgets of
-/// 300 iterations per phase of 100 samples with 1000 to 10000 padding rows. It is a long run in the
-/// release build and a very long run in the debug build.
+/// `Default::default()` is the full study: the 36-coordinate spatial truss, the displacement study
+/// with the box and planar trimming, and the catalogue budgets (300 iterations per phase of 100
+/// samples). It is a long run in the release build and a very long run in the debug build.
 /// [`MovableNodeStudyOptions::fast_first_run`] uses the 4-coordinate planar truss with 10
 /// iterations per phase.
 #[derive(Debug, Clone)]
@@ -953,7 +964,7 @@ pub struct MovableNodeStudyOptions {
     /// `None` takes the catalogue value; `Some(0)` draws none. Default `Some(3)`.
     pub random_truss_count: Option<usize>,
     /// Seed of every search, of the sampled trusses, and of the genetic algorithm, in
-    /// `[0, 2^32)`. Default 4. Native seeds do not reproduce NumPy samples.
+    /// `[0, 2^32)`. Default 4.
     pub seed: u64,
     /// Iteration records sent to the progress callback. Default `Info`.
     pub iteration_log: IterationLogLevel,
@@ -991,9 +1002,9 @@ impl Default for MovableNodeStudyOptions {
 }
 
 impl MovableNodeStudyOptions {
-    /// Return the small settings of a fast first run: the 4-coordinate planar truss with 10
-    /// iterations per phase. The other settings keep their defaults. The smaller budget gives
-    /// smaller regions.
+    /// Return the settings of a fast first run: the 4-coordinate planar truss with 10 iterations
+    /// per phase, other settings at their defaults. Tradeoff: the smaller budget gives smaller
+    /// regions.
     pub fn fast_first_run() -> Self {
         Self {
             topology: MovableNodeTrussStudyName::FourCoordinatePlanar,
@@ -1002,11 +1013,14 @@ impl MovableNodeStudyOptions {
         }
     }
 
-    /// Check every setting against its documented domain. Return an input error for the first
-    /// violation: an empty or repeated study selection, a repeated component method, zero
-    /// samples, a growth rate that is not finite and nonnegative, a minimum padding above the
-    /// maximum, a zero reference population size or generation count, or a seed or validation
-    /// seed of at least `2^32`.
+    /// Check every setting against its documented domain.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for the first violation: an empty or repeated study selection, a repeated
+    /// component method, zero samples, a growth rate that is not finite and nonnegative, a minimum
+    /// padding above the maximum, a zero reference population size or generation count, or a seed
+    /// or validation seed of at least `2^32`.
     pub fn validate(&self) -> Result<()> {
         let invalid = |message: &str| Err(DesignOptError::InvalidInput(message.into()));
         let unique_studies = self
@@ -1076,7 +1090,7 @@ impl MovableNodeStudyOptions {
     reason = "Cold study records retain direct educational evidence, as in the continuous-area study."
 )]
 pub enum MovableNodeSearchResult {
-    /// Box solution-space search.
+    /// Box solution space search.
     Box(BoxOptimizationResult),
     /// Product of component regions from planar trimming or corner removal.
     Components(ComponentOptimizationResult),
@@ -1122,10 +1136,7 @@ pub struct MovableNodeSearch {
 
 /// One requirement study: its limits, its resolved budgets, and its searches.
 ///
-/// Host difference: the DesignOptPy study record also holds `sampled_designs` and
-/// `sampled_method`, because its `run()` draws the figures itself. The Rust library run draws no
-/// figure, so this record has no such fields (they would always be empty); the binary gets the
-/// same evidence from [`draw_study_trusses`].
+/// The record holds no drawn trusses; [`draw_study_trusses`] draws them for the figures.
 #[derive(Debug, Clone)]
 pub struct MovableNodeStudyRun {
     /// Requirement study.
@@ -1153,7 +1164,7 @@ pub struct MovableNodeReferenceSearch {
     pub kind: MovableNodeStudyKind,
     /// Design, objective, and solver evidence of the search.
     pub result: MappedOptimizationResult,
-    /// The explicit genetic-algorithm settings (DesignOptPy `options`), with the seed of its stream.
+    /// The explicit genetic-algorithm settings, with the seed of its stream.
     pub solver: PointSolver,
 }
 
@@ -1166,7 +1177,7 @@ pub struct StudyTrusses {
     pub designs: Array2<f64>,
 }
 
-/// The complete movable-node solution-space study.
+/// The complete movable-node solution space study.
 #[derive(Debug, Clone)]
 pub struct MovableNodeSolutionSpaceStudy {
     /// Catalogue entry: the truss, its materials, units, start, design spaces, and settings.
@@ -1185,7 +1196,7 @@ pub struct MovableNodeSolutionSpaceStudy {
     pub elapsed_seconds: f64,
 }
 
-/// One progress event of the solution-space study.
+/// One progress event of the solution space study.
 #[derive(Debug, Clone, Copy)]
 pub enum MovableNodeProgress<'a> {
     /// One printed line: a start line, a reference-search line, or an iteration record.
@@ -1194,8 +1205,11 @@ pub enum MovableNodeProgress<'a> {
     Study(&'a MovableNodeStudyRun),
 }
 
-/// Run the study without progress output. Inputs, outputs, and errors follow
-/// [`run_movable_node_study_with_progress`].
+/// Run the solution space study without progress output.
+///
+/// # Errors
+///
+/// See [`run_movable_node_study_with_progress`].
 pub fn run_movable_node_study(
     options: &MovableNodeStudyOptions,
 ) -> Result<MovableNodeSolutionSpaceStudy> {
@@ -1204,43 +1218,35 @@ pub fn run_movable_node_study(
 
 /// Compare box, planar-trimming, and corner-removal solution spaces of movable truss nodes.
 ///
-/// Behavior: evaluate the initial truss and send the study line
+/// For each enabled study (in the order displacement, mass, displacement and mass), the run sets
+/// the limits from the initial responses ([`movable_node_requirement_limits`]). It then runs the
+/// box search and the selected component methods on common random numbers and validates each
+/// returned region (module documentation, Theory). A design is good when its responses meet the
+/// limits; a rejected geometry has infinite responses, so it is bad, and the structural solve
+/// decides physical feasibility. The requirement-space rule is the library default `Omega2`:
+/// performance decides acceptance, physical feasibility decides usefulness.
+///
+/// The search policies are selected, not optimized: fixed iteration counts in both phases,
+/// adaptive growth with the library target accepted fraction, no leanness, trimming in the order
+/// "score ascending, then descending", the trimming passes, and for the component methods the
+/// padding limits, the advanced shape construction in both phases, and the default region
+/// options. The component searches start from the point box of the initial design, or from the
+/// box result with `start_components_from_box`.
+///
+/// `progress` receives the study line
 /// `"Movable-node study {topology}: {n} movable nodes, {d} coordinates each, studies {list},
-/// methods box{, planar}{, corner}."` and the line
-/// `"Initial truss: displacement {d0} {unit}, mass {m0} {unit}."` (six significant digits). With
-/// `reference_searches`, run one genetic-algorithm search per enabled study and send
-/// `"Reference search, {kind}: objective {value}, status {status}, {n} model evaluations."`. Then,
-/// for each enabled study in the order displacement, mass, displacement and mass: set the limits
-/// from the initial responses ([`movable_node_requirement_limits`]), run the box search and the
-/// selected component methods from the same random numbers, validate each region, and send the
-/// completed study as [`MovableNodeProgress::Study`]. Each search sends its iteration records as
-/// lines (see `iteration_log`). An error from `progress` stops the study and is returned.
+/// methods box{, planar}{, corner}."`, the line
+/// `"Initial truss: displacement {d0} {unit}, mass {m0} {unit}."` (six significant digits), one
+/// `"Reference search, {kind}: objective {value}, status {status}, {n} model evaluations."` line
+/// per reference search, the iteration lines of each search (see `iteration_log`), and each
+/// completed study as [`MovableNodeProgress::Study`].
 ///
-/// Inputs: `options` (see [`MovableNodeStudyOptions`]). Output: the study record.
-/// Errors: the input errors of `options.validate()`, of [`movable_node_layout`], and of the
-/// catalogue trimming-pass name; the errors of the truss model, the searches, the validation, and
-/// the reference searches. An ordinary stop is `Ok` with its termination reason.
+/// # Errors
 ///
-/// Model and requirements: [`movable_node_mapping`] returns the displacement in the load
-/// direction, the mass, and the stress of each bar. A design is good when its responses meet the
-/// limits of the study. A rejected geometry has infinite responses, so it is bad; the structural
-/// solve decides physical feasibility. The requirement-space rule is the library default
-/// `Omega2`: performance decides acceptance, physical feasibility decides usefulness.
-///
-/// Selected policies, not optimized values: fixed iteration counts in both phases, adaptive growth
-/// (library target accepted fraction 0.7), no leanness, trimming in the order "score ascending,
-/// then descending", the trimming passes, and for the component methods the padding limits, the
-/// advanced shape construction in both phases, and the default region options. The component
-/// searches start from the point box of the initial design, or from the box result with
-/// `start_components_from_box`.
-///
-/// Theory: each method starts a new ChaCha8 generator from `seed`, so all methods of one study
-/// start from the same random numbers (common random numbers). The validation draws are uniform in
-/// the region (a component product one component at a time by rejection sampling), from a
-/// generator seeded with the validation seed, so the empirical purity estimates the fraction of the
-/// region volume that holds valid designs; its 95 percent Wilson score interval describes the
-/// finite-sample uncertainty. A finite sample proves nothing about every design of the region.
-/// With fixed iteration counts, a termination reason describes only the last consolidation batch.
+/// The input errors of `options.validate()`, of [`movable_node_layout`], and of the catalogue
+/// trimming-pass name; the errors of the truss model, the searches, the validation, and the
+/// reference searches; and the first error of `progress`, which stops the study. An ordinary
+/// search stop is `Ok` with its termination reason.
 pub fn run_movable_node_study_with_progress(
     options: &MovableNodeStudyOptions,
     progress: &mut dyn FnMut(MovableNodeProgress<'_>) -> Result<()>,
@@ -1651,7 +1657,7 @@ pub fn study_summary_lines(run: &MovableNodeStudyRun) -> Vec<String> {
         .collect()
 }
 
-/// Return the comma-separated summary table of the solution-space study: one row for each method
+/// Return the comma-separated summary table of the solution space study: one row for each method
 /// of each study.
 ///
 /// Columns: `study,method,normalized_measure,status,elapsed_seconds,validation_draws,
@@ -1685,13 +1691,13 @@ pub fn study_summary_table(runs: &[MovableNodeStudyRun]) -> String {
     table
 }
 
-/// Return the `settings` object of `Results.json` of the optimization lesson, under the DesignOptPy keys.
+/// Return the `settings` object of `Results.json` of the optimization lesson.
 ///
-/// Inputs: the lesson options and the rotation choice of the binary (`--no-rotating-views`), because the options
-/// record has no such field. Output: an object with six keys: `topology` and `solver` (stable names),
-/// `max_iterations` and `max_evaluations` (integers, or the unavailable tag `{"state": "unavailable"}` for the
-/// solver default or no budget), `seed` (integer), and `rotating_views` (Boolean). The file holds numbers, text,
-/// and Booleans only; the options keep the rest. The function writes no file and cannot fail.
+/// `rotating_views` is the rotation choice of the binary (`--no-rotating-views`), because the
+/// options have no such field. The object has six keys: `topology` and `solver` (stable names),
+/// `max_iterations` and `max_evaluations` (integers, or the unavailable tag
+/// `{"state": "unavailable"}` for the solver default or no budget), `seed` (integer), and
+/// `rotating_views` (Boolean). The function writes no file.
 pub fn optimization_results_settings(
     options: &MovableNodeOptimizationOptions,
     rotating_views: bool,
@@ -1706,19 +1712,19 @@ pub fn optimization_results_settings(
     })
 }
 
-/// Return the `results` object of `Results.json` of the optimization lesson: one object per problem.
+/// Return the `results` object of `Results.json` of the optimization lesson.
 ///
-/// Input: a completed lesson. Output: an object with the DesignOptPy keys `performance_names` (texts),
-/// `initial_performance` and `combined_start_design` (floats), and `problems`, one object per
-/// [`optimization_summary_table`] row in the order displacement, mass, displacement and mass. A problem object
-/// holds the row values under the column names: `problem` (the study kind name), `objective`, `displacement`,
-/// `mass` (the model responses of the design), `status`, `success` (Boolean), and `evaluations` (integer), and
-/// `design` (floats) in place of the `x` columns.
+/// The object has the keys `performance_names` (texts), `initial_performance` and
+/// `combined_start_design` (floats), and `problems`: one object per [`optimization_summary_table`]
+/// row, in the order displacement, mass, displacement and mass. A problem object holds the row
+/// values under the column names: `problem` (the study kind name), `objective`, `displacement`
+/// and `mass` (the model responses of the design), `status`, `success` (Boolean), `evaluations`
+/// (integer), and `design` (floats) in place of the `x` columns.
 ///
-/// Value rules: an unavailable objective (the budget denied the first batch), and a NaN objective, which means
-/// the same, is the unavailable tag, as `Summary.csv` writes an empty field; the `+inf` objective and responses of
-/// a rejected design keep the nonfinite tag. The file holds numbers, text, and Booleans only; the returned lesson
-/// keeps the solver records. The function writes no file and cannot fail.
+/// An unavailable or NaN objective (the budget denied the first batch) is the unavailable tag,
+/// where `Summary.csv` writes an empty field. The `+inf` objective and responses of a rejected
+/// design keep the nonfinite tag. The file holds numbers, text, and Booleans only; the solver
+/// records stay in the lesson. The function writes no file.
 pub fn optimization_results_record(lesson: &MovableNodeOptimization) -> Value {
     let results = [&lesson.displacement, &lesson.mass, &lesson.combined];
     let problems: Vec<Value> = MovableNodeStudyKind::ALL
@@ -1746,19 +1752,20 @@ pub fn optimization_results_record(lesson: &MovableNodeOptimization) -> Value {
     })
 }
 
-/// Return the `settings` object of `Results.json` of the solution-space study, with the catalogue values of `study`.
+/// Return the `settings` object of `Results.json` of the solution space study.
 ///
-/// Inputs: the study options, the catalogue entry of `options.topology` (it resolves the settings that the options
-/// leave to the catalogue), the resolved case-figure choice, and the rotation choice of the binary. Output: an
-/// object with 18 DesignOptPy keys: `topology`, `studies` and `component_methods` (names in run order),
-/// `start_components_from_box`, `number_samples` (the option, else the catalogue value), `trimming_passes` (the
-/// option, else the catalogue value, as text), `maximum_function_evaluations` (integer or unavailable),
-/// `minimum_padding`, `maximum_padding`, `validation_samples`, `validation_seed` (resolved),
-/// `reference_searches`, `reference_population_size` and `reference_max_iterations` (integers, or unavailable for
-/// the solver defaults), `random_truss_count` (the option, else the catalogue value), `seed`, `case_figures`, and
-/// `rotating_views`. Each study resolves its own iteration count and growth rate, so the study objects of
-/// [`study_results_record`] hold them. The Rust-only settings `iteration_log` and `keep_diagnostics` are not
-/// written. The file holds numbers, text, and Booleans only. The function writes no file and cannot fail.
+/// `study` is the catalogue entry of `options.topology`; it resolves the settings that the options
+/// leave to the catalogue. `case_figures` and `rotating_views` are the resolved choices of the
+/// binary. The object has 18 keys: `topology`, `studies` and `component_methods` (names in run
+/// order), `start_components_from_box`, `number_samples` (the option, else the catalogue value),
+/// `trimming_passes` (the option, else the catalogue value, as text),
+/// `maximum_function_evaluations` (integer or unavailable), `minimum_padding`, `maximum_padding`,
+/// `validation_samples`, `validation_seed` (resolved), `reference_searches`,
+/// `reference_population_size` and `reference_max_iterations` (integers, or unavailable for the
+/// solver defaults), `random_truss_count` (the option, else the catalogue value), `seed`,
+/// `case_figures`, and `rotating_views`. The study objects of [`study_results_record`] hold the
+/// resolved iteration count and growth rate of each study. `iteration_log` and `keep_diagnostics`
+/// are not written. The function writes no file.
 pub fn study_results_settings(
     options: &MovableNodeStudyOptions,
     study: &MovableNodeTrussStudy,
@@ -1799,28 +1806,27 @@ pub fn study_results_settings(
     })
 }
 
-/// Return the `results` object of `Results.json` of the solution-space study: references, studies, and methods.
-/// `sampled_methods` holds one entry per study in run order: the method of the drawn trusses, or `None`.
+/// Return the `results` object of `Results.json` of the solution space study.
 ///
-/// Inputs: a completed study, and the region method of the trusses that the binary drew for each study
-/// ([`draw_study_trusses`]; `None` when it drew none). Output: an object with the DesignOptPy keys
-/// `performance_names` (texts), `initial_performance` (floats), `component_indices` (the zero-based design columns
-/// of each movable node), `references` (one object per reference search in study order with `kind`, `objective`,
-/// `status`, `evaluations`, and `design`; an empty list without reference searches), and `studies`, one object per
-/// study in run order with `kind`, `maximum_iterations_per_phase`, `growth_rate`, `sampled_method` (the method
-/// name, or unavailable), and `searches` in the order box, planar, corner. A search object holds the values of its
-/// [`study_summary_table`] row under the column names, without `study`: `method`, `normalized_measure`, `status`,
-/// `elapsed_seconds` (full precision), `validation_draws` and `validation_valid` (integers), `purity`,
-/// `purity_lower`, and `purity_upper`; it adds `iterations` (completed iterations) and, for the method `box`,
-/// `box` (the bounds of the returned box).
+/// `sampled_methods` holds one entry per study in run order: the region method of the trusses that
+/// the binary drew ([`draw_study_trusses`]), or `None` when it drew none. The object has the keys
+/// `performance_names` (texts), `initial_performance` (floats), `component_indices` (the zero-based
+/// design columns of each movable node), `references` (one object per reference search, in study
+/// order; empty without reference searches), and `studies` (one object per study, in run order).
+/// A reference object holds `kind`, `objective`, `status`, `evaluations`, and `design`. A study
+/// object holds `kind`, `maximum_iterations_per_phase`, `growth_rate`, `sampled_method` (a method
+/// name, or unavailable), and `searches` in the order box, planar, corner. A search object holds its
+/// [`study_summary_table`] row under the column names, without `study` and with full-precision
+/// `elapsed_seconds`; it adds `iterations` (completed iterations) and, for the method `box`, `box`
+/// (the returned bounds).
 ///
-/// Value rules: a value that `Summary.csv` writes as an empty field is the unavailable tag, for example every
-/// validation value without validation draws, and the purity values of a region that could not be sampled. A NaN
-/// reference objective means "unavailable" and is the unavailable tag; a `+inf` objective of a rejected design
-/// keeps the nonfinite tag. The file holds numbers, text, and Booleans only; the returned study keeps the regions,
-/// the search results, and the validation designs. The function writes no file.
+/// A value that `Summary.csv` writes as an empty field is the unavailable tag, as is a NaN
+/// reference objective. A `+inf` objective of a rejected design keeps the nonfinite tag. The
+/// regions, search results, and validation designs stay in the study. The function writes no file.
 ///
-/// Errors: `InvalidInput` when `sampled_methods` does not hold one entry per study.
+/// # Errors
+///
+/// `InvalidInput` when `sampled_methods` does not hold one entry per study.
 pub fn study_results_record(
     study: &MovableNodeSolutionSpaceStudy,
     sampled_methods: &[Option<MovableNodeSearchMethod>],
@@ -1899,22 +1905,21 @@ pub fn study_results_record(
 
 /// Return the metric and comparison views of one study, named relative to the run folder.
 ///
-/// Behavior: with `case_figures`, the metric views of each method first, in search order:
+/// With `case_figures`, the metric views of each method come first, in search order:
 /// `sso_metric_views` of the retained run history, named `PerformanceBox<Label>/<view>`,
-/// `PerformancePlanarTrimming<Label>/<view>`, or `PerformanceCornerRemoval<Label>/<view>`; then
-/// always the comparison views of the methods, `PerformanceComparison<Label>/<view>`, where
-/// `<Label>` is the study label. Each comparison run carries its method label ("Box", "Planar
-/// trimming", "Corner removal"), color (box neutral grey, planar purple, corner cyan), and marker
-/// (cross, circle, thin diamond: the DesignOptPy markers `x`, `o`, `d`).
+/// `PerformancePlanarTrimming<Label>/<view>`, or `PerformanceCornerRemoval<Label>/<view>`. The
+/// comparison views of the methods, `PerformanceComparison<Label>/<view>`, always follow.
+/// `<Label>` is the study label, and a `/` in a name starts a subfolder. Each comparison run
+/// carries its method label ("Box", "Planar trimming", "Corner removal"), color (box neutral grey,
+/// planar purple, corner cyan), and marker (cross, circle, thin diamond). The metric views keep
+/// their own colors.
 ///
-/// Input: a study of [`run_movable_node_study`] and the case-figure choice. Output: the named
-/// views; a name holds `/` for a subfolder. The views need retained iterations
-/// (`keep_diagnostics`, default true); when a method has no retained iteration, the study gives no
-/// view, as DesignOptPy skips them when a method ran no iteration. Errors: the errors of the
-/// history adapters and of the two view functions.
+/// The views need retained iterations (`keep_diagnostics`). When a method has no retained
+/// iteration, the output is empty.
 ///
-/// Host difference: the metric views keep their view colors, because the Rust views take no line
-/// color (DesignOptPy passes `line_options` with the method color).
+/// # Errors
+///
+/// The errors of the history adapters and of the two view functions.
 pub fn movable_node_study_figures(
     run: &MovableNodeStudyRun,
     case_figures: bool,
@@ -1966,17 +1971,18 @@ pub fn movable_node_study_figures(
     Ok(figures)
 }
 
-/// Draw designs inside a region of one study for its truss figures.
+/// Draw `count` designs inside a region of one study for its truss figures.
 ///
-/// Inputs: a study, its component layout, the number of designs, and the seed of a new
-/// `ChaCha8Rng`. Output: `Ok(None)` for `count == 0` or when a component region cannot be filled
-/// (the caller prints `"No sampled truss for the {kind} study: the region could not be
-/// sampled."`); otherwise the designs and their region: the planar regions, else the corner
-/// regions, else the box. A box is sampled uniformly. A component region is sampled one node at a
-/// time inside its sampling box, keeping the draws inside the region (rejection sampling with
-/// `RegionSamplingOptions::default()`, which adds no padding rows); this is uniform in the product
-/// region. Errors: a study without a box search, and region sampling errors other than the sampling
-/// limit (`Evaluation`).
+/// The region is the planar product, else the corner product, else the box. A new `ChaCha8Rng`
+/// from `seed` draws the designs. A box is sampled uniformly. A component product is sampled one
+/// node at a time by rejection sampling inside each node region
+/// (`RegionSamplingOptions::default()`), which is uniform in the product region. Return `Ok(None)`
+/// for `count == 0` or when a component region reaches its sampling limit.
+///
+/// # Errors
+///
+/// `InvalidInput` for a study without a box search; `Evaluation` for a region sampling error other
+/// than the sampling limit.
 pub fn draw_study_trusses(
     run: &MovableNodeStudyRun,
     layout: &ComponentLayout,
@@ -2075,48 +2081,30 @@ pub struct MovableNodeTrussFigure {
 
 /// Draw a movable-node truss with its deformations and the regions of a study.
 ///
-/// Layers, in drawing order (2D; a 3D scene depth-sorts them): the support wall at x = 0; the
-/// box solution space (one neutral grey box outline per movable node, 2.8 pixels); the
-/// planar-trimming (purple) and corner-removal (cyan) component regions, one per movable node in
-/// that node's coordinates, filled with opacity 0.25 in 2D and drawn as surfaces with opacity 0.2
-/// and no edge lines in 3D; then the trusses and the loads of `truss_structure_svg`: the sampled
-/// trusses in yellow, the initial truss light grey, and the optimized truss blue, each with its
-/// deformed copy when its displacements are given (displacement scale 25, line width at most 4.2
-/// pixels). The legend names every drawn group; a region layer gets an entry only when its slices
-/// hold geometry, the box whenever it is given. The axes stay hidden.
+/// Layers, in drawing order (a 3D scene depth-sorts them): the support wall at x = 0 (an
+/// illustration); the box solution space (one neutral grey box outline per movable node); the
+/// planar-trimming (purple) and corner-removal (cyan) component regions, each drawn at its node
+/// (module documentation, Theory); then the trusses and loads: sampled trusses yellow, the initial
+/// truss light grey, and the optimized truss blue. Each truss gets a deformed copy, magnified 25
+/// times, when its displacements are given. Regions are filled with opacity 0.25 in 2D and drawn
+/// as surfaces with opacity 0.2 in 3D. The 3D surfaces have no edge lines, because an edge on
+/// every small triangle would make the surface look opaque. The legend sits above the data area
+/// and names every drawn group; a region layer gets an entry only when its slices hold geometry.
+/// The axes stay hidden.
 ///
-/// Inputs: a catalogue entry and the layers. Output: the figure. The size is
-/// [`crate::PANEL_SIZE`] (640 x 480 pixels; a truss drawing keeps its size) times
-/// `study.figure_size_multiplier`, and the
-/// primitive limit is at least the primitive count of the figure (members of every drawn layer,
-/// node markers, slice triangles, box edges, wall, and arrows), so a large figure draws completely
-/// and is never subsampled. A spatial study views the scene from [`movable_node_view_angles`], else
-/// from the default camera, with the axis labels `"x (mm)"`, `"y (mm)"`, `"z (mm)"` of
-/// `study.units.length`, and also returns the scene and the camera for the rotation. The figure
-/// records whether it draws a region layer (`has_region_layers`: a box, planar, or corner layer
-/// is given), which sets the format of the written rotation.
+/// Each region is classified on a grid over its plot envelope with the step 0.01 (2D) or 0.05
+/// (3D) of each envelope width (`sso_figures::region_slice`). The figure size is
+/// [`crate::PANEL_SIZE`] times `study.figure_size_multiplier`. The primitive limit is raised to
+/// the primitive count of the figure, so a large figure is never subsampled. A spatial study is
+/// viewed orthographically from [`movable_node_view_angles`], else from the default camera, and
+/// the figure keeps the scene and camera for the rotation of [`write_movable_node_figure`].
 ///
-/// Region slices: `sso_figures::region_slice` classifies each whole region on a grid over its plot
-/// envelope, with the step 0.01 (2D) or 0.05 (3D) of each envelope width. The 3D surfaces have no
-/// edge lines: an edge on every small marching-tetrahedra triangle would make the surface look
-/// opaque and hide the truss and the box behind it.
+/// # Errors
 ///
-/// Errors: `InvalidInput` for incomplete movable coordinate rows ("the movable-node figures need
-/// complete movable coordinate rows"), a region sequence without one region of the node dimension
-/// per movable node, or a box without one dimension per movable coordinate, all before drawing;
-/// the errors of `region_slice` and of the structure figure (for example a design of the wrong
-/// length, or no truss to draw).
-///
-/// Theory: a component solution space is a Cartesian product of one region per movable node, so
-/// each region lies in the coordinates of the node that it moves and is drawn at that node. The
-/// deformation is magnified 25 times and comes from a linear solve, so a large drawn deformation
-/// does not mean a large physical one. The support wall is an illustration. The region drawings
-/// classify a grid, so they are sampled displays and certify nothing.
-///
-/// Host differences to DesignOptPy: the legend sits above the data area (the rule of the Rust
-/// figures, so it never covers the data), not beside the axes, so the figure is not widened by a
-/// legend factor; the 3D view is orthographic from a fixed camera instead of a Matplotlib 3D axes
-/// with mouse rotation.
+/// `InvalidInput`, before drawing, for incomplete movable coordinate rows, a region sequence
+/// without one region of the node dimension per movable node, or a box without one dimension per
+/// movable coordinate. The errors of `region_slice` and of the structure figure, for example a
+/// design of the wrong length, or no truss to draw.
 pub fn movable_node_truss_figure(
     study: &MovableNodeTrussStudy,
     layers: &MovableNodeFigureLayers<'_>,
@@ -2299,58 +2287,37 @@ pub fn movable_node_truss_figure(
 
 /// Save a movable-node truss figure and, for a spatial study, one camera turn.
 ///
-/// Inputs: the run output, the figure stem relative to the run folder (a `/` starts a subfolder,
-/// such as `TrussResultDisplacement/InitialTrussBoxComponent`), the figure, and whether a spatial
-/// figure also saves its rotating view. Output: `Ok(())`. Without a run folder (`--no-save`), the
-/// function writes nothing.
+/// `stem` is relative to the run folder; a `/` starts a subfolder, such as
+/// `TrussResultDisplacement/InitialTrussBoxComponent`. The function writes `<stem>.svg` through
+/// `RunOutput::write_svg`. With `rotating_views`, a spatial figure also writes one camera turn of
+/// 150 frames: 5 seconds at 30 frames per second. Frame `k` views the scene from the azimuth
+/// `10 + 360 k / 150` degrees (wrapped into `[0, 360)`) at the static elevation, with one fixed
+/// scale for all frames. The camera turns, not the structure. The turn is written in two forms:
 ///
-/// Files: `<stem>.svg` through `RunOutput::write_svg`, which prints its `SVG:` line. For a spatial
-/// figure with `rotating_views`, one camera turn of 150 frames:
+/// - a figure without region layers writes the SVG frame sequence `<stem>-rotation/`, which the
+///   run-folder `index.html` plays with a slider;
+/// - every spatial figure writes one looping GIF file `<stem>.gif` at [`ROTATION_GIF_SCALE`]
+///   times the figure size. The GIF needs the Cargo feature `gif-export` (on by default); without
+///   it, a figure with region layers gets no turn.
 ///
-/// - a figure without region layers writes the frame sequence `<stem>-rotation/` (`frame_0000.svg`
-///   to `frame_0149.svg` and `frames.json`), which the run-folder `index.html` plays with a slider
-///   at 30 frames per second from frame 0, and prints `Frames: <folder> (150 frames)`;
-/// - every spatial figure, with or without region layers, writes one looping GIF file `<stem>.gif`
-///   with all 150 frames at half the figure size ([`ROTATION_GIF_SCALE`]; 1280 by 960 pixels for a
-///   2560 by 1920 figure), with the delay `round(1000 / 30)` milliseconds (stored as 3 hundredths
-///   of a second). It prints `Rotation: rendering the 150 GIF frames of <stem>` before the first
-///   frame and `GIF: <path> (150 frames, <width>x<height> pixels)` after the file is published. The
-///   run-folder `index.html` shows the GIF, which plays by itself. For a figure with region layers
-///   (`has_region_layers`) the GIF is the only turn.
+/// Without a run folder (`--no-save`), the function writes nothing. The console lines name each
+/// written SVG, frame folder, and GIF.
 ///
-/// The GIF needs the Cargo feature `gif-export`, a default feature of this crate. A build without
-/// it (`--no-default-features`) writes no GIF, so a figure with region layers gets no turn and a
-/// figure without them gets the SVG frames only. The function prints nothing about this; the
-/// binaries print one note per run that names the feature.
-/// The paths keep the separator of the platform: each part of the stem is joined on its own.
+/// Tradeoff: every frame holds every region surface, so SVG frames of a figure with large region
+/// surfaces take megabytes each, and 150 of them can take gigabytes. A GIF stores pixels, so its
+/// size does not grow with the triangle count. A GIF frame holds at most 256 colors and half the
+/// resolution of the figure, and a GIF cannot be stepped with a slider; in measured frames, under
+/// 0.2 % of the pixels differ by more than 8 of 255 levels from a lossless raster of the same size.
+/// A GIF turn of a figure with region surfaces takes tens of seconds in a release build. The GIF
+/// writer uses every available thread and writes the frames in order, so the file does not depend
+/// on the thread count. Pass `rotating_views: false` (`--no-rotating-views`) to skip
+/// the turns. The frames show the bounding-box tick axes and no support triangles; the static 3D
+/// view hides the axes and draws the triangles.
 ///
-/// Rotation: the camera turns, not the structure. Frame `k` (zero-based, `k < 150`) views the scene
-/// from the azimuth `10 + 360 k / 150` degrees (wrapped into `[0, 360)`) at the static elevation,
-/// with one fixed scale for all frames (`azimuth_rotation_frame`), 5 seconds at 30 frames per
-/// second without a repeated end frame. The catalogue camera position is never passed to the
-/// rotation: it would replace the start azimuth, and an orthographic view has no camera distance.
+/// # Errors
 ///
-/// Errors: the input and I/O errors of `write_svg`, of the frame writer, and of the GIF writer;
-/// an invalid stem (empty, or a part that is empty, `.`, or `..`).
-///
-/// Limits: the frames come from the public scene renderer, which draws the bounding-box tick axes
-/// and draws no support triangles; the static 3D view hides the axes. So the static view and the
-/// frames differ in these respects. Every frame holds every region surface, so SVG frames of a
-/// figure with large region surfaces take several megabytes each, and 150 of them can take
-/// gigabytes. A GIF stores pixels instead, so its size does not grow with the triangle count.
-/// Tradeoff: a GIF frame holds at most 256 colors (NeuQuant quantization, see
-/// `designopt_plotting::animation`), its raster has half the resolution of the figure, and it
-/// cannot be stepped with a slider. In measured frames of a movable-node study figure, 0.15 % to
-/// 0.19 % of the pixels of the half-size raster changed by more than 8 of 255 levels against the
-/// lossless raster of the same size (0.06 % at the full size). The GIF writer builds, rasterizes,
-/// and quantizes the frames on every available thread (`GifOptions::workers` of
-/// `designopt_plotting::animation`) and writes them in frame order, so the file does not depend on
-/// the thread count. A turn of a figure with large region surfaces took 34 s to 45 s per figure in
-/// a measured release run on a computer with 12 hardware threads shared with other work (128 s to
-/// 212 s when the frames were built one after the other). The GIF of a figure without region
-/// layers, whose frames hold only the truss, took 5 s to 9 s in a measured release run of the
-/// optimization lesson on `36-coordinate-spatial`; it comes in addition to the SVG frames. Pass
-/// `rotating_views: false` (`--no-rotating-views`) to skip the turns.
+/// `InvalidInput` for an invalid stem (empty, or a part that is empty, `.`, or `..`); the input
+/// and I/O errors of `write_svg`, of the frame writer, and of the GIF writer.
 pub fn write_movable_node_figure(
     out: &RunOutput,
     stem: &str,

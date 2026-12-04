@@ -1,6 +1,6 @@
 //! Five small programs with hand-derived solutions: LP, QP, SLP, SQP, and MMA.
 //!
-//! Behavior: each demo function defines a two-variable problem whose solution follows from a short
+//! Each demo function defines a two-variable problem whose solution follows from a short
 //! derivation, calls one `designopt_point` solver, and checks the returned design independently
 //! with [`summarize_point_result`]. The check evaluates the original callbacks again: the largest
 //! constraint or bound excess, the distance to the reference design, and the objective error. A
@@ -58,16 +58,11 @@
 //! asymptotes (`initial_asymptote_fraction: 0.1` instead of 1) give a larger model curvature and a
 //! shorter first step.
 //!
-//! Theory and limits: `feasible` checks the original constraints and the bounds; the solver status
+//! Limits: `feasible` checks the original constraints and the bounds; the solver status
 //! records the stop decision of the solver; a useful completion needs both a feasible design and
 //! solver success. A finite iteration limit and a stopping tolerance can leave an approximate
 //! result. The shared check applies one tolerance to the largest excess, bounds included. "Feasible"
 //! in these demos refers to the constraints and bounds of the optimization problem only.
-//!
-//! DesignOptPy has the same lesson, `examples/simple_examples/programming_solver_demos.py`. The
-//! DesignOptPy tolerances map to the native fields named in each options field. The custom SLP
-//! move-limit callback of DesignOptPy has no native counterpart; `relative_move_limit` covers the
-//! two built-in move boxes.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -135,7 +130,9 @@ pub fn asymptotes_objective(x: ArrayView1<'_, f64>) -> f64 {
 /// Return the moving-asymptotes residuals at one design: the inequality `x1 + x2 - 2` (feasible at
 /// or below zero) and the equality `x1 - 2 x2` (satisfied at zero).
 ///
-/// Errors: the `Evaluation` error of [`ConstraintResiduals::new`] for a NaN residual.
+/// # Errors
+///
+/// The `Evaluation` error of [`ConstraintResiduals::new`] for a NaN residual.
 pub fn asymptotes_residuals(x: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
     ConstraintResiduals::new(array![x[0] + x[1] - 2.0], array![x[0] - 2.0 * x[1]])
 }
@@ -210,8 +207,7 @@ fn quadratic_lesson() -> PointLesson {
 
 /// Check one run of the linear or quadratic lesson with its original callbacks.
 ///
-/// Inputs: the lesson, the run, the scalar objective, the inequality residuals, and the
-/// feasibility tolerance. Output: the check of [`summarize_point_result`]; its errors propagate.
+/// The result is the check of [`summarize_point_result`]; its errors propagate.
 fn check_with(
     lesson: &PointLesson,
     run: PointRun,
@@ -258,7 +254,7 @@ pub struct LinearProgrammingDemoOptions {
     /// Pivot limit of both simplex phases (`SimplexOptions::max_iterations`); zero is valid.
     /// Default 30.
     pub max_iterations: usize,
-    /// Positive simplex tolerance (the DesignOptPy `SimplexOptions.tolerance`): it sets both
+    /// Positive simplex tolerance: it sets both
     /// `SimplexOptions::feasibility_tolerance` and `SimplexOptions::optimality_tolerance`.
     /// Default `1e-6`.
     pub tolerance: f64,
@@ -267,7 +263,7 @@ pub struct LinearProgrammingDemoOptions {
 }
 
 impl Default for LinearProgrammingDemoOptions {
-    /// Return the DesignOptPy defaults: 30 pivots and the tolerances `1e-6`.
+    /// Return the lesson defaults: 30 pivots and the tolerances `1e-6`.
     fn default() -> Self {
         Self {
             max_iterations: 30,
@@ -288,8 +284,12 @@ impl LinearProgrammingDemoOptions {
         }
     }
 
-    /// Check the settings before any model call. Errors: `InvalidInput` for a negative or
-    /// nonfinite feasibility tolerance and the errors of `SimplexOptions::validate`.
+    /// Check the settings before any model call.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a negative or nonfinite feasibility tolerance, and the errors of
+    /// `SimplexOptions::validate`.
     pub fn validate(&self) -> Result<()> {
         check_tolerance(self.feasibility_tolerance)?;
         self.simplex_options().validate()
@@ -298,13 +298,15 @@ impl LinearProgrammingDemoOptions {
 
 /// Solve the linear program with the callback simplex solver and check the result.
 ///
-/// Input: the demo settings. Output: the check of method `"Linear program"` (with another pivot
-/// limit than 30, `"Linear program, <n> pivot(s)"`), the callback result, and the problem line.
+/// The check has the method `"Linear program"` (with another pivot limit than 30,
+/// `"Linear program, <n> pivot(s)"`).
 /// The initial design `[0.1, 0.1]` supplies only the dimension and the bound check; the simplex
 /// starts at its tableau origin. Row 0 of the path is that origin, with the objective evaluated
 /// there once, outside the solver counts.
 ///
-/// Errors: `InvalidInput` for invalid settings, before any model call; `Evaluation` when the
+/// # Errors
+///
+/// `InvalidInput` for invalid settings, before any model call; `Evaluation` when the
 /// optional model validation rejected the recovered model (the lesson problem is exactly affine, so
 /// this does not occur); solver and check errors propagate.
 pub fn linear_programming_demo(
@@ -358,8 +360,8 @@ fn rejected_model() -> DesignOptError {
 pub struct QuadraticProgrammingDemoOptions {
     /// Positive active-set iteration limit (`ActiveSetOptions::max_iterations`). Default 30.
     pub max_iterations: usize,
-    /// Positive active-set tolerance of the activity, residual, and gap tests (the DesignOptPy
-    /// `ActiveSetOptions.tolerance`): it sets `ActiveSetOptions::feasibility_tolerance` and
+    /// Positive active-set tolerance of the activity, residual, and gap tests: it sets
+    /// `ActiveSetOptions::feasibility_tolerance` and
     /// `ActiveSetOptions::optimality_tolerance`. `lagrange_tolerance` and `rank_tolerance` keep
     /// their defaults. Default `1e-6`.
     pub tolerance: f64,
@@ -368,7 +370,7 @@ pub struct QuadraticProgrammingDemoOptions {
 }
 
 impl Default for QuadraticProgrammingDemoOptions {
-    /// Return the DesignOptPy defaults: 30 iterations and the tolerances `1e-6`.
+    /// Return the lesson defaults: 30 iterations and the tolerances `1e-6`.
     fn default() -> Self {
         Self {
             max_iterations: 30,
@@ -389,8 +391,11 @@ impl QuadraticProgrammingDemoOptions {
         }
     }
 
-    /// Check the settings before any model call. Errors: `InvalidInput` for a zero iteration limit
-    /// (the DesignOptPy domain), a negative or nonfinite feasibility tolerance, and the errors of
+    /// Check the settings before any model call.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a zero iteration limit, a negative or nonfinite feasibility tolerance, and the errors of
     /// `ActiveSetOptions::validate`.
     pub fn validate(&self) -> Result<()> {
         if self.max_iterations == 0 {
@@ -405,7 +410,7 @@ impl QuadraticProgrammingDemoOptions {
 
 /// Solve the quadratic program by the callback route and by the coefficient route, and check both.
 ///
-/// Input: the demo settings. Output: the callback route (`solve_quadratic_program_callbacks`, which
+/// The result holds the callback route (`solve_quadratic_program_callbacks`, which
 /// recovers the coefficients itself; method `"Quadratic program, callback route"`) and the
 /// coefficient route (`recover_quadratic_program`, then `solve_quadratic_program` on the recovered
 /// model; method `"Quadratic program, coefficient route"`). Both start at `[0.1, 0.1]`. Both
@@ -415,7 +420,9 @@ impl QuadraticProgrammingDemoOptions {
 /// multipliers of the three supplied rows in `inequality_multipliers` and keeps the bound
 /// multipliers separately.
 ///
-/// Errors: `InvalidInput` for invalid settings, before any model call; `Evaluation` when the
+/// # Errors
+///
+/// `InvalidInput` for invalid settings, before any model call; `Evaluation` when the
 /// optional model validation rejected the recovered model (the lesson problem is exactly quadratic,
 /// so this does not occur); solver and check errors propagate.
 pub fn quadratic_programming_demo(
@@ -497,8 +504,8 @@ pub struct SequentialLinearProgrammingDemoOptions {
     /// Iteration limit (`SequentialOptions::common.max_iterations`); zero only checks the start.
     /// Default 500.
     pub max_iterations: usize,
-    /// Positive simplex tolerance of the subproblems and slope tolerance of the final check (the
-    /// DesignOptPy SLP `tolerance`): it sets `SequentialOptions::optimality_tolerance` and the
+    /// Positive simplex tolerance of the subproblems and slope tolerance of the final check: it sets
+    /// `SequentialOptions::optimality_tolerance` and the
     /// `feasibility_tolerance` and `optimality_tolerance` of `SequentialOptions::simplex_options`.
     /// The objective-change tolerance keeps its default `1e-6`. Default `1e-6`.
     pub tolerance: f64,
@@ -514,7 +521,7 @@ pub struct SequentialLinearProgrammingDemoOptions {
 }
 
 impl Default for SequentialLinearProgrammingDemoOptions {
-    /// Return the DesignOptPy defaults: 500 iterations, the tolerances `1e-6`, the move limits 0.5
+    /// Return the lesson defaults: 500 iterations, the tolerances `1e-6`, the move limits 0.5
     /// and 0.1, and the relative move box.
     fn default() -> Self {
         Self {
@@ -550,8 +557,12 @@ impl SequentialLinearProgrammingDemoOptions {
         }
     }
 
-    /// Check the settings before any model call. Errors: `InvalidInput` for a negative or
-    /// nonfinite feasibility tolerance and the errors of `SequentialOptions::validate`.
+    /// Check the settings before any model call.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a negative or nonfinite feasibility tolerance, and the errors of
+    /// `SequentialOptions::validate`.
     pub fn validate(&self) -> Result<()> {
         check_tolerance(self.feasibility_tolerance)?;
         self.sequential_options().validate()
@@ -560,14 +571,14 @@ impl SequentialLinearProgrammingDemoOptions {
 
 /// Solve the linear program on `[0, 20]^2` with sequential linear programming and check the result.
 ///
-/// Input: the demo settings. Output: the check of method
-/// `"Sequential linear programming, move limit <m>"` (`<m>` with six significant digits), the
-/// native result, and the problem line. The start is `[0.1, 0.1]`. The linear model of an affine
+/// The check has the method `"Sequential linear programming, move limit <m>"` (`<m>` with six significant
+/// digits). The start is `[0.1, 0.1]`. The linear model of an affine
 /// problem is exact, so the move box alone sets the number of iterations; a larger move limit
 /// therefore needs fewer iterations here.
 ///
-/// Errors: `InvalidInput` for invalid settings, before any model call; solver and check errors
-/// propagate.
+/// # Errors
+///
+/// `InvalidInput` for invalid settings, before any model call; solver and check errors propagate.
 pub fn sequential_linear_programming_demo(
     options: &SequentialLinearProgrammingDemoOptions,
 ) -> Result<DemoOutcome<ConstrainedOptimizationResult>> {
@@ -608,8 +619,8 @@ pub struct SequentialQuadraticProgrammingDemoOptions {
     /// Iteration limit (`SequentialOptions::common.max_iterations`); zero only checks the start.
     /// Default 30.
     pub max_iterations: usize,
-    /// Nonnegative absolute objective-change tolerance of the stop test (the DesignOptPy
-    /// `SqpOptions.tolerance`): it sets `SequentialOptions::common.objective_tolerance`.
+    /// Nonnegative absolute objective-change tolerance of the stop test: it sets
+    /// `SequentialOptions::common.objective_tolerance`.
     /// Default `1e-6`.
     pub tolerance: f64,
     /// True builds the Hessian estimate with damped BFGS updates; false evaluates a
@@ -622,7 +633,7 @@ pub struct SequentialQuadraticProgrammingDemoOptions {
 }
 
 impl Default for SequentialQuadraticProgrammingDemoOptions {
-    /// Return the DesignOptPy defaults: 30 iterations, the tolerances `1e-6`, BFGS updates, and the
+    /// Return the lesson defaults: 30 iterations, the tolerances `1e-6`, BFGS updates, and the
     /// golden-section line search.
     fn default() -> Self {
         Self {
@@ -651,8 +662,12 @@ impl SequentialQuadraticProgrammingDemoOptions {
         }
     }
 
-    /// Check the settings before any model call. Errors: `InvalidInput` for a negative or
-    /// nonfinite feasibility tolerance and the errors of `SequentialOptions::validate`.
+    /// Check the settings before any model call.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a negative or nonfinite feasibility tolerance, and the errors of
+    /// `SequentialOptions::validate`.
     pub fn validate(&self) -> Result<()> {
         check_tolerance(self.feasibility_tolerance)?;
         self.sequential_options().validate()
@@ -661,13 +676,13 @@ impl SequentialQuadraticProgrammingDemoOptions {
 
 /// Solve the quadratic program with sequential quadratic programming and check the result.
 ///
-/// Input: the demo settings. Output: the check of method `"Sequential quadratic programming, BFGS"`
-/// or `"Sequential quadratic programming, finite-difference Hessian"`, the native result (its
-/// `counts` hold the objective rows, gradient evaluations, and Hessian evaluations), and the
-/// problem line. The start is `[0.1, 0.1]`.
+/// The check has the method `"Sequential quadratic programming, BFGS"` or
+/// `"Sequential quadratic programming, finite-difference Hessian"`. The `counts` of the native result hold the
+/// objective rows, gradient evaluations, and Hessian evaluations. The start is `[0.1, 0.1]`.
 ///
-/// Errors: `InvalidInput` for invalid settings, before any model call; solver and check errors
-/// propagate.
+/// # Errors
+///
+/// `InvalidInput` for invalid settings, before any model call; solver and check errors propagate.
 pub fn sequential_quadratic_programming_demo(
     options: &SequentialQuadraticProgrammingDemoOptions,
 ) -> Result<DemoOutcome<ConstrainedOptimizationResult>> {
@@ -717,7 +732,7 @@ pub struct MovingAsymptotesDemoOptions {
 }
 
 impl Default for MovingAsymptotesDemoOptions {
-    /// Return the DesignOptPy defaults: 100 iterations, the initial fraction 1, and the tolerance
+    /// Return the lesson defaults: 100 iterations, the initial fraction 1, and the tolerance
     /// `1e-6`.
     fn default() -> Self {
         Self {
@@ -742,8 +757,12 @@ impl MovingAsymptotesDemoOptions {
         }
     }
 
-    /// Check the settings before any model call. Errors: `InvalidInput` for a negative or
-    /// nonfinite feasibility tolerance and the errors of `MovingAsymptotesOptions::validate`.
+    /// Check the settings before any model call.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a negative or nonfinite feasibility tolerance, and the errors of
+    /// `MovingAsymptotesOptions::validate`.
     pub fn validate(&self) -> Result<()> {
         check_tolerance(self.feasibility_tolerance)?;
         self.asymptotes_options().validate()
@@ -752,13 +771,13 @@ impl MovingAsymptotesDemoOptions {
 
 /// Solve the equality-constrained bowl with the method of moving asymptotes and check the result.
 ///
-/// Input: the demo settings. Output: the check of method
-/// `"Moving asymptotes, initial fraction <f>"` (`<f>` with six significant digits), the native
-/// result, and the problem line. The start is `[0, 0]`. Closer asymptotes give the reciprocal
-/// approximation a larger curvature, so the first step is shorter.
+/// The check has the method `"Moving asymptotes, initial fraction <f>"` (`<f>` with six significant digits).
+/// The start is `[0, 0]`. Closer asymptotes give the reciprocal approximation a larger curvature, so the first
+/// step is shorter.
 ///
-/// Errors: `InvalidInput` for invalid settings, before any model call; solver and check errors
-/// propagate.
+/// # Errors
+///
+/// `InvalidInput` for invalid settings, before any model call; solver and check errors propagate.
 pub fn moving_asymptotes_demo(
     options: &MovingAsymptotesDemoOptions,
 ) -> Result<DemoOutcome<ConstrainedOptimizationResult>> {
@@ -799,9 +818,9 @@ pub fn moving_asymptotes_demo(
     })
 }
 
-/// Return the check line of one demo run, the text of the DesignOptPy line.
+/// Return the check line of one demo run.
 ///
-/// Input: a check. Output: `"<method>: status <reason>; iterations <n>; feasible <verdict>; useful
+/// The line is `"<method>: status <reason>; iterations <n>; feasible <verdict>; useful
 /// completion <flag>; distance to reference <d>; objective error <e>"`, with the distance and the
 /// error at three significant digits (`n/a` when unavailable) and the verdict `true`, `false`, or
 /// `unavailable`.
@@ -824,7 +843,7 @@ pub fn check_line(summary: &PointRunSummary) -> String {
 
 /// Return the length of the first recorded step of a checked run.
 ///
-/// Input: a check. Output: `||path[1] - path[0]||`, the Euclidean length of the first step, `>= 0`;
+/// The length is `||path[1] - path[0]||`, the Euclidean length of the first step, `>= 0`;
 /// `None` when the path has fewer than two rows.
 pub fn first_step_length(summary: &PointRunSummary) -> Option<f64> {
     let points = &summary.run.trajectory.points;

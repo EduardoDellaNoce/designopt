@@ -9,7 +9,6 @@
 //! `sqrt(N)` levels per coordinate; `--burn-in-steps N` (default 100, at least 0) is the discarded start of each
 //! hit-and-run chain; `--thinning-steps A,B,C` (default `10,20,30`) gives three positive transition counts between
 //! two returned chain rows, one per region in the order box, outside-circle, corner. `--help` lists the options.
-//! Native seeds do not reproduce the NumPy draws of DesignOptPy, so the samples differ.
 //!
 //! Problem: draw `number_samples` points from each of three two-dimensional regions with several sampling
 //! methods and compare how the points cover the region. The three regions, in this order, are

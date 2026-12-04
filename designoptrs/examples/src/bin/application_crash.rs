@@ -17,19 +17,20 @@
 //! 2. A mapped evaluator turns the three responses into normalized requirement deficits (limit-based normalization).
 //! 3. The start `[405000, 405000] N` is evaluated once. It is the tip `E/(d1+d2) = 405600 N` of the good triangle
 //!    rounded down, so it keeps a remaining energy of 360 J and is a bad design.
-//! 4. Box Solution Space Optimization (SSO) grows the box from the zero-volume box at the start. An exploration phase
-//!    grows and trims the box; a consolidation phase only trims it. Each phase runs `--iterations-per-phase`
+//! 4. Box stochastic solution space optimization (SSO) grows the box from the zero-volume box at the start. An
+//!    exploration phase grows and trims the box; a consolidation phase only trims it. Each phase runs `--iterations-per-phase`
 //!    iterations of `--samples-per-iteration` designs with the fixed growth rate `--growth-rate` (adaptive growth off).
 //! 5. `good_area_fraction` gives the exact good share of the box, without sampling.
 //! 6. An independent sampled purity checks the box with new uniform designs and a 95 percent Wilson interval.
 //!
-//! Theory: each structure absorbs the work `F*d`, and the peak acceleration uses the larger force. The largest good box
+//! Theory. Each structure absorbs the work `F*d`, and the peak acceleration uses the larger force. The largest good box
 //! touches all three limits. No box of good designs is larger, so a computed box above 100 percent of its area must
 //! hold bad designs. The exact share proves this for this model only, because only this model has a known polygon of
 //! good designs. A box that passes the largest good box at its lower right corner crosses the order line `F1 = F2`.
 //! A sample can miss a thin bad part: in the default run the bad corner holds about 0.1 percent of the box, so 2000
 //! uniform designs expect fewer than two bad designs and can hold none. The exact share shows that part.
-//! Limits: the box comes from finite samples. It does not prove that every design inside it is good. Fewer iterations
+//!
+//! Limits. The box comes from finite samples. It does not prove that every design inside it is good. Fewer iterations
 //! or samples reduce work and can reduce the size and the purity of the box. For a general model, the purity is only
 //! estimated from new samples.
 //!
@@ -59,7 +60,6 @@
 //! - `--growth-rate R` (default 0.2, finite and at least 0).
 //! - `--validation-samples N` (default 2000, at least 1): new uniform designs of the independent purity.
 //! - `--seed S` (default 5): seed of the search; the independent purity uses a separate generator seeded with `S + 1`.
-//!   Native seeds reproduce native draws. They do not reproduce DesignOptPy numbers.
 //! - `--help` prints the options. Every input is checked before the run folder is created.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
@@ -139,7 +139,7 @@ struct Settings {
 }
 
 impl Default for Settings {
-    /// Return the reference lesson: the DesignOptPy defaults of `crash_box_solution_space.py`.
+    /// Return the reference lesson: the option defaults listed in the file header.
     fn default() -> Self {
         Self {
             system_parameters: [2000.0, 0.3, 0.3, 15.6],
@@ -192,9 +192,9 @@ fn count(flag: &str, text: &str) -> Result<usize> {
 
 /// Read the lesson options and the common run options, and return `None` after printing the help text.
 ///
-/// Inputs: the process arguments. Output: the settings and the run options (`--no-show`, `--no-save`,
-/// `--output DIRECTORY`). Errors: an input error for an unknown option, a missing value, or a value that is not a
-/// number of the right kind. Reading the options creates no file; [`check`] tests the value domains.
+/// Return the settings and the run options (`--no-show`, `--no-save`, `--output DIRECTORY`), or an input error for
+/// an unknown option, a missing value, or a value that is not a number of the right kind. Reading the options
+/// creates no file; [`check`] tests the value domains.
 fn arguments() -> Result<Option<(Settings, RunOptions)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
@@ -303,8 +303,7 @@ fn check(settings: &Settings) -> Result<CrashGoodGeometry> {
     Ok(geometry)
 }
 
-/// Return the shared kebab-case spelling of a termination reason, such as `consolidation-complete`.
-/// The reason derives kebab-case `Serialize`, so the text equals the DesignOptPy value.
+/// Return the kebab-case name of a termination reason, such as `consolidation-complete`, from its `Serialize` form.
 fn reason_text(reason: SsoTerminationReason) -> Result<String> {
     match serde_json::to_value(reason) {
         Ok(serde_json::Value::String(text)) => Ok(text),
@@ -440,7 +439,7 @@ fn main() -> Result<()> {
     };
     // Check every input before the run folder exists, so an invalid call creates no folder.
     let geometry = check(&settings)?;
-    // The DesignOptPy lesson displays INFO records, so the SSO iteration records appear live here too.
+    // The lesson shows INFO records, so the SSO iteration records appear live.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let saved = out.folder().is_some();

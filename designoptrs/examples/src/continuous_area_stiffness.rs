@@ -1,18 +1,38 @@
 //! Parallel-bar stiffness from sampled cross-sectional areas, and a batch study that compares
 //! box, planar, and corner solution spaces.
 //!
-//! Sampled area distributions use shape-preserving interpolation. Compliance is integrated explicitly.
-//! Ordinary engineering magnitudes are supported. Numerical range failures never become zero stiffness.
+//! # Model
 //!
-//! The study runs every combination of a division count (area values per bar), a sample count,
-//! and a seed. Each run searches a box and two component solution spaces, then checks each
-//! returned region with independent designs drawn inside it. The plot functions turn the runs
-//! into SVG figures; they write no file. [`results_settings`] and [`results_record`] build the
-//! `settings` and `results` values of `Results.json` under the DesignOptPy keys; they write no file
-//! either. [`case_figures`] gives the figures of one run: the
-//! component region of each bar, the metric views of each method, and the comparison views of
-//! the methods. The methods of all runs are independent work items, so
-//! `ContinuousAreaStudyOptions::workers` can run them on several threads with the same results.
+//! Two bars carry one axial load side by side. Each bar has a cross-sectional area `A(x)` that varies along its
+//! length, given by area values at equally spaced locations. Piecewise cubic Hermite interpolation (PCHIP) joins the
+//! values and preserves their shape. Under the axial force `F`, a section of length `dx` extends by
+//! `F*dx/(E*A(x))`. The integral of `1/(E*A(x))` over the bar is its
+//! compliance, the extension per unit force, and its reciprocal is the stiffness. Parallel bars share one extension,
+//! so their stiffnesses add. The trapezoidal rule integrates the compliance with second-order grid error for smooth
+//! distributions. Ordinary engineering magnitudes are supported. A numerical range failure is an error, never a
+//! zero stiffness.
+//!
+//! # Study
+//!
+//! The study runs every combination of a division count (area values per bar), a sample count, and a seed. The
+//! design holds the areas of both bars, and the areas of one bar form one component. The stiffness of the midpoint
+//! design sets the performance requirement, a band around it. The model has no physical feasibility requirement, so
+//! every good design is also valid. Each run searches a box and two component solution spaces: planar trimming and
+//! corner removal. Every method starts a new generator from the run seed, so all methods of a run see the same
+//! random numbers (common random numbers), and their differences come from the methods, not from the draws.
+//!
+//! Each returned region is checked with independent designs drawn uniformly inside it. The empirical purity is the
+//! fraction of good draws, with a Wilson confidence interval. A finite sample estimates the purity; it does not
+//! certify every design in the region. With fixed iteration counts, a termination reason describes only the last
+//! consolidation batch: a batch of `n` designs at purity `p` is all good with probability `p^n`, so the reason can
+//! change with the seed. The region is returned either way.
+//!
+//! A component solution space is the Cartesian product of its component regions, so [`case_figures`] can show the
+//! region of one bar in its own area variables, without a cut through the other bar. A region figure shows the
+//! classifier labels at the grid nodes; it does not certify the designs between nodes.
+//!
+//! The plot functions turn the runs into SVG figures, and [`results_settings`] and [`results_record`] build the
+//! `settings` and `results` values of `Results.json`; none of them writes a file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -69,8 +89,13 @@ pub struct ContinuousAreaConfig {
 }
 
 impl ContinuousAreaConfig {
-    /// Validate positive finite lengths/moduli and at least two integration points per bar.
+    /// Validate positive finite lengths and Young's moduli, and at least two integration points per bar.
+    ///
     /// Use consistent units: metres and pascals produce stiffness in newtons per metre.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when a length or modulus is not positive and finite, or when `integration_points` is below 2.
     pub fn new(
         lengths: [f64; 2],
         young_moduli: [f64; 2],
@@ -99,17 +124,16 @@ impl ContinuousAreaConfig {
     }
 }
 
-/// Return one total axial stiffness per positive finite even-width design row, including an empty batch.
-/// The first half of each row samples bar one. The second half samples bar two.
-/// Samples lie at equally spaced locations along each bar. At least one area value per bar is required.
-/// One value defines a constant section. Multiple values use piecewise cubic Hermite interpolation (PCHIP).
-/// Return input errors for malformed area layouts and numerical errors for unrepresentable compliance or stiffness.
+/// Return one total axial stiffness per design row, including an empty batch (the [module model](self#model)).
 ///
-/// Each section extends by `F*dx/(E*A(x))` under axial force F.
-/// Integrating `1/(E*A(x))` gives compliance, the extension per unit force.
-/// Its reciprocal gives stiffness. Parallel bars share extension, so their stiffnesses add.
-/// The trapezoidal compliance has second-order grid error for smooth distributions. Increase resolution to assess convergence.
-/// The support and quadrature grids depend only on the configuration, so they are built once per bar for all rows.
+/// Each row holds positive finite areas: the first half samples bar one, the second half bar two, at equally spaced
+/// locations along each bar. One value per bar defines a constant section; more values use PCHIP. Increase
+/// [`ContinuousAreaConfig::integration_points`] to assess the convergence of the trapezoidal compliance.
+///
+/// # Errors
+///
+/// `InvalidInput` for an odd column count, fewer than two columns, or an area that is not positive and finite.
+/// A numerical error for an unrepresentable compliance or stiffness.
 pub fn two_bar_continuous_area_stiffness(
     designs: ArrayView2<'_, f64>,
     config: &ContinuousAreaConfig,
@@ -223,7 +247,7 @@ impl ContinuousAreaMethod {
     }
 
     /// Return the case subfolder of the method's metric views: `ResultsBox`,
-    /// `ResultsPlanarTrimming`, or `ResultsCornerRemoval`, the DesignOptPy folder names.
+    /// `ResultsPlanarTrimming`, or `ResultsCornerRemoval`.
     fn results_folder(self) -> &'static str {
         match self {
             Self::Box => "ResultsBox",
@@ -232,7 +256,11 @@ impl ContinuousAreaMethod {
         }
     }
 
-    /// Read a short name. The name matches under the choice-name rule of `designopt_core::choice_names`. Return an input error for any other text.
+    /// Read a short name under the choice-name rule of `designopt_core::choice_names`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for any text that names no method.
     pub fn from_name(name: &str) -> Result<Self> {
         Self::ALL
             .into_iter()
@@ -261,12 +289,12 @@ pub enum IterationLogLevel {
 ///
 /// `Default::default()` is the full study: four division counts and five sample counts give 20 runs,
 /// each with 50 exploration and 50 consolidation iterations per method. It is a long run.
-/// `fast_first_run()` gives small budgets for a first look. Tests pass their own small budgets.
+/// [`ContinuousAreaStudyOptions::fast_first_run`] gives small budgets for a first look.
 #[derive(Debug, Clone)]
 pub struct ContinuousAreaStudyOptions {
-    /// Seeds of the search generators, one run for each seed. Default `[4]`.
+    /// Nonempty seeds of the search generators, one run for each seed, each below `2^32`. Default `[4]`.
     pub seeds: Vec<u64>,
-    /// Positive area values per bar, one run for each value. Default 1 to 4.
+    /// Nonempty positive counts of area values per bar, one run for each value. Default 1 to 4.
     pub divisions: Vec<usize>,
     /// Positive finite lengths of bar 1 and bar 2, in metres. Default one metre each.
     pub bar_lengths: [f64; 2],
@@ -282,7 +310,7 @@ pub struct ContinuousAreaStudyOptions {
     pub stiffness_upper_factor: f64,
     /// Nonempty selection of unique methods, run in the given order. Default box, planar, corner.
     pub methods: Vec<ContinuousAreaMethod>,
-    /// Positive samples per iteration, one run for each value. Default 100 to 500 in steps of 100.
+    /// Nonempty positive samples per iteration, one run for each value. Default 100 to 500 in steps of 100.
     pub sample_counts: Vec<usize>,
     /// Fixed iterations of each phase, exploration and consolidation. Default 50. More iterations cost more time and
     /// can give other regions: in one measurement with 4 divisions and 500 samples, 200 iterations took about 3 times
@@ -305,18 +333,17 @@ pub struct ContinuousAreaStudyOptions {
     pub keep_diagnostics: bool,
     /// Threads of the study. Default one worker: the serial loop, which reports each progress event as it occurs.
     ///
-    /// One work item is one method of one run: its search and its validation. With more workers, the
-    /// items run on scoped threads. Every item builds its own problem, evaluator, and generators from the
-    /// options and the seeds of its run, so the complete results (regions, measures, statuses, counts,
-    /// histories, and validations) do not depend on the worker count. The progress events keep their
-    /// order and text: the lines of an item and then, after the last method of a run, the `Run` event
-    /// arrive when that item and every earlier item have ended. Measured seconds then include the wait
-    /// for a processor, so compare them only within one worker count.
+    /// One work item is one method of one run: its search and its validation. With more workers, the items run on
+    /// scoped threads. Every item builds its own problem, evaluator, and generators from its run, so the results
+    /// (regions, measures, statuses, counts, histories, and validations) do not depend on the worker count. The
+    /// progress events keep their order and text, but the events of an item arrive only when that item and every
+    /// earlier item have ended. Measured seconds then include the wait for a processor, so compare them only within
+    /// one worker count.
     pub workers: WorkerCount,
 }
 
 impl Default for ContinuousAreaStudyOptions {
-    /// Return the full study configuration. See the type documentation for its cost.
+    /// Return the full study configuration ([`ContinuousAreaStudyOptions`] states its cost).
     fn default() -> Self {
         Self {
             seeds: vec![4],
@@ -359,7 +386,11 @@ impl ContinuousAreaStudyOptions {
         }
     }
 
-    /// Check every setting against its documented domain. Return an input error for the first violation.
+    /// Check every setting against its documented domain.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for the first violation.
     pub fn validate(&self) -> Result<()> {
         let invalid = |message: &str| Err(DesignOptError::InvalidInput(message.into()));
         if self.seeds.is_empty() || self.seeds.iter().any(|seed| *seed >= 1 << 32) {
@@ -417,8 +448,9 @@ impl ContinuousAreaStudyOptions {
     }
 }
 
-/// Search algorithm and its complete returned evidence.
-/// The study constructs few cold records. Direct owned payloads keep complete numerical evidence visible during inspection.
+/// Search algorithm and its complete returned result.
+///
+/// Each variant owns the full library result, so the study keeps every number of the search for inspection.
 #[derive(Debug, Clone)]
 #[allow(
     clippy::large_enum_variant,
@@ -479,7 +511,8 @@ impl ContinuousAreaRun {
 /// The complete study.
 #[derive(Debug, Clone)]
 pub struct ContinuousAreaStudy {
-    /// One run for each division count, sample count, and seed, ordered by division count, then sample count, then seed.
+    /// One run for each division count, sample count, and seed, ordered by division count, then sample count, then
+    /// seed.
     pub runs: Vec<ContinuousAreaRun>,
     /// Wall-clock seconds of all runs.
     pub elapsed_seconds: f64,
@@ -503,7 +536,7 @@ pub enum ContinuousAreaProgress<'a> {
     },
 }
 
-/// Run the study without progress output. Inputs, outputs, and errors follow `run_continuous_area_study_with_progress`.
+/// Run the study without progress output, as [`run_continuous_area_study_with_progress`] does.
 pub fn run_continuous_area_study(
     options: &ContinuousAreaStudyOptions,
 ) -> Result<ContinuousAreaStudy> {
@@ -512,13 +545,11 @@ pub fn run_continuous_area_study(
 
 /// Compare box, planar-trimming, and corner-removal solution spaces over a batch of runs.
 ///
-/// Behavior: for each division count, sample count, and seed, run every selected method and check each
-/// returned region with `validation_samples` designs drawn inside it. Send each iteration record (see
-/// `iteration_log`) and each completed run to `progress`. An error from `progress` stops the study and
-/// is returned. The design has `2 * divisions` area variables in `area_bounds`. The initial design is
-/// the midpoint, and its stiffness `k0` sets the limits: a design is good when
-/// `stiffness_lower_factor * k0 <= k <= stiffness_upper_factor * k0`. The model has no physical
-/// feasibility requirement, so every good design is also valid. The areas of one bar form one component.
+/// For each division count, sample count, and seed, run every selected method and check each returned region with
+/// `validation_samples` designs drawn inside it (the [study principle](self#study)). Send each iteration record (see
+/// `iteration_log`) and each completed run to `progress`. The design has `2 * divisions` area variables in
+/// `area_bounds`. The initial design is the midpoint, and its stiffness `k0` sets the limits: a design is good when
+/// `stiffness_lower_factor * k0 <= k <= stiffness_upper_factor * k0`.
 ///
 /// Selected policies, not calibrated optima: all methods use uniform sampling, fixed iteration counts,
 /// adaptive growth with a target accepted fraction of 0.8, one trimming pass (`TrimmingPasses::Single`)
@@ -529,20 +560,19 @@ pub fn run_continuous_area_study(
 /// cut-adding update. The single pass and the cadence 20 do less work than the library defaults and
 /// can return other regions; the factor 2 gives noisier measure estimates than the default 10.
 ///
-/// Theory: each method starts a new ChaCha8 generator from the run seed, so all methods of a run start
-/// from the same random numbers (common random numbers). Validation draws uniformly inside the region, a
-/// component product one component at a time by rejection sampling, from a generator seeded with
-/// `(seed + 104729) mod 2^32`. The empirical purity is the fraction of good draws with a 95 percent Wilson
-/// interval. A finite sample estimates the purity; it does not certify every design in the region.
-/// With fixed iteration counts a termination reason describes only the last consolidation batch.
-/// With the consolidation purity target 1, `ConsolidationComplete` means that batch held no bad design
-/// and `IterationLimit` that it held one; the region is returned either way. A batch of `n` designs at
-/// purity `p` is all good with probability `p^n` (about 0.37 for `p = 0.99`, `n = 100`), so the reason
-/// can change with the seed.
+/// Each method starts a new ChaCha8 generator from the run seed. Validation draws come from a generator seeded with
+/// `(seed + 104729) mod 2^32`, a component product one component at a time by rejection sampling. The empirical
+/// purity has a 95 percent Wilson interval. The consolidation
+/// purity target is 1, so `ConsolidationComplete` means that the last batch held no bad design and `IterationLimit`
+/// that it held one. A batch of 100 designs at purity 0.99 is all good with probability about 0.37.
 ///
-/// Threads: one work item is one method of one run, in run order and then method order. No item reads
-/// another item, so with `options.workers` above one the items run on scoped threads with the same
-/// results; see `ContinuousAreaStudyOptions::workers` for the progress events.
+/// One work item is one method of one run, in run order and then method order. [`ContinuousAreaStudyOptions::workers`]
+/// describes the threads and the progress events.
+///
+/// # Errors
+///
+/// The errors of [`ContinuousAreaStudyOptions::validate`], of the searches and the validations, and the first
+/// error of `progress`, which stops the study.
 pub fn run_continuous_area_study_with_progress(
     options: &ContinuousAreaStudyOptions,
     progress: &mut dyn FnMut(ContinuousAreaProgress<'_>) -> Result<()>,
@@ -846,8 +876,7 @@ fn study_regions(regions: Vec<Region>) -> Result<Vec<Region>> {
         .collect()
 }
 
-/// Values of one iteration record that the progress lines print. The movable-node study prints
-/// the same lines, so both studies share one line format.
+/// Values of one iteration record that the progress lines print.
 pub(crate) struct IterationLine {
     phase: String,
     iteration: usize,
@@ -1015,23 +1044,20 @@ pub fn summary_table(runs: &[ContinuousAreaRun]) -> String {
     table
 }
 
-/// Return the `settings` object of the run results file: the study settings that both implementations share,
-/// under the DesignOptPy keys. `case_figures` is the resolved case-figure choice of the caller.
+/// Return the `settings` object of the run results file ([`crate::run_results`]).
 ///
-/// Inputs: the study options and the case-figure choice of the binary (the flag, and false without a run folder).
-/// Output: an object with 18 keys: `seeds`, `divisions`, and `sample_counts` (lists of integers in the given
+/// `case_figures` is the resolved case-figure choice of the binary: the flag, and false without a run folder.
+/// The result is an object with 18 keys: `seeds`, `divisions`, and `sample_counts` (lists of integers in the given
 /// order), `bar_lengths` (m), `youngs_moduli` (Pa), and `area_bounds` (m^2) (lists of two floats),
 /// `interpolation_points`, `stiffness_lower_factor` and `stiffness_upper_factor` (floats), `methods` (names in run
 /// order), `iterations`, `growth_rate` (float), `minimum_padding`, `maximum_padding`, `validation_samples`,
-/// `random_truss_count` (integers), `case_figures` (Boolean), and `workers` (integer). A real quantity is a float
-/// also when it is whole, and a count is an integer, so the file keeps the two kinds apart.
+/// `random_truss_count` (integers), `case_figures` (Boolean), and `workers` (integer, the thread count; the results
+/// do not depend on it). A real quantity is a float also when it is whole, and a count is an integer, so the file
+/// keeps the two kinds apart.
 ///
-/// Host difference: three option fields have other names than the DesignOptPy keywords. The file writes
-/// `young_moduli` as `youngs_moduli`, `integration_points` as `interpolation_points`, and `iterations_per_phase` as
-/// `iterations`, so the files of both implementations compare equal. `workers` is the thread count here and the
-/// process count in DesignOptPy; the results depend on neither. The Rust-only settings `iteration_log` and
-/// `keep_diagnostics`, and the derived validation seed of each run, are not written. The function writes no file
-/// and cannot fail.
+/// Three keys differ from the field names: `young_moduli` is written as `youngs_moduli`, `integration_points` as
+/// `interpolation_points`, and `iterations_per_phase` as `iterations`. `iteration_log`, `keep_diagnostics`, and the
+/// derived validation seed of each run are not written. The function writes no file and cannot fail.
 pub fn results_settings(options: &ContinuousAreaStudyOptions, case_figures: bool) -> Value {
     let methods: Vec<&str> = options.methods.iter().map(|method| method.name()).collect();
     json!({
@@ -1058,7 +1084,7 @@ pub fn results_settings(options: &ContinuousAreaStudyOptions, case_figures: bool
 
 /// Return the `results` object of the run results file: one object per run, with one object per method.
 ///
-/// Input: a completed study. Output: `{"runs": [...]}` with one object per run in record order (division count,
+/// The result is `{"runs": [...]}` with one object per run in record order (division count,
 /// then sample count, then seed). A run object holds `divisions`, `samples`, and `seed` (integers) and `methods`,
 /// one object per search in the method order of the run. A method object holds the values of its
 /// [`summary_table`] row under the column names, without `divisions`, `samples`, and `seed`: `method`,
@@ -1069,9 +1095,8 @@ pub fn results_settings(options: &ContinuousAreaStudyOptions, case_figures: bool
 /// Value rules: a value that the record holds as unavailable stays unavailable (`{"state": "unavailable"}`):
 /// every validation value without validation draws, and the purity values of a component region that could not be
 /// sampled, whose draw counts are 0, as `Summary.csv` writes `0,0,,,`. A nonfinite normalized measure is
-/// unavailable too, because DesignOptPy reports a nonfinite measure as unavailable. The file holds numbers, text,
-/// and Booleans only; the returned study keeps the regions, the search results, and the validation designs. The
-/// function writes no file and cannot fail.
+/// unavailable too. The file holds numbers, text, and Booleans only; the returned study keeps the regions, the
+/// search results, and the validation designs. The function writes no file and cannot fail.
 pub fn results_record(study: &ContinuousAreaStudy) -> Value {
     let runs: Vec<Value> = study
         .runs
@@ -1118,10 +1143,15 @@ pub fn results_record(study: &ContinuousAreaStudy) -> Value {
     json!({ "runs": runs })
 }
 
-/// Draw designs uniformly inside the returned region of one search, with a caller-owned generator.
-/// A box is sampled directly. A component product is sampled one component at a time inside each region
-/// by rejection sampling, with at most 1000 proposal batches per component.
-/// Return `None` when a component region cannot be filled within that limit.
+/// Draw `count` designs uniformly inside the returned region of one search, with a caller-owned generator.
+///
+/// A box is sampled directly. A component product is sampled one component at a time inside each region by
+/// rejection sampling, with at most 1000 proposal batches per component. The result holds one design per row, or
+/// `None` when a component region cannot be filled within that limit.
+///
+/// # Errors
+///
+/// The errors of box sampling, and `Evaluation` for a region sampling failure other than the batch limit.
 pub fn draw_region_designs(
     search: &ContinuousAreaSearch,
     count: usize,
@@ -1174,7 +1204,7 @@ pub struct MeasureFigures {
 /// normalized measure of the box. The SVG axes are linear, so the logarithm is plotted directly; the
 /// methods can differ by orders of magnitude. The two maxima can come from different runs. A ratio is
 /// unavailable, and not drawn, when the box did not run or its largest measure is not positive.
-/// Unavailable measures and measures of zero are skipped and counted.
+/// Unavailable measures and measures of zero are skipped; the count note of the figure counts them.
 pub fn normalized_measure_plots(runs: &[ContinuousAreaRun]) -> Result<MeasureFigures> {
     let mut division_counts: Vec<usize> = Vec::new();
     let mut seeds: Vec<u64> = Vec::new();
@@ -1445,7 +1475,7 @@ pub fn area_distribution_plot(
 
 /// Return the case figures of one run, named relative to the run's case folder.
 ///
-/// Behavior: the figures come in the order of the DesignOptPy continuous-area study.
+/// The figures come in this order:
 ///
 /// 1. For a run with at least one component method and at most three divisions, one region figure
 ///    per bar: `ComponentSolutionSpace1` and `ComponentSolutionSpace2`. The figure of bar `b` has
@@ -1467,29 +1497,19 @@ pub fn area_distribution_plot(
 ///    the defaults of the box and component families (box: square marker, dashed line;
 ///    components: circle and triangle-up markers, solid and dotted lines).
 ///
-/// Input: a run of [`run_continuous_area_study`]. Output: the named figures. A name can hold `/`
+/// `run` is a run of [`run_continuous_area_study`]. The result holds the named figures. A name can hold `/`
 /// for a subfolder; the caller saves each figure below the case folder, for example with
-/// `out.write_svg`. The functions write no file. Retained iterations need
-/// `ContinuousAreaStudyOptions::keep_diagnostics` (default true). Without them, or when a method
-/// ran no iteration, the run gives only the region figures, as DesignOptPy does. A run with more
-/// than three divisions or without a component method gives no region figure.
+/// [`RunOutput::write_svg`](crate::RunOutput::write_svg). The function writes no file. Retained iterations need
+/// [`ContinuousAreaStudyOptions::keep_diagnostics`]. Without them, or when a method ran no iteration, the run gives
+/// only the region figures. A run with more than three divisions or without a component method gives no region
+/// figure. Each panel has the green fill of `candidate_slice_svg` (green means "holds accepted designs"), so the
+/// methods get one panel each instead of one overlay; the shared envelope keeps the panels comparable. The surfaces
+/// of three divisions have the opacity 0.25.
 ///
-/// Errors: the errors of the history adapters, of `sso_metric_views` and `sso_comparison_views`,
+/// # Errors
+///
+/// The errors of the history adapters, of `sso_metric_views` and `sso_comparison_views`,
 /// of [`region_slice`], and of `component_regions_svg`.
-///
-/// Host differences to DesignOptPy: the figures are SVG documents, not PNG and PDF files. The
-/// metric views keep their view colors, because the Rust views take no line color (DesignOptPy
-/// passes `line_options` with the method color). The box is blue, its color in the other figures
-/// of this study, where DesignOptPy draws it black. DesignOptPy overlays the regions of the methods
-/// on one axes in method colors; Rust draws one panel per method with the green fill of
-/// `candidate_slice_svg`, because one Rust slice figure has one region color (green means "holds
-/// accepted designs"). The shared envelope keeps the panels comparable. The surfaces of three
-/// divisions have the opacity 0.25 of `component_regions_svg` (DesignOptPy 0.1).
-///
-/// Theory: a component solution space is the Cartesian product of its component regions, so the
-/// region of one bar can be shown in its own area variables without a cut through the other bar.
-/// A region figure shows the classifier labels at the grid nodes; it does not certify the designs
-/// between nodes.
 pub fn case_figures(run: &ContinuousAreaRun) -> Result<Vec<NamedPlot>> {
     let mut figures = Vec::new();
 
@@ -1558,11 +1578,13 @@ pub fn case_figures(run: &ContinuousAreaRun) -> Result<Vec<NamedPlot>> {
 
 /// Draw the region figure of one bar: one panel per component method over one shared envelope.
 ///
-/// Inputs: `divisions`, one to three area values per bar; `bar`, the zero-based bar; `components`,
-/// the nonempty component methods of the run with their results, in run order.
-/// Output: the panels of [`case_figures`], step 1, composed in one row.
-/// Errors: a result without a region for `bar`, and the errors of [`region_slice`] and
-/// `component_regions_svg`.
+/// `divisions` is one to three area values per bar; `bar` is the zero-based bar; `components` holds the nonempty
+/// component methods of the run with their results, in run order. The result holds the panels of
+/// [`case_figures`], step 1, composed in one row.
+///
+/// # Errors
+///
+/// A result without a region for `bar`, and the errors of [`region_slice`] and `component_regions_svg`.
 fn bar_region_figure(
     divisions: usize,
     bar: usize,
@@ -1588,7 +1610,7 @@ fn bar_region_figure(
         upper.zip_mut_with(envelope.upper(), |high, &value| *high = high.max(value));
     }
     let envelope = DesignBox::new(lower, upper)?;
-    // The grid steps of DesignOptPy: finer grids for fewer displayed coordinates.
+    // Finer grids for fewer displayed coordinates.
     let step_size = match divisions {
         1 => 0.001,
         2 => 0.01,

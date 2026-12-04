@@ -1,8 +1,9 @@
 //! Opt-in parallel loops of the application studies, with progress blocks in item order.
 //!
-//! Behavior: [`for_each_with_progress`] applies one fallible function to the work items `0..count`.
+//! [`for_each_with_progress`] applies one fallible function to the work items `0..count`.
 //! Each call receives a progress sink for its lines. The caller receives the events of the loop
 //! through one callback: the lines of each item, then the output of that item.
+//!
 //! - With one worker, the items run on the calling thread in item order, and each line reaches the
 //!   callback of the caller as it occurs. This is the plain serial loop.
 //! - With more workers, scoped threads take the items in increasing order. Each item keeps its lines,
@@ -19,14 +20,14 @@
 //! blocks are dropped. After a callback error, the sinks of the running items fail, so an item that
 //! stops on a failed sink ends early.
 //!
-//! Theory: the outputs do not depend on the worker count when each item depends only on its own
+//! The outputs do not depend on the worker count when each item depends only on its own
 //! inputs. This property is called determinism under scheduling. An item that draws random numbers
 //! therefore needs its own stream (`designopt_core::parallel::item_stream`). The function
 //! `designopt_core::parallel::map_ordered` returns only after the last item. This loop hands each
 //! finished block to the calling thread at once through a channel, so a long study reports its
 //! progress while it runs. The callback of the caller runs only on the calling thread.
 //! Wall-clock times that an item measures include the time that it waits for a processor, so with
-//! several workers they no longer measure one item alone.
+//! several workers they do not measure one item alone.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -49,12 +50,18 @@ pub enum ProgressEvent<'a, R> {
 
 /// Apply `work` to the items `0..count` and pass the lines and outputs to `events` in item order.
 ///
-/// Inputs: `workers`, the largest number of threads; `count`, the number of items; `work`, which
-/// receives the item index and a progress sink; and `events`, the callback of the caller.
-/// Output: nothing, or the first error in item order, of an item or of `events`.
-/// With one worker or at most one item, the items run on the calling thread in item order, and
-/// every line reaches `events` as it occurs. With more workers, see the module documentation.
-/// A sink fails only after the loop has stopped. An item should then return its error.
+/// `workers` is the largest number of threads; `work` receives the item index and a progress sink. With one
+/// worker or at most one item, the items run on the calling thread in item order, and every line reaches `events`
+/// as it occurs. With more workers, the [module](self) describes the order of the events. A sink fails only after
+/// the loop has stopped. An item should then return its error.
+///
+/// # Errors
+///
+/// The first error in item order, of an item or of `events`.
+///
+/// # Panics
+///
+/// A panic of an item on a worker thread propagates when the threads join.
 pub fn for_each_with_progress<R, W>(
     workers: WorkerCount,
     count: usize,
@@ -149,11 +156,12 @@ fn replay<R>(
 
 /// Apply `work` to the items `0..count` and return the outputs in item order.
 ///
-/// Inputs: `workers`, the largest number of threads; `count`, the number of items; `work`, which
-/// receives the item index and a progress sink; and `progress`, the callback of the caller.
-/// Output: one value per item, at the index of its item, or the error of the first failed item.
-/// This is [`for_each_with_progress`] with a line callback that cannot fail, so the loop stops
-/// only at the error of an item.
+/// This is [`for_each_with_progress`] with a line callback `progress` that cannot fail, so the loop stops
+/// only at the error of an item. The result holds one value per item, at the index of its item.
+///
+/// # Errors
+///
+/// The error of the first failed item in item order.
 pub fn map_with_progress<R, W>(
     workers: WorkerCount,
     count: usize,

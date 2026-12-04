@@ -1,7 +1,7 @@
 //! Convert retained population runs of `designopt-point` into the stage views of
 //! `designopt-plotting`.
 //!
-//! Behavior: [`population_stage_view`] borrows the retained records of a differential-evolution,
+//! [`population_stage_view`] borrows the retained records of a differential-evolution,
 //! genetic-algorithm, or particle-swarm result, evaluates the objective once on a grid for the
 //! contour background of a two-variable problem, and returns a [`PopulationStageView`]. Its
 //! [`PopulationStageView::svg`] draws the static view (`None`) or animation frame `k`
@@ -51,7 +51,7 @@
 //! # Ok::<(), designopt_core::DesignOptError>(())
 //! ```
 //!
-//! Theory: the views draw the saved decisions of the run (donor indices, parent indices, masks,
+//! The views draw the saved decisions of the run (donor indices, parent indices, masks,
 //! velocities); they never rerun an operator, so the random draws of the run are shown as they
 //! happened. The converter never reconstructs a missing state: a record without details or a
 //! particle-swarm record without its population is an input error, and a population that the
@@ -72,18 +72,20 @@ use ndarray::Array2;
 
 /// Return the stage history of a population result: every retained record with algorithm details.
 ///
-/// Inputs: a result of `differential_evolution`, `genetic_algorithm`, or `particle_swarm` (or
-/// their `_with_*` variants) and the design box of the run, which the result does not keep. The
-/// record variant gives the stage, as DesignOptPy `stage="auto"`.
+/// `result` comes from `differential_evolution`, `genetic_algorithm`, or `particle_swarm` (or
+/// their `_with_*` variants); `bounds` is the design box of the run, which the result does not keep. The
+/// record variant gives the stage.
 ///
-/// Output: a history that borrows the arrays of `result` and `bounds`. Field mapping:
+/// The history borrows the arrays of `result` and `bounds`. Field mapping:
 /// differential-evolution `donors` and `trials` become `donor_vectors` and `trial_vectors`;
 /// genetic `candidates`, `crossed`, `mutated`, and `accepted` become `mutated`,
 /// `crossover_is_offspring`, `mutation_is_mutated`, and `survivor_is_new`; a particle-swarm record
 /// takes its next swarm from `PopulationIteration::population`. The initial and final populations
 /// are borrowed when the result retained them, else `None`.
 ///
-/// Errors (`InvalidInput`): no retained record with details ("population stage views need
+/// # Errors
+///
+/// `InvalidInput` for: no retained record with details ("population stage views need
 /// retained algorithm details; keep PopulationHistoryOptions::algorithm_details"); covariance
 /// matrix adaptation records ("covariance matrix adaptation records have no stage view"); a
 /// particle-swarm record without its population ("particle-swarm stage views need retained
@@ -176,10 +178,10 @@ pub fn population_stage_history<'a>(
     })
 }
 
-/// Return evenly spaced nodes from `low` to `high`, both included, as NumPy `linspace`.
+/// Return evenly spaced nodes from `low` to `high`, both included.
 ///
-/// Input: finite bounds and `count >= 2`. Output: `low + k (high - low) / (count - 1)` for
-/// `k < count - 1`, then exactly `high`. The Bayesian progress grid uses the same rule.
+/// The bounds are finite and `count >= 2`. The nodes are `low + k (high - low) / (count - 1)` for
+/// `k < count - 1`, then exactly `high`.
 pub(crate) fn linspace(low: f64, high: f64, count: usize) -> Vec<f64> {
     let step = (high - low) / (count - 1) as f64;
     (0..count)
@@ -196,13 +198,14 @@ pub(crate) fn linspace(low: f64, high: f64, count: usize) -> Vec<f64> {
 /// Evaluate the objective on a grid of a two-variable box: the contour background of the stage
 /// views.
 ///
-/// Inputs: the objective of the run, its design box with two variables and `lower < upper` in
-/// both, and `contour_resolution` evenly spaced nodes per variable (at least 2), bounds included.
-/// Output: the grid with `values[(row_y, column_x)]`. The objective receives all
-/// `contour_resolution^2` nodes in one `evaluate_rows` call, in the row order of `values` (y
-/// outer, x inner). These calls are outside the solver: they change no count of a result.
+/// `bounds` has two variables with `lower < upper` in both. `contour_resolution` is the number of evenly spaced
+/// nodes per variable (at least 2), bounds included. The grid has `values[(row_y, column_x)]`. The objective
+/// receives all `contour_resolution^2` nodes in one `evaluate_rows` call, in the row order of `values` (y outer,
+/// x inner). These calls are outside the solver: they change no count of a result.
 ///
-/// Errors: `InvalidInput` for another dimension, a fixed variable, or fewer than two nodes;
+/// # Errors
+///
+/// `InvalidInput` for another dimension, a fixed variable, or fewer than two nodes;
 /// `Evaluation` when the objective fails or does not return one finite value per node ("the
 /// contour background needs one finite objective value per grid point").
 pub fn objective_grid(
@@ -255,14 +258,14 @@ pub struct PopulationStageFigureOptions {
     /// Names, limits, grid, legends, panel grid, and pair selection of the view.
     pub stage: PopulationStageOptions,
     /// True draws contour lines of the objective behind the panels of a two-variable problem;
-    /// with more variables nothing is drawn, as in DesignOptPy.
+    /// with more variables nothing is drawn. Default true.
     pub show_contour: bool,
-    /// Grid nodes per variable of the contour background, at least 2.
+    /// Grid nodes per variable of the contour background, at least 2. Default 100.
     pub contour_resolution: usize,
 }
 
 impl Default for PopulationStageFigureOptions {
-    /// Return the DesignOptPy defaults: the default view, contours on, 100 nodes per variable.
+    /// Return the default view, contours on, and 100 nodes per variable.
     fn default() -> Self {
         Self {
             stage: PopulationStageOptions::default(),
@@ -273,7 +276,11 @@ impl Default for PopulationStageFigureOptions {
 }
 
 impl PopulationStageFigureOptions {
-    /// Check the view options and `contour_resolution >= 2`; return `InvalidInput` otherwise.
+    /// Check the view options and `contour_resolution >= 2`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a failed check.
     pub fn validate(&self) -> Result<()> {
         self.stage.validate()?;
         if self.contour_resolution < 2 {
@@ -304,7 +311,11 @@ impl PopulationStageView<'_> {
 
     /// Draw the static view (`None`) or animation frame `k` (`Some(k)`) with
     /// `designopt_plotting::population_stage_svg`; `plot` sets the panel size, title, and marker
-    /// budget. Errors: those of `population_stage_svg`, such as a frame index outside the records.
+    /// budget.
+    ///
+    /// # Errors
+    ///
+    /// The errors of `population_stage_svg`, such as a frame index outside the records.
     pub fn svg(&self, frame: Option<usize>, plot: &PlotOptions) -> Result<SvgPlot> {
         population_stage_svg(
             &self.history,
@@ -319,16 +330,17 @@ impl PopulationStageView<'_> {
 /// Prepare the stage view of a population run: validate, borrow the records, and evaluate the
 /// contour grid once.
 ///
-/// Inputs: the result and the design box of the run; the objective of the run, which is needed
-/// exactly when a contour is drawn (`options.show_contour` and two design variables) and must be
-/// `None` otherwise; and the figure options.
+/// `objective` is the objective of the run. It is needed exactly when a contour is drawn
+/// (`options.show_contour` and two design variables) and must be `None` otherwise.
 ///
-/// Output: a view whose `svg` draws the static view and every frame without further objective
+/// The view's `svg` draws the static view and every frame without further objective
 /// calls. The objective receives `contour_resolution^2` rows in one `evaluate_rows` call, after
 /// the history and the view options passed their checks. These calls do not change the counts of
 /// the result.
 ///
-/// Errors: the errors of [`population_stage_history`], [`objective_grid`], and the view checks
+/// # Errors
+///
+/// The errors of [`population_stage_history`], [`objective_grid`], and the view checks
 /// of `population_stage_data` (pairs, grid sizes, names); `InvalidInput` when a contour needs the
 /// objective and none is given ("show_contour needs the objective of a two-variable problem; pass
 /// it or set show_contour to false"), or when an objective is given but no contour is drawn

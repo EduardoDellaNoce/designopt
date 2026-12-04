@@ -1,7 +1,4 @@
-//! Explicit bounded loading of caller-owned quadrotor catalogue facet tables.
-//!
-//! A catalogue folder holds one comma-separated value (CSV) file per component.
-//! Each file has one header row and one row per convex-hull facet.
+//! Bounded loading of quadrotor catalogue facet files from a caller folder.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,7 +15,7 @@ use crate::applications::{
     CatalogueHull, QuadrotorCatalogues, QuadrotorComponent, catalogue_hull_from_csv_records,
 };
 
-/// Explicit loading evidence for one component file. Counts do not prove catalogue provenance or validity.
+/// Loading diagnostics of one component file. The counts do not prove catalogue provenance or validity.
 #[derive(Debug, Clone)]
 pub struct ComponentCatalogueLoadDiagnostics {
     /// Component whose facet file was read.
@@ -31,28 +28,36 @@ pub struct ComponentCatalogueLoadDiagnostics {
     pub elapsed_seconds: f64,
 }
 
-/// Loaded immutable catalogue boundaries and per-file evidence from a caller-owned folder.
-/// The bundled catalogue of `bundled_quadrotor_catalogues` needs no loading.
+/// Catalogue boundaries loaded from a caller folder, with per-file diagnostics.
+///
+/// The bundled catalogue of [`bundled_quadrotor_catalogues`](super::bundled_quadrotor_catalogues) needs no
+/// loading.
 #[derive(Debug, Clone)]
 pub struct LoadedQuadrotorCatalogues {
     /// Validated `3,2,2,3,3`-dimensional boundaries ready for model evaluation.
     pub catalogues: QuadrotorCatalogues,
-    /// One file record per component, in documented component order.
+    /// One file record per component, in [`QuadrotorComponent::all`] order.
     pub files: Vec<ComponentCatalogueLoadDiagnostics>,
     /// Total elapsed file loading and boundary validation time, in seconds.
     pub elapsed_seconds: f64,
 }
 
-/// Read the five component facet files from one caller-owned folder.
+/// Read the five component facet files from one caller folder.
 ///
-/// The folder must contain `QuadrotorComponent::catalogue_filename` for every component.
-/// `limits` bounds the encoded bytes, records, fields, and field length of each file.
-/// Use the default comma delimiter. Line endings can be LF or CRLF.
-/// Files are read only on this explicit call. Existing catalogue objects never refresh from disk implicitly.
-/// The call reads only the given folder: it uses no default folder, and it does not fall back to the
-/// bundled catalogue of `bundled_quadrotor_catalogues`. A folder that holds the five bundled files gives
-/// the same boundaries as `bundled_quadrotor_catalogues`.
-/// File-system failures return `DesignOptError::Io`. Malformed content returns `DesignOptError::InvalidInput`.
+/// The folder holds one comma-separated value (CSV) file per component, named by
+/// [`QuadrotorComponent::catalogue_filename`]. Each file has one header row and one row per convex-hull facet
+/// ([`catalogue_hull_from_csv_records`]). `limits` bounds the encoded bytes, records, fields, and field length
+/// of each file; keep the comma delimiter. Line endings can be LF or CRLF.
+/// Files are read only on this call; a returned catalogue never refreshes from disk.
+/// The call uses no default folder and does not fall back to the bundled catalogue. A folder that holds the
+/// five bundled files gives the same boundaries as
+/// [`bundled_quadrotor_catalogues`](super::bundled_quadrotor_catalogues).
+///
+/// # Errors
+///
+/// The errors of `CsvOptions::validate` for `limits`. `Io` when a file cannot be opened or read.
+/// `InvalidInput` for a file larger than `limits.max_bytes` and for malformed content, with the errors of
+/// `read_csv` and [`catalogue_hull_from_csv_records`].
 pub fn load_quadrotor_catalogues(
     folder: impl AsRef<Path>,
     limits: &CsvOptions,

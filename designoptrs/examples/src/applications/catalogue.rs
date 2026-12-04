@@ -1,9 +1,7 @@
-//! Catalogue boundaries as inward half-spaces: caller-supplied facets, the bundled quadrotor
-//! catalogue, CSV facet records, and optional native point-cloud hull fitting.
+//! Catalogue boundaries as inward half-spaces, the bundled quadrotor catalogue, and its facet records.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Facet scores use the same sign convention as the DesignOptPy geometry interfaces.
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_regions::{
@@ -29,7 +27,7 @@ pub enum QuadrotorComponent {
 }
 
 impl QuadrotorComponent {
-    /// Return all five components in the documented model output order.
+    /// Return all five components in [`QUADROTOR_COMPONENT_NAMES`](super::QUADROTOR_COMPONENT_NAMES) order.
     pub const fn all() -> [Self; 5] {
         [
             Self::Motor,
@@ -72,9 +70,8 @@ impl QuadrotorComponent {
 
     /// Return the facet file name of this component in a catalogue folder.
     ///
-    /// The catalogue loader (`load_quadrotor_catalogues`) reads this name in a caller folder, and the bundled
-    /// catalogue (`bundled_quadrotor_catalogues`) holds a file of this name in `data/quadrotor_catalogues`.
-    /// No file is opened implicitly: the bundled files are embedded at compile time.
+    /// [`load_quadrotor_catalogues`](super::load_quadrotor_catalogues) reads this name in a caller folder, and
+    /// [`bundled_quadrotor_catalogues`] embeds a file of this name from `data/quadrotor_catalogues` at compile time.
     pub const fn catalogue_filename(self) -> &'static str {
         match self {
             Self::Motor => "motor_facets.csv",
@@ -101,7 +98,7 @@ impl QuadrotorComponent {
     }
 }
 
-/// Projection allowance for caller-supplied facet inequalities.
+/// Projection allowance for caller-supplied facet inequalities. Default: [`CatalogueTolerance::LocalRoundoff`].
 #[derive(Debug, Clone, Copy, Default)]
 pub enum CatalogueTolerance {
     /// Subtract `K = max(10, d + 2)` floating-point spacings at the local projection scale, for `d`
@@ -114,7 +111,11 @@ pub enum CatalogueTolerance {
 }
 
 impl CatalogueTolerance {
-    /// Reject a negative or nonfinite absolute projection allowance.
+    /// Check the allowance.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a negative or nonfinite [`CatalogueTolerance::Absolute`] allowance.
     pub fn validate(self) -> Result<()> {
         if let Self::Absolute(value) = self
             && (!value.is_finite() || value < 0.0)
@@ -127,7 +128,7 @@ impl CatalogueTolerance {
     }
 }
 
-/// Provenance of a catalogue boundary, distinct from product availability evidence.
+/// Origin of a catalogue boundary. It says nothing about product availability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CatalogueBoundarySource {
@@ -137,7 +138,7 @@ pub enum CatalogueBoundarySource {
     FittedPoints,
 }
 
-/// Immutable inward facet inequalities in the source component units.
+/// Immutable inward facet inequalities in the component units of [`QuadrotorComponent::property_names`].
 ///
 /// A facet reference point lies on a flat boundary face. Its normal points toward allowed designs.
 /// Membership requires `(query-reference) dot inward_normal >= -tolerance` for every facet.
@@ -151,11 +152,16 @@ pub struct CatalogueHull {
 }
 
 impl CatalogueHull {
-    /// Validate and retain equally shaped finite facet arrays with one nonzero inward normal per row.
+    /// Build a hull from facet reference points and inward normals, one facet per row.
     ///
-    /// Require at least one facet and one coordinate. Do not normalize normals or move their reference planes.
-    /// Nonunit normals intentionally scale scores and explicit tolerances, so stored facet files keep their meaning.
-    /// The caller owns normal orientation, boundary completeness, and catalogue provenance.
+    /// The normals are not normalized, and the reference planes do not move. Nonunit normals scale scores and
+    /// absolute tolerances, so stored facet files keep their meaning. The caller owns normal orientation,
+    /// boundary completeness, and catalogue provenance.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for empty arrays, arrays of different shapes, a nonfinite value, or a zero normal.
+    /// `Numerical` when the coordinate extent of the reference points is not finite.
     pub fn from_facets(facet_points: Array2<f64>, inward_normals: Array2<f64>) -> Result<Self> {
         if facet_points.is_empty()
             || facet_points.dim() != inward_normals.dim()
@@ -199,13 +205,18 @@ impl CatalogueHull {
         })
     }
 
-    /// Fit a native full-dimensional convex hull of finite caller-provided catalogue points.
+    /// Fit a full-dimensional convex hull of finite catalogue points.
     ///
-    /// Require positive width in every coordinate and at least `dimension+1` affine-independent points.
-    /// `policy` bounds complete hull work; failure never becomes a box approximation or a successful empty hull.
-    /// Return physical-unit reference points and inward unit normals. Near-degenerate fitting can be unavailable.
-    /// A fitted hull can differ from a stored hull of the same points in its facets, normal scale, and
-    /// boundary scores. Use `from_facets` when the stored planes and normal scaling must stay.
+    /// The points need positive width in every coordinate and at least `dimension+1` affine-independent points.
+    /// `policy` bounds the hull work. The hull has reference points in the component units and inward unit
+    /// normals. A fitted hull can differ from a stored hull of the same points in its facets, normal scale, and
+    /// boundary scores. Use [`CatalogueHull::from_facets`] when the stored planes and normal scaling must stay.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for empty or nonfinite points, and the errors of `DesignBox::new` for the point bounds.
+    /// `Evaluation` when hull fitting fails, for example for near-degenerate points or exhausted work; a failure
+    /// never becomes a box approximation or an empty hull. `Numerical` when a normal is not representable.
     pub fn from_points(points: ArrayView2<'_, f64>, policy: &GeometryWorkPolicy) -> Result<Self> {
         if points.is_empty() || points.iter().any(|value| !value.is_finite()) {
             return Err(DesignOptError::InvalidInput(
@@ -272,7 +283,7 @@ impl CatalogueHull {
         self.facet_points.nrows()
     }
 
-    /// Return source-unit facet reference points without copying them.
+    /// Return the facet reference points, one facet per row, without copying them.
     pub fn facet_points(&self) -> &Array2<f64> {
         &self.facet_points
     }
@@ -287,11 +298,18 @@ impl CatalogueHull {
         self.source
     }
 
-    /// Classify finite sample rows and return authoritative labels and tolerance-adjusted signed scores.
+    /// Classify finite sample rows and return membership labels and signed scores after the allowance.
     ///
     /// The score is the maximum of `-(query-reference) dot inward_normal - allowance` over all facets.
-    /// Nonpositive scores satisfy every supplied inequality. Scores need not be Euclidean distances.
-    /// Local allowances use facet-reference extents and query differences, independent of common translation.
+    /// A nonpositive score satisfies every facet inequality and gives the label `true`. Scores need not be
+    /// Euclidean distances. Local allowances use facet-reference extents and query differences, so a common
+    /// translation of the facets and the query does not change them.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`CatalogueTolerance::validate`]. `InvalidInput` for a nonfinite value or a column count
+    /// other than [`CatalogueHull::dimension`]. `Numerical` when a projection, its local scale, or a score is
+    /// not finite.
     pub fn classify(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -355,8 +373,14 @@ pub struct QuadrotorCatalogues {
 }
 
 impl QuadrotorCatalogues {
-    /// Validate motor/frame/controller/battery/propeller dimensions as `3,2,2,3,3`.
-    /// No default boundaries or product data are invented when a catalogue is missing.
+    /// Collect the five component boundaries.
+    ///
+    /// Every boundary is required, so no boundary or product data is invented for a missing catalogue.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when the motor, frame, controller, battery, and propeller hulls do not have
+    /// 3, 2, 2, 3, and 3 coordinates.
     pub fn new(
         motor: CatalogueHull,
         frame: CatalogueHull,
@@ -376,7 +400,7 @@ impl QuadrotorCatalogues {
         Ok(Self { hulls })
     }
 
-    /// Return the explicitly supplied boundary for one named component.
+    /// Return the boundary of one component.
     pub fn hull(&self, component: QuadrotorComponent) -> &CatalogueHull {
         &self.hulls[component.output_column()]
     }
@@ -384,7 +408,7 @@ impl QuadrotorCatalogues {
 
 /// Return the exact header of one component facet file.
 ///
-/// The header holds `point_<name>` for each property of `QuadrotorComponent::property_names`,
+/// The header holds `point_<name>` for each property of [`QuadrotorComponent::property_names`],
 /// then `normal_<name>` for each property, in that order.
 pub fn catalogue_csv_header(component: QuadrotorComponent) -> Vec<String> {
     let names = component.property_names();
@@ -397,15 +421,18 @@ pub fn catalogue_csv_header(component: QuadrotorComponent) -> Vec<String> {
 
 /// Build one component boundary from CSV records that the caller has already read.
 ///
-/// `records[0]` must equal `catalogue_csv_header(component)` exactly: same names, same order, and same case.
+/// `records[0]` must equal [`catalogue_csv_header`] exactly: same names, same order, and same case.
 /// Every later record is one facet. Its first half holds the facet reference point, and its second half holds
-/// the inward normal, both in the component units. At least one facet is required.
-/// Each value must be a finite decimal number. The parser is correctly rounded, so the shortest round-trip
-/// decimal text of a binary64 value gives that value exactly. Blank cells, NaN, infinity, and spaces around a
-/// value are errors.
-/// `CatalogueHull::from_facets` then rejects zero normals. Normals are not rescaled.
-/// Errors name the component, the record number (the header is record 1), and the column.
-/// The function reads records, not files, so it needs no optional feature.
+/// the inward normal, both in the component units. Each value must be a finite decimal number. The parser is
+/// correctly rounded, so the shortest round-trip decimal text of a binary64 value gives that value exactly.
+/// Normals are not rescaled.
+///
+/// # Errors
+///
+/// `InvalidInput` for a missing or different header, no facet record, a record with another field count, and
+/// a field that is not a finite number (blank cells, NaN, infinity, and spaces around a value). The message
+/// names the file of the component, the record number (the header is record 1), and the column.
+/// The errors of [`CatalogueHull::from_facets`], such as a zero normal.
 pub fn catalogue_hull_from_csv_records(
     component: QuadrotorComponent,
     records: &[Vec<String>],
@@ -466,7 +493,7 @@ pub fn catalogue_hull_from_csv_records(
     CatalogueHull::from_facets(points, normals)
 }
 
-/// Text of the five bundled facet files, in component order (`QuadrotorComponent::all`).
+/// Text of the five bundled facet files, in [`QuadrotorComponent::all`] order.
 const BUNDLED_FACET_FILES: [&str; 5] = [
     include_str!("../../data/quadrotor_catalogues/motor_facets.csv"),
     include_str!("../../data/quadrotor_catalogues/frame_facets.csv"),
@@ -477,24 +504,24 @@ const BUNDLED_FACET_FILES: [&str; 5] = [
 
 /// Return the bundled quadrotor catalogue: the five component facet tables of `data/quadrotor_catalogues`.
 ///
-/// Data: one convex hull per component (motor, frame, electronic speed controller, battery, propeller),
-/// with 40, 6, 10, 26, and 32 facets and 3, 2, 2, 3, and 3 coordinates in the units of
-/// `QuadrotorComponent::property_names`. Each facet row holds a point on the boundary plane and its inward
+/// The data holds one convex hull per component (motor, frame, electronic speed controller, battery,
+/// propeller), with 40, 6, 10, 26, and 32 facets and 3, 2, 2, 3, and 3 coordinates in the units of
+/// [`QuadrotorComponent::property_names`]. Each facet row holds a point on the boundary plane and its inward
 /// unit normal. The author compiled the catalogue in October and November 2025 from product specifications
 /// listed on getfpv.com and rotorriot.com; the values are listed values, not measurements. The data uses the
 /// MIT OR Apache-2.0 license (see `data/quadrotor_catalogues/README.md`).
 /// Hull membership marks the interpolation range of the tabulated components. It does not prove that a sold
 /// component has those properties.
 ///
-/// Behavior: the five files are embedded at compile time (`include_str!`), so the call reads no file at run
-/// time and gives the same result on every call. Each text is split into lines with `str::lines` (LF or CRLF
-/// endings; a final line end is allowed) and each line at its commas. The bundled text holds no quoted field,
-/// so this split is exact for it; caller files keep the full CSV reader of `load_quadrotor_catalogues`.
-/// `catalogue_hull_from_csv_records` then checks and builds each hull. The result equals
-/// `load_quadrotor_catalogues` on a folder that holds the same five files.
+/// The five files are embedded at compile time, so the call reads no file at run time and gives the same
+/// result on every call. The bundled text holds no quoted field, so a split at line ends and commas reads it
+/// exactly; [`catalogue_hull_from_csv_records`] then builds each hull. The result equals
+/// [`load_quadrotor_catalogues`](super::load_quadrotor_catalogues) on a folder that holds the same five files.
 ///
-/// Errors: `InvalidInput` for an empty line, which names the file and the record (the header is record 1),
-/// and the record errors of `catalogue_hull_from_csv_records`. The shipped files give no error.
+/// # Errors
+///
+/// `InvalidInput` for an empty line, which names the file and the record (the header is record 1), and the
+/// errors of [`catalogue_hull_from_csv_records`]. The shipped files give no error.
 pub fn bundled_quadrotor_catalogues() -> Result<QuadrotorCatalogues> {
     let mut hulls = Vec::with_capacity(5);
     for (component, text) in QuadrotorComponent::all()
@@ -523,8 +550,14 @@ pub fn bundled_quadrotor_catalogues() -> Result<QuadrotorCatalogues> {
     QuadrotorCatalogues::new(motor, frame, esc, battery, propeller)
 }
 
-/// Classify positive finite component rows against the selected caller-provided catalogue boundary.
-/// Return signed scores in source units; nonpositive scores lie inside the supplied facet model.
+/// Classify positive finite component rows against the catalogue boundary of `component`.
+///
+/// Return one signed score per row ([`CatalogueHull::classify`]); a nonpositive score lies inside.
+///
+/// # Errors
+///
+/// `InvalidInput` for a row that does not hold [`QuadrotorComponent::dimension`] positive finite values,
+/// and the errors of [`CatalogueHull::classify`].
 pub fn component_physical_feasibility(
     component: QuadrotorComponent,
     designs: ArrayView2<'_, f64>,

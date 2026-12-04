@@ -22,8 +22,7 @@
 //!
 //! Compare the rules with the same seed, for example `-- --requirement-space Omega1`, or try a fast
 //! first run with `-- --iterations 5 --samples 100 --no-save`.
-//! The search uses `ChaCha8Rng::seed_from_u64(seed)`. Native seeds do not reproduce the NumPy random
-//! numbers of DesignOptPy, so the box differs from the DesignOptPy lesson.
+//! The search uses `ChaCha8Rng::seed_from_u64(seed)`.
 //!
 //! Theory:
 //!
@@ -92,7 +91,7 @@ struct Settings {
 }
 
 /// Return one ellipse as the five values of `EllipseDefinition::from_row` for `Results.json`: center `x_1`,
-/// center `x_2`, the two semi-axes, and the counterclockwise rotation in radians, the DesignOptPy row.
+/// center `x_2`, the two semi-axes, and the counterclockwise rotation in radians.
 fn ellipse_row(ellipse: &EllipseDefinition) -> Value {
     numbers([
         ellipse.center[0],
@@ -122,9 +121,13 @@ fn parse<T: std::str::FromStr>(flag: &str, value: &str) -> Result<T> {
 }
 
 /// Read the options from the command line, delegate the common ones to `run`, and check every value.
-/// `--help` prints the options and returns `None`. Return an input error for an unknown option, a
-/// missing value, a value that does not parse, an unknown rule, zero samples, or a growth rate that is
-/// negative or not finite. Reading creates no file.
+///
+/// `--help` prints the options and returns `None`. Reading creates no file.
+///
+/// # Errors
+///
+/// `InvalidInput` for an unknown option, a missing value, a value that does not parse, an unknown rule, zero
+/// samples, or a growth rate that is negative or not finite.
 fn settings(run: &mut RunOptions) -> Result<Option<Settings>> {
     let mut settings = Settings {
         requirement_space: RequirementSpace::Omega2,
@@ -248,8 +251,7 @@ fn box_outline(lower: [f64; 2], upper: [f64; 2]) -> Vec<[f64; 2]> {
 ///
 /// Reference result: the initial design `(10, 6)` lies inside both ellipses (measures about 0.169 and
 /// 0.737), and the returned box lies inside the design space. The binary returns an error when either
-/// fact fails. In DesignOptPy, the default Omega2 search gives a box of area about 8.2; native seeds
-/// give another box. Limits: the box comes from finite samples and certifies nothing.
+/// fact fails.
 fn main() -> Result<()> {
     let started = Instant::now();
     let mut run = RunOptions::new(
@@ -262,7 +264,7 @@ fn main() -> Result<()> {
     let Some(settings) = settings(&mut run)? else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records, so the SSO iteration records appear live here too.
+    // Show INFO records, so the SSO iteration records appear live.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let rule = settings.requirement_space;

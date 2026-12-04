@@ -100,14 +100,13 @@ use serde_json::{Value, json};
 
 /// Finite, nonnegative tolerance of the independent check, in residual units.
 const FEASIBILITY_TOLERANCE: f64 = 1e-6;
-/// Positive simplex tolerance of the SLP subproblems (the DesignOptPy `simplex_tolerance`): the
-/// feasibility and optimality tolerances of `SequentialOptions::simplex_options`.
+/// Positive simplex tolerance of the SLP subproblems: the feasibility and optimality tolerances of
+/// `SequentialOptions::simplex_options`.
 const SIMPLEX_TOLERANCE: f64 = 1e-6;
 /// Positive absolute finite-difference step of the inner quasi-Newton searches of the penalty and
-/// barrier methods (the DesignOptPy `inner_gradient_step`, with `use_relative_step_size: false`).
+/// barrier methods, with `use_relative_step_size: false`.
 const INNER_GRADIENT_STEP: f64 = 1e-8;
-/// Positive objective-change tolerance of the inner augmented-Lagrangian searches (the DesignOptPy
-/// `inner_objective_tolerance`).
+/// Positive objective-change tolerance of the inner augmented-Lagrangian searches.
 const INNER_OBJECTIVE_TOLERANCE: f64 = 1e-12;
 
 /// Return the Rosenbrock function `(1 - x1)^2 + 100 (x2 - x1^2)^2` at one design.
@@ -242,8 +241,8 @@ fn parse_arguments(
 
 /// Run five constrained searches on the cut Rosenbrock valley and compare their checked results.
 ///
-/// The searches use no random numbers. The lesson returns a numerical error when one of the checks of
-/// the module documentation fails.
+/// The searches use no random numbers. The lesson returns a numerical error when one of the checks of the file header
+/// fails.
 fn main() -> Result<()> {
     // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
     let Some((run, settings)) = parse_arguments(std::env::args_os().skip(1))? else {
@@ -448,8 +447,8 @@ fn main() -> Result<()> {
         out.write_svg("objective_error.svg", &errors)?;
     }
     // The results file is the last result file. A `--no-save` run builds and checks it and writes nothing.
-    // Rust has no custom move-limit callback, so `move_limit_function` is unavailable, as the DesignOptPy
-    // default `None`.
+    // The lesson passes no custom move-limit callback (`ConstrainedCallbacks::move_limits`), so
+    // `move_limit_function` is recorded as unavailable.
     out.write_results(
         json!({
             "initial_design": numbers(settings.initial_design),

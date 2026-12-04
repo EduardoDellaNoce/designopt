@@ -28,8 +28,7 @@
 //!
 //! Printed values have six significant digits. An unavailable objective (the evaluation budget denied the
 //! first batch) prints `unavailable`, and the success flag prints `true` or `false`, the `Summary.csv`
-//! spelling. The lesson prints one start line with its settings and the fast-first-run hint, as the long
-//! Rust studies do.
+//! spelling. The lesson prints one start line with its settings and the fast-first-run hint.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -53,7 +52,7 @@ use ndarray::Array2;
 struct Arguments {
     options: MovableNodeOptimizationOptions,
     run: RunOptions,
-    /// Save one camera turn of each spatial figure. Default true; a run without a folder saves none.
+    /// Save one camera turn of each spatial figure. Default: true; a run without a folder saves none.
     rotating_views: bool,
 }
 
@@ -201,7 +200,7 @@ fn main() -> Result<()> {
     // Check the settings before the start lines and before any folder is created.
     options.validate()?;
     let mut run = arguments.run;
-    // The DesignOptPy lesson calls logging.basicConfig(level=logging.INFO), so library INFO records appear.
+    // The lesson shows library INFO records.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     say!(

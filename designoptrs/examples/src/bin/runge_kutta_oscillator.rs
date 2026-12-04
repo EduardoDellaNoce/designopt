@@ -5,8 +5,9 @@
 //!
 //! Options: `--time-step H` (default 0.05) and `--end-time T` (default 1) set the grid; `--mass M` (default 1) and
 //! `--spring-stiffness K` (default 1) set the model. Each is a positive finite number. `--methods A,B,...`
-//! (default `4thOrder,ForwardEuler`) lists the methods by their names (choice-name rule): `ForwardEuler`, `HeunMethod`,
-//! `MidpointRule`, `3rdOrder`, `4thOrder`, `3/8Rule`, or `DormandPrince5Fixed`. `--help` lists the options.
+//! (default `4thOrder,ForwardEuler`) lists the methods by their names, under the choice-name rule of
+//! `designopt_core::choice_names`: `ForwardEuler`, `HeunMethod`, `MidpointRule`, `3rdOrder`, `4thOrder`, `3/8Rule`,
+//! or `DormandPrince5Fixed`. `--help` lists the options.
 //!
 //! Problem: the oscillator `mass * x'' + spring_stiffness * x = 0` starts at the position 1 with the velocity 0.
 //! The lesson integrates it with fixed-step explicit Runge-Kutta methods and compares each numerical trajectory

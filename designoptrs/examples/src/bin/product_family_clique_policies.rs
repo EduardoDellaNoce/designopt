@@ -9,8 +9,8 @@
 //! gives an exact reference: the smallest number of sites that cover every product.
 //!
 //! The lesson prints one table row per family and policy, one summary line per family, and the limits of the
-//! comparison. A plain run saves `Console Output.txt` and `clique-policy-evidence.csv` (the records, a file format
-//! shared with DesignOptPy) into a new run folder `RESULTS/product_family_clique_policies/YYYY-MM-DD_HH-MM-SS` below
+//! comparison. A plain run saves `Console Output.txt` and `clique-policy-evidence.csv` (one row per record) into a
+//! new run folder `RESULTS/product_family_clique_policies/YYYY-MM-DD_HH-MM-SS` below
 //! the current folder. `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the
 //! run folder. `--evaluation-budget N` limits the new common-design searches of each grouping call (default 10000;
 //! `none` means no limit). `--help` lists the options. The lesson draws no figure.
@@ -103,9 +103,9 @@ fn arguments() -> Result<Option<Arguments>> {
 ///
 /// A complete record is compared with the exact minimum: the line lists every policy above it, or says that every
 /// policy reaches it (`"every complete policy ..."` when an incomplete record also exists). An incomplete record
-/// (budget stop) is listed after `"incomplete:"` instead. Parts are joined with `"; "`, as in DesignOptPy, for
-/// example `overlap-medium: searches auto 46, ...; above the minimum of 3: pure-backtracking (4 groups)`.
-/// Input: the records of one family, in policy order, at least one.
+/// (budget stop) is listed after `"incomplete:"` instead. Parts are joined with `"; "`, for example
+/// `overlap-medium: searches auto 46, ...; above the minimum of 3: pure-backtracking (4 groups)`. Input: the records of
+/// one family, in policy order, at least one.
 fn summary_line(case: &str, records: &[&CliquePolicyRecord]) -> String {
     let minimum = records[0].exact_minimum_groups;
     let searches = records
@@ -164,17 +164,17 @@ fn summary_line(case: &str, records: &[&CliquePolicyRecord]) -> String {
 
 /// Compare the four policies on the five site families, print the records, and save them.
 ///
-/// Expected default result: every policy reaches the exact minimum, except pure backtracking on `overlap-medium`
-/// (4 groups instead of 3) and on `pairwise-without-joint` (3 instead of 2). On `separated-medium` the policies need
-/// 463 (repeat search), 66 (depth level), and 48 (pure backtracking) searches. The counts equal the DesignOptPy
-/// counts. A thorough policy tests more subsets; a restricted one saves searches but can commit a group that blocks
-/// a smaller cover. Limits: the counts explain policy differences only; no policy proves a minimum.
+/// Expected default result: every policy reaches the exact minimum, except pure backtracking on `overlap-medium` (4
+/// groups instead of 3) and on `pairwise-without-joint` (3 instead of 2). On `separated-medium` the policies need 463
+/// (repeat search), 66 (depth level), and 48 (pure backtracking) searches. A thorough policy tests more subsets; a
+/// restricted one saves searches but can commit a group that blocks a smaller cover. Limits: the counts explain policy
+/// differences only; no policy proves a minimum.
 fn main() -> Result<()> {
     let Some(arguments) = arguments()? else {
         return Ok(());
     };
     let mut run = arguments.run;
-    // The DesignOptPy counterpart displays INFO records, so library INFO records appear here too.
+    // Show library INFO records in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let cases = clique_policy_cases();

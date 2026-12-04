@@ -42,8 +42,8 @@
 //! - `"corner-2d"`: corner removal in two coordinates, `normalize_variables: false`, `trimming_slack: 1.0`; four
 //!   proposals, one for each corner orientation.
 //! - `"corner-3d"`: corner removal in three coordinates, `normalize_variables: false`, `trimming_slack: 0.5`; eight
-//!   proposals. The proposals come in the DesignOptPy order: proposal `k` sets the direction of coordinate `j` to bit
-//!   `d - 1 - j` of `k`, so the last coordinate changes fastest.
+//!   proposals. Proposal `k` sets the direction of coordinate `j` to bit `d - 1 - j` of `k`, so the last coordinate
+//!   changes fastest.
 //!
 //! A plain run prints one block for each lesson: the settings, then one line for each proposal with its geometry and
 //! the rows that it removes. It saves `Console Output.txt` and three figures, `planar_proposals.svg`,
@@ -59,10 +59,9 @@
 //! Figures. Each panel shows the rows that the proposal retains (blue dots) and removes (red crosses), the preferred
 //! keep rows (green), the target (purple), and the anchor (grey plus). With the cut geometry, a planar panel also
 //! shows the cut line inside the domain and a dashed segment of length 0.12 from the anchor to the retained side, and
-//! a corner panel shows the removed corner interior (red fill). The DesignOptPy figures use the same colors and
-//! labels. The glyphs differ in two-coordinate panels: the marker set has no star, so the preferred keep rows are
-//! filled diamonds, and it has no open glyph, so the target is a filled disc drawn below the rows, so that the dot or
-//! cross of the target row stays visible on top of it. The inside direction is a dashed segment without an arrowhead.
+//! a corner panel shows the removed corner interior (red fill). In two-coordinate panels, the preferred keep rows are
+//! filled diamonds, and the target is a filled disc drawn below the rows, so that the dot or cross of the target row
+//! stays visible on top of it. The inside direction is a dashed segment without an arrowhead.
 //! Each panel has its own legend. In the three-coordinate panels, the removed rows are red crosses, and the other
 //! categories are filled circles that differ by color only.
 
@@ -122,14 +121,13 @@ const PADDING_ROWS: usize = 100;
 const TARGET_ROW: usize = 0;
 
 /// Seed of the padding stream. Each lesson starts a new generator with this seed, so all three draw from the same
-/// initial state, as the DesignOptPy lesson copies one generator for each lesson.
+/// initial state.
 const SEED: u64 = 4;
 
 /// Length of the drawn inside-direction segment: 12 percent of the unit domain width.
 const ARROW_LENGTH: f64 = 0.12;
 
-/// The fixture and the trimming proposals of one lesson. The field names equal those of the DesignOptPy record
-/// `ProposalLesson`.
+/// The fixture and the trimming proposals of one lesson.
 struct ProposalLesson {
     /// Lesson name: `"planar"`, `"corner-2d"`, or `"corner-3d"`.
     kind: &'static str,
@@ -152,7 +150,7 @@ struct ProposalLesson {
 /// Return the settings `(normalize_variables, trimming_slack)` of a lesson.
 ///
 /// Input: a name of [`PROPOSAL_KINDS`]. Output: `(true, 0.5)` for `"planar"`, `(false, 1.0)` for `"corner-2d"`, and
-/// `(false, 0.5)` for `"corner-3d"`, the values of the DesignOptPy lesson. The slack must lie in `[0, 1]`; the
+/// `(false, 0.5)` for `"corner-3d"`. The slack must lie in `[0, 1]`; the
 /// proposal functions return an input error otherwise. Change these values to explore the slack rule.
 fn default_settings(kind: &str) -> (bool, f64) {
     match kind {
@@ -284,10 +282,9 @@ fn corner_text(direction: &Array1<bool>) -> String {
 
 /// Print the settings of one lesson and one line for each of its proposals.
 ///
-/// Inputs: the run output and the lesson. Output: the lines of the DesignOptPy lesson, with the same wording and
-/// number formats: coordinates with three decimals, the switch as `True` or `False`, and the slack as `0.5` or
-/// `1.0`. A removal count counts every removed row: the target, the removed preferred keep rows, and the removed
-/// padding rows. Errors: a `Numerical` error for a dynamic cut.
+/// Inputs: the run output and the lesson. Output: printed lines with coordinates with three decimals, the switch as
+/// `True` or `False`, and the slack as `0.5` or `1.0`. A removal count counts every removed row: the target, the
+/// removed preferred keep rows, and the removed padding rows. Errors: a `Numerical` error for a dynamic cut.
 fn print_lesson(out: &RunOutput, lesson: &ProposalLesson) -> Result<()> {
     let keep_rows = lesson.is_keep.iter().filter(|&&keep| keep).count();
     let fixed_rows = keep_rows + 1;
@@ -296,7 +293,7 @@ fn print_lesson(out: &RunOutput, lesson: &ProposalLesson) -> Result<()> {
     } else {
         format!("Corner proposals in {} coordinates", lesson.samples.ncols())
     };
-    // The DesignOptPy lesson prints the Python Boolean and float texts, for example `True` and `1.0`.
+    // The switch prints as `True` or `False`, and the slack in its `Debug` form, which keeps a decimal, as in `1.0`.
     let normalize = if lesson.normalize_variables {
         "True"
     } else {
@@ -511,9 +508,8 @@ fn marker_layer(
 /// on the unit square with one screen scale on both axes and its own legend. The layers, later layers on top, are:
 /// the cut geometry (the planar boundary segment and the dashed inside direction, or the removed corner as a red
 /// polygon), the target (a purple disc), the retained rows (blue dots), the removed rows (red crosses), the preferred
-/// keep rows (green diamonds), and the anchor (a grey plus). This is the DesignOptPy z-order except for the target:
-/// DesignOptPy draws it as an open circle above the preferred keep rows, and this panel draws a filled disc below the
-/// rows, so that the dot or cross of the target row stays visible.
+/// keep rows (green diamonds), and the anchor (a grey plus). The target is a filled disc below the rows, so that the
+/// dot or cross of the target row stays visible.
 /// Errors: the errors of `overlay_svg` and a `Numerical` error for a dynamic cut.
 fn panel_2d(lesson: &ProposalLesson, index: usize, show_cut_geometry: bool) -> Result<SvgPlot> {
     let cut = &lesson.cuts[index];
@@ -814,24 +810,19 @@ fn arguments() -> Result<Option<(RunOptions, bool)>> {
 
 /// Build the three proposal lessons, print their proposals, check them, and save one figure for each lesson.
 ///
-/// Reference results: the planar lesson has 5 proposals, the corner lessons 4 and 8. With slack 1, every corner
-/// anchor of the two-coordinate lesson lies on the target, so no corner proposal removes the target. The DesignOptPy
-/// lesson prints, for example, `plane 1: inward normal [0.474, -0.880], anchor [0.338, 0.565]; removes 41 rows: ...`.
-/// The planar normals and anchors, and the corner anchors of the slack-1 lesson, depend on the fixed rows only, so
-/// both languages print the same values. The `designopt-regions` test `trimming_lesson_proposals.rs` compares the
-/// proposals of the fixed rows, with the unit domain as the sample bounds, with DesignOptPy values. The padding rows
-/// differ, because the `ChaCha8Rng` and NumPy streams differ. So the removal counts can differ, and so can a corner
-/// anchor coordinate of the slack-0.5 lesson that the sample bounds cap: this binary prints corner 2 of the
-/// three-coordinate lesson at `[0.390, 0.680, 0.256]`, and the DesignOptPy lesson prints `[0.390, 0.680, 0.259]`.
+/// Reference results: the planar lesson has 5 proposals, the corner lessons 4 and 8. With slack 1, every corner anchor
+/// of the two-coordinate lesson lies on the target, so no corner proposal removes the target. The planar normals and
+/// anchors, and the corner anchors of the slack-1 lesson, depend on the fixed rows only: plane 1 has the inward normal
+/// `[0.474, -0.880]` and the anchor `[0.338, 0.565]`. The removal counts depend on the padding draw, and so can a
+/// corner anchor coordinate of the slack-0.5 lesson that the sample bounds cap, such as the last coordinate of corner 2
+/// of the three-coordinate lesson (the default run prints `[0.390, 0.680, 0.256]`).
 ///
-/// Limits: a proposal classifies points only. It evaluates no requirement and does not certify that the target or a
-/// keep row survives. Errors: an input error for an unknown option; a `Numerical` error when a self-check of
-/// `check_lesson` fails.
+/// Errors: an input error for an unknown option; a `Numerical` error when a self-check of `check_lesson` fails.
 fn main() -> Result<()> {
     let Some((mut run, show_cut_geometry)) = arguments()? else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records. No library call of this lesson writes one today.
+    // Show library INFO records in the console; no library call of this lesson writes one.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let mut lessons = Vec::new();

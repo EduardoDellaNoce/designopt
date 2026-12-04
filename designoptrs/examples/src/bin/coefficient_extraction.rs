@@ -16,18 +16,17 @@
 //! (`linear`, `constant`, `probe_rows`), `description`, `quadratic` (`quadratic`, `linear`, `constant`,
 //! `probe_rows`), and `symbolic`. Every array is a nested list in the shape of the coefficient field: affine
 //! `linear` `(1, 4)` and `constant` `(1,)`; quadratic `quadratic` `(1, 4, 4)`, `linear` `(1, 4)`, and `constant`
-//! `(1,)`. `symbolic` is null, because the symbolic extraction exists in DesignOptPy only. The schema is the
-//! schema of DesignOptPy; the keys are in sorted order, and JSON key order carries no meaning.
+//! `(1,)`. `symbolic` is null, because DesignOptRs has no symbolic extraction. The keys are in sorted order,
+//! and JSON key order carries no meaning.
 //!
-//! Theory: an affine function is fixed by its value at one center and its change along one step per coordinate,
+//! Theory. An affine function is fixed by its value at one center and its change along one step per coordinate,
 //! so `n + 1` probes recover it. A quadratic function also needs the second differences: one extra probe per
 //! coordinate and one per coordinate pair, so `(n + 1) (n + 2) / 2` probes (15 for four variables) recover it.
 //! For polynomials of degree at most two, the recovery is exact up to rounding. The quadratic model is
 //! `x^T Q x + linear . x + constant` without a one-half factor: `Q` is symmetric, `Q_ii` is the coefficient of
 //! `x_i^2`, and `Q_ij = Q_ji` is half the coefficient of `x_i x_j`. The standard quadratic program form
 //! `(1/2) x^T H x + F x + e` has the one-half factor, so its Hessian is `H = 2 Q`. Numeric probes only interpolate
-//! the callback at finitely many designs, so they cannot prove the degree. Symbolic differentiation, which finds a
-//! constant Hessian for every design and so proves the quadratic form, is available in DesignOptPy only.
+//! the callback at finitely many designs, so they cannot prove the degree.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

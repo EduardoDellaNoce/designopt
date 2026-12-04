@@ -58,7 +58,7 @@
 //! `--iterations-per-phase N` (default 20), `--samples-per-iteration N` (default 100), `--seed-max-evaluations N`
 //! (default: no cap), `--validation-samples N` (default 5000), and `--seed S` (default 4; the folds, the box search, and
 //! the projections use it, the reference check a separate generator seeded with `S + 1`). Every input and both
-//! workbooks are checked before the run folder is created. Native seeds do not reproduce the DesignOptPy numbers.
+//! workbooks are checked before the run folder is created.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -173,7 +173,7 @@ fn packaged(name: &str) -> PathBuf {
 }
 
 impl Default for Settings {
-    /// Return the reference lesson: the DesignOptPy defaults of `data_to_model_to_solution_space.py`.
+    /// Return the reference lesson: the option defaults listed in the file header.
     fn default() -> Self {
         Self {
             data_file: packaged("NoisyLinearData.xlsx"),
@@ -328,7 +328,7 @@ fn lower_case_name(path: &Path) -> Option<String> {
         .map(|name| name.to_string_lossy().to_lowercase())
 }
 
-/// Return `[a, b, ...]` text with four significant digits, the `%.4g` of DesignOptPy.
+/// Return `[a, b, ...]` text with four significant digits, like C `%.4g`.
 fn numbers_text(values: impl IntoIterator<Item = f64>) -> String {
     let texts: Vec<String> = values
         .into_iter()
@@ -443,7 +443,7 @@ fn main() -> LessonResult<()> {
         .collect();
     let design_space = config.design_space()?;
 
-    // The DesignOptPy lesson displays INFO records, so the cross-validation and SSO records appear live here too.
+    // The lesson shows INFO records, so the cross-validation and SSO records appear live.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     if let Some(folder) = out.folder() {

@@ -1,7 +1,7 @@
 //! Conversion of stochastic solution space optimization (SSO) results into the plot inputs of
 //! `designopt-plotting`, and assembly of the component-evolution figures.
 //!
-//! Behavior: [`box_run_history`] and [`component_run_history`] convert a retained result into a
+//! [`box_run_history`] and [`component_run_history`] convert a retained result into a
 //! [`SsoRunHistory`] for [`designopt_plotting::sso_metric_views`] and
 //! [`designopt_plotting::sso_comparison_views`]; [`box_metrics_history`] and
 //! [`component_metrics_history`] convert precomputed run metrics. [`component_evolution`] draws
@@ -22,15 +22,16 @@
 //! figures need `retain_regions` (regions before and after trimming), `retain_samples`, and
 //! `retain_evaluations` (acceptable labels).
 //!
-//! Theory: a run history is a plot input. It copies what the run recorded and certifies nothing
+//! A run history is a plot input. It copies what the run recorded and certifies nothing
 //! more; sampled purity remains an estimate, and an unavailable value stays NaN or `None`, never
-//! zero.
+//! zero. A region slice or outline is a sampled display of the classifier labels at grid nodes: a thin feature
+//! between two nodes can be missed, so a figure does not certify the designs between nodes.
 //!
 //! Stage times: the run records a stage that did not run in an iteration as `None` and a measured
 //! duration as `Some(seconds)`, also `Some(0.0)`. The history keeps each measured duration and
 //! marks a stage that did not run with NaN. So a stage that never ran (such as `shape` of a
 //! component run without a shape policy, or `leanness` without iteration leanness) has no finite
-//! value, and the timing views leave it out, as DesignOptPy does.
+//! value, and the timing views leave it out.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -67,9 +68,8 @@ fn phase(value: OptimizationPhase) -> SsoPhase {
 
 /// Return the recorded seconds of one stage of an iteration, or NaN when the stage did not run.
 ///
-/// Input: the stage times of one iteration record, where `None` means that the stage did not run.
-/// Output: the recorded nonnegative seconds, a recorded zero included, or NaN for `None`, the
-/// unavailable value of `StageTimeSeries::seconds`.
+/// `None` means that the stage did not run. The result is the recorded nonnegative seconds, a recorded zero
+/// included, or NaN for `None`, the unavailable value of `StageTimeSeries::seconds`.
 fn stage_seconds(timings: &IterationTimings, stage: SsoStage) -> f64 {
     let seconds = match stage {
         SsoStage::AdaptGrowthRate => timings.adapt_growth_rate,
@@ -126,13 +126,14 @@ fn optional_series(values: impl Iterator<Item = Option<f64>> + Clone) -> Option<
 
 /// Convert the run metrics of a box run into a plot history.
 ///
-/// Input: metrics from `postprocess_box`. Output: a box history with `box_bounds = None` and
+/// `metrics` comes from `postprocess_box`. The result is a box history with `box_bounds = None` and
 /// `growth_target = Unrecorded`; metrics without history (`history == None`) give a history
 /// without iterations. Unavailable values (`None`) become NaN or a `None` series; a final measure
 /// that is not finite becomes `None`.
 ///
-/// Errors (`InvalidInput`): normalized interval sizes with different lengths in different
-/// iterations.
+/// # Errors
+///
+/// `InvalidInput` for normalized interval sizes with different lengths in different iterations.
 pub fn box_metrics_history(metrics: &BoxRunMetrics) -> Result<SsoRunHistory> {
     let Some(history) = &metrics.history else {
         return Ok(SsoRunHistory::default());
@@ -238,12 +239,14 @@ fn growth_target(adaptive: bool, target: f64) -> GrowthTarget {
 
 /// Convert a box result into a plot history.
 ///
-/// Input: a box result. Output: the history of [`box_metrics_history`] of `postprocess_box`,
+/// The result is the history of [`box_metrics_history`] of `postprocess_box`,
 /// with the normalized candidate-box bounds of every record (`None` when a record lacks a box or a
 /// design-space width is zero or not finite) and the growth target of the run options
 /// (`Purity(target_accepted_fraction)` when `adaptive_growth`, else `NotAdapted`).
 ///
-/// Errors: the errors of `postprocess_box` and of [`box_metrics_history`].
+/// # Errors
+///
+/// The errors of `postprocess_box` and of [`box_metrics_history`].
 pub fn box_run_history(result: &BoxOptimizationResult) -> Result<SsoRunHistory> {
     let metrics = postprocess_box(result)?;
     let mut history = box_metrics_history(&metrics)?;
@@ -260,12 +263,14 @@ pub fn box_run_history(result: &BoxOptimizationResult) -> Result<SsoRunHistory> 
 
 /// Convert the run metrics of a component run into a plot history.
 ///
-/// Input: metrics from `postprocess_components`. Output: a component history with
+/// `metrics` comes from `postprocess_components`. The result is a component history with
 /// `growth_target = Unrecorded`; metrics without history give a component history without
 /// iterations. Raw component measures come from the measure estimates (`MeasureEstimate::value`);
 /// every `None` becomes NaN, and a series whose every entry is `None` is `None`.
 ///
-/// Errors (`InvalidInput`): component measures with different counts in different iterations.
+/// # Errors
+///
+/// `InvalidInput` for component measures with different counts in different iterations.
 pub fn component_metrics_history(metrics: &ComponentRunMetrics) -> Result<SsoRunHistory> {
     let Some(history) = &metrics.history else {
         // The kind stays that of the run, so a comparison accepts the empty history among the
@@ -350,10 +355,12 @@ pub fn component_metrics_history(metrics: &ComponentRunMetrics) -> Result<SsoRun
 
 /// Convert a component result into a plot history.
 ///
-/// Input: a component result. Output: the history of [`component_metrics_history`] of
-/// `postprocess_components`, with the growth target of the run options.
+/// The result is the history of [`component_metrics_history`] of `postprocess_components`, with the growth
+/// target of the run options.
 ///
-/// Errors: the errors of `postprocess_components` and of [`component_metrics_history`].
+/// # Errors
+///
+/// The errors of `postprocess_components` and of [`component_metrics_history`].
 pub fn component_run_history(result: &ComponentOptimizationResult) -> Result<SsoRunHistory> {
     let metrics = postprocess_components(result)?;
     let mut history = component_metrics_history(&metrics)?;
@@ -385,7 +392,8 @@ impl EvolutionLayout {
         }
     }
 
-    /// Return the layout that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
+    /// Return the layout that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`
+    /// for another name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["separate", "series"]) {
             Some("separate") => Some(Self::Separate),
@@ -414,7 +422,8 @@ impl MissingEvidencePolicy {
         }
     }
 
-    /// Return the policy that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None` for another name.
+    /// Return the policy that a name selects under the choice-name rule of `designopt_core::choice_names`, or `None`
+    /// for another name.
     pub fn from_name(name: &str) -> Option<Self> {
         match designopt_core::choice!(name, ["error", "partial"]) {
             Some("error") => Some(Self::Error),
@@ -433,30 +442,28 @@ pub enum PointColors {
     PerSample(Vec<[u8; 3]>),
 }
 
-/// Options of [`component_evolution`]. The names equal the DesignOptPy `plot_component_evolution`
-/// keywords; `grid` holds `step_size`, `maximum_grid_points`, `membership_batch_size`, and the
-/// coarse-to-fine stride (`coarse_factor` in DesignOptPy).
+/// Options of [`component_evolution`].
 #[derive(Clone, Debug)]
 pub struct ComponentEvolutionOptions {
-    /// Unique zero-based components to draw, in this order; `None` draws all.
+    /// Unique zero-based components to draw, in this order; `None` draws all. Default `None`.
     pub component_indices: Option<Vec<usize>>,
-    /// Unique zero-based retained iterations to draw, in this order; `None` draws all.
+    /// Unique zero-based retained iterations to draw, in this order; `None` draws all. Default `None`.
     pub iteration_indices: Option<Vec<usize>>,
     /// Write the titles: "component {j+1}, iteration k = {i+1}, {phase}" (separate) or
-    /// "iteration k = {i+1}, {phase}" with "component {j+1}" in the legend title (series).
+    /// "iteration k = {i+1}, {phase}" with "component {j+1}" in the legend title (series). Default true.
     pub plot_title: bool,
-    /// Draw the legend of region states and sample classes.
+    /// Draw the legend of region states and sample classes. Default true.
     pub plot_legend: bool,
-    /// One figure per component and iteration, or one per component.
+    /// One figure per component and iteration, or one per component. Default `Separate`.
     pub layout: EvolutionLayout,
-    /// Positive maximum number of panel columns of a series; one coordinate uses one column.
+    /// Positive maximum number of panel columns of a series; one coordinate uses one column. Default 2.
     pub columns: usize,
     /// Labels by design variable; `None` gives "x_{index+1}". They must cover every selected
-    /// coordinate.
+    /// coordinate. Default `None`.
     pub variable_names: Option<Vec<String>>,
-    /// Draw the retained samples of each iteration.
+    /// Draw the retained samples of each iteration. Default true.
     pub plot_evaluated_points: bool,
-    /// What to do with missing retained evidence.
+    /// What to do with missing retained evidence. Default `Error`.
     pub missing_evidence_policy: MissingEvidencePolicy,
     /// Colors of the acceptable samples. Default `One(GOOD_COLOR)`.
     pub acceptable_points_color: PointColors,
@@ -464,25 +471,26 @@ pub struct ComponentEvolutionOptions {
     pub unacceptable_points_color: PointColors,
     /// Finite, positive marker area of the samples in square points. Default 8.
     pub scatter_point_size: f64,
-    /// Style of the region at the start.
+    /// Style of the region at the start. Default `RegionStyle::initial()`.
     pub initial_options: RegionStyle,
-    /// Style of the region after growth or before trimming.
+    /// Style of the region after growth or before trimming. Default `RegionStyle::grown()`.
     pub grown_options: RegionStyle,
-    /// Style of the region after trimming.
+    /// Style of the region after trimming. Default `RegionStyle::trimmed()`.
     pub trimmed_options: RegionStyle,
-    /// Grid controls of the region slices.
+    /// Grid controls of the region slices: `step_size`, `maximum_grid_points`, `membership_batch_size`, and the
+    /// coarse-to-fine stride. Default `CandidatePlotOptions::default()`.
     pub grid: CandidatePlotOptions,
     /// The initial region of iteration `i` reuses the classified trimmed region of `i - 1` when
-    /// both are drawn one after the other for one component. Default true.
+    /// both are drawn one after the other for one component. The region at the start of `i` is the retained
+    /// trimmed region of `i - 1`, and `classify` is deterministic for native regions, so reuse saves classifier
+    /// work and changes no geometry. Default true.
     pub reuse_trimmed_grid: bool,
     /// A separate three-coordinate figure adds three 2D slices below the surface view. Default true.
     pub slice_panels: bool,
 }
 
 impl Default for ComponentEvolutionOptions {
-    /// Every component and iteration, titles and legend, separate figures, two columns, the
-    /// samples drawn, missing evidence as an error, green and red points of area 8, the reference
-    /// region styles, the default grid, grid reuse, and slice panels.
+    /// Return the defaults that the field docs of [`ComponentEvolutionOptions`] state.
     fn default() -> Self {
         Self {
             component_indices: None,
@@ -524,18 +532,19 @@ pub struct ComponentEvolutionFigures {
 
 /// Return the class of each sample row of one iteration for one component.
 ///
-/// Inputs: `samples`, the full design rows of the iteration; `is_acceptable`, one label per row;
-/// `trimmed`, the regions after trimming, one per component (`None`: not retained); `layout`, the
-/// component layout; `component`, the zero-based component.
+/// `samples` holds the full design rows of the iteration; `is_acceptable` holds one label per row; `trimmed`
+/// holds the regions after trimming, one per component (`None`: not retained); `component` is zero-based.
 ///
-/// Output: acceptable rows are `Acceptable`. Without trimmed regions, the other rows are
+/// Acceptable rows are `Acceptable`. Without trimmed regions, the other rows are
 /// `NotAcceptable`. Otherwise a not acceptable row is `OutsideTrimmed` when the trimmed region of
 /// `component` does not contain its component columns, `ExcludedByOtherComponent` when that region
 /// contains them but the trimmed region of another component does not contain that component's
 /// columns, and `InsideEveryTrimmed` when every trimmed region contains them. Membership uses
 /// `classify` of each region.
 ///
-/// Errors (`InvalidInput`): `samples must align with the design space`, `acceptable labels must
+/// # Errors
+///
+/// `InvalidInput`: `samples must align with the design space`, `acceptable labels must
 /// align with the samples`, `candidate regions must align with the component layout`, a component
 /// outside the layout, and the classification errors of the regions.
 pub fn evolution_sample_classes(
@@ -631,7 +640,7 @@ fn acceptability_rule(space: RequirementSpace) -> &'static str {
 
 /// Classify a whole candidate region on a grid and return the slice for a region figure.
 ///
-/// Behavior: every coordinate of the region is displayed, so the slice shows the whole region,
+/// Every coordinate of the region is displayed, so the slice shows the whole region,
 /// not a cut through it. The grid covers `envelope`, or the plot envelope of the region
 /// (`CandidateRegion::plot_envelope`) when `envelope` is `None`. Each axis has
 /// `ceil(1 / step_size)` equal segments. The region's own `classify` labels every grid node and
@@ -641,21 +650,19 @@ fn acceptability_rule(space: RequirementSpace) -> &'static str {
 /// inside the bounds of the region, because only fixed coordinates must, and this slice fixes
 /// none.
 ///
-/// Inputs: `region`, a candidate region of one to three coordinates; `envelope`, `None` or a box
-/// of the region's dimension; `step_size`, the grid step as a fraction of each envelope width, in
-/// `(0, 1]`.
+/// `region` has one to three coordinates; `envelope` is `None` or a box of the region's dimension; `step_size` is
+/// the grid step as a fraction of each envelope width, in `(0, 1]`.
 ///
-/// Output: the slice (intervals for one coordinate, filled triangles for two, a closed surface for
+/// The result is the slice (intervals for one coordinate, filled triangles for two, a closed surface for
 /// three) with its classified grid rows (`query_count`) and classifier calls
 /// (`classification_batches`). Draw it with `candidate_slice_svg` or `candidate_slice_scene`, or
 /// draw the slices of several regions with `component_regions_svg`.
 ///
-/// Errors: `InvalidInput` for an envelope of another dimension, and the input errors of
+/// # Errors
+///
+/// `InvalidInput` for an envelope of another dimension, and the input errors of
 /// `candidate_slice` (a step outside `(0, 1]`, a region of more than three coordinates, a grid
 /// above two million nodes). `Evaluation` when the region cannot classify a grid row.
-///
-/// Theory: the slice is a sampled display of the labels at the grid nodes. A thin feature between
-/// two nodes can be missed, so the slice does not certify the designs between nodes.
 pub fn region_slice(
     region: &Region,
     envelope: Option<&DesignBox>,
@@ -701,7 +708,7 @@ pub fn region_slice(
 /// Return the outline of a two-coordinate candidate region as polylines, for figures that draw
 /// regions as lines on [`designopt_plotting::diagnostic_svg`].
 ///
-/// Behavior: the function classifies a grid over the plot envelope of the region
+/// The function classifies a grid over the plot envelope of the region
 /// (`CandidateRegion::plot_envelope`) with the region's own `classify`, in one call. Each axis has
 /// `ceil(1 / step_size)` equal segments, so `ceil(1 / step_size) + 1` nodes, both envelope ends
 /// included. One more node beyond each side gets the outside score `+1`, so a region that touches
@@ -714,23 +721,22 @@ pub fn region_slice(
 /// each coordinate agrees within `1e-9` times the envelope width of that coordinate. A closed
 /// outline repeats its first point last; a segment without a neighbor stays a two-point polyline.
 ///
-/// Inputs: `region`, a candidate region of two coordinates; `step_size`, the grid step as a fraction
-/// of each envelope width, in `(0, 1]`.
-///
-/// Output: the polylines in the coordinates of the region, in the order in which they were joined;
-/// empty when no grid node lies inside, or when the envelope has zero or nonfinite width on an axis
-/// (a region without area).
-///
-/// Errors: `InvalidInput` for a step outside `(0, 1]`, a region of another dimension than two, and a
-/// grid of more than one million nodes (the node limit of `FieldLimits::default`); `Evaluation` when
-/// the region cannot classify the grid; the errors of `contours_2d`.
-///
-/// Theory: the outline is the level-0 set of the piecewise-linear interpolant of the scores on the
+/// The outline is the level-0 set of the piecewise-linear interpolant of the scores on the
 /// grid triangles (marching triangles). The labels decide on which side of the outline a node lies,
 /// so `contours_2d` needs scores with the sign of the labels and without infinities: it omits every
 /// cell with a nonfinite corner and treats a zero as outside. For scores that are affine in the
-/// coordinates, the outline lies within one grid step of the classifier boundary. A thin feature
-/// between two nodes can be missed, so the outline certifies nothing.
+/// coordinates, the outline lies within one grid step of the classifier boundary.
+///
+/// `region` has two coordinates; `step_size` is the grid step as a fraction of each envelope width, in `(0, 1]`.
+/// The result holds the polylines in the coordinates of the region, in the order in which they were joined;
+/// empty when no grid node lies inside, or when the envelope has zero or nonfinite width on an axis
+/// (a region without area).
+///
+/// # Errors
+///
+/// `InvalidInput` for a step outside `(0, 1]`, a region of another dimension than two, and a
+/// grid of more than one million nodes (the node limit of `FieldLimits::default`); `Evaluation` when
+/// the region cannot classify the grid; the errors of `contours_2d`.
 pub fn region_outline_2d(region: &Region, step_size: f64) -> Result<Vec<Vec<[f64; 2]>>> {
     if !step_size.is_finite() || !(step_size > 0.0 && step_size <= 1.0) {
         return Err(invalid("region_outline_2d step_size must lie in (0, 1]"));
@@ -840,8 +846,8 @@ pub fn region_outline_2d(region: &Region, step_size: f64) -> Result<Vec<Vec<[f64
 
 /// Join line segments into polylines by shared endpoints.
 ///
-/// Inputs: the segments as point pairs; `tolerance`, the largest difference of each coordinate at
-/// which two endpoints match. Output: the polylines, each started at the first unused segment and
+/// `tolerance` is the largest difference of each coordinate at which two endpoints match. Each polyline starts at
+/// the first unused segment and is
 /// extended at its end, then at its start, until no unused segment matches. A closed polyline ends at
 /// its first point. A segment whose two endpoints match has no visible length: a crossing next to a
 /// grid node gives one on each triangle edge at that node. It is left out, because it would match the
@@ -906,10 +912,8 @@ fn chain_segments(segments: &[[[f64; 2]; 2]], tolerance: [f64; 2]) -> Vec<Vec<[f
 /// Classify one region of an evolution figure on the slice grid and return the slice, adding the
 /// classifier work.
 ///
-/// Inputs: the region; the displayed local coordinates; the fixed local values (`None`: the center
-/// of the plot envelope); the grid controls; the running classifier rows and calls.
-/// Output: the slice over the region's plot envelope. Errors: the input errors of
-/// `candidate_slice`, and a classification error as an input error.
+/// The fixed local values are `None` for the center of the plot envelope. The slice covers the region's plot
+/// envelope. Returns the input errors of `candidate_slice`, and a classification error as an input error.
 fn evolution_region_slice(
     region: &Region,
     displayed: &[usize],
@@ -1001,42 +1005,32 @@ fn class_colors(colors: &PointColors, count: usize) -> Result<Vec<[u8; 3]>> {
 
 /// Draw the region evolution of chosen components and iterations of a component run.
 ///
-/// Inputs: `result`, a component result with retained regions, samples, and labels (see the
-/// module documentation for the retention options); `options`, the selection, layout, colors,
-/// styles, and grid controls (see [`ComponentEvolutionOptions`]).
-///
-/// Output: the figures, named `Component{j}/Iteration{i}` (separate, by component then
+/// `result` needs retained regions, samples, and labels (the [module](self) lists the retention options).
+/// The result holds the figures, named `Component{j}/Iteration{i}` (separate, by component then
 /// iteration) or `Component{j}/Iterations` (series); the missing evidence of the partial policy;
 /// and the classifier rows and calls of every drawn grid. Each region state is drawn when its own
 /// retained regions exist: the region at the start needs `regions_after` of iteration `i - 1`,
 /// the grown or before-trim region `regions_before` of `i`, and the trimmed region
 /// `regions_after` of `i`. Under the partial policy, a state without regions is left out and the
-/// other states are drawn. Each region of a `d`-coordinate
-/// component is classified on a grid over its plot envelope by `candidate_slice` with the
-/// region's own `classify`; with `reuse_trimmed_grid`, the region at the start of iteration `i`
-/// reuses the trimmed slice of iteration `i - 1` when that iteration was drawn just before for the
-/// same component. Theory: the region at the start of `i` is the retained trimmed region of
-/// `i - 1`, and `classify` is deterministic for native regions, so reuse changes no geometry.
-/// One and two coordinates draw [`component_evolution_svg`] panels (separate 780 x 490 or 660 x
-/// 660 pixels; series panels 760 x 310 or 305 x 275 in a grid of `columns`, one column for one
-/// coordinate). Three coordinates draw [`component_evolution_scene`] (800 x 440 with a legend or
-/// slices, else 500 x 440; series panels 380 x 350) with each axis normalized separately, so the
-/// design-space box is a cube. A scene draws no region at the start (a surface has no
-/// outline-only form), so that region is not classified for three coordinates. In a series, the
-/// panel that carries the legend grows by the height of its legend, so its plot keeps the size of
-/// the other panels: by [`component_evolution_legend_height`] (rounded up to a whole pixel) for
-/// one and two coordinates, and by 21 pixels per scene legend entry line for three. A key whose
-/// label has a line break (the samples excluded by another component) takes two rows, so no
-/// legend line leaves the narrow panel. A series names the region before trimming with one key,
-/// and a one-coordinate legend lists only the sample classes. A 3D
-/// series legend writes the component and the acceptability rule on three lines. A separate
-/// figure adds three slice panels (300 pixels high): panel
-/// `p` fixes local coordinate `2 - p` at the center of the box around the trimmed region
-/// (its membership box, else its bounds; the grown region without a trimmed one), draws the grown
-/// and trimmed slices, and the samples within ±0.05 of the design range of that coordinate, with
-/// grid step 0.004 when `grid.step_size` is `None`. The library prints nothing.
+/// other states are drawn. Each region of a `d`-coordinate component is classified on a grid over its plot
+/// envelope by `candidate_slice` with the region's own `classify`, apart from the reuse of
+/// [`ComponentEvolutionOptions::reuse_trimmed_grid`].
 ///
-/// Errors (`InvalidInput`), all before any classification: `columns must be positive`,
+/// One and two coordinates draw [`component_evolution_svg`] panels; a series places them in a grid of `columns`,
+/// one column for one coordinate. Three coordinates draw [`component_evolution_scene`] with each axis normalized
+/// separately, so the design-space box is a cube. A scene draws no region at the start (a surface has no
+/// outline-only form), so that region is not classified for three coordinates. In a series, the panel that
+/// carries the legend grows by the height of its legend ([`component_evolution_legend_height`] for one and two
+/// coordinates), so its plot keeps the size of the other panels. A series names the region before trimming with
+/// one key, and a one-coordinate legend lists only the sample classes. A separate three-coordinate figure adds three
+/// slice panels: panel `p` fixes local coordinate `2 - p` at the center of the box around the trimmed region (its
+/// membership box, else its bounds; the grown region without a trimmed one), draws the grown and trimmed slices,
+/// and the samples within ±0.05 of the design range of that coordinate, with grid step 0.004 when
+/// `grid.step_size` is `None`. The function prints nothing.
+///
+/// # Errors
+///
+/// `InvalidInput`, all before any classification: `columns must be positive`,
 /// `scatter_point_size must be finite and positive`, `component_indices must contain unique valid
 /// zero-based indices`, `iteration_indices must contain unique valid zero-based indices`,
 /// `component evolution plotting supports one to three dimensions`, `variable_names must cover
@@ -1328,7 +1322,7 @@ pub fn component_evolution(
                 });
                 // A 3D legend writes each title line as one legend entry, and a narrow panel
                 // holds no long entry: the title names the component, then the acceptability
-                // rule broken after its first colon, as DesignOptPy breaks it.
+                // rule broken after its first colon.
                 let series_title = if d == 3 {
                     format!(
                         "component {}\n{}",

@@ -280,7 +280,7 @@ fn print_frontier(
 /// Mixed family `[0, 4]`, `[1, 3]`, `[3.5, 5]`: the pair of products 2 and 3 has the empty intersection `[3.5, 3]`, so
 /// it is certified infeasible. The triple contains this pair, so it is pruned without a search: adding a product can
 /// only shrink an intersection. Disjoint family `[0, 1]`, `[2, 3]`, `[4, 5]`: every pair fails, so the next level is
-/// empty and no triple is generated. The values equal the DesignOptPy values.
+/// empty and no triple is generated.
 ///
 /// Limits: an empty subset intersection proves every containing group empty. This exact one-dimensional case does not
 /// show the completeness of a nonlinear search, where a search miss stays inconclusive and prunes nothing.
@@ -288,7 +288,7 @@ fn main() -> Result<()> {
     let Some(mut run) = arguments()? else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records, so library INFO records appear here too.
+    // Show library INFO records in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
 

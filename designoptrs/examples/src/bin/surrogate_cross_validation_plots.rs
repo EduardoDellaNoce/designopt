@@ -14,17 +14,17 @@
 //! see, so they estimate its performance on unseen observations.
 //!
 //! Expected magnitudes: the share of the response variance that the model can explain is the R-squared value. For `f_1`
-//! the signal variance is `(1 + 4 + 9) * 100 / 12 = 116.7` and the noise variance `100 / 12 = 8.3`, so R-squared is about
-//! 0.93; for `f_2` the values are 641.7 and 33.3, so R-squared is about 0.95. The slope standard error is about 0.1 for
-//! `f_1` and 0.2 for `f_2`. The intercept is poorly determined: the designs lie far from the origin, so a small slope
-//! change moves the intercept a lot. The lesson prints the fitted intercepts but does not compare them with the true
-//! values.
+//! the signal variance is `(1 + 4 + 9) * 100 / 12 = 116.7` and the noise variance `100 / 12 = 8.3`, so R-squared is
+//! about 0.93; for `f_2` the values are 641.7 and 33.3, so R-squared is about 0.95. The slope standard error is about
+//! 0.1 for `f_1` and 0.2 for `f_2`. The intercept is poorly determined: the designs lie far from the origin, so a small
+//! slope change moves the intercept a lot. The lesson prints the fitted intercepts but does not compare them with the
+//! true values.
 //!
 //! A plain run records its console lines and three figures in a new run folder below `RESULTS`, then opens the figure
 //! index. Each figure comes from the library plotter with its defaults:
 //!
 //! - `data_scatter.svg`: a scatter matrix of every pair of the five data columns `x1, x2, x3, f1, f2`, lower triangle
-//!   only, so no pair appears twice (10 panels; DesignOptPy draws the upper triangle). A scatter matrix shows
+//!   only, so no pair appears twice (10 panels). A scatter matrix shows
 //!   associations, not causes.
 //! - `cross_validation_predictions.svg`: one panel per measure and fold (10 panels, at most three per row, each measure
 //!   starting a new row). A panel plots the observed values of the fold's held-out rows against their held-out
@@ -34,8 +34,8 @@
 //!   show interactions away from that point. The linear model reports no prediction uncertainty, so no band is drawn.
 //!
 //! Add `--no-show` to keep the viewer closed, or `--no-save` to write no file. `--help` lists the options.
-//! The lesson uses seed 4 of a `ChaCha8Rng` for the data and seed 4 for the fold shuffle, the seed of the DesignOptPy
-//! lesson. Native seeds do not reproduce NumPy samples, so the printed values differ from the DesignOptPy run.
+//! The lesson uses seed 4 of a `ChaCha8Rng` for the data and seed 4 for the fold shuffle. Change a seed to see how much
+//! the fitted values and the fold metrics vary.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -93,9 +93,8 @@ const USAGE: &str =
 /// Generate the noisy affine data, cross-validate a linear model, print the tables, and draw the three views.
 ///
 /// Reference result: every fitted slope lies within about 1 of its true value (the slope standard errors are about 0.1
-/// for `f1` and 0.2 for `f2`; DesignOptPy seeds 100 to 299 gave a largest slope error of 0.69). The binary returns a
-/// numerical error when a slope error exceeds 1.0. The intercepts are not checked, and the fold metrics are estimates
-/// for unseen designs inside the box only.
+/// for `f1` and 0.2 for `f2`). The binary returns a numerical error when a slope error exceeds 1.0. The intercepts are
+/// not checked, and the fold metrics are estimates for unseen designs inside the box only.
 fn main() -> Result<()> {
     let Some(mut run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -108,7 +107,7 @@ fn main() -> Result<()> {
     else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records, so the cross-validation fold records appear here too.
+    // Show INFO records, so the cross-validation fold records appear in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let mut rng = ChaCha8Rng::seed_from_u64(4);

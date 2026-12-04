@@ -8,7 +8,7 @@
 //! holds six cases: the reference case S001 and five cases that change one of its options (the sample count, the
 //! growth rate, the consolidation purity, or the total iteration count). One fixed option applies to every case:
 //! adaptive growth is off, so each case keeps its growth rate. The batch runner starts every case from a clone of
-//! one generator. The solution-space type selects box SSO, or component SSO with the variable groups `[x1, x3]` and
+//! one generator. The solution space type selects box SSO, or component SSO with the variable groups `[x1, x3]` and
 //! `x2` (planar component regions).
 //!
 //! A plain run prints the SSO progress records of every case, the case-limit warnings, one line per case with the
@@ -41,7 +41,7 @@
 //! each case ran. The sensitivity figures read the executed options, so cases that ran alike show no effect.
 //! Limits: changes across cases show the sensitivity of this problem, but random variation also affects each
 //! outcome; one run per case gives no replicate evidence (tutorial 10 repeats cases with several seeds). The same
-//! seed repeats every result. Native seeds do not reproduce DesignOptPy (NumPy) draws.
+//! seed repeats every result.
 //!
 //! Measured with the default run (seed 4, box mode, no caps) on one development computer: the cases evaluated 8000,
 //! 4000, 12000, 8000, 8000, and 4000 designs and ended with the final box measures 229.7 (S001), 248.7 (S002), 215.1
@@ -101,8 +101,7 @@ enum SolutionSpaceType {
 }
 
 impl SolutionSpaceType {
-    /// Return the command-line spelling of the search type, which equals the DesignOptPy value: `box` or
-    /// `component`.
+    /// Return the command-line spelling of the search type: `box` or `component`.
     fn name(self) -> &'static str {
         match self {
             Self::Box => "box",
@@ -267,7 +266,7 @@ fn ball_evaluation(designs: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
 
 /// Return the interface name of a termination reason, such as `consolidation-complete`: the variant name in kebab
 /// case. This is the serde name of `SsoTerminationReason` and `ComponentTerminationReason` (`rename_all =
-/// "kebab-case"`) and the DesignOptPy value; the two enums have no `as_str`.
+/// "kebab-case"`); the two enums have no `as_str`.
 fn reason_name(reason: impl std::fmt::Debug) -> String {
     let variant = format!("{reason:?}");
     let mut name = String::with_capacity(variant.len() + 4);
@@ -431,7 +430,7 @@ impl CaseLine {
 }
 
 /// Return the reference case ID of a case for the results file: the text, or the unavailable tag when the case has
-/// none (an empty ID counts as none, as in DesignOptPy).
+/// none (an empty ID counts as none).
 fn reference_record(reference_id: Option<&str>) -> Value {
     reference_id
         .filter(|id| !id.is_empty())
@@ -440,12 +439,12 @@ fn reference_record(reference_id: Option<&str>) -> Value {
 
 /// Return one box case as an object of the `results` part of `Results.json`.
 ///
-/// Inputs: the executed case and its run. Output: the keys of DesignOptPy: `id`, `reference_id` (text or the
-/// unavailable tag), `number_samples` (the executed count, an integer), `maximum_exploration_iterations` and
+/// Inputs: the executed case and its run. Output: the keys `id`, `reference_id` (text or the unavailable tag),
+/// `number_samples` (the executed count, an integer), `maximum_exploration_iterations` and
 /// `maximum_consolidation_iterations` (the executed limits, integers or the unavailable tag), `growth_rate` (of the
-/// effective executed options), and `search` (`box_search_record` of the optimization result; the unavailable tag
-/// when the case table switched `retain_history` off, because a missing record is unavailable evidence, not an
-/// error). Errors: the input errors of `effective_options` and of the record builder.
+/// effective executed options), and `search` (`box_search_record` of the optimization result; the unavailable tag when
+/// the case table switched `retain_history` off, because a missing record is unavailable evidence, not an error).
+/// Errors: the input errors of `effective_options` and of the record builder.
 fn box_case_record(case: &BatchCase<BoxSsoOptions>, run: &BatchBoxRun) -> Result<Value> {
     let executed = &run.executed_options;
     let search = match &run.optimization_result {
@@ -465,10 +464,9 @@ fn box_case_record(case: &BatchCase<BoxSsoOptions>, run: &BatchBoxRun) -> Result
 
 /// Return one component case as an object of the `results` part of `Results.json`.
 ///
-/// Inputs and output as [`box_case_record`]. `number_samples` is the executed common schedule, the Rust form of the
-/// DesignOptPy `number_samples`: the count of `sample_schedule` (an integer for `Fixed`, a list of integers for
-/// `Values`), or `number_samples` without a schedule. `search` is `component_search_record`, or the unavailable tag
-/// when the case table switched `retain_iterations` off.
+/// Inputs and output as [`box_case_record`]. `number_samples` is the executed common schedule: the count of
+/// `sample_schedule` (an integer for `Fixed`, a list of integers for `Values`), or `number_samples` without a schedule.
+/// `search` is `component_search_record`, or the unavailable tag when the case table switched `retain_iterations` off.
 fn component_case_record(
     case: &BatchCase<ComponentSsoOptions>,
     run: &BatchComponentRun,
@@ -494,8 +492,8 @@ fn component_case_record(
     }))
 }
 
-/// Print the case-limit warnings of a batch, with the category name `CaseLimitsWarning` that the DesignOptPy
-/// console and the DesignOptRs Python binding show. Without changed or equalized cases nothing prints.
+/// Print the case-limit warnings of a batch, with the category name `CaseLimitsWarning`. Without changed or
+/// equalized cases nothing prints.
 fn say_limit_warnings(out: &RunOutput, diagnostics: &BatchCaseLimitDiagnostics) {
     if !diagnostics.changed_cases.is_empty() {
         say!(
@@ -590,7 +588,7 @@ fn main() -> Result<()> {
                 })
         })
         .transpose()?;
-    // The DesignOptPy lesson displays INFO records, so the SSO iteration records of every case appear live here too.
+    // Show INFO records, so the SSO iteration records of every case appear live in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let started = Instant::now();
@@ -686,7 +684,7 @@ fn main() -> Result<()> {
                 },
             )?;
             let layout = ComponentLayout::new(vec![vec![0, 2], vec![1]], 3)?;
-            // Planar regions are the DesignOptPy default region of component SSO.
+            // Both components use planar regions.
             let regions = initialize_component_regions(
                 &initial,
                 &domain,

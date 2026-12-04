@@ -28,8 +28,7 @@
 //!
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
 //! `--help` lists the options.
-//! The lesson draws no figure. It uses seed 8 of a `ChaCha8Rng`, the seed of the DesignOptPy lesson. Native seeds do not
-//! reproduce NumPy samples, so the printed values differ from the DesignOptPy run.
+//! The lesson draws no figure. It uses seed 8 of a `ChaCha8Rng`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -121,9 +120,9 @@ const USAGE: &str =
 /// Cross-validate ordinary and weighted line fits on identical folds, then repeat both fits on new data sets.
 ///
 /// Reference result: both runs report five fold metrics on equal folds, and over the 100 data sets of the repetition
-/// study the weighted fit has the smaller mean largest coefficient error, as the Gauss-Markov theorem expects
-/// (DesignOptPy: 200 of 200 independent studies agree). The binary returns a numerical error when one of these checks
-/// fails. One data set can favor either fit, so the single comparison is printed but not checked.
+/// study the weighted fit has the smaller mean largest coefficient error, as the Gauss-Markov theorem expects. The
+/// binary returns a numerical error when one of these checks fails. One data set can favor either fit, so the single
+/// comparison is printed but not checked.
 fn main() -> Result<()> {
     let Some(mut run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -136,7 +135,7 @@ fn main() -> Result<()> {
     else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records, so the cross-validation fold records appear here too.
+    // Show INFO records, so the cross-validation fold records appear in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let mut rng = ChaCha8Rng::seed_from_u64(8);

@@ -4,6 +4,40 @@
 //! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
 //! Add `--fast-first-run` for 5 instead of 20 iterations per phase; most of the run goes to the witness searches.
 //! `--help` lists the options.
+//!
+//! A design `[x1, x2, x3]` is good when its distance from the origin is at most 5. A full-design box treats every
+//! variable as an early decision: each `x3` of the box must work with each `[x1, x2]`. Compensation splits the
+//! variables. The A-space holds the early decisions `[x1, x2]`; the B-space holds the late decision `x3`, which is
+//! chosen again for each A-space design. For each A-space design, a witness search (a bounded point optimization in
+//! the B-space) looks for an `x3` in `[-6, 6]` that makes the full design good; such an `x3` is a witness. The
+//! A-space design is good when a witness is found. A failed finite search is inconclusive: it does not prove that no
+//! witness exists. Most of the run time goes to the witness searches.
+//!
+//! Steps: (1) the compensation evaluator evaluates `[0, 0]`, `[3, 3]`, and `[4.5, 4.5]` and prints the selected
+//! `x3`, the deficit, and whether a witness was found; the row `[0, 0]` must have the witness `x3 = 0` and the
+//! deficit -1 within 1e-12, or the binary returns an error. (2) A full-design box search from `[3, 0, 0]` in
+//! `[-6, 6]^3`. (3) A compensation box search from `[3, 0]` in `[-6, 6]^2`. Both searches use 100 samples and 20 + 20
+//! fixed iterations and start from the seed 7. (4) The comparison table. (5) A saved run draws `a_space_boxes.svg`
+//! and writes `Results.json`.
+//!
+//! Theory: `x3 = 0` minimizes the distance for every fixed `[x1, x2]`, so the A-space designs with a witness fill
+//! the disk `x1^2 + x2^2 <= 25`. The largest centered square in that disk has `2 * h^2 = 25`, so `h = 5/sqrt(2)`
+//! and the area is 50. The full-design reference is the largest cube in the ball, with the half-width `5/sqrt(3)`;
+//! its projection onto `(x1, x2)` is narrower (2.8868 against 3.5355). Adaptive `x3` choices therefore permit a
+//! wider A-space box.
+//!
+//! Witness starts come from the closest earlier witnesses of the same evaluation call, then the B-space part of the
+//! initial design (`x3 = 0`), then the B-space center (`x3 = 0`); identical starts are removed. Every witness of this
+//! sphere has `x3 = 0`, so each search has one start, and the constants `MAXIMUM_OPTIMIZATIONS`, `MAXIMUM_CLOSEST`,
+//! and `WITNESS_MAXIMUM_ITERATIONS` do not change the boxes here. On other problems, smaller witness limits reduce work
+//! and can miss witnesses, which can shrink the compensation box. The witness solver is sequential quadratic
+//! programming (SQP).
+//!
+//! Validation: 10000 new uniform designs in each box from one separate generator (seed 912), first the full-design
+//! box, then the A-space box. The A-space box is checked with the exact witness: `[x1, x2]` has a witness exactly
+//! when `[x1, x2, 0]` is good, so the check needs no witness search. Without physical feasibility requirements the
+//! acceptable designs are the good designs, and box volumes are exact, so a ratio above one proves that a box holds
+//! bad designs.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -39,7 +73,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde_json::json;
 
-/// Seed of both box searches. Native seeds do not reproduce NumPy samples.
+/// Seed of both box searches.
 const SEED: u64 = 7;
 /// Seed of the independent validation generator.
 const VALIDATION_SEED: u64 = 912;
@@ -57,17 +91,15 @@ const SPHERE_RADIUS: f64 = 5.0;
 /// without solving. Change it to see its effect; for this sphere every witness has `x3 = 0`.
 const MAXIMUM_OPTIMIZATIONS: Option<usize> = None;
 /// Number of nearby earlier witnesses of the same evaluation call that serve as starts. `None` uses all of them.
-/// DesignOptPy calls it `maximum_closest_evaluated`.
 const MAXIMUM_CLOSEST: Option<usize> = None;
-/// Iteration limit of each witness search (`ConstrainedOptions::max_iterations` of the native SQP). `None` keeps
+/// Iteration limit of each witness search (`ConstrainedOptions::max_iterations` of SQP). `None` keeps
 /// the solver default. Smaller limits reduce work and can miss witnesses, which can shrink the compensation box.
 const WITNESS_MAXIMUM_ITERATIONS: Option<usize> = None;
 
 /// Return the deficit `(distance - 5) / 5` of each finite three-column design row.
 ///
 /// The distance is the Euclidean distance from the origin. A design is good when its deficit is at most zero. The
-/// division by the limit magnitude 5 is the normalization of the DesignOptPy `MappingEvaluator`. There is no
-/// physical feasibility requirement.
+/// division by the limit magnitude 5 normalizes the deficit. There is no physical feasibility requirement.
 fn sphere_distance(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     let deficits = Array2::from_shape_fn((samples.nrows(), 1), |(row, _)| {
         (samples.row(row).dot(&samples.row(row)).sqrt() - SPHERE_RADIUS) / SPHERE_RADIUS
@@ -122,46 +154,12 @@ fn arguments() -> Result<Option<(RunOptions, bool)>> {
 }
 
 /// Compare a compensation box in the A-space `[x1, x2]` with a full-design box in the radius-5 sphere.
-///
-/// A design `[x1, x2, x3]` is good when its distance from the origin is at most 5. A full-design box treats every
-/// variable as an early decision: each `x3` of the box must work with each `[x1, x2]`. Compensation splits the
-/// variables. The A-space holds the early decisions `[x1, x2]`; the B-space holds the late decision `x3`, which is
-/// chosen again for each A-space design. For each A-space design, a witness search (a bounded point optimization in
-/// the B-space) looks for an `x3` in `[-6, 6]` that makes the full design good; such an `x3` is a witness. The
-/// A-space design is good when a witness is found. A failed finite search is inconclusive: it does not prove that no
-/// witness exists. Most of the run goes to the witness searches.
-///
-/// Steps: (1) the compensation evaluator evaluates `[0, 0]`, `[3, 3]`, and `[4.5, 4.5]` and prints the selected
-/// `x3`, the deficit, and whether a witness was found; the row `[0, 0]` must have the witness `x3 = 0` and the
-/// deficit -1 within 1e-12, or the binary returns an error. (2) A full-design box search from `[3, 0, 0]` in
-/// `[-6, 6]^3`. (3) A compensation box search from `[3, 0]` in `[-6, 6]^2`. Both searches use 100 samples and 20 + 20
-/// fixed iterations and start from the seed 7. (4) The comparison table. (5) A saved run draws `a_space_boxes.svg`
-/// and writes `Results.json`.
-///
-/// Theory: `x3 = 0` minimizes the distance for every fixed `[x1, x2]`, so the A-space designs with a witness fill
-/// the disk `x1^2 + x2^2 <= 25`. The largest centered square in that disk has `2 * h^2 = 25`, so `h = 5/sqrt(2)`
-/// and the area is 50. The full-design reference is the largest cube in the ball, with the half-width `5/sqrt(3)`;
-/// its projection onto `(x1, x2)` is narrower (2.8868 against 3.5355). Adaptive `x3` choices therefore permit a
-/// wider A-space box.
-///
-/// Witness starts come from the closest earlier witnesses of the same evaluation call, then the B-space part of the
-/// initial design (`x3 = 0`), then the B-space center (`x3 = 0`); identical starts are removed. Every witness of this
-/// sphere has `x3 = 0`, so each search has one start, and [`MAXIMUM_OPTIMIZATIONS`], [`MAXIMUM_CLOSEST`], and
-/// [`WITNESS_MAXIMUM_ITERATIONS`] do not change the boxes here. On other problems, smaller witness limits reduce work
-/// and can miss witnesses, which can shrink the compensation box. The native witness solver is sequential quadratic
-/// programming (SQP); DesignOptPy uses SciPy SLSQP, so their trajectories differ, but not the witnesses of this sphere.
-///
-/// Validation: 10000 new uniform designs in each box from one separate generator (seed 912), first the full-design
-/// box, then the A-space box. The A-space box is checked with the exact witness: `[x1, x2]` has a witness exactly
-/// when `[x1, x2, 0]` is good, so the check needs no witness search. Without physical feasibility requirements the
-/// acceptable designs are the good designs, and box volumes are exact, so a ratio above one proves that a box holds
-/// bad designs. Native seeds do not reproduce the NumPy samples of the DesignOptPy lesson, so the boxes differ.
 fn main() -> Result<()> {
     let started = Instant::now();
     let Some((mut run, fast_first_run)) = arguments()? else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records, so the SSO iteration records appear live here too.
+    // Show INFO records, so the SSO iteration records appear live in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let iterations = if fast_first_run {

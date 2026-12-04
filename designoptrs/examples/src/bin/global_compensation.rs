@@ -1,7 +1,25 @@
 //! Find a satisfying adjustment across disconnected physically feasible intervals using an explicit global search policy.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin global_compensation -- --diagnostics`.
 //! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
-//! `--help` lists the options.
+//! `--diagnostics` also retains the evaluations and the search records of the run. `--help` lists the options.
+//!
+//! Problem: a design is `[a, b]`. The A-space coordinate `a` is fixed at 0. The B-space coordinate `b` in `[0, 1]`
+//! compensates. `b` is physically feasible within 0.02 of 0.15 or of 0.8, two disconnected intervals. A design is
+//! good when `|b - (0.805 + a)| <= 0.01`. For `a = 0`, the valid designs are `b` in `[0.795, 0.815]`, inside the
+//! second interval only. The search starts at `b = 0.15`, inside the first interval, where no design is good.
+//!
+//! Why: a search that starts in the first interval can stay there. The global policy runs differential evolution
+//! with a declared initial population `[0.15, 0.35, 0.6, 0.8]` that reaches into the second interval. Every trial
+//! passes through the compensation objective, so the counts include every model row. `noisy_repeats` evaluates
+//! each refinement result again before it competes, so the final selection rests on a fresh observation.
+//!
+//! Output: the selected performance and physical feasibility deficits (both at most zero for a valid design), the
+//! number of model rows, the selection policy, the selected B-space design with its stop reason, and the stop and
+//! the objective-call counts of the global search.
+//!
+//! Limits: the population size and the search budgets change the discovery cost and can change the solution
+//! quality. A finished search does not certify that no better design exists. Change the initial population, for
+//! example to drop the member 0.8, and compare the selected design.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,9 +36,10 @@ use designopt_sso::evaluation::{
 };
 use ndarray::{Array2, ArrayView2, array};
 
-/// Evaluate finite `[fixed_a, adjustable_b]` rows for a dimensionless disconnected adjustment study.
-/// Physical intervals are centered at 0.15 and 0.8 with half-width 0.02. Performance needs `|b-(0.805+a)| <= 0.01`.
-/// This analytic example separates basin discovery from the physical model's actual deficit evidence.
+/// Evaluate finite `[a, b]` rows of the dimensionless problem of the file header.
+///
+/// Output: one performance deficit `(b - (0.805 + a))^2 - 0.01^2` and one physical feasibility deficit, the
+/// smaller of `(b - 0.15)^2 - 0.02^2` and `(b - 0.8)^2 - 0.02^2`, per row.
 fn disconnected_model(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     let performance = Array2::from_shape_fn((samples.nrows(), 1), |(row, _)| {
         (samples[(row, 1)] - (0.805 + samples[(row, 0)])).powi(2) - 0.01_f64.powi(2)
@@ -36,9 +55,7 @@ fn disconnected_model(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> 
 const USAGE: &str = "Find a satisfying adjustment across disconnected physically \
      feasible intervals using an explicit global search policy.";
 
-/// Keep `a=0`, start at `b=0.15`, then test a declared global initial population spanning two physical basins.
-/// Every trial passes through the owned compensation objective. Final verification is fresh because noisy repeats are explicitly enabled.
-/// Population size and search budgets change discovery cost and can change solution quality. They do not certify global completeness.
+/// Run the global compensation search for `a = 0` and print the selected design and its work counts.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),

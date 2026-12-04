@@ -36,8 +36,7 @@
 //! A sampler counts every proposal of a batch, also the proposals after the last needed acceptance, so a measured
 //! count can differ from its expectation. `sample_individual_feasible` draws batches of the requested count of
 //! component proposals, so its count exceeds the expectation. `sample_all_feasible` sizes each batch by the missing
-//! designs, so its count varies around the expectation. DesignOptPy uses the same batch rules; only the random
-//! streams can make the counts differ.
+//! designs, so its count varies around the expectation.
 //!
 //! A plain run prints the regions, the measured counts of each sampler, and the expected counts. It saves
 //! `Console Output.txt` and the figure `product_sampling_comparison.svg` (both samples of component 0 over the disk,
@@ -51,9 +50,8 @@
 //! probabilities.
 //!
 //! Figure. The individual sample is drawn in blue and the joint sample in purple; samples are neither good nor bad
-//! designs, so they use item colors. The DesignOptPy figure draws the joint sample as open circles; here each sample
-//! takes the marker shape of its series, the same in both panels. The disk is the exact circle, not a grid
-//! classification. Each panel has its own legend.
+//! designs, so they use item colors. Each sample takes the marker shape of its series, the same in both panels. The
+//! disk is the exact circle, not a grid classification. Each panel has its own legend.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -162,8 +160,7 @@ impl AnalyticalScoreProvider for HalfLineScore {
     }
 }
 
-/// Both samples of the product region and the work of each sampler. The field names equal those of the DesignOptPy
-/// record `ProductSamplingComparison`.
+/// Both samples of the product region and the work of each sampler.
 struct ProductSamplingComparison {
     /// The three component regions.
     regions: Vec<Region>,
@@ -325,8 +322,8 @@ fn compare_product_samplers(out: &RunOutput) -> Result<ProductSamplingComparison
 
 /// Return a number with three significant digits in fixed notation, without trailing zeros or a trailing point.
 ///
-/// Input: a finite number. Output: the text of Python `{:.3g}` for magnitudes in `[1e-4, 999.5)`, for example
-/// `0.157`, `0.785`, and `0.4`; outside that range Python switches to an exponent, which this helper never writes.
+/// Input: a finite number. Output: the `%.3g` text of C for magnitudes in `[1e-4, 999.5)`, for example `0.157`,
+/// `0.785`, and `0.4`; outside that range `%.3g` switches to an exponent, which this helper never writes.
 /// Zero gives `0`, and a nonfinite value its Rust text.
 fn three_significant(value: f64) -> String {
     if value == 0.0 || !value.is_finite() {
@@ -524,15 +521,11 @@ const USAGE: &str =
 ///
 /// Reference results: the expected work for 200 designs is about 1155 component proposals (and as many membership
 /// tests) for the individual sampler, and about 1273 complete designs with 3820 membership tests for the joint
-/// sampler; the joint acceptance probability is `pi/4 * 0.4 * 0.5 = 0.157`. The DesignOptPy lesson (seed 4) measures
-/// 1600 individual tests in 8 batches and 1164 joint designs with 3492 tests in 39 batches. The native seeds do not
-/// reproduce the NumPy draws, so the native counts can differ, with the same pattern. The individual counts are whole
-/// batches of 200 component proposals, so they take few values and can agree: the native default run also measures
-/// 1600 tests in 8 batches.
+/// sampler; the joint acceptance probability is `pi/4 * 0.4 * 0.5 = 0.157`. The individual counts are whole batches
+/// of 200 component proposals, so they take few values: the default run measures 1600 tests in 8 batches.
 ///
-/// Limits: the samplers classify points only and evaluate no requirement. Errors: the errors of the regions, the
-/// samplers, and the figure; a `Numerical` error when a sampler stops early or a self-check of `check_comparison`
-/// fails.
+/// Errors: the errors of the regions, the samplers, and the figure; a `Numerical` error when a sampler stops early or
+/// a self-check of `check_comparison` fails.
 fn main() -> Result<()> {
     let Some(mut run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -545,7 +538,7 @@ fn main() -> Result<()> {
     else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records. No library call of this lesson writes one today.
+    // Show library INFO records in the console; no library call of this lesson writes one.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let comparison = compare_product_samplers(&out)?;

@@ -38,10 +38,10 @@
 //!   of its evidence instead of the whole domain. Expansion by the growth rate 0.01 (0.12 of the width 12) moves the
 //!   corner anchors and the envelope outward. A second batch then trims the grown regions again. A not acceptable
 //!   sample can lie inside the drawn component region when the other component excludes it, because the product, not
-//!   one component, decides membership. The acceptance radius is 4, not the reference value 5 of the original
-//!   lesson: only 0.024 percent of `[-3, 3]^3` lies outside the ball of radius 5, so a batch of 50 samples holds about
-//!   0.012 rejected samples, and the lesson would almost never trim, which is its subject. With radius 4, 7.9
-//!   percent of the cube lies outside the ball, about four rejected samples per batch.
+//!   one component, decides membership. The acceptance radius is 4, not 5: only 0.024 percent of `[-3, 3]^3` lies
+//!   outside the ball of radius 5, so a batch of 50 samples holds about 0.012 rejected samples, and the lesson would
+//!   almost never trim, which is its subject. With radius 4, 7.9 percent of the cube lies outside the ball, about
+//!   four rejected samples per batch.
 //!
 //! Every result is sampled evidence. A count of acceptable samples inside a region describes the drawn samples, not
 //! the whole region. A planar measure is a repeatable Monte Carlo estimate; hull and corner measures are exact when
@@ -104,7 +104,7 @@ use rand_chacha::ChaCha8Rng;
 const DEFAULT_SAMPLES: usize = 1000;
 
 /// Seed of every lesson call. Each call starts a new generator with it, so both representations of one lesson see the
-/// same samples, as the DesignOptPy lesson copies one generator for each call.
+/// same samples.
 const SEED: u64 = 4;
 
 /// Trimming passes of planar trimming in the annulus lessons: fast, and enough to exclude every rejected sample.
@@ -119,8 +119,8 @@ const CORNER_SAMPLES: usize = 50;
 /// Growth rate of the trim, grow, and trim-again lesson, a fraction of the domain width (0.01 of 12 is 0.12).
 const CORNER_GROWTH_RATE: f64 = 0.01;
 
-/// Acceptance radius of the trim, grow, and trim-again lesson. The reference value 5 almost never trims (see the
-/// module documentation); 5.0 restores it.
+/// Acceptance radius of the trim, grow, and trim-again lesson. The radius 5 almost never trims (see the module
+/// documentation).
 const ACCEPTANCE_RADIUS: f64 = 4.0;
 
 /// Grid step of the region panels, a fraction of each axis of the drawn region: 251 nodes per axis, 63,001 nodes per
@@ -130,7 +130,7 @@ const STAGE_STEP: f64 = 0.004;
 /// Center coordinate of the annulus of the two annulus lessons, on both axes.
 const ANNULUS_CENTER: f64 = 0.5;
 
-/// A candidate-region representation of the annulus lessons. The names equal the DesignOptPy `CandidateMethod` values.
+/// A candidate-region representation of the annulus lessons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CandidateMethod {
     /// A planar region, trimmed from the domain box.
@@ -152,7 +152,7 @@ impl CandidateMethod {
     }
 }
 
-/// The fit-and-grow lesson of one representation. The field names equal those of the DesignOptPy record.
+/// The fit-and-grow lesson of one representation.
 struct GrowthLesson {
     /// Representation of the regions.
     candidate_method: CandidateMethod,
@@ -170,7 +170,7 @@ struct GrowthLesson {
     growth_rate: f64,
 }
 
-/// The fit-and-update lesson of one representation. The field names equal those of the DesignOptPy record.
+/// The fit-and-update lesson of one representation.
 struct UpdateLesson {
     /// Representation of the regions.
     candidate_method: CandidateMethod,
@@ -192,8 +192,7 @@ struct UpdateLesson {
     update_trim: Option<ComponentTrimResult>,
 }
 
-/// The trim, grow, and trim-again lesson of the corner-removal components. The field names equal those of the
-/// DesignOptPy record.
+/// The trim, grow, and trim-again lesson of the corner-removal components.
 struct GrowthUpdateLesson {
     /// Component layout `[[0, 2], [1]]` of the three full-design variables.
     layout: ComponentLayout,
@@ -285,7 +284,7 @@ fn annulus(samples: &Array2<f64>, inner: f64, outer: f64) -> (Array1<bool>, Arra
 /// Inputs: the samples, their labels (the acceptable samples are the viable rows; every row is useful), the
 /// violation of every row, the regions to trim, their layout, the passes, and the lesson generator. Output: the
 /// trimming result. `trim_components` orders the rejected rows by their violation with the default order mode,
-/// ascending then descending, as DesignOptPy `trimming_order` does. The generator is drawn from only for random
+/// ascending then descending. The generator is drawn from only for random
 /// orders, which this lesson does not use. Errors: the errors of `trim_components`.
 fn trim(
     samples: &Array2<f64>,
@@ -566,8 +565,8 @@ fn trim_grow_trim(
 /// Return a region measure with four significant digits in fixed notation, trailing zeros kept.
 ///
 /// Input: a measure, or `None` when it is unavailable. Output: `unavailable` for `None`, `0.000` for zero, and
-/// otherwise `d` decimals with `d = max(0, 3 - floor(log10(|value|)))`, for example `5.900` and `0.06935`. The
-/// DesignOptPy lesson uses the same rule, because a `g` format drops trailing zeros.
+/// otherwise `d` decimals with `d = max(0, 3 - floor(log10(|value|)))`, for example `5.900` and `0.06935`. A `%g`
+/// format would drop the trailing zeros.
 fn measure_text(value: Option<f64>) -> String {
     let Some(value) = value else {
         return "unavailable".into();
@@ -635,7 +634,7 @@ fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
-/// Print the counts and measures of one fit-and-grow lesson, with the wording and number formats of DesignOptPy.
+/// Print the counts and measures of one fit-and-grow lesson.
 ///
 /// Inputs: the run output, the lesson, the executed passes (printed for planar trimming only), and the elapsed seconds
 /// of the lesson call (sampling, fitting, and growing). "Keeps" and "holds" count the samples that the region
@@ -703,7 +702,7 @@ fn holds_subset(inner: &Region, outer: &Region, rows: ArrayView2<'_, f64>) -> Re
         .all(|(&is_inner, &is_outer)| !is_inner || is_outer))
 }
 
-/// Print the counts and measures of one fit-and-update lesson, with the wording and number formats of DesignOptPy.
+/// Print the counts and measures of one fit-and-update lesson.
 ///
 /// Inputs: the run output, the lesson, and the elapsed seconds of the lesson call. The last line checks the subset
 /// relation at the samples of both batches only: planar trimming guarantees it; the hull update does not, so the line
@@ -750,9 +749,10 @@ fn print_update(out: &RunOutput, lesson: &UpdateLesson, seconds: f64) -> Result<
     Ok(())
 }
 
-/// Print the counts and measures of the trim, grow, and trim-again lesson, with the wording and number formats of
-/// DesignOptPy. "Left inside the product" is `ComponentTrimResult::residual_exclusions`: the rejected samples that
-/// every component region still holds. Errors: the measure errors of the regions.
+/// Print the counts and measures of the trim, grow, and trim-again lesson.
+///
+/// "Left inside the product" is `ComponentTrimResult::residual_exclusions`: the rejected samples that every
+/// component region still holds. Errors: the measure errors of the regions.
 fn print_growth_update(out: &RunOutput, lesson: &GrowthUpdateLesson) -> Result<()> {
     let trimmed = |regions: &[Region], result: &ComponentTrimResult| -> Result<String> {
         let mut items = Vec::new();
@@ -933,10 +933,10 @@ struct Stage<'a> {
 ///
 /// Inputs: the stages in row order (three per row), the two axis labels, the limits of both axes, and the legend title,
 /// which states the label rule. Each region is classified on a grid of its plot envelope with step [`STAGE_STEP`]
-/// (`region_slice`) and drawn in the default region style of DesignOptPy: a blue fill at opacity 0.25 with a darker
-/// blue edge of width 1. Acceptable samples are green circles, not acceptable samples red crosses. The legend names
-/// only the sample classes that the figure draws and no region state, because the same figure shows fitted, grown,
-/// trimmed, and updated regions; the panel titles name them. The first panel grows by the height of its legend, so
+/// (`region_slice`) and drawn as a blue fill at opacity 0.25 with a darker blue edge of width 1. Acceptable samples
+/// are green circles, not acceptable samples red crosses. The legend names only the sample classes that the figure
+/// draws and no region state, because the same figure shows fitted, grown, trimmed, and updated regions; the panel
+/// titles name them. The first panel grows by the height of its legend, so
 /// every data area keeps one size. Errors: the errors of `region_slice`, the evolution renderer, and `svg_grid`.
 fn stage_figure(
     stages: &[Stage<'_>],
@@ -1209,11 +1209,10 @@ fn arguments() -> Result<Option<(RunOptions, usize)>> {
 
 /// Run the three candidate-region lessons, print their results, check them, and save their stage figures.
 ///
-/// Reference results (DesignOptPy, seed 4, 1000 samples): planar trimming keeps 109 of 361 acceptable annulus samples
-/// and holds no not acceptable sample; the convex hull keeps all 361 and holds 133 not acceptable samples, the rejected
-/// center. The planar update stays inside the fitted region. The corner-removal components select 3 and 0 cuts with
-/// the first batch and 4 and 1 cuts with the second. The native seeds do not reproduce the NumPy draws, so the native
-/// counts differ; the self-checks of `check_lessons` hold for every draw.
+/// Reference results: planar trimming keeps a part of the acceptable annulus samples and holds no not acceptable
+/// sample; the convex hull keeps every acceptable sample and also holds the not acceptable samples of the rejected
+/// center. The planar update stays inside the fitted region. The counts depend on the draws; the self-checks of
+/// `check_lessons` hold for every draw.
 ///
 /// Limits: every count describes the drawn samples, not the whole region; a planar measure is a Monte Carlo estimate.
 /// The convex-hull lessons need three noncollinear acceptable samples (for the update, also among the acceptable
@@ -1225,7 +1224,7 @@ fn main() -> Result<()> {
     let Some((mut run, number_samples)) = arguments()? else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records. No library call of this lesson writes one today.
+    // Show library INFO records live, although no library call of this lesson writes one.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let mut growth = Vec::new();

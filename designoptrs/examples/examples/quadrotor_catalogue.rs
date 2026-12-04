@@ -1,13 +1,14 @@
-//! Evaluate the reference quadrotor with the bundled catalogue or a caller-owned catalogue folder.
+//! Evaluate the reference quadrotor with the bundled catalogue or a caller catalogue folder.
 //!
-//! Without an argument, the example uses the bundled catalogue (`bundled_quadrotor_catalogues`).
-//! With one folder argument, it reads the five component facet files `motor_facets.csv`, `frame_facets.csv`,
-//! `esc_facets.csv`, `battery_facets.csv`, and `propeller_facets.csv` of that folder.
+//! The example evaluates one design for a ten-aircraft fleet with a 200 g payload. It prints the motor
+//! speed bound, whether the thrust supports the weight, the five physical responses, and, per component,
+//! the fleet cost and the catalogue score. A nonpositive score means that the component lies inside the
+//! catalogue hull. Membership marks the interpolation range of the catalogue, not product availability.
+//!
+//! Run `cargo run -p designopt-examples --example quadrotor_catalogue` to use the bundled catalogue.
+//! Add `-- <folder>` to read the five facet files `motor_facets.csv`, `frame_facets.csv`, `esc_facets.csv`,
+//! `battery_facets.csv`, and `propeller_facets.csv` of that folder instead.
 //! `catalogue_csv_header` and `catalogue_hull_from_csv_records` document their columns.
-//!
-//! Run with `cargo run -p designopt-examples --example quadrotor_catalogue`,
-//! or add `-- <folder>`. Source designs use rpm/V, amperes, grams, inches, and milliampere-hours.
-//! Physical outputs retain documented units. No inferred feasibility region is supplied by this example.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,8 +20,8 @@ use designopt_examples::applications::{
 };
 use designopt_io::csv::CsvOptions;
 
-/// Use the bundled catalogue or load the five caller-owned files, evaluate one fleet alternative, and print
-/// physical meaning and catalogue evidence.
+/// Use the bundled catalogue or load the five caller files, evaluate one fleet alternative, and print
+/// its responses, costs, and catalogue scores.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args_os().skip(1);
     let folder = arguments.next();

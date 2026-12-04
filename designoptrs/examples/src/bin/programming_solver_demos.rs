@@ -60,8 +60,8 @@ fn vector_text(values: ArrayView1<'_, f64>) -> String {
     format!("[{}]", entries.join(", "))
 }
 
-/// Return the rows of `matrix`, each entry rounded to ten decimals, in the list text of DesignOptPy
-/// (`numpy.round(matrix, 10).tolist()`), for example `[[1.0, -1.0], [-1.0, 2.0]]`.
+/// Return the rows of `matrix`, each entry rounded to ten decimals, as a nested list, for example
+/// `[[1.0, -1.0], [-1.0, 2.0]]`.
 fn rounded_rows(matrix: ArrayView2<'_, f64>) -> String {
     let rows: Vec<String> = matrix
         .rows()

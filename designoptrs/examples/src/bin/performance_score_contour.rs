@@ -5,22 +5,21 @@
 //!
 //! Options: `--grid-size N` (default 21), an integer of at least 2 (a contour needs a 2-by-2 grid), is the number of
 //! values of each measure. `--score-good NAME` (`geometric-mean` or `worst-case`, default `geometric-mean`) and
-//! `--score-bad NAME` (`euclidean-norm` or `worst-case`, default `euclidean-norm`) select the built-in scoring
-//! policies by their names (choice-name rule). `--help` lists the options. DesignOptPy also accepts custom scorers.
+//! `--score-bad NAME` (`euclidean-norm` or `worst-case`, default `euclidean-norm`) select the built-in scoring policies
+//! by their names, under the choice-name rule of `designopt_core::choice_names`. `--help` lists the options.
 //!
-//! Problem: a design has two performance measures, and each measure must lie between 2 and 3. The lesson
-//! evaluates a grid of measure pairs, converts each measure to a deficit, labels each pair good or bad, ranks the
-//! pairs with a score, and draws the score contours. Both measures run over `c_k = 1 + k * 3 / (N - 1)` for
-//! `k = 0, ..., N - 2` and `c_(N-1) = 4` (the values of `numpy.linspace(1, 4, N)`). Row `r` (starting at zero) of
-//! the grid is `[c[r / N], c[r % N]]`: the first measure is constant over `N` consecutive rows, and the second
-//! measure varies fastest. The deficit of a measure `m` with the limits `[2, 3]` is `max(2 - m, m - 3)` divided by
-//! the automatic normalization factor, the limit span 1.
+//! Problem: a design has two performance measures, and each measure must lie between 2 and 3. The lesson evaluates a
+//! grid of measure pairs, converts each measure to a deficit, labels each pair good or bad, ranks the pairs with a
+//! score, and draws the score contours. Both measures run over `c_k = 1 + k * 3 / (N - 1)` for `k = 0, ..., N - 2` and
+//! `c_(N-1) = 4`. Row `r` (starting at zero) of the grid is `[c[r / N], c[r % N]]`: the first measure is constant over
+//! `N` consecutive rows, and the second measure varies fastest. The deficit of a measure `m` with the limits `[2, 3]`
+//! is `max(2 - m, m - 3)` divided by the automatic normalization factor, the limit span 1.
 //!
 //! The run prints the grid shape, the normalization factors, the count of good rows, the score range, and two
 //! worked examples. The figure shows the score contours at the levels -0.4, -0.3, -0.2, -0.1, 0, 0.25, 0.5, 0.75,
 //! 1, and 1.25. The score is signed (negative for good rows, positive for bad rows), so `contour_svg` colors the
-//! levels with the diverging role map (grey zero) and dashes the negative levels. Its level legend and the inline
-//! labels on the curves replace the colorbar of DesignOptPy; the zero level is not drawn thicker.
+//! levels with the diverging role map (grey zero) and dashes the negative levels. A level legend and inline labels
+//! on the curves name the levels; the zero level is not drawn thicker.
 //!
 //! Theory: a deficit at or below zero satisfies its requirement. A good design meets all performance
 //! requirements, so a row is good when both deficits are at most zero; the label uses only these inequalities.
@@ -131,7 +130,7 @@ fn parse_arguments(
 }
 
 /// Return `n` even coordinates from 1 to 4: `1 + k * step` with `step = 3 / (n - 1)`, and exactly 4 last.
-/// This is the rule of `numpy.linspace(1, 4, n)`. Input: `n >= 2`.
+/// Input: `n >= 2`.
 fn even_coordinates(n: usize) -> Vec<f64> {
     let step = 3.0 / (n - 1) as f64;
     let mut coordinates: Vec<f64> = (0..n).map(|k| k as f64 * step + 1.0).collect();

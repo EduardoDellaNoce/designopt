@@ -8,7 +8,6 @@
 //! `--end-time T` (default `2*pi`) set the grid; `--filter-time-constant TAU` (default 0.1) is the requested time
 //! constant of both filters. These three are positive finite numbers. `--noise-standard-deviation S` (default
 //! 0.01) is a nonnegative finite number; zero gives the noise-free signal. `--help` lists the options.
-//! Native seeds do not reproduce the NumPy draws of DesignOptPy, so the noisy values and the RMS errors differ.
 //!
 //! Problem: a sampled signal `sin(t)` carries additive Gaussian noise. The lesson reduces the noise with Spencer
 //! smoothing and with a first-order low-pass filter, estimates the derivative `cos(t)` with and without a filter,
@@ -231,9 +230,9 @@ fn print_state(out: &RunOutput, name: &str, state: &FilterState) {
 ///
 /// Reference result: the chunked filter equals the complete run (largest difference 0), the `Clamp` policy
 /// raises the request `time_step / 10` to the largest sample interval, and the `Error` policy refuses it. The run
-/// returns an error when one of these three checks fails. With the DesignOptPy defaults, the RMS errors are about
-/// 0.0101 (noisy), 0.0045 (smoothed), 0.0687 (filtered, mostly lag), 1.42 (raw derivative), and 0.188 (filtered
-/// derivative); the native noise differs, so these values differ slightly.
+/// returns an error when one of these three checks fails. With the default options, the RMS errors are about
+/// 0.0105 (noisy), 0.0046 (smoothed), 0.0686 (filtered, mostly lag), 1.39 (raw derivative), and 0.315 (filtered
+/// derivative). Another seed draws other noise, so these values change slightly.
 fn main() -> Result<()> {
     // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
     let Some((run, lesson)) = parse_arguments(std::env::args_os().skip(1))? else {

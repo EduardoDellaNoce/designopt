@@ -7,7 +7,7 @@
 //! `0.45` and `0.55`; both lie in the forbidden interval (`c = 0.0375`), and `initial_evaluations = 2` adds no other
 //! initial row.
 //!
-//! Method: the library solver `designopt_point::bayesian::bayesian_optimization` with
+//! Method: the library solver [`designopt_point::bayesian::bayesian_optimization`] with
 //! `BayesianOptions::modeled_feasibility`, the constraint tolerance 0, and the seed 41 (`ChaCha8Rng`). Each iteration
 //! fits one Gaussian process to the objective and one to the constraint residual. The acquisition search has no
 //! constraint and makes no constraint query. It maximizes a score of the two models:
@@ -35,7 +35,7 @@
 //! designs, the incumbent, and the work counts can change. The starts come from the random stream of the run, so a
 //! different count also changes that stream.
 //!
-//! Theory: `PF(x) = Phi((t - mu(x)) / sigma(x))` for the tolerance `t`, the latent mean `mu` and deviation `sigma` of
+//! Theory. `PF(x) = Phi((t - mu(x)) / sigma(x))` for the tolerance `t`, the latent mean `mu` and deviation `sigma` of
 //! the constraint model, and the standard normal distribution function `Phi`. The score rewards designs that are
 //! likely feasible and likely better, and it needs no feasible region in the search. The probability guides the
 //! search only: an actual evaluation decides feasibility, so only evaluated feasible rows can become the incumbent.
@@ -49,8 +49,6 @@
 //! infeasible residuals, the constraint model separates the two regions, and the later iterations weight the
 //! expected improvement by a probability near one outside the forbidden interval (`largest PF 1` with
 //! `--diagnostics`). The run ends near the optimum `x = 0.3` (objective about 0.0402).
-//! DesignOptPy teaches the same lesson in `examples/simple_examples/bayesian_feasibility_search.py`; the native random
-//! stream differs from the NumPy stream, so the numbers differ between the two lessons.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -363,13 +361,7 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    /// The start count keeps the library default of 100 unless `--trial-batch-size` replaces it, and
-    /// the run options pass through to [`RunOptions`].
-    ///
-    /// Regression: a smaller lesson count reduced the acquisition search without a visible switch, a
-    /// zero count reached the Bayesian search, the removed `--acquisition-starts` is still accepted,
-    /// or the lesson parser rejected the run options (`--no-save`, which qualification passes to every
-    /// lesson, or `--no-show`).
+    /// The start count defaults to 100, `--trial-batch-size` sets it and rejects 0, and run options pass through.
     #[test]
     fn trial_batch_size_switch_keeps_the_library_default_and_rejects_zero() {
         let words =

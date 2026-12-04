@@ -34,8 +34,8 @@
 //!
 //! Options (checked before the run folder opens): `--max-iterations N` (a positive integer, default 15),
 //! the iteration limit of every search. `--help` lists the options. The lesson returns an error when the
-//! SQP design is not within `1e-6` of `[1.5, 0.5]`. "Feasible" in this lesson refers to the constraints and bounds of the
-//! optimization problems only.
+//! SQP design is not within `1e-6` of `[1.5, 0.5]`. "Feasible" in this lesson refers to the constraints and
+//! bounds of the optimization problems only.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -121,8 +121,7 @@ fn landscape(
     )
 }
 
-/// Return the background contours of a landscape at ten value quantiles, the level rule of the
-/// DesignOptPy progress views.
+/// Return the background contours of a landscape at ten value quantiles.
 ///
 /// Errors: `InvalidInput` when the landscape gives no levels (no finite value); the errors of
 /// `LandscapeGrid::contours`.
@@ -134,7 +133,7 @@ fn background(grid: &LandscapeGrid) -> Result<ContourData> {
 }
 
 /// Print the status, iteration count, final design (six significant digits), and reference of one
-/// search, the line of the DesignOptPy lesson.
+/// search.
 fn search_line(
     name: &str,
     status: &str,

@@ -1,17 +1,49 @@
-//! Frictionless bead motion uses exact linear-segment travel times and a bracketed cycloid reference.
+//! Frictionless bead travel times along sampled curves and the first-arch cycloid reference.
 //!
-//! Behavior: [`bead_polyline_time`] and [`bead_curve_time`] integrate the travel time along a
-//! polyline or a sampled interpolation curve. [`bead_slide_time`] evaluates one curve on the
-//! quadratic grid of the DesignOptPy time model, and [`bead_slide_mapping`] maps the interior
-//! heights of a curve to its travel time. [`solve_cycloid_with`] solves the analytical reference,
-//! the first-arch cycloid, with an evaluation allowance, a callback, and a solve evidence record;
-//! [`solve_cycloid`] is its plain form with the default options.
+//! [`bead_polyline_time`] and [`bead_curve_time`] integrate the travel time along a polyline or a
+//! sampled interpolation curve. [`bead_slide_time`] evaluates one curve on a quadratic grid, and
+//! [`bead_slide_mapping`] maps the interior heights of a curve to its travel time.
+//! [`solve_cycloid_with`] solves the analytical reference, the first-arch cycloid, with an evaluation
+//! allowance, a callback, and solve diagnostics; [`solve_cycloid`] is its plain form.
 //!
-//! Theory: conservation of energy gives the speed `v = sqrt(2*g*drop)` of a bead that starts at
-//! rest. On a straight segment the tangential acceleration is constant, so the segment time is
-//! exactly `2*length/(v_start + v_end)`. The cycloid is the brachistochrone: no curve between the
-//! same end points is faster. Every function of this module uses the gravity [`BEAD_GRAVITY`]
-//! unless it takes gravity as an input.
+//! # Travel time
+//!
+//! Conservation of energy gives the speed `v = sqrt(2*g*drop)` of a bead that starts at rest. On a
+//! straight segment the tangential acceleration is constant, so the mean speed is exactly
+//! `(v_start + v_end)/2` and the segment time is exactly `2*length/(v_start + v_end)`. The sum is exact
+//! for a polyline and approximates a smooth curve by its chords; the error falls as the grid gets finer.
+//! A segment that is flat at the launch height has the speed sum zero, so a bead at rest cannot cross it:
+//! its time is positive infinity, a model rejection signal. Every function of this module uses the
+//! gravity [`BEAD_GRAVITY`] unless it takes gravity as an input. The model assumes constant gravity, no
+//! friction, no drag, and a bilateral track that holds the bead to the prescribed path.
+//!
+//! [`bead_slide_mapping`] joins the heights with PCHIP (piecewise cubic Hermite interpolation with
+//! shape-preserving slopes). PCHIP adds no extremum between two nodes, so a curve whose heights stay at
+//! most the launch height never rises above its start.
+//!
+//! # Cycloid reference
+//!
+//! The cycloid is the brachistochrone: no curve between the same end points is faster. The end point of
+//! a cycloid of radius `r` at angle `theta` is `x = r*(theta - sin(theta))`, `y = r*(1 - cos(theta))`.
+//! Their ratio eliminates `r`: `(theta - sin(theta))/(1 - cos(theta)) = x/y`. On `0 < theta < 2*pi` the
+//! left side increases monotonically from 0 to infinity, so the equation has exactly one root there.
+//!
+//! The solved function has no false root at zero: with `xs, ys` the distances divided by their maximum,
+//! it is `f(theta) = xs*v(theta) - ys*h(theta)` with `h = (theta - sin(theta))/theta^2` and
+//! `v = (1 - cos(theta))/theta^2`. Then `f(0) = xs/2 > 0` and `f(2*pi) = -ys/(2*pi) < 0`, so
+//! `[0, 2*pi]` is a bracket, and bisection finds the root. Below `theta = 1`, a series replaces the
+//! direct difference in `h` to avoid the loss of digits of a subtraction of nearly equal values
+//! (cancellation). The radius uses the larger endpoint factor (`x/(theta - sin(theta))` or
+//! `y/(1 - cos(theta))`), because the smaller one vanishes at one end of the bracket and would amplify
+//! its rounding error. The endpoint test is relative to each distance, so it does not depend on the
+//! length unit.
+//!
+//! Limits: beyond an aspect ratio `y/x` or `x/y` of about `1e14`, double precision cannot resolve the
+//! smaller coordinate to the default endpoint tolerance, and the solve fails the `endpoint-residual`
+//! check. Far beyond that limit, rounding at the bracket ends decides the outcome. For a shallow end
+//! point, from `x/y` of about `2e32`, the computed `f(2*pi)` stays positive (`sin(pi)` rounds to about
+//! `1.2e-16`), so the bracket has no sign change and the solve returns an error. For a steep end point,
+//! from `y/x` of about `1e16`, the bisection stops near `5.6e-15` rad and fails `endpoint-residual`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,23 +55,22 @@ use designopt_core::{
 use ndarray::{Array1, Array2, ArrayView1};
 
 /// Gravitational acceleration of [`bead_slide_time`], [`BeadSlideTimeModel`], and the bead study,
-/// in metres per second squared. DesignOptPy `bead_slide_time` uses the same value.
+/// in metres per second squared.
 pub const BEAD_GRAVITY: f64 = 9.80;
 
 /// Integrate frictionless bead travel along a finite piecewise-linear height curve, starting at rest.
 ///
-/// `horizontal` and `height` have equal length, at least two nodes, and metre units.
-/// Horizontal coordinates strictly increase. Heights may rise below the launch height, but cannot exceed it.
-/// `gravity` is positive and finite, in metres per second squared. Return travel time in seconds.
-/// A flat segment at the launch height has positive-infinite travel time because a resting bead cannot cross it.
-/// Invalid geometry and nonrepresentable arithmetic return typed errors. Positive infinity is an explicit unreachable-curve signal.
+/// `horizontal` and `height` have equal length, at least two nodes, and metre units. Horizontal
+/// coordinates strictly increase. Heights may rise below the launch height, but cannot exceed it; an
+/// uphill segment decelerates the bead. `gravity` is positive and finite, in metres per second squared.
+/// Return the travel time in seconds, or positive infinity for an unreachable curve (see the
+/// [module documentation](self)). The segment formula keeps the finite launch limit when only the
+/// starting speed is zero. It is exact for the polyline; a smooth curve needs refinement.
 ///
-/// Conservation of energy gives speed `v = sqrt(2*g*(launch_height-height))` at every node.
-/// Gravity's tangential component is constant on a straight segment. Exact segment time is `2*length/(v_start+v_end)`.
-/// This formula includes the finite launch limit when only the starting speed is zero.
-/// It also treats uphill segments below launch height consistently as deceleration.
-/// Assume constant gravity, no friction, no drag, and a bilateral track that holds the bead to the prescribed path.
-/// The segment formula is exact for the specified polyline; approximation of a smooth curve requires refinement.
+/// # Errors
+///
+/// `InvalidInput` for invalid geometry or gravity. `Numerical` when an energy, a segment time, or the
+/// total time is not representable.
 pub fn bead_polyline_time(
     horizontal: ArrayView1<'_, f64>,
     height: ArrayView1<'_, f64>,
@@ -100,12 +131,18 @@ pub fn bead_polyline_time(
     Ok(total)
 }
 
-/// Evaluate an actual native interpolation curve and return its refined-polyline bead travel time in seconds.
-/// Use positive `subdivisions` per support interval and positive finite gravity in metres per second squared.
-/// Heights and horizontal support locations use metres. Preserve every support knot in the integration grid.
-/// The linear interpolation case is exact up to rounding for any positive subdivision count.
-/// Cubic interpolation requires refinement: increasing subdivisions approximates the actual curve more closely.
-/// Positive infinity retains the unreachable launch signal documented by `bead_polyline_time`.
+/// Return the travel time of an interpolation curve, in seconds, by integration along a refined polyline.
+///
+/// The polyline holds every support knot and `subdivisions` (positive) equal steps per support interval.
+/// Heights and support locations use metres; `gravity` is positive and finite, in metres per second
+/// squared. Linear interpolation is exact up to rounding for any subdivision count. Cubic interpolation
+/// needs refinement: more subdivisions approximate the curve more closely. Positive infinity is the
+/// unreachable-curve signal of [`bead_polyline_time`].
+///
+/// # Errors
+///
+/// `InvalidInput` for zero subdivisions, fewer than two support nodes, or a refined grid too large to
+/// allocate; the errors of the curve evaluation; and the errors of [`bead_polyline_time`].
 pub fn bead_curve_time(
     curve: &InterpolationCurve,
     subdivisions: usize,
@@ -139,38 +176,30 @@ pub fn bead_curve_time(
     bead_polyline_time(horizontal.view(), height.view(), gravity)
 }
 
-/// Return the travel time of one bead curve on the quadratic grid, the port of DesignOptPy `bead_slide_time`.
+/// Return the travel time of one bead curve on a quadratic grid, in seconds.
 ///
-/// Behavior: the function evaluates `curve` once, at the `number_points` horizontal positions
+/// The function evaluates `curve` once, at the `number_points` horizontal positions
 /// `x_k = H*(k/(P - 1))^2`, `k = 0..P-1`, with `H = horizontal_distance` and `P = number_points`.
 /// It joins the returned heights by straight segments and sums the exact segment times in index
 /// order with a compensated sum. The grid is densest near the start, where the bead starts at rest
-/// and its speed changes fastest.
+/// and its speed changes fastest. A straight line is exact for every grid size.
 ///
-/// Inputs:
 /// - `curve`: a function `height = f(x)` that receives the grid and returns one absolute height per
 ///   position, in metres. The heights must start at `vertical_distance`, end at zero (each within
-///   `1e-8 * vertical_distance`), and never exceed `vertical_distance * (1 + 1e-12)`.
+///   `1e-8 * vertical_distance`), and never exceed `vertical_distance * (1 + 1e-12)`. The speed uses
+///   `max(V - h, 0)`, so the tiny rise that this tolerance allows gives no imaginary speed.
 /// - `horizontal_distance` and `vertical_distance`: positive finite distances `H` and `V` from the
 ///   start point `(0, V)` to the end point `(H, 0)`, in metres.
 /// - `number_points`: the grid size `P`, at least two.
 ///
-/// Output: the travel time in seconds, positive. `f64::INFINITY` when a segment has the speed sum
-/// zero, which a segment flat at the start height gives: a bead at rest cannot cross it. This
-/// positive infinity is a model rejection signal, as in DesignOptPy. A segment time that overflows
-/// also gives `f64::INFINITY`.
+/// Return a positive time, or `f64::INFINITY` when a segment is flat at the start height (the rejection
+/// signal of the [module documentation](self)) or a segment time overflows.
 ///
-/// Errors (`InvalidInput`): `"bead_slide_time needs positive finite distances and at least two
-/// points"`; `"each curve must return one finite height per horizontal point"` for a wrong length or
-/// a nonfinite height; `"curve endpoints must join vertical_distance to zero without rising"`. Errors
-/// of `curve` propagate.
+/// # Errors
 ///
-/// Theory: energy conservation gives the speed `v = sqrt(2*g*max(V - h, 0))` with
-/// `g = BEAD_GRAVITY`. On a straight segment the tangential acceleration is constant, so the mean
-/// speed is exactly `(v0 + v1)/2` and the segment time is `2*length/(v0 + v1)`. The sum is exact for
-/// a polyline and approximates a smooth curve by its chords; the error falls as `number_points`
-/// grows. A straight line is exact for every grid size. The clamp `max(V - h, 0)` keeps the tiny
-/// rise that the tolerance allows from giving an imaginary speed.
+/// `InvalidInput` for a nonpositive or nonfinite distance, fewer than two points, a curve result
+/// with a wrong length or a nonfinite height, and curve heights that do not join `vertical_distance`
+/// to zero without rising. Errors of `curve` propagate.
 pub fn bead_slide_time(
     curve: &mut dyn FnMut(ArrayView1<'_, f64>) -> Result<Array1<f64>>,
     horizontal_distance: f64,
@@ -187,7 +216,7 @@ pub fn bead_slide_time(
             "bead_slide_time needs positive finite distances and at least two points".into(),
         ));
     }
-    // The unit grid of NumPy `linspace(0, 1, P)`: `k * (1/(P - 1))`, with the last point exactly 1.
+    // The unit grid `k * (1/(P - 1))`, with the last point exactly 1.
     let step = 1.0 / (number_points - 1) as f64;
     let horizontal = Array1::from_shape_fn(number_points, |k| {
         let unit = if k == number_points - 1 {
@@ -252,10 +281,14 @@ pub struct BeadSlideTimeModel {
 impl FunctionalMapping for BeadSlideTimeModel {
     /// Return one travel time per functional design, as one performance column, and no physical column.
     ///
-    /// Input: one vector per design that holds exactly one curve. Output: a `(n, 1)` performance
+    /// `functions` holds one vector per design with exactly one curve. Return a `(n, 1)` performance
     /// measure in seconds (`+inf` for a curve that is flat at its start height) and a `(n, 0)`
-    /// physical feasibility measure. Errors: `InvalidInput` for a design without exactly one curve,
-    /// and the errors of [`bead_slide_time`] and of the curve evaluation.
+    /// physical feasibility measure.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a design without exactly one curve, and the errors of [`bead_slide_time`]
+    /// and of the curve evaluation.
     fn map_functions(&mut self, samples: &[Vec<InterpolationCurve>]) -> Result<MappingResponse> {
         let mut times = Array2::zeros((samples.len(), 1));
         for (row, curves) in samples.iter().enumerate() {
@@ -289,34 +322,25 @@ pub struct BeadSlideMapping {
     pub design_space: DesignBox,
 }
 
-/// Build the mapping from the interior heights of a bead curve to its travel time, the port of
-/// DesignOptPy `bead_slide_mapping`.
+/// Build the mapping from the interior heights of a bead curve to its travel time.
 ///
-/// Behavior: the curve joins the start point `(0, V)` to the end point `(H, 0)`. Its design
-/// variables are the heights at `N` equally spaced interior positions `x_i = i*H/(N + 1)`,
-/// `i = 1..N`. With `step = H/(N + 1)`, the positions are the grid
-/// `step + u_i*((H - step) - step)` of the unit grid `u_i` of NumPy `linspace(0, 1, N)`, with both
-/// ends exact; one height (`N = 1`) sits at `H/2`. The mapping joins the fixed end points and the
-/// heights of one design row into one PCHIP curve and returns its [`bead_slide_time`] on
-/// `interpolation_points` quadratically spaced points.
+/// The curve joins the start point `(0, V)` to the end point `(H, 0)`. Its design variables are the
+/// heights at `N` equally spaced interior positions `x_i = i*H/(N + 1)`, `i = 1..N`, with both ends of
+/// the position grid exact; one height (`N = 1`) sits at `H/2`. The mapping joins the fixed end points
+/// and the heights of one design row into one PCHIP curve and returns its [`bead_slide_time`] on
+/// `interpolation_points` quadratically spaced points. The interpolant extrapolates, but the time model
+/// queries it only inside `[0, H]`.
 ///
-/// Inputs: `horizontal_distance` (`H`) and `vertical_distance` (`V`), positive and finite, in metres;
-/// `number_heights` (`N`), at least one and less than `usize::MAX`; `interpolation_points` (`P`), at
-/// least two.
+/// `horizontal_distance` (`H`) and `vertical_distance` (`V`) are positive and finite, in metres;
+/// `number_heights` (`N`) is at least one and less than `usize::MAX`; `interpolation_points` (`P`) is
+/// at least two. Return the [`BeadSlideMapping`] with the mapping, the node positions, and the design
+/// space `[-V, V]^N`.
 ///
-/// Output: the [`BeadSlideMapping`] with the mapping, the node positions, and the design space
-/// `[-V, V]^N`.
+/// # Errors
 ///
-/// Errors (`InvalidInput`): `"horizontal_distance must be positive and finite"`,
-/// `"vertical_distance must be positive and finite"`, `"number_heights must be positive"`,
-/// `"interpolation_points must be at least 2"`, `"number_heights must be less than usize::MAX"` (the
-/// spacing `H/(N + 1)` needs `N + 1`; the check comes before any allocation), and the construction errors
-/// of the functional variable.
-///
-/// Theory: PCHIP (piecewise cubic Hermite interpolation with shape-preserving slopes) adds no extremum
-/// between two nodes, so a curve whose heights stay at most `V` never rises above its start. The
-/// interpolant extrapolates, but the time model queries it only inside `[0, H]`. A segment flat at the
-/// start height gives `+inf`, a model rejection.
+/// `InvalidInput` for a nonpositive or nonfinite distance, `number_heights` zero or `usize::MAX`
+/// (checked before any allocation), `interpolation_points` below 2, and the construction errors of
+/// the functional variable.
 pub fn bead_slide_mapping(
     horizontal_distance: f64,
     vertical_distance: f64,
@@ -351,8 +375,7 @@ pub fn bead_slide_mapping(
     })?;
     let step = horizontal_distance / intervals as f64;
     let last = horizontal_distance - step;
-    // The node grid of the DesignOptPy setup: `lower + u*(upper - lower)` on the unit grid of
-    // `linspace(0, 1, N)`, with both ends assigned exactly.
+    // The node grid `lower + u*(upper - lower)` on the unit grid `k/(N - 1)`, with both ends assigned exactly.
     let unit_step = if number_heights > 1 {
         1.0 / (number_heights - 1) as f64
     } else {
@@ -407,14 +430,20 @@ pub struct CycloidReference {
     /// Positive endpoint downward distance in metres.
     pub vertical_distance: f64,
     /// Positive finite relative endpoint tolerance that qualified the reference
-    /// ([`CycloidSolveOptions::endpoint_tolerance`], default `1e-8`). [`CycloidReference::sample`]
+    /// ([`CycloidSolveOptions::endpoint_tolerance`]). [`CycloidReference::sample`]
     /// checks each reconstructed endpoint coordinate against this tolerance times its distance.
     pub endpoint_tolerance: f64,
 }
 
 impl CycloidReference {
     /// Return the analytic frictionless travel time `angle*sqrt(radius/gravity)` in seconds.
-    /// Gravity, radius, and terminal angle must be positive and finite.
+    ///
+    /// `gravity` is in metres per second squared.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a nonpositive or nonfinite gravity or radius, or an angle outside
+    /// `(0, 2*pi)`. `Numerical` when the time is not representable.
     pub fn travel_time(&self, gravity: f64) -> Result<f64> {
         if !gravity.is_finite()
             || gravity <= 0.0
@@ -440,14 +469,16 @@ impl CycloidReference {
 
     /// Return `count` finite `[horizontal position, absolute height]` rows sampled uniformly in angle.
     ///
-    /// Require at least two rows. Before sampling, check the endpoint relationship: each
-    /// reconstructed endpoint coordinate must lie within `endpoint_tolerance` times its distance.
-    /// Then force the exact declared endpoints. Small launch-angle spacing resolves the steep initial
-    /// cycloid with much denser horizontal spacing near launch.
+    /// Before sampling, the function checks the endpoint relationship: each reconstructed endpoint
+    /// coordinate must lie within `endpoint_tolerance` times its distance. The first and last rows are
+    /// the exact declared endpoints. Uniform angle steps give much denser horizontal spacing near
+    /// launch, where the cycloid is steep.
     ///
-    /// Errors: `InvalidInput` for fewer than two rows, nonpositive or nonfinite distances, a
-    /// nonpositive or nonfinite `endpoint_tolerance`, the errors of [`CycloidReference::travel_time`],
-    /// and `"cycloid fields do not satisfy their declared endpoint relationship"`; `Numerical` for
+    /// # Errors
+    ///
+    /// `InvalidInput` for fewer than two rows, nonpositive or nonfinite distances, a nonpositive or
+    /// nonfinite `endpoint_tolerance`, the errors of [`CycloidReference::travel_time`], and
+    /// `"cycloid fields do not satisfy their declared endpoint relationship"`. `Numerical` for
     /// unrepresentable sampled coordinates.
     pub fn sample(&self, count: usize) -> Result<Array2<f64>> {
         if count < 2
@@ -493,29 +524,27 @@ impl CycloidReference {
     }
 }
 
-/// Options of [`solve_cycloid_with`]. The names and defaults equal the keywords of DesignOptPy
-/// `solve_brachistochrone`.
+/// Options of [`solve_cycloid_with`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct CycloidSolveOptions {
-    /// Absolute angle tolerance of the bracketed solve, in radians. Positive and finite. Default `1e-14`.
+    /// Absolute angle tolerance of the bracketed solve, in radians. Positive and finite. Default: `1e-14`.
     pub root_absolute_tolerance: f64,
     /// Relative angle tolerance of the bracketed solve. Finite and at least `4 * f64::EPSILON`.
-    /// Default `1e-14`.
+    /// Default: `1e-14`.
     pub root_relative_tolerance: f64,
-    /// Most bisection steps after the two bracket ends, at least one. Default 100. With the default
+    /// Most bisection steps after the two bracket ends, at least one. Default: 100. With the default
     /// tolerances, about 47 to 50 steps reach convergence on `[0, 2*pi]`.
     pub max_iterations: usize,
-    /// Evaluation allowance: the most residual evaluations, bracket ends included. `None` (default)
-    /// sets no allowance; `Some(k)` needs `k >= 1`. A solve that needs one more evaluation stops with
-    /// [`CycloidSolveTermination::EvaluationLimit`], which never qualifies.
+    /// Evaluation allowance: the most residual evaluations, bracket ends included. `None` sets no
+    /// allowance; `Some(k)` needs `k >= 1`. A solve that needs one more evaluation stops with
+    /// [`CycloidSolveTermination::EvaluationLimit`], which never qualifies. Default: `None`.
     pub max_function_evaluations: Option<usize>,
-    /// Relative tolerance of each reconstructed endpoint coordinate. Positive and finite. Default `1e-8`.
+    /// Relative tolerance of each reconstructed endpoint coordinate. Positive and finite. Default: `1e-8`.
     pub endpoint_tolerance: f64,
 }
 
 impl Default for CycloidSolveOptions {
-    /// Return the defaults of DesignOptPy `solve_brachistochrone`: root tolerances `1e-14`, 100
-    /// iterations, no evaluation allowance, and the endpoint tolerance `1e-8`.
+    /// Return the defaults that each field states.
     fn default() -> Self {
         Self {
             root_absolute_tolerance: 1e-14,
@@ -528,12 +557,12 @@ impl Default for CycloidSolveOptions {
 }
 
 impl CycloidSolveOptions {
-    /// Check every option against its documented domain. Return an input error for the first violation.
+    /// Check every option against its documented domain.
     ///
-    /// Errors (`InvalidInput`): `"root tolerances must be positive and finite, and
-    /// root_relative_tolerance at least 4*eps"`, `"max_iterations must be positive"`,
-    /// `"max_function_evaluations must be positive when given"`, and `"endpoint_tolerance must be
-    /// positive and finite"`.
+    /// # Errors
+    ///
+    /// `InvalidInput` for the first violation, in field order: root tolerances, `max_iterations`,
+    /// `max_function_evaluations`, and `endpoint_tolerance`.
     pub fn validate(&self) -> Result<()> {
         let invalid = |message: &str| Err(DesignOptError::InvalidInput(message.into()));
         if !self.root_absolute_tolerance.is_finite()
@@ -572,7 +601,7 @@ pub enum CycloidSolveTermination {
 }
 
 impl CycloidSolveTermination {
-    /// Return the DesignOptPy value: `converged`, `iteration-limit`, `evaluation-limit`, or `callback-stop`.
+    /// Return the name: `converged`, `iteration-limit`, `evaluation-limit`, or `callback-stop`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Converged => "converged",
@@ -617,7 +646,7 @@ pub enum CycloidCheck {
 }
 
 impl CycloidCheck {
-    /// Return the DesignOptPy value: `termination`, `radius`, `first-arch`, or `endpoint-residual`.
+    /// Return the name: `termination`, `radius`, `first-arch`, or `endpoint-residual`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Termination => "termination",
@@ -658,15 +687,12 @@ pub struct CycloidSolveStep {
 /// How the cycloid angle solve ended and which qualification checks it failed.
 ///
 /// [`solve_cycloid_with`] returns this record for every solve that reaches the bracket test,
-/// qualified or not, so a failed solve can be inspected. The fields equal the fields of
-/// DesignOptPy `CycloidSolveEvidence`. The counts count bisection steps here and Brent steps in
-/// DesignOptPy, so they differ between the languages while the solutions agree to the tolerances.
+/// qualified or not, so a failed solve can be inspected.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CycloidSolveEvidence {
     /// Why the angle solve stopped.
     pub termination: CycloidSolveTermination,
-    /// Completed bisection steps, at least zero. A stop during a step does not count that step.
-    /// Rust always measures it; DesignOptPy reports `None` after an allowance or callback stop.
+    /// Completed bisection steps. A stop during a step does not count that step.
     pub iterations: usize,
     /// Residual evaluations, both bracket ends included. The count includes the evaluation that the
     /// callback stopped.
@@ -692,7 +718,7 @@ pub struct CycloidSolveEvidence {
     pub endpoint_tolerance: f64,
 }
 
-/// The outcome of [`solve_cycloid_with`]: the reference of a qualified solve and the evidence of every solve.
+/// The outcome of [`solve_cycloid_with`]: the reference of a qualified solve and the diagnostics of every solve.
 #[derive(Debug, Clone)]
 pub struct CycloidSolve {
     /// The qualified cycloid, or `None` when a qualification check failed.
@@ -702,19 +728,19 @@ pub struct CycloidSolve {
 }
 
 /// Solve and check the first-arch cycloid to an endpoint, with an evaluation allowance, a callback,
-/// and solve evidence, the port of DesignOptPy `solve_brachistochrone`.
+/// and solve diagnostics.
 ///
-/// Behavior: the function finds the cycloid that joins the origin to the endpoint
-/// `horizontal_distance` to the side and `vertical_distance` below. It solves one equation for the
-/// terminal angle on the bracket `[0, 2*pi]` by bisection, computes the radius, and checks the result.
+/// The function finds the cycloid that joins the origin to the endpoint `horizontal_distance` to the
+/// side and `vertical_distance` below (positive and finite, in metres). It solves the angle equation of
+/// the [module documentation](self) on the bracket `[0, 2*pi]` by bisection, computes the radius, and
+/// checks the result:
 ///
 /// 1. It checks the distances and the options before any evaluation.
 /// 2. Each residual evaluation is one counted step: when the count equals the allowance, the solve
-///    stops with `EvaluationLimit` before the evaluation; after the evaluation, the callback receives
+///    stops with `EvaluationLimit` before the evaluation; after the evaluation, `callback` receives
 ///    a [`CycloidSolveStep`], and a `true` return stops the solve with `CallbackStop`.
 /// 3. It evaluates `f(0)` (evaluation 1) and `f(2*pi)` (evaluation 2). A zero residual at an end
-///    stops with `Converged` at that end after zero iterations. Two nonzero residuals of the same
-///    sign are a bracket without a root (see the shallow case below).
+///    stops with `Converged` at that end after zero iterations.
 /// 4. Then at most `max_iterations` bisection steps: `mid = 0.5*lower + 0.5*upper`; evaluate
 ///    `f(mid)`; replace `lower` when `f(mid) > 0`, else `upper`. The solve has converged when
 ///    `f(mid) == 0` or `upper - lower <= root_absolute_tolerance + root_relative_tolerance * |mid|`;
@@ -723,51 +749,18 @@ pub struct CycloidSolve {
 /// 5. The radius comes from the larger endpoint factor, the endpoint errors from
 ///    [`brachistochrone_endpoint_error`], and the checks run in the order of [`CycloidCheck`].
 ///
-/// Inputs: positive finite distances in metres; `options` (see [`CycloidSolveOptions`]); `callback`,
-/// `None` or a function of each step that returns `true` to stop.
+/// Return `reference` `Some` for a qualified solve (termination `Converged`, no failed check) and
+/// `None` otherwise, with the diagnostics of every solve. An allowance stop is a budget stop, not an
+/// error. For the end point `(4, 2)`, the default solve takes 47 iterations and 49 evaluations.
 ///
-/// Output: `Ok(CycloidSolve)` with `reference` `Some` for a qualified solve (termination `Converged`,
-/// no failed check) and `None` otherwise; the evidence of every solve. An allowance stop is a budget
-/// stop, not an error, so it returns `Ok` with evidence.
+/// # Errors
 ///
-/// Errors:
 /// - `InvalidInput` before any evaluation: `"cycloid endpoint distances must be positive and finite"`
 ///   and the errors of [`CycloidSolveOptions::validate`].
 /// - `Numerical("cycloid endpoint ratio is unrepresentable")` before any evaluation, when a distance
 ///   divided by the larger distance underflows to zero (an aspect ratio beyond about `1e308`).
 /// - `Numerical("cycloid residual has no sign change on [0, 2*pi]; the endpoint aspect ratio is beyond
-///   the supported range")` after the two bracket-end evaluations, without evidence.
-///
-/// Theory: the end point of a cycloid of radius `r` at angle `theta` is `x = r*(theta - sin(theta))`,
-/// `y = r*(1 - cos(theta))`. Their ratio eliminates `r`: `(theta - sin(theta))/(1 - cos(theta)) = x/y`.
-/// On `0 < theta < 2*pi` the left side increases monotonically from 0 to infinity, so the equation has
-/// exactly one root there. The solved function has no false root at zero: with `xs, ys` the distances
-/// divided by their maximum, it is `f(theta) = xs*v(theta) - ys*h(theta)` with
-/// `h = (theta - sin(theta))/theta^2` and `v = (1 - cos(theta))/theta^2`. Then `f(0) = xs/2 > 0` and
-/// `f(2*pi) = -ys/(2*pi) < 0`, so `[0, 2*pi]` is a bracket. Below `theta = 1`, a series replaces the
-/// direct difference in `h` to avoid the loss of digits of a subtraction of nearly equal values
-/// (cancellation). The radius uses the larger endpoint factor (`x/(theta - sin(theta))` or
-/// `y/(1 - cos(theta))`), because the smaller one vanishes at one end of the bracket and would amplify
-/// its rounding error. The endpoint test is relative to each distance, so it does not depend on the
-/// length unit.
-///
-/// Numeric domain and limits: beyond an aspect ratio `y/x` or `x/y` of about `1e14`, double precision
-/// cannot resolve the smaller coordinate to the default endpoint tolerance, and the solve fails the
-/// `endpoint-residual` check. Far beyond that limit, rounding at the bracket ends decides the outcome.
-/// Shallow endpoint: a scaled vertical distance that underflows gives the `unrepresentable` error
-/// before any evaluation; from `x/y` of about `2e32`, the computed `f(2*pi)` stays positive (`sin(pi)`
-/// rounds to about `1.2e-16`), so the bracket has no sign change and the solve returns the
-/// `no sign change` error after two evaluations, as DesignOptPy `brentq` raises its `ValueError`
-/// without evidence. Steep endpoint: from `y/x` of about `1e16`, the solve is unqualified in both
-/// languages, but the failed checks can differ: DesignOptPy converges at the angle 0 and fails
-/// `radius`, `first-arch`, and `endpoint-residual`; the bisection stops near `5.6e-15` rad and fails
-/// `endpoint-residual` only.
-///
-/// Counts: `iterations` and `function_evaluations` count bisection steps here and Brent steps in
-/// DesignOptPy, so the counts differ between the languages (for the end point `(4, 2)`: 47 iterations
-/// and 49 evaluations here, 11 iterations and 12 evaluations in DesignOptPy), while the solutions agree
-/// to the tolerances. The reference assumes constant gravity, no friction, and no additional geometric
-/// or contact constraints.
+///   the supported range")` after the two bracket-end evaluations, without diagnostics.
 pub fn solve_cycloid_with(
     horizontal_distance: f64,
     vertical_distance: f64,
@@ -828,14 +821,14 @@ pub fn solve_cycloid_with(
             Ok(value) => value,
             Err(stop) => break 'solve (stop, last_angle),
         };
-        // A zero residual at a bracket end is a root, as Brent's method returns it.
+        // A zero residual at a bracket end is a root.
         if lower_value == 0.0 {
             break 'solve (CycloidSolveTermination::Converged, lower);
         }
         if upper_value == 0.0 {
             break 'solve (CycloidSolveTermination::Converged, upper);
         }
-        // The rule of Brent's method: a bracket needs a sign change.
+        // A bracket needs a sign change.
         if (lower_value > 0.0) == (upper_value > 0.0) {
             return Err(DesignOptError::Numerical(
                 "cycloid residual has no sign change on [0, 2*pi]; the endpoint aspect ratio is beyond the supported range"
@@ -944,14 +937,14 @@ pub fn solve_cycloid_with(
 
 /// Solve the fastest frictionless descent cycloid with the default [`CycloidSolveOptions`] and no callback.
 ///
-/// Input: positive finite horizontal and downward distances, in metres. Output: the qualified
-/// reference (radius, first-arch terminal angle, endpoint data, and the endpoint tolerance `1e-8`).
-/// The behavior, theory, and limits are those of [`solve_cycloid_with`].
+/// `horizontal_distance` and `vertical_distance` are positive and finite, in metres. Return the qualified
+/// reference. The behavior and the limits are those of [`solve_cycloid_with`].
 ///
-/// Errors: the errors of [`solve_cycloid_with`]; an unqualified solve returns
+/// # Errors
+///
+/// The errors of [`solve_cycloid_with`]. An unqualified solve returns
 /// `Numerical("cycloid reference is unqualified: {reasons}")` with the reasons of the failed checks,
-/// joined by `"; "`, in the order of the checks (the texts of DesignOptPy, in lowercase without a
-/// final period).
+/// joined by `"; "`, in the order of the checks.
 pub fn solve_cycloid(horizontal_distance: f64, vertical_distance: f64) -> Result<CycloidReference> {
     let options = CycloidSolveOptions::default();
     let solve = solve_cycloid_with(horizontal_distance, vertical_distance, &options, None)?;
@@ -964,8 +957,8 @@ pub fn solve_cycloid(horizontal_distance: f64, vertical_distance: f64) -> Result
 /// Return the `Numerical` error of an unqualified cycloid solve: `"cycloid reference is unqualified: "`
 /// and the reasons of the failed checks, joined by `"; "`, in the order of the checks.
 ///
-/// Inputs: the evidence of the failed solve and the options that produced it (for the iteration and
-/// evaluation limits of the reasons). The reasons are the DesignOptPy texts.
+/// Inputs: the diagnostics of the failed solve and the options that produced it (for the iteration and
+/// evaluation limits of the reasons).
 pub(crate) fn unqualified_cycloid_error(
     evidence: &CycloidSolveEvidence,
     options: &CycloidSolveOptions,
@@ -1009,8 +1002,7 @@ pub(crate) fn unqualified_cycloid_error(
 /// maximum. Output: the dimensionless residual; positive below the root. `h = (theta -
 /// sin(theta))/theta^2` and `v = (1 - cos(theta))/theta^2 = 2*(sin(theta/2)/theta)^2`, with
 /// `v(0) = 1/2`. Below an angle of one, the series of [`angle_minus_sine_series_ratio`] replaces the
-/// direct difference in `h`, which would lose digits to cancellation. The forms equal the DesignOptPy
-/// residual of `solve_brachistochrone`.
+/// direct difference in `h`, which would lose digits to cancellation.
 fn scaled_angle_residual(angle: f64, horizontal: f64, vertical: f64) -> f64 {
     let (h, v) = if angle < 1.0 {
         (
@@ -1041,11 +1033,15 @@ fn cycloid_factors(angle: f64) -> (f64, f64) {
     (horizontal, 2.0 * (angle / 2.0).sin().powi(2))
 }
 
-/// Return the signed horizontal and vertical endpoint errors of a finite cycloid candidate.
+/// Return the signed horizontal and vertical endpoint errors of a finite cycloid candidate, in metres.
+///
 /// `radius_angle` is `[radius, angle]`; `distance_xy` is `[horizontal distance, downward distance]`.
-/// Return `[r*(theta-sin(theta))-x, y-r*2*sin(theta/2)^2]`, without requiring positive inputs.
-/// Nonfinite input returns an input error. Unrepresentable reconstructed residuals return a numerical error.
-/// Signed residuals retain the side of the endpoint. Squaring would erase signs and create double roots.
+/// Return `[r*(theta-sin(theta))-x, y-r*2*sin(theta/2)^2]`; the inputs need not be positive.
+/// Signed residuals keep the side of the endpoint. Squaring would erase signs and create double roots.
+///
+/// # Errors
+///
+/// `InvalidInput` for a nonfinite input. `Numerical` when a reconstructed residual is not representable.
 pub fn brachistochrone_endpoint_error(
     radius_angle: [f64; 2],
     distance_xy: [f64; 2],

@@ -29,8 +29,7 @@
 //!
 //! Compare one polygon with the default two intervals, `-- --components 0+1`, or another rule,
 //! `-- --requirement-space Omega2`.
-//! The search uses `ChaCha8Rng::seed_from_u64(seed)`. Native seeds do not reproduce the NumPy random
-//! numbers of DesignOptPy, so the regions differ from the DesignOptPy lesson.
+//! The search uses `ChaCha8Rng::seed_from_u64(seed)`.
 //!
 //! Theory:
 //!
@@ -108,7 +107,7 @@ struct Settings {
 }
 
 /// Return one ellipse as the five values of `EllipseDefinition::from_row` for `Results.json`: center `x_1`,
-/// center `x_2`, the two semi-axes, and the counterclockwise rotation in radians, the DesignOptPy row.
+/// center `x_2`, the two semi-axes, and the counterclockwise rotation in radians.
 fn ellipse_row(ellipse: &EllipseDefinition) -> Value {
     numbers([
         ellipse.center[0],
@@ -138,10 +137,14 @@ fn parse<T: std::str::FromStr>(flag: &str, value: &str) -> Result<T> {
 }
 
 /// Read the options from the command line, delegate the common ones to `run`, and check every value.
-/// `--help` prints the options and returns `None`. Return an input error for an unknown option, a
-/// missing value, a value that does not parse, an unknown rule, invalid component groups, zero samples,
-/// a growth rate that is negative or not finite, or a zero growth rate with iterations. Reading creates
-/// no file.
+///
+/// `--help` prints the options and returns `None`. Reading creates no file.
+///
+/// # Errors
+///
+/// `InvalidInput` for an unknown option, a missing value, a value that does not parse, an unknown rule, invalid
+/// component groups, zero samples, a growth rate that is negative or not finite, or a zero growth rate with
+/// iterations.
 fn settings(run: &mut RunOptions) -> Result<Option<Settings>> {
     let mut settings = Settings {
         requirement_space: RequirementSpace::Omega1,
@@ -212,7 +215,7 @@ fn settings(run: &mut RunOptions) -> Result<Option<Settings>> {
         ));
     }
     // The search starts from one design, a box of zero width. Zero growth keeps it flat, so the
-    // regions could not grow; the check rejects that work before it starts, as DesignOptPy does.
+    // regions could not grow; the check rejects that work before it starts.
     if settings.growth_rate == 0.0 && settings.iterations_per_phase > 0 {
         return Err(DesignOptError::InvalidInput(
             "--growth-rate must be positive when --iterations is positive".into(),
@@ -272,11 +275,8 @@ fn ellipse_series(ellipses: &TwoEllipses) -> Result<Vec<Series2d>> {
 /// Search the component requirement spaces of the default ellipses and save their figures.
 ///
 /// Reference result: with the default groups `0,1`, two interval components whose product is the box of
-/// the sampling boxes; with `0+1`, one convex polygon. In DesignOptPy, the default run gives the measures
-/// about 2.30 and 2.06 (product 4.74) and the polygon of `0+1` the area about 7.6; native seeds give other
-/// regions. The binary returns an error when the region count differs from the group count or the box of
-/// the sampling boxes leaves the design space. Limits: the regions come from finite samples and certify
-/// nothing; a component measure can be a Monte Carlo estimate.
+/// the sampling boxes; with `0+1`, one convex polygon. The binary returns an error when the region count differs
+/// from the group count or the box of the sampling boxes leaves the design space.
 fn main() -> Result<()> {
     let started = Instant::now();
     let mut run = RunOptions::new(
@@ -289,7 +289,7 @@ fn main() -> Result<()> {
     let Some(settings) = settings(&mut run)? else {
         return Ok(());
     };
-    // The DesignOptPy counterpart displays INFO records, so the SSO iteration records appear live here too.
+    // Show INFO records, so the SSO iteration records appear live.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let rule = settings.requirement_space;

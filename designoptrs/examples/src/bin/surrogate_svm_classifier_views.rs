@@ -3,10 +3,10 @@
 //!
 //! Problem: the lesson draws `--samples` designs (default 150) uniformly in `[-1, 1]^2` and labels a design true when
 //! `x_1^2 + x_2^2 <= 0.5`: inside a circle of radius `sqrt(0.5)`, about 0.707. It then draws the same number of designs
-//! uniformly in `[-1, 1]^3` from the same generator and labels a design true when `x_1^2 + x_2^2 + x_3^2 <= 0.6`: inside
-//! a sphere of radius `sqrt(0.6)`, about 0.775. For each case it fits a two-class support vector machine (SVM) with
-//! `train_svm_classifier` and reports its training accuracy, the fraction of training designs whose predicted label
-//! equals the true label.
+//! uniformly in `[-1, 1]^3` from the same generator and labels a design true when `x_1^2 + x_2^2 + x_3^2 <= 0.6`:
+//! inside a sphere of radius `sqrt(0.6)`, about 0.775. For each case it fits a two-class support vector machine (SVM)
+//! with `train_svm_classifier` and reports its training accuracy, the fraction of training designs whose predicted
+//! label equals the true label.
 //!
 //! Model: the classifier uses a radial basis function (RBF) kernel, also called a Gaussian kernel,
 //! `exp(-gamma ||u - v||^2)`, on standardized designs. The lesson fixes the box constraint `C = 1` and the kernel
@@ -36,10 +36,9 @@
 //! The two figure grids classify 40401 and 68921 designs. In the debug build of `cargo run` they take most of the run
 //! time of a saved run, about 15 times the time of `tutorial_02_box_solution_space`. `--no-save` draws no figure.
 //!
-//! Options: `--samples N` (an integer of at least 20, default 150), `--seed S` (an unsigned integer, default 7), `--help`,
-//! and the common `--no-show`, `--no-save`, and `--output DIRECTORY`. Seed 7 of a `ChaCha8Rng` is the seed of the
-//! DesignOptPy lesson. Native seeds do not reproduce NumPy samples, so the counts and accuracies differ from the
-//! DesignOptPy run.
+//! Options: `--samples N` (an integer of at least 20, default 150), `--seed S` (an unsigned integer, default 7),
+//! `--help`, and the common `--no-show`, `--no-save`, and `--output DIRECTORY`. The seed feeds one `ChaCha8Rng`. Change
+//! `--samples` or `--seed` and watch how the boundary and the support vectors change.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -222,7 +221,7 @@ fn main() -> Result<()> {
             )));
         }
     }
-    // The DesignOptPy counterpart displays INFO records, so library records at INFO appear here too.
+    // Show library INFO records in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
 
@@ -322,7 +321,7 @@ fn main() -> Result<()> {
         )?;
         scene.points.extend(training_scene.points);
         scene.legend.extend(training_scene.legend);
-        // Camera3d measures the azimuth from +x toward +y, so -55 and 24 give the view of the DesignOptPy plotter.
+        // Camera3d measures the azimuth from +x toward +y.
         let camera = Camera3d {
             azimuth: -55.0,
             elevation: 24.0,

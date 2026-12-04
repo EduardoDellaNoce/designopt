@@ -5,7 +5,6 @@
 //!
 //! Options: `--seed N` (default 18) seeds the one `ChaCha8Rng` of the run; `--number-samples N` (default 1000,
 //! at least 1) is the number of samples in each box. `--help` lists the options.
-//! Native seeds do not reproduce the NumPy draws of DesignOptPy, so the sampled fractions differ slightly.
 //!
 //! Problem: decide which samples of a design box lie inside a rotated ellipse (two dimensions) and inside a
 //! rotated ellipsoid (three dimensions). The lesson compares the sampled inside fraction with the exact ratio of
@@ -142,7 +141,7 @@ fn print_fraction(out: &RunOutput, name: &str, inside: &[bool], expected: f64, f
 /// Sample both boxes, classify the samples, print the fractions, and draw both shapes.
 ///
 /// Reference result: the expected inside fractions are `pi * 12 / 80 = 0.4712389` (ellipse) and
-/// `(4/3) * pi * 60 / 960 = 0.2617994` (ellipsoid). DesignOptPy with its default seed samples 0.472 and 0.258.
+/// `(4/3) * pi * 60 / 960 = 0.2617994` (ellipsoid).
 /// The sampled fractions are random, so the run checks only structural claims: every sample lies in its box and
 /// every normalized squared radius is finite and nonnegative. It returns an error when a check fails.
 fn main() -> Result<()> {
@@ -304,7 +303,7 @@ fn ellipse_svg(
 /// Output: the SVG scene. The surface is `ellipsoid_scene` with 24 latitude and 48 longitude subdivisions, where
 /// the axis vector `i` is semi-axis `i` times column `i` of the rotation; every triangle has opacity 0.08. Each
 /// sample is one point of radius 2 (green inside, red outside; the renderer draws red points as crosses). The
-/// legend names the two sample classes with their counts; the surface has no legend entry, as in DesignOptPy.
+/// legend names the two sample classes with their counts; the surface has no legend entry.
 /// Errors: the input errors of `ellipsoid_scene` and `scene3d_svg`.
 fn ellipsoid_svg(
     ellipsoid: &designopt_core::Ellipsoid,

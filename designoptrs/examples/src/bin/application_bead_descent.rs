@@ -1,4 +1,12 @@
 //! Optimize functional nodal heights for frictionless bead descent and compare with a refined cycloid reference.
+//!
+//! A bead slides from rest along a curve from `(0, 1)` to `(1, 0)`, in metres. The lesson first prints
+//! the exact times of the straight line and the cycloid, the fastest curve, and shows how the time of a
+//! sampled cycloid polyline approaches the exact time as the node count grows. Then a pattern search
+//! moves five interior heights of a linear interpolation curve to minimize the travel time. Its time lies
+//! between the cycloid time and the straight-line time: five fixed support locations cannot recover the
+//! smooth optimum. The node energy check prints the largest error of the energy balance, near zero.
+//!
 //! From `designoptrs`: `cargo run -p designopt-examples --bin application_bead_descent -- --diagnostics`.
 //!
 //! A plain run saves `Console Output.txt` and two SVG figures into a new run folder
@@ -26,11 +34,8 @@ use ndarray::{Array1, Array2, ArrayView1, array};
 const USAGE: &str = "Optimize functional nodal heights for frictionless \
      bead descent and compare with a refined cycloid reference.";
 
-/// Optimize five nodal heights, in metres, between a one-metre-high launch and a lower endpoint.
-/// Horizontal distance is one metre and gravity is 9.80 m/s^2. Return printed travel times in seconds.
-/// Linear interpolation defines the exact polyline evaluated by the physical time model.
-/// A finite nodal search is constrained by its support locations and need not recover the smooth global cycloid optimum.
-/// Save the optimized curve and the cycloid reference as SVG figures in the run folder.
+/// Optimize five nodal heights, in metres, with gravity 9.80 m/s^2, print the travel times in seconds,
+/// and save the optimized curve and the cycloid reference as SVG figures.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),

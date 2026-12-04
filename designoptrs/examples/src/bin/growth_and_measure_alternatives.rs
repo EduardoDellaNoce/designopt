@@ -19,8 +19,8 @@
 //! - `"minimum-length"`: smallest-width measure (`box_measure_minimum_length` as `BoxSsoCallbacks::measure`).
 //!
 //! Every run takes 50 samples per iteration and 10 exploration and 10 consolidation iterations. The run logger keeps
-//! its default threshold `Warn`, as the DesignOptPy lesson shows WARNING records only: a rollback or a run without an
-//! acceptable sample appears, the INFO iteration records of the four runs do not.
+//! its default threshold `Warn`: a rollback or a run without an acceptable sample appears, the INFO iteration records
+//! of the four runs do not.
 //!
 //! Theory. The notation follows the growth-adaptation policies: `p` is the sampled purity (the fraction of acceptable
 //! samples), `t` the target purity, `d` the dimension, `a` the estimated acceptable fraction of the added volume, `m`
@@ -55,10 +55,8 @@
 //! smallest-width run still return the most balanced box, and does every box still leave the ellipse at a corner?
 //! Compare the printed growth rates of the three growth models.
 //!
-//! Figure. Run `i` takes the item color `i` in both panels. The DesignOptPy figure pairs each run with a line style as
-//! the second cue; here each run keeps one marker shape in both panels instead, because `diagnostic_svg` gives series
-//! `i` the marker shape `i mod 4`. The ellipse is the last series of the box panel, a line without markers. Each panel
-//! has its own legend.
+//! Figure. Run `i` takes the item color `i` and the marker shape `i mod 4` in both panels. The ellipse is the last
+//! series of the box panel, a line without markers. Each panel has its own legend.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -99,8 +97,7 @@ const CONSOLIDATION_ITERATIONS: usize = 10;
 /// Seed of the generator of every run. Each run starts a new generator with it, so all four start from one state.
 const SEED: u64 = 1;
 
-/// One box SSO run of the comparison and the geometry of its returned box. The field names equal those of the
-/// DesignOptPy record `AlternativeRun`.
+/// One box SSO run of the comparison and the geometry of its returned box.
 struct AlternativeRun {
     /// Run name of [`ALTERNATIVES`].
     name: &'static str,
@@ -136,7 +133,7 @@ fn ellipse_deficit(designs: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
     DesignEvaluation::new(deficits, Array2::zeros((designs.nrows(), 0)))
 }
 
-/// Return the kebab-case name of a termination reason, the DesignOptPy value, such as `consolidation-complete`.
+/// Return the kebab-case name of a termination reason, such as `consolidation-complete`.
 ///
 /// Errors: a `Numerical` error when the serialized form is not a string, which the derived serialization never gives.
 fn termination_name(reason: SsoTerminationReason) -> Result<String> {
@@ -253,8 +250,7 @@ fn compare_alternatives(out: &RunOutput) -> Result<Vec<AlternativeRun>> {
     Ok(runs)
 }
 
-/// Print the table of returned boxes, the growth rates, and the analytic references, with the wording, column widths,
-/// and number formats of the DesignOptPy lesson.
+/// Print the table of returned boxes, the growth rates, and the analytic references.
 fn print_runs(out: &RunOutput, runs: &[AlternativeRun]) -> Result<()> {
     let interval = |lower: f64, upper: f64| format!("[{lower:.3}, {upper:.3}]");
     say!(
@@ -425,16 +421,9 @@ const USAGE: &str =
 
 /// Compare the growth models and box measures, print the results, check them, and save one figure.
 ///
-/// Reference results: the analytic largest-area inscribed box has the widths 1.414 and 0.707 and the area 1; the
-/// inscribed square of the largest smallest width has the width 0.894 and the area 0.8. With seed 1, the DesignOptPy
-/// lesson returns, for the volume run, a box of area 1.169 that is not inside the ellipse. The native seeds do not
-/// reproduce the NumPy draws, so the native boxes and rates differ.
-///
-/// Limits: the boxes are sampled evidence of finite runs, not certified solution spaces; `inside_ellipse` is exact
-/// for each returned box. Errors: the errors of the runs and of the figure; a `Numerical` error when a self-check of
-/// `check_runs` fails.
+/// Errors: the errors of the runs and of the figure; a `Numerical` error when a self-check of `check_runs` fails.
 fn main() -> Result<()> {
-    // The run logger keeps the default threshold `Warn`, the WARNING threshold of the DesignOptPy lesson.
+    // The run logger keeps the default threshold `Warn`, so the INFO records stay hidden.
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {

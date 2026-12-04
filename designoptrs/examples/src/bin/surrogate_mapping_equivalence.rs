@@ -24,8 +24,7 @@
 //! panel per output) into a new run folder `RESULTS/surrogate_mapping_equivalence/YYYY-MM-DD_HH-MM-SS` below the
 //! current folder, then opens the figure index. `--no-show` saves without opening the index, `--no-save` writes no
 //! file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder. `--seed N` (default 4) seeds the
-//! `ChaCha8Rng` lesson generator; native seeds do not reproduce the NumPy draws of DesignOptPy, so the designs and the
-//! noisy errors differ between the implementations. `--help` lists the options.
+//! `ChaCha8Rng` lesson generator. `--help` lists the options.
 //!
 //! Printed output numbers are one-based ("output 1"). Arrays are zero-based.
 
@@ -44,9 +43,9 @@ use ndarray::{Array1, Array2, Axis, array};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-/// Domain message of `--sample-count`, the DesignOptPy message of `sample_count`.
+/// Domain message of `--sample-count`.
 const SAMPLE_MESSAGE: &str = "sample_count must be an integer of at least 4";
-/// Domain message of `--noise-scale`, the DesignOptPy message of `noise_scale`.
+/// Domain message of `--noise-scale`.
 const NOISE_MESSAGE: &str = "noise_scale must hold two finite nonnegative numbers";
 
 /// Command-line inputs of the lesson.
@@ -60,7 +59,7 @@ struct Arguments {
     run: RunOptions,
 }
 
-/// Read the noise widths `A,B`: two finite nonnegative numbers. Errors (`InvalidInput`): the DesignOptPy message
+/// Read the noise widths `A,B`: two finite nonnegative numbers. Errors (`InvalidInput`): the message
 /// `"noise_scale must hold two finite nonnegative numbers"` for any other text.
 fn noise_scale(value: &str) -> Result<[f64; 2]> {
     let widths: Vec<f64> = value
@@ -167,7 +166,7 @@ fn main() -> Result<()> {
     let count = arguments.sample_count;
     let scale = arguments.noise_scale;
     let mut run = arguments.run;
-    // The DesignOptPy counterpart displays INFO records, so library INFO records appear here too.
+    // Show library INFO records in the console.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     let domain = DesignBox::new(array![10.0, 20.0, 30.0], array![20.0, 30.0, 40.0])?;

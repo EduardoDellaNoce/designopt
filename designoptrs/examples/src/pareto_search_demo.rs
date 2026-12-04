@@ -1,6 +1,6 @@
 //! Search a constrained two-objective problem whose Pareto front and hypervolume are known.
 //!
-//! Behavior: [`pareto_search_demo`] runs `designopt_point::population::pareto_search_with_domain`
+//! [`pareto_search_demo`] runs `designopt_point::population::pareto_search_with_domain`
 //! on the demo problem and checks its archive against the analytical front with [`check_front`]:
 //! the largest `|x2|` of the archive designs, the largest `|sqrt(f1) + sqrt(f2) - 1|`, and the
 //! archive hypervolume. [`front_check_svg`] draws the archive against the analytical front. The
@@ -12,7 +12,7 @@
 //! `-2 <= x1, x2 <= 2`. The search starts without an initial design, so the solver samples its
 //! first population.
 //!
-//! Theory and the worked reference:
+//! The worked reference:
 //!
 //! 1. A design dominates another when it is no worse in every objective and better in at least
 //!    one. The Pareto front is the set of objective values of the feasible designs that no feasible
@@ -29,16 +29,10 @@
 //!    `0.8145` ([`EXACT_FRONT_HYPERVOLUME`]). A finite archive covers less, so a target such as `0.8`
 //!    can be reached and a target above `1251/1536` cannot.
 //!
-//! The solver reports success for its archive stall test (`converged`) and for a reached
-//! hypervolume target (`objective_threshold`); the generation limit (`max_iterations`) is a normal
-//! stop for a continuous front, so a nonempty archive is a useful completion.
-//!
 //! Limits: the archive is a finite sample of a continuous front. Neither the stall test nor the
 //! target proves a complete front. The draws of the search decide the archive, so another seed
-//! gives another archive; the front checks hold for every seed. Native seeds of `ChaCha8Rng` do not
-//! reproduce the NumPy draws of DesignOptPy, so the archives of the two implementations differ.
-//! "Feasible" in this demo refers to the constraint and the bounds of the optimization problem
-//! only. DesignOptPy has the same lesson, `examples/simple_examples/pareto_search_demo.py`.
+//! gives another archive; the front checks hold for every seed. "Feasible" in this demo refers to the
+//! constraint and the bounds of the optimization problem only.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -77,7 +71,9 @@ pub fn distance_objectives(x: ArrayView1<'_, f64>) -> Array1<f64> {
 
 /// Return the inequality residual `0.25 - x1` of one design (feasible at or below zero).
 ///
-/// Errors: the `Evaluation` error of [`ConstraintResiduals::new`] for a NaN residual.
+/// # Errors
+///
+/// The `Evaluation` error of [`ConstraintResiduals::new`] for a NaN residual.
 pub fn x1_at_least_quarter(x: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
     ConstraintResiduals::new(array![0.25 - x[0]], Array1::zeros(0))
 }
@@ -99,16 +95,15 @@ pub struct FrontCheck {
 
 /// Compare an archive with the analytical constrained front of the demo.
 ///
-/// Inputs: the archive designs and objectives `[f1, f2]`, both `(k, 2)` with the same `k`; `k = 0`
+/// The archive designs and objectives `[f1, f2]` are both `(k, 2)` with the same `k`; `k = 0`
 /// is allowed. Entries are finite and the objectives nonnegative (squared distances), so their
-/// square roots are real.
+/// square roots are real. A design on the front has `x2 = 0`, and its objectives satisfy
+/// `sqrt(f1) + sqrt(f2) = 1`, so both deviations of [`FrontCheck`] measure the distance of the archive from the
+/// analytical front.
 ///
-/// Output: the largest `|x2|`, the largest `|sqrt(f1) + sqrt(f2) - 1|`, and the hypervolume up to
-/// `[1, 1]`; all three are `None` for an empty archive. A design on the front has `x2 = 0`, and its
-/// objectives satisfy `sqrt(f1) + sqrt(f2) = 1`, so both deviations measure the distance of the
-/// archive from the analytical front.
+/// # Errors
 ///
-/// Errors: `InvalidInput` when the arrays are not `(k, 2)` with the same `k`, an entry is not
+/// `InvalidInput` when the arrays are not `(k, 2)` with the same `k`, an entry is not
 /// finite, or an objective is negative; the errors of `pareto_hypervolume`.
 pub fn check_front(
     designs: ArrayView2<'_, f64>,
@@ -157,7 +152,7 @@ pub fn check_front(
     })
 }
 
-/// Settings of [`pareto_search_demo`]; the DesignOptPy keywords of the same names.
+/// Settings of [`pareto_search_demo`].
 #[derive(Debug, Clone)]
 pub struct ParetoDemoOptions {
     /// Generation limit (`ParetoSearchOptions::max_iterations`); zero is valid. Default 100.
@@ -174,7 +169,7 @@ pub struct ParetoDemoOptions {
 }
 
 impl Default for ParetoDemoOptions {
-    /// Return the DesignOptPy defaults: 100 generations, 40 members, and no target.
+    /// Return the lesson defaults: 100 generations, 40 members, and no target.
     fn default() -> Self {
         Self {
             max_iterations: 100,
@@ -187,7 +182,9 @@ impl Default for ParetoDemoOptions {
 impl ParetoDemoOptions {
     /// Check the settings before any model call.
     ///
-    /// Errors: `InvalidInput` for a population size below two and for a target that is not
+    /// # Errors
+    ///
+    /// `InvalidInput` for a population size below two and for a target that is not
     /// positive and finite.
     pub fn validate(&self) -> Result<()> {
         if self.population_size < 2 {
@@ -218,7 +215,7 @@ pub struct ParetoDemoResult {
     pub front: FrontCheck,
     /// `Some(result.feasible)`: true for a nonempty archive that passed the final check, false for
     /// an empty archive; `None` when the check was unavailable (`result.qualification_available`
-    /// false), the rule of DesignOptPy.
+    /// false).
     pub feasible: Option<bool>,
     /// `result.success`: the archive stall test or a reached hypervolume target, with a nonempty
     /// checked archive.
@@ -226,9 +223,8 @@ pub struct ParetoDemoResult {
     /// True for a nonempty archive. The generation limit is a normal stop for a continuous front,
     /// so it does not prevent a useful completion.
     pub useful_completion: bool,
-    /// Public status text (`result.public_status().as_str()`): `converged` (archive stall),
-    /// `objective_threshold` (reached target), `max_iterations`, or another status, such as
-    /// `infeasible` without a feasible archive.
+    /// Public status text (`result.public_status().as_str()`), such as `converged` (archive stall),
+    /// `objective_threshold` (reached target), `max_iterations`, or `infeasible` (no feasible archive).
     pub status: String,
     /// Hypervolume of the checked archive that the search computed for its target. `None` without a
     /// target, because the search then gets no reference point.
@@ -239,11 +235,12 @@ pub struct ParetoDemoResult {
 
 /// Run the Pareto search on the demo problem and check the archive against the front.
 ///
-/// Inputs: the settings and the seed of a new `ChaCha8Rng` (the lesson default is 1), so equal seeds
-/// give equal archives. Output: the archive, its front check, the success signals, and the solver
-/// result. The function prints nothing and writes no file.
+/// `seed` starts a new `ChaCha8Rng` (the lesson default is 1), so equal seeds give equal archives. The
+/// function prints nothing and writes no file.
 ///
-/// Errors: `InvalidInput` for invalid settings, before any model call; solver errors propagate;
+/// # Errors
+///
+/// `InvalidInput` for invalid settings, before any model call; solver errors propagate;
 /// `Numerical` when an archive row holds no objective vector.
 pub fn pareto_search_demo(options: &ParetoDemoOptions, seed: u64) -> Result<ParetoDemoResult> {
     options.validate()?;
@@ -296,9 +293,9 @@ pub fn pareto_search_demo(options: &ParetoDemoOptions, seed: u64) -> Result<Pare
     })
 }
 
-/// Return the archive line of one search, the text of the DesignOptPy line.
+/// Return the archive line of one search.
 ///
-/// Output: `"Archive status <status>; archived designs <k>; largest |x2| <d>; largest front residual
+/// The line is `"Archive status <status>; archived designs <k>; largest |x2| <d>; largest front residual
 /// <r>; archive hypervolume <h> of the exact 1251/1536 = 0.814453"`, with four significant digits
 /// for `d`, three for `r`, six decimals for `h`, and `unavailable` for an empty archive.
 pub fn archive_line(demo: &ParetoDemoResult) -> String {
@@ -319,7 +316,7 @@ pub fn archive_line(demo: &ParetoDemoResult) -> String {
 
 /// Return the target line of a search with a hypervolume target, or `None` without a target.
 ///
-/// Output: `"  target <t>: final hypervolume <h>; success <flag>"`, with six significant digits for
+/// The line is `"  target <t>: final hypervolume <h>; success <flag>"`, with six significant digits for
 /// `t`, six decimals for `h`, and `unavailable` when the final hypervolume is unavailable.
 pub fn target_line(demo: &ParetoDemoResult) -> Option<String> {
     demo.result.hypervolume_target.as_ref().map(|target| {
@@ -335,7 +332,7 @@ pub fn target_line(demo: &ParetoDemoResult) -> Option<String> {
 
 /// Draw the archive objectives of one search against the analytical front of the demo.
 ///
-/// Input: the search. Output: one panel with `f1` and `f2` at one screen scale, drawn with
+/// The figure is one panel with `f1` and `f2` at one screen scale, drawn with
 /// [`diagnostic_svg`] in this order (later on top): the part `0 <= t < 0.25` of the unconstrained
 /// front that the constraint removes, as a `PHASE_COLOR` dashed line (`"removed by x1 >= 0.25"`);
 /// the archive as `item_color(0)` markers (`"archive"`); and the analytical front `f1 = t^2`,
@@ -344,7 +341,9 @@ pub fn target_line(demo: &ParetoDemoResult) -> Option<String> {
 /// Title `"Archive against the analytical front"`. The front lines use 201 points each and evaluate
 /// no callback; `plotted` counts the archive rows and the 402 points of the two lines.
 ///
-/// Errors: the errors of [`diagnostic_svg`], for example more archive rows than its item limit.
+/// # Errors
+///
+/// The errors of [`diagnostic_svg`], for example more archive rows than its item limit.
 pub fn front_check_svg(demo: &ParetoDemoResult) -> Result<SvgPlot> {
     let curve = |low: f64, high: f64| -> Vec<[f64; 2]> {
         Array1::linspace(low, high, 201)

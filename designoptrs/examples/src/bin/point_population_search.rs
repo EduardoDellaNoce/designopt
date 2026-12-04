@@ -34,7 +34,7 @@
 //!    derivatives.
 //! 3. The random draws decide the well that a search ends in, so one seed shows one outcome. Each search
 //!    creates its own `ChaCha8Rng` from the same seed, so its result does not depend on the order of the
-//!    searches. Native seeds do not reproduce the NumPy draws of DesignOptPy, so the outcomes differ.
+//!    searches.
 //! 4. The work per iteration is at most the population size (40, 10, and 10). The genetic algorithm
 //!    evaluates only new proposals and reuses exact copies, so equal iteration limits are not equal
 //!    work; the lesson prints the objective rows of each search.
@@ -167,10 +167,9 @@ const HELP_USAGE: &str = "Compare three population searches on the Himmelblau fu
 
 /// Read the command words `arguments` (the process arguments without the program name).
 ///
-/// The run options go to the returned [`RunOptions`]; the lesson options of the module documentation
-/// set the settings. Output: the run options (no folder yet) and the checked settings; `None` after
-/// `--help` or `-h`, which prints the options and starts no run. Errors: an input error for an unknown
-/// option, a missing value, or a value outside its domain.
+/// The run options go to the returned [`RunOptions`]; the lesson options of the file header set the settings. Output:
+/// the run options (no folder yet) and the checked settings; `None` after `--help` or `-h`, which prints the options
+/// and starts no run. Errors: an input error for an unknown option, a missing value, or a value outside its domain.
 fn parse_arguments(
     arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<Option<(RunOptions, Settings)>> {

@@ -1,30 +1,12 @@
 //! Check point-optimization lesson runs, list a comparison table, and draw two comparison figures.
 //!
-//! The point-optimization lessons (`point_gradient_search`, `point_constrained_search`,
-//! `point_population_search`, and `programming_solver_demos`) share this module.
+//! The point-optimization lessons share this module. A [`PointLesson`] holds a problem with known analytical
+//! minima, and a [`PointRun`] holds one solver run as plain data. [`summarize_point_result`] checks a run
+//! independently of the solver. [`lesson_table_lines`], [`lesson_figures`], and [`point_run_record`] turn the checks
+//! into console rows, figures, and `Results.json` objects ([`crate::run_results`]).
+//! [`swarm_order_two_terms`] gives the two sides of the order-2 stability test of a particle swarm.
 //!
-//! Behavior:
-//!
-//! - A [`PointLesson`] holds the bounds of one problem with known analytical minima: the minima as
-//!   rows of `reference_points` and the objective value at the minima.
-//! - A [`PointRun`] holds one solver run as plain data: the returned design and objective, the
-//!   status, the iteration count, the success verdict of the solver, and the recorded path of the
-//!   best design as a [`PointTrajectory`]. [`PointRun::from_gradient`], [`PointRun::from_constrained`],
-//!   [`PointRun::from_population`], and [`PointRun::from_program`] copy a solver result.
-//! - [`summarize_point_result`] evaluates the original objective and constraints once more at the
-//!   returned design, outside every solver count. It reports the largest constraint or bound
-//!   excess, a feasibility verdict at one shared tolerance, the distance to the nearest analytical
-//!   minimum, and the objective error. A nonfinite design or objective is reported as
-//!   [`INVALID_NUMERICAL_RESULT`], with `None` for the unavailable values.
-//! - [`lesson_table_lines`] returns one table row per run.
-//! - [`lesson_figures`] draws two figures of a two-variable lesson: the search path of every run on
-//!   the objective contours, with the constraint boundaries and the analytical minima, and the
-//!   objective error of the best design over the iterations.
-//! - [`swarm_order_two_terms`] gives the two sides of the order-2 stability test of a particle swarm.
-//! - [`point_run_record`] returns one checked run as an object of the `results` part of `Results.json`
-//!   ([`crate::run_results`]), with the keys of DesignOptPy.
-//!
-//! Theory:
+//! # Theory
 //!
 //! - A solver return alone does not establish the quality of a result. The solver reports its own
 //!   stop decision, which a finite iteration limit or a stopping tolerance can make early. The check
@@ -47,8 +29,35 @@
 //!
 //! "Feasible" in these lessons refers to the constraints and bounds of the optimization problem only.
 //!
-//! DesignOptPy has the same lesson module, `examples/simple_examples/point_lessons.py`, with the same
-//! names. Rust reports an objective that the solver did not return as `None`, where DesignOptPy holds NaN.
+//! ## Order-2 stability of a particle swarm
+//!
+//! A particle moves by `v[t+1] = w v[t] + c1 R1 (p - x[t]) + c2 R2 (g - x[t])` and
+//! `x[t+1] = x[t] + v[t+1]`, with the inertia weight `w`, the cognitive and social coefficients `c1` and `c2`, and
+//! independent uniform draws `R1, R2` in `[0, 1]`. The stagnation assumption keeps the personal best `p` and the
+//! swarm best `g` fixed and ignores velocity clipping and bounds. For a fixed center `a`, the offset `y = x - a`
+//! then follows `y[t+1] = (1 + w - phi[t]) y[t] - w y[t-1] + c1 R1 (p - a) + c2 R2 (g - a)` with the random
+//! attraction `phi = c1 R1 + c2 R2`. Its mean is `E = (c1 + c2) / 2` and its variance `V = (c1^2 + c2^2) / 12`.
+//! The last term is a random forcing. When `p = g`, the center `a = p` removes it, and the recurrence is
+//! homogeneous. When `p` differs from `g` and both coefficients are positive, no fixed center removes it. The
+//! weighted attractor `a = (c1 p + c2 g) / (c1 + c2)` then gives the forcing a zero mean.
+//!
+//! The forcing adds constant terms and first-moment terms to the recursions of the moments of `y`. It does not
+//! change their eigenvalues, so the same tests hold with and without it. The first moment of `y` settles at one
+//! fixed point from every start exactly when `0 < E < 2 (1 + w)` and `|w| < 1`. The first and second moments
+//! together settle at one fixed point from every start exactly when
+//! `(1 + w)(1 - w^2) > (1 + w) V + (1 - w)(1 + w - E)^2` for `-1 < w < 1` (Poli 2009). This order-2 test is the
+//! stronger one. The settled spread of the particle is zero when a center removes the forcing and positive
+//! otherwise. When the test fails, the moments do not settle at one fixed point from every start, so contraction
+//! is not guaranteed. For example, `c1 = c2 = 0` gives equality: the particle feels no attraction, and it comes to
+//! rest at a position that depends on its start.
+//!
+//! For `c1 = c2 = c` the test reduces to `c < 12 (1 - w^2) / (7 - 5 w)`. A test of the sum
+//! `c1 + c2 < 24 (1 - w^2) / (7 - 5 w)` is not correct for `c1 != c2`: `w = 0.7298`, `c1 = 0`, `c2 = 3.3` passes
+//! it, but the order-2 test fails (`0.8085 < 1.5715`), and the spectral radius of the second-moment recursion is
+//! 1.31, so the spread grows.
+//!
+//! Reference: R. Poli, "Mean and variance of the sampling distribution of particle swarm optimizers during
+//! stagnation", IEEE Transactions on Evolutionary Computation 13(4), 712-721, 2009.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -77,8 +86,7 @@ pub const INVALID_NUMERICAL_RESULT: &str = "invalid_numerical_result";
 /// Thirteen objective contour levels `10^(-1 + k/3)`, `k = 0, ..., 12`: 0.1 to 1000.
 ///
 /// The logarithmic spacing keeps the low valleys of the Rosenbrock and Himmelblau functions visible
-/// next to their steep walls. The values are the float64 results of DesignOptPy
-/// `10.0 ** (-1.0 + k / 3.0)`.
+/// next to their steep walls. The values are the `f64` results of `10.0 ** (-1.0 + k / 3.0)`.
 pub const LESSON_CONTOUR_LEVELS: [f64; 13] = [
     0.1,
     0.215_443_469_003_188_34,
@@ -97,16 +105,15 @@ pub const LESSON_CONTOUR_LEVELS: [f64; 13] = [
 
 /// The original objective of a lesson at one design, as the check and the figures call it.
 ///
-/// Input: one design of the problem dimension. Output: the objective value, or a callback error.
+/// It takes one design of the problem dimension and returns the objective value, or a callback error.
 pub type LessonObjective<'a> = dyn FnMut(ArrayView1<'_, f64>) -> Result<f64> + 'a;
 
 /// The original constraints of a lesson at one design: residuals `c(x) <= 0` and `h(x) = 0`.
 ///
-/// Input: one design of the problem dimension. Output: the residuals, or a callback error.
+/// It takes one design of the problem dimension and returns the residuals, or a callback error.
 pub type LessonConstraints<'a> = dyn FnMut(ArrayView1<'_, f64>) -> Result<ConstraintResiduals> + 'a;
 
-/// Grid points per axis of the objective and constraint evaluations of the path figure, the
-/// default grid of the DesignOptPy contour view.
+/// Grid points per axis of the objective and constraint evaluations of the path figure.
 const GRID_POINTS: usize = 201;
 
 /// Item limit of the two lesson figures. The contour segments of a 201 by 201 grid at 13 levels
@@ -117,8 +124,7 @@ const FIGURE_MAX_POINTS: usize = 1_000_000;
 /// point-result dashboards.
 const CONTOUR_LINE_WIDTH: f64 = 0.5;
 
-/// Line width of the constraint boundaries, in pixels: the boundary width of the DesignOptPy
-/// constraint-boundary drawer.
+/// Line width of the constraint boundaries, in pixels.
 const BOUNDARY_LINE_WIDTH: f64 = 1.6;
 
 /// One lesson problem: the bounds and the known analytical minima.
@@ -142,9 +148,11 @@ pub struct PointLesson {
 impl PointLesson {
     /// Check the bounds, the analytical minima, and their objective value.
     ///
-    /// Output: `Ok(())` for at least one design variable, equal bound lengths, `lower <= upper`
-    /// without NaN, a finite `(m, n)` reference matrix with `m >= 1`, and a finite reference
-    /// objective. Errors: `InvalidInput` that names the failed field.
+    /// # Errors
+    ///
+    /// `InvalidInput` that names the failed field, unless there is at least one design variable, the bound
+    /// lengths are equal, `lower <= upper` without NaN, the reference matrix is finite with the shape `(m, n)` and
+    /// `m >= 1`, and the reference objective is finite.
     pub fn validate(&self) -> Result<()> {
         let n = self.lower.len();
         if n == 0
@@ -205,10 +213,9 @@ impl PointRun {
     /// Copy a gradient-method result (steepest descent, conjugate gradients, quasi-Newton,
     /// modified Newton).
     ///
-    /// Inputs: the display name and the result. Output: the run with the returned design and
-    /// objective, `result.status.as_str()`, the iteration count, `result.success`, and the
-    /// trajectory of [`RetainedTrajectory::trajectory`]: the initial design and every retained
-    /// record. The path needs `LocalOptions::retain_history`; without it the path has one row.
+    /// The run holds the returned design and objective, `result.status.as_str()`, the iteration count,
+    /// `result.success`, and the trajectory of [`RetainedTrajectory::trajectory`]: the initial design and every
+    /// retained record. The path needs `LocalOptions::retain_history`; without it the path has one row.
     pub fn from_gradient(method: &str, result: &GradientOptimizationResult) -> Self {
         Self {
             method: method.to_owned(),
@@ -223,14 +230,16 @@ impl PointRun {
 
     /// Copy a constrained-method result (SLP, SQP, penalty, barrier, augmented Lagrangian, MMA).
     ///
-    /// Inputs: the display name, the result, and the start design of the run, shape `(n,)`.
-    /// Output: the run with the returned design and objective, `result.status.as_str()`, the
-    /// iteration count, and `result.success`. The trajectory starts at `initial_point` with
+    /// `initial_point` is the start design of the run, shape `(n,)`. The run holds the returned design and
+    /// objective, `result.status.as_str()`, the iteration count, and `result.success`. The trajectory starts at
+    /// `initial_point` with
     /// `result.initial_objective_value` (`None` when the solver could not evaluate it), then holds
     /// the design and the original objective of every retained outer record. The rows carry no
     /// gradient and no feasibility verdict.
     ///
-    /// Errors: `InvalidInput` when `initial_point` has another length than the returned design.
+    /// # Errors
+    ///
+    /// `InvalidInput` when `initial_point` has another length than the returned design.
     pub fn from_constrained(
         method: &str,
         result: &ConstrainedOptimizationResult,
@@ -256,14 +265,14 @@ impl PointRun {
 
     /// Copy a scalar population result (genetic algorithm, differential evolution, particle swarm).
     ///
-    /// Inputs: the display name and the result, which must retain its initial population
-    /// (`PopulationOptions::retain_populations`, default true). Output: the run with the best
-    /// observed design and objective, `result.public_status().as_str()`, the generation count, and
-    /// `result.success`. The trajectory starts at the best initial member (the lowest finite
-    /// objective, the first on ties), as the DesignOptPy path does, then holds the best design so
-    /// far and its objective of every retained generation record.
+    /// The result must retain its initial population (`PopulationOptions::retain_populations`, default true).
+    /// The run holds the best observed design and objective, `result.public_status().as_str()`, the generation
+    /// count, and `result.success`. The trajectory starts at the best initial member (the lowest finite objective,
+    /// the first on ties), then holds the best design so far and its objective of every retained generation record.
     ///
-    /// Errors: `InvalidInput` when the result holds no design, retains no initial population, has
+    /// # Errors
+    ///
+    /// `InvalidInput` when the result holds no design, retains no initial population, has
     /// no finite initial objective, or has a record without a design.
     pub fn from_population(method: &str, result: &PopulationResult) -> Result<Self> {
         let point = result.point.clone().ok_or_else(|| {
@@ -297,14 +306,16 @@ impl PointRun {
 
     /// Copy a linear or quadratic program result (simplex or active-set solver).
     ///
-    /// Inputs: the display name, the result, and the original objective at `result.initial_point`,
-    /// which the result does not hold (`None` leaves row 0 without a value). The caller evaluates
-    /// it once, outside the solver counts. Output: the run with the returned design and objective,
-    /// `result.status.as_str()`, the iteration count, and `result.success`. The trajectory starts
+    /// `initial_objective_value` is the original objective at `result.initial_point`, which the result does not hold
+    /// (`None` leaves row 0 without a value). The caller evaluates it once, outside the solver counts. The run
+    /// holds the returned design and objective, `result.status.as_str()`, the iteration count, and
+    /// `result.success`. The trajectory starts
     /// at `result.initial_point` (the simplex tableau origin, or the repaired quadratic start), then
     /// holds the candidate and its objective of every retained pivot or active-set step.
     ///
-    /// Errors: `InvalidInput` when a record design has another length than the start design.
+    /// # Errors
+    ///
+    /// `InvalidInput` when a record design has another length than the start design.
     pub fn from_program(
         method: &str,
         result: &ProgramResult,
@@ -335,7 +346,11 @@ impl PointRun {
     /// Check that the trajectory fits the design: one column per design variable and one entry
     /// of each trajectory vector per row.
     ///
-    /// Output: `Ok(())` for matching shapes; finiteness is not checked. Errors: `InvalidInput`.
+    /// Finiteness is not checked.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when a shape does not match.
     pub fn validate(&self) -> Result<()> {
         let trajectory = &self.trajectory;
         let rows = trajectory.points.nrows();
@@ -362,9 +377,9 @@ impl PointRun {
 }
 
 /// Return the best member of the initial population of a population run and its objective: the
-/// lowest finite objective, the first on ties (DesignOptPy `initial_point` of a population result).
+/// lowest finite objective, the first on ties.
 ///
-/// Errors: `InvalidInput` when the result retains no initial population
+/// Returns `InvalidInput` when the result retains no initial population
 /// (`PopulationOptions::retain_populations`) or holds no finite initial objective.
 pub(crate) fn best_initial_member(result: &PopulationResult) -> Result<(ArrayView1<'_, f64>, f64)> {
     let initial = result.initial_population.as_ref().ok_or_else(|| {
@@ -392,10 +407,9 @@ pub(crate) fn best_initial_member(result: &PopulationResult) -> Result<(ArrayVie
 
 /// Build a trajectory from a start row and records without gradients or feasibility verdicts.
 ///
-/// Inputs: the start design and its objective (`None` when unavailable), and the records as
-/// `(iteration, design, objective)`, each design with the length of the start design. Output: the
-/// trajectory with the start at iteration 0, then the records in order. The function copies values
-/// only. Errors: `InvalidInput` when a design has another length than the start design.
+/// The start objective is `None` when unavailable. The records are `(iteration, design, objective)`, each design
+/// with the length of the start design. The trajectory has the start at iteration 0, then the records in order.
+/// The function copies values only. Returns `InvalidInput` when a design has another length than the start design.
 fn plain_trajectory<'a>(
     initial_point: ArrayView1<'_, f64>,
     initial_objective_value: Option<f64>,
@@ -454,11 +468,10 @@ pub struct PointRunSummary {
 /// The function evaluates `objective` and `constraints` once at `run.point`. These calls are
 /// outside every solver count.
 ///
-/// Inputs: the lesson; the run; the original objective `f(x)`; the original constraints, which
-/// return `c(x) <= 0` and `h(x) = 0` residuals (`None` for a bound-only problem); and the
-/// feasibility tolerance, finite and `>= 0`, in residual units, shared by every residual and bound.
+/// `constraints` returns the `c(x) <= 0` and `h(x) = 0` residuals (`None` for a bound-only problem). The
+/// feasibility tolerance is finite and `>= 0`, in residual units, shared by every residual and bound.
 ///
-/// Output: the check. The rules, in order:
+/// The rules, in order:
 ///
 /// 1. A nonfinite coordinate of `run.point` runs no callback. The recomputed objective is `None`,
 ///    the termination reason is [`INVALID_NUMERICAL_RESULT`], and the violation, the verdict, the
@@ -474,15 +487,17 @@ pub struct PointRunSummary {
 ///    `None`.
 /// 5. `useful_completion` is `feasible == Some(true)` and `run.solver_success`.
 ///
-/// Errors: `InvalidInput` for an invalid lesson, a negative or nonfinite tolerance, a design with
-/// another length than the bounds, or a trajectory that does not fit the design;
-/// `Evaluation("constraint residuals at the checked design must be finite")` for a NaN or infinite
-/// residual, which DesignOptPy rejects as malformed data; callback errors propagate.
-///
 /// The check does not replace the solver's verdict; it tests it. The verdict here uses one shared
 /// tolerance for every residual and the exact bounds. A solver can use per-source tolerances, so the
 /// two verdicts can differ near the tolerance. For example, the penalty run of the constrained
 /// Rosenbrock lesson violates `x1 <= 0.5` by about `9.5e-7`.
+///
+/// # Errors
+///
+/// `InvalidInput` for an invalid lesson, a negative or nonfinite tolerance, a design with
+/// another length than the bounds, or a trajectory that does not fit the design;
+/// `Evaluation("constraint residuals at the checked design must be finite")` for a NaN or infinite
+/// residual; callback errors propagate.
 pub fn summarize_point_result(
     lesson: &PointLesson,
     run: PointRun,
@@ -570,14 +585,13 @@ pub fn summarize_point_result(
 
 /// Return the lesson name and one checked table row per run, as console lines.
 ///
-/// Inputs: the lesson, whose name heads the table, and the checks in method order. Output: the
-/// name, the header, and one row per check. The columns, with the widths of the DesignOptPy table,
+/// The lines are the lesson name, the header, and one row per check, in method order. The columns
 /// are the method (24 characters), the completed iterations (10), the termination reason (24, the
 /// length of `invalid_numerical_result`), the design (28; five significant digits per coordinate),
 /// the recomputed objective (12; four significant digits, `nan` when no callback ran), the distance
 /// to the nearest analytical minimum (12; three significant digits, `n/a` when unavailable), and the
-/// verdict (11; `true`, `false`, or `unavailable`). Numbers use the `%.<digits>g` text of
-/// DesignOptPy ([`format_general`]).
+/// verdict (11; `true`, `false`, or `unavailable`). Numbers use the `%.<digits>g` format
+/// ([`format_general`]).
 pub fn lesson_table_lines(lesson: &PointLesson, summaries: &[PointRunSummary]) -> Vec<String> {
     let mut lines = vec![
         lesson.name.clone(),
@@ -613,13 +627,10 @@ pub fn lesson_table_lines(lesson: &PointLesson, summaries: &[PointRunSummary]) -
 
 /// Draw the search paths and the objective errors of the checked runs of a two-variable lesson.
 ///
-/// Inputs: the lesson, with two design variables and finite bounds of positive width; at least one
-/// check, in method order (run `i` takes the item color `i`); the original objective; and the
-/// original constraints (`None` for a bound-only problem). The function evaluates the objective,
-/// and the constraints when given, once on a 201 by 201 grid over the bounds (40 401 designs each),
-/// outside every solver count.
-///
-/// Output:
+/// The lesson has two design variables and finite bounds of positive width. The checks are in method order:
+/// run `i` takes the item color `i`. `constraints` is `None` for a bound-only problem. The function evaluates the
+/// objective, and the constraints when given, once on a 201 by 201 grid over the bounds (40 401 designs each),
+/// outside every solver count. The function returns two figures:
 ///
 /// - The path figure, drawn with [`contour_overlay_svg`] on the bounds with one screen scale: the
 ///   objective contours at [`LESSON_CONTOUR_LEVELS`] (thin lines in `FIELD_LINE_COLOR`, legend
@@ -637,18 +648,16 @@ pub fn lesson_table_lines(lesson: &PointLesson, summaries: &[PointRunSummary]) -
 ///   count note names it ("omitted as nonpositive on a log axis"). Title
 ///   `"Objective error of the best design"`, axis labels `iteration` and `|f - f*|`.
 ///
-/// Errors: `InvalidInput` for an invalid lesson, another dimension than two, a bound that is not
+/// The legend lies above the axes, and its order is the drawing order (contours, boundaries, runs, minima). The
+/// contour view draws no filled field below the lines. Each kind of boundary keeps one line pattern; every
+/// point-optimization lesson has at most one boundary of each kind.
+///
+/// # Errors
+///
+/// `InvalidInput` for an invalid lesson, another dimension than two, a bound that is not
 /// finite or has no positive width, no check, a run whose design or trajectory does not have two
 /// columns, iteration numbers that do not strictly increase, or constraint residuals whose counts
 /// change between designs; the errors of the two figure functions; callback errors propagate.
-///
-/// Differences from the DesignOptPy figures: the legend lies above the axes, and its order is the
-/// drawing order (contours, boundaries, runs, minima). The contour view draws no filled field
-/// below the lines. Each kind of boundary keeps one line pattern: the DesignOptPy drawer cycles
-/// further patterns from the second boundary of a kind, which `LinePattern` cannot draw. Every
-/// point-optimization lesson has at most one boundary of each kind. The marker shapes cycle with
-/// `i mod 4`, where DesignOptPy cycles five shapes. The count note of the error figure takes the
-/// place of the DesignOptPy note "An exact zero error has no logarithm and is not drawn."
 pub fn lesson_figures(
     lesson: &PointLesson,
     summaries: &[PointRunSummary],
@@ -870,7 +879,7 @@ pub struct ConstrainedLessonResult {
 
 /// Return the Hessian of the two-variable Rosenbrock function at one design.
 ///
-/// Input: a finite design `[x1, x2]`. Output: the symmetric matrix of second derivatives of
+/// The design `[x1, x2]` is finite. The result is the symmetric matrix of second derivatives of
 /// `f(x) = (1 - x1)^2 + 100 (x2 - x1^2)^2`:
 /// `[[2 - 400 x2 + 1200 x1^2, -400 x1], [-400 x1, 200]]`. The formula comes from differentiating
 /// `f` twice; no callback runs. At the minimum `[1, 1]` the matrix is `[[802, -400], [-400, 200]]`.
@@ -884,8 +893,8 @@ pub fn rosenbrock_hessian(point: [f64; 2]) -> [[f64; 2]; 2] {
 
 /// Return the two eigenvalues of a symmetric 2 by 2 matrix in ascending order.
 ///
-/// Input: a finite matrix `[[a, b], [b, d]]`; the lower off-diagonal entry is not read.
-/// Output: `m - r` and `m + r` with `m = (a + d) / 2` and `r = hypot((a - d) / 2, b)`, the roots of
+/// The matrix `[[a, b], [b, d]]` is finite; the lower off-diagonal entry is not read.
+/// The result is `m - r` and `m + r` with `m = (a + d) / 2` and `r = hypot((a - d) / 2, b)`, the roots of
 /// the characteristic polynomial. The ratio of the largest to the smallest magnitude is the
 /// condition number of a positive-definite matrix.
 pub fn symmetric_eigenvalues(matrix: [[f64; 2]; 2]) -> [f64; 2] {
@@ -897,60 +906,31 @@ pub fn symmetric_eigenvalues(matrix: [[f64; 2]; 2]) -> [f64; 2] {
 
 /// Return the two sides of the order-2 stability test of a particle swarm.
 ///
-/// Inputs: a finite inertia weight `w`, and finite, nonnegative cognitive and social coefficients
-/// `c1` and `c2`, each at most `1e150`.
+/// The inertia weight `w` is finite; the cognitive and social coefficients `c1` and `c2` are finite,
+/// nonnegative, and each at most `1e150`. The [module theory](self#order-2-stability-of-a-particle-swarm)
+/// derives the test.
 ///
-/// Output: `Ok(None)` when `|w| >= 1`, outside every stability region. Otherwise `(left, right)`
+/// Returns `Ok(None)` when `|w| >= 1`, outside every stability region. Otherwise `(left, right)`
 /// with `left = (1 + w)(1 - w^2)`, evaluated as `(1 - w)(1 + w)^2`, and
 /// `right = (1 + w) V + (1 - w)(1 + w - E)^2`, where `E = (c1 + c2) / 2` and
-/// `V = (c1^2 + c2^2) / 12`. The squares are products, so the equality case gives two equal
-/// floats. The swarm is order-2 stable exactly when `left > right`. When `left <= right`,
+/// `V = (c1^2 + c2^2) / 12`. The swarm is order-2 stable exactly when `left > right`. When `left <= right`,
 /// contraction is not guaranteed.
 ///
-/// Errors: `InvalidInput("inertia, cognitive, and social must be finite, and cognitive and social
+/// # Errors
+///
+/// `InvalidInput("inertia, cognitive, and social must be finite, and cognitive and social
 /// nonnegative")` and `InvalidInput("cognitive and social must be at most 1e150, so that their
 /// squares stay finite")`.
 ///
-/// Theory: a particle moves by `v[t+1] = w v[t] + c1 R1 (p - x[t]) + c2 R2 (g - x[t])` and
-/// `x[t+1] = x[t] + v[t+1]`, with independent uniform draws `R1, R2` in `[0, 1]`. The stagnation
-/// assumption keeps the personal best `p` and the swarm best `g` fixed and ignores velocity
-/// clipping and bounds. For a fixed center `a`, the offset `y = x - a` then follows
-/// `y[t+1] = (1 + w - phi[t]) y[t] - w y[t-1] + c1 R1 (p - a) + c2 R2 (g - a)` with the random
-/// attraction `phi = c1 R1 + c2 R2`. Its mean `E` and variance `V` are the values above. The last
-/// term is a random forcing. When `p = g`, the center `a = p` removes it, and the recurrence is
-/// homogeneous. When `p` differs from `g` and both coefficients are positive, no fixed center
-/// removes it. The weighted attractor `a = (c1 p + c2 g) / (c1 + c2)` then gives the forcing a zero
-/// mean.
+/// # Notes
 ///
-/// The forcing adds constant terms and first-moment terms to the recursions of the moments of `y`.
-/// It does not change their eigenvalues, so the same tests hold with and without it. The first
-/// moment of `y` settles at one fixed point from every start exactly when `0 < E < 2 (1 + w)` and
-/// `|w| < 1`. The first and second moments together settle at one fixed point from every start
-/// exactly when `left > right` for `-1 < w < 1` (Poli 2009). The order-2 test is the stronger one.
-/// The settled spread of the particle is zero when a center removes the forcing and positive
-/// otherwise.
+/// The form `(1 - w)(1 + w)^2` of `left` is the form of the second term of `right` at `E = 0`, and the squares
+/// are products. Zero coefficients then give two equal floats, and the test reports them outside the region.
+/// With `(1 + w)(1 - w^2)`, rounding puts `left` above `right` for some inertia values, for example `w = 0.001`.
 ///
-/// When `left <= right`, the moments do not settle at one fixed point from every start, so
-/// contraction is not guaranteed. The equality case is an example: `c1 = c2 = 0` gives
-/// `left = right`, the particle feels no attraction, and it comes to rest at a position that
-/// depends on its start. The code evaluates `left` as `(1 - w)(1 + w)^2`, the form of the second
-/// term of `right` at `E = 0`. Zero coefficients then give two equal floats, and the test reports
-/// them outside the region. With `(1 + w)(1 - w^2)`, rounding puts `left` above `right` for some
-/// inertia values, for example `w = 0.001`.
-///
-/// For `c1 = c2 = c` the test reduces to `c < 12 (1 - w^2) / (7 - 5 w)`. A test of the sum
-/// `c1 + c2 < 24 (1 - w^2) / (7 - 5 w)` is not correct for `c1 != c2`: `w = 0.7298`, `c1 = 0`,
-/// `c2 = 3.3` passes it, but `left = 0.8085 < right = 1.5715`, and the spectral radius of the
-/// second-moment recursion is 1.31, so the spread grows.
-///
-/// Numeric domain: the supported coefficient magnitude is at most `1e150`. The squares `c1^2` and
-/// `c2^2`, and so both terms, then stay finite. A coefficient above about `1.3e154` has a square
-/// above the largest float. The bound excludes no stable swarm: `left > right` needs
-/// `0 < E < 2 (1 + w) < 4`, so a coefficient of 8 or more is always outside the region.
-///
-/// Reference: R. Poli, "Mean and variance of the sampling distribution of particle swarm
-/// optimizers during stagnation", IEEE Transactions on Evolutionary Computation 13(4), 712-721,
-/// 2009.
+/// The supported coefficient magnitude is at most `1e150`, so the squares `c1^2` and `c2^2`, and both terms, stay
+/// finite. A coefficient above about `1.3e154` has a square above the largest float. The bound excludes no stable
+/// swarm: `left > right` needs `0 < E < 2 (1 + w) < 4`, so a coefficient of 8 or more is always outside the region.
 pub fn swarm_order_two_terms(
     inertia: f64,
     cognitive: f64,
@@ -986,10 +966,10 @@ pub fn swarm_order_two_terms(
 
 /// Return one checked run as an object of the `results` part of `Results.json`.
 ///
-/// Input: the independent check of one run, from [`summarize_point_result`]. The function copies
-/// values, computes nothing, and cannot fail.
+/// `summary` comes from [`summarize_point_result`]. The function copies values, computes nothing, and cannot
+/// fail.
 ///
-/// Output: a new JSON object with thirteen keys, the keys of DesignOptPy `point_run_record`. From
+/// The result is a new JSON object with thirteen keys. From
 /// `summary.run`: `method` (text), `status` (text), `solver_success` (Boolean), `n_iterations`
 /// (integer), `point` (the returned design as a list of floats), and `objective_value` (float). From
 /// the summary: `recomputed_objective` (float), `termination_reason` (text), `constraint_violation`
@@ -999,9 +979,8 @@ pub fn swarm_order_two_terms(
 /// and never `null`.
 ///
 /// A missing objective (`None` in `objective_value` or `recomputed_objective`) is the NaN tag
-/// `{"state": "nonfinite", "value": "nan"}`, because DesignOptPy holds NaN in the same case. The other
-/// `None` values are the unavailable tag `{"state": "unavailable"}`, as DesignOptPy writes its `None`.
-/// The two files therefore agree, and neither value reads back as zero.
+/// `{"state": "nonfinite", "value": "nan"}`. The other
+/// `None` values are the unavailable tag `{"state": "unavailable"}`. Neither value reads back as zero.
 pub fn point_run_record(summary: &PointRunSummary) -> Value {
     let run = &summary.run;
     let mut record = Map::new();
