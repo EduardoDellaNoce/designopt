@@ -14,8 +14,11 @@ The command runs three checks and fails when any of them fails:
 3. pip-audit compares the exact third-party requirements in ``uv.lock`` with published
    vulnerability advisories. It needs network access.
 
-Without arguments, the scan covers the ``src`` folders of the workspace projects, ``tooling``,
-and the root scripts, and the dependency audit runs. With file or folder arguments, only those
+Without arguments, the scan covers the source of every workspace project, ``tooling``, and the
+root scripts, and the dependency audit runs. The source of a project is its ``src`` folder. A
+development member without one, such as the examples project, contributes the folders and
+modules of its import roots, so its ``tests`` folder stays outside the scan like the ``tests``
+folders of the other projects. With file or folder arguments, only those
 paths are scanned. The dependency audit does not run, because the lock belongs to the
 workspace, not to the selected paths.
 
@@ -46,23 +49,24 @@ BANDIT_EXCLUSIONS = "B101,B404,B603"
 
 
 def workspace_scope() -> tuple[Path, ...]:
-    """Return the default scan scope: project source folders, ``tooling``, and the root scripts.
+    """Return the default scan scope: project source, ``tooling``, and the root scripts.
 
     Returns
     -------
     tuple of pathlib.Path
         Absolute paths: the ``src`` folder of each workspace project that has one, the
+        import-root folders and modules of each development member without one, the
         ``tooling`` folder, and the root Python scripts in sorted order.
     """
-    return (
-        *(
-            project.root / "src"
-            for project in discover_workspace(PYTHON_ROOT)
-            if (project.root / "src").is_dir()
-        ),
-        PYTHON_ROOT / "tooling",
-        *sorted(PYTHON_ROOT.glob("*.py")),
-    )
+    sources: list[Path] = []
+    for project in discover_workspace(PYTHON_ROOT):
+        if (project.root / "src").is_dir():
+            sources.append(project.root / "src")
+        elif project.role == "development":
+            for import_root in project.import_roots:
+                location = project.root.joinpath(*import_root.split("."))
+                sources.append(location if location.is_dir() else location.with_suffix(".py"))
+    return (*sources, PYTHON_ROOT / "tooling", *sorted(PYTHON_ROOT.glob("*.py")))
 
 
 def credential_errors(source: str, path: Path) -> list[str]:
