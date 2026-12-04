@@ -26,28 +26,45 @@ Always write in plain technical English, leaning toward Simplified Technical Eng
 - Prefer concrete technical subjects.
 - Use simple, precise words. Avoid idioms and vague wording.
 - Use consistent terminology. Use the same technical term for the same concept throughout. Keep technical terms that improve precision.
-- Define unfamiliar terms at first use in each standalone file or function.
-  Expand uncommon abbreviations at first use in each standalone file or function.
-- After explaining an unfamiliar mechanism, introduce its technical name so the reader can learn and recognize it.
+- Define an unfamiliar term once, where the reader first meets it: the README or module docstring that owns the concept.
+  When you define a mechanism, give its technical name. Elsewhere, use the term or link to its definition.
+- Expand an uncommon abbreviation at first use in each file.
 - Simplify the surrounding language, not the technical content.
-- Explain both behavior and theory.
-  Explain behavior first. Describe what happens, the inputs and outputs, and the conditions that affect the result.
-  Then explain the theory. Describe why the behavior occurs, including the relevant principles, mechanisms, assumptions, and limitations.
-  Connect the theory directly to the behavior it explains.
-- State what each addition buys in correctness or capability.
 
 # Documentation
 
-- Whenever changing code, make sure the relevant documentation remains in agreement.
-  If they disagree, examine the intended contract.
-  If that contract is not clear, get instructions from the user before you change the behavior.
-- Every function documentation must have, at minimum: 
-  - a quick description of what it does;
-  - the input and output domain of its numerical methods, when applicable; 
-  - and what its inputs and outputs are (including optional ones);
-  Test functions should additionally specify what regression they protect against.
-  Follow language-specific guidance on how to do so. 
-- Update CHANGELOG for behavior changes and new features or options.
+Documentation exists to be read. Write for a user who reads `help()`, rustdoc, or a README, not the source.
+For each paragraph, ask: would a user read this, and does it change what they do or understand? If not, delete it.
+
+- One home per fact. State each fact once per implementation, as close as possible to the code it describes.
+  Elsewhere, link to it. Do not copy it.
+  DesignOptPy and DesignOptRs are documented independently. Repetition between them is acceptable.
+- Do not restate what the code shows. Explain why: the purpose, the choice over alternatives, the assumptions, and the limits.
+- A function or class docstring has:
+  - a one-line summary and, at most, one short paragraph;
+  - the inputs, outputs, and errors, with types and numerical domains;
+  - a Notes section only for a "why" that the code cannot show.
+  Keep the prose (summary, paragraph, and Notes) to one screen. If it is longer, move theory to the module docstring and status meanings to the result type.
+  The lists of parameters, attributes, and errors can grow with the number of options. Keep each entry short.
+  Follow language-specific guidance on the format.
+- Explain the theory of an algorithm once, in its module docstring: the principle, assumptions, and limits.
+  Do not put defaults, numbers, or status meanings there. They belong in the option and result docs, next to the code that sets them.
+  When you correct a theory explanation, check the copy in the other implementation.
+- Describe the meaning of each status and flag once, on the result type. A solver docstring states only what differs.
+- Show, do not tell. Prefer a short runnable example to a paragraph of prose.
+  An example script holds its explanation in its own module docstring. An examples README is an index.
+- A README says why a user should care and what they can do, then shows installation and a minimal example.
+  It links to the details. It does not reproduce the API.
+- Edit or delete. Do not append. When code changes, rewrite or remove the text that it affects.
+  Do not keep caveats that record history. The CHANGELOG and Git hold the history.
+- If code and documentation disagree, examine the intended contract.
+  If that contract is not clear, ask the user before you change the behavior.
+- A test docstring is one line: the behavior or regression that the test protects.
+- Keep one CHANGELOG per implementation. Write one short entry per user-visible change: behavior, feature, or option.
+- Put README images in a `media/` folder of each implementation. Generate each image with a checked-in script.
+  Keep each image under 2 MB. Git keeps every version of a binary file, so large images grow the repository permanently.
+  Link images with relative paths, except in READMEs that PyPI shows. PyPI cannot resolve relative paths,
+  so those READMEs use `https://raw.githubusercontent.com/EduardoDellaNoce/designopt/main/<path>`.
 
 # Tests
 
