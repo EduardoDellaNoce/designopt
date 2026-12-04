@@ -90,7 +90,6 @@ def test_deformation_scales_width_geometry_options_and_bar_numbers(figure: Figur
     )
 
     assert deformed is not None
-    assert deformed is not None
     # The undeformed reference keeps the area scaling at REFERENCE_WIDTH_FACTOR (0.5).
     assert_allclose(undeformed.get_linewidths(), [0.5, 1.5])
     assert_allclose(deformed.get_linewidths(), [1.0, 3.0])
