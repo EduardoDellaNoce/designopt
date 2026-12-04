@@ -832,8 +832,8 @@ def optimize_performance_score(
         ``score_bad``. The default score is the negative weighted geometric mean of the margins
         for satisfying rows and the weighted Euclidean norm of the violations for violating rows.
     score_good_options, score_bad_options : sequence or mapping, optional
-        Arguments of the matching rule: a sequence supplies them by position, and a dictionary-like
-        mapping by name.
+        Arguments of the matching custom callable: a sequence supplies them by position, and a
+        dictionary-like mapping by name. A built-in rule takes no options.
     solver : str | SolverFunction
         Scalar solver, with the rules of :func:`~designoptpy.point.solve`; default
         ``"scipy-minimize"``.
