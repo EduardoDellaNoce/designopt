@@ -1459,7 +1459,7 @@ class XRayWindow(QMainWindow):
         self.tabs.setCurrentIndex(max(current, 0))
         self._tab_signature = _tab_signature(domain)
         if hasattr(self, "hints_box"):
-            self._apply_hints()
+            self._apply_hints(self.hints_box.isChecked())
 
     def _design_page(self, domain: XRayDomain) -> QWidget:
         """Create one panel per design variable with bound fields and a range slider.
@@ -2315,16 +2315,15 @@ class XRayWindow(QMainWindow):
         """Show or hide the explanations, and record a choice of the user."""
         if not self._automatic_hints:
             self._hints_chosen = True
-        self._apply_hints()
+        self._apply_hints(shown)
 
-    def _apply_hints(self) -> None:
+    def _apply_hints(self, shown: bool) -> None:
         """Show or hide the projection hint and every page explanation.
 
         Hiding the explanations gives the projections and the panels more height, which a small
         window needs. The line above the projections then keeps a one-line summary of the main
         actions.
         """
-        shown = self.hints_box.isChecked()
         self._show_hint()
         for label in self.findChildren(QLabel):
             if label.property("explanation"):

@@ -58,6 +58,15 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - `TrussResult.conditioning_estimate` is renamed `condition_number`, because the default exact method gives the condition number itself. `condition_method` still tells exact values from lower bounds.
 - `TrussResult.condition_number` is None when the unscaled condition number leaves the float64 range; it was `inf`. The design is still accepted, and the RuntimeWarning then states that the value is unavailable instead of reporting high sensitivity.
 - Tightened validation: `read_workbook_model_data` raises `ValueError` for a nonempty `quantity_columns` with a two-sheet workbook. The selection was silently ignored before.
+- Importing `designoptpy.xray.__main__` no longer runs the X-Ray command line.
+  `python -m designoptpy.xray` still runs it.
+- A direct assignment to `XRayDomain.physical_lower` or `physical_upper` raises ValueError when
+  the new limit crosses the other limit. `configure` checks only the complete new pair.
+- An X-Ray quantity given as a mapping without a color takes the record default #EE6677 (was
+  pure red), as `QuantityOfInterest` and the workbook reader do.
+- The Box X-Ray workbook accepts the `reuse_unchanged_projections` and `batch_across_pairs` rows
+  in Other Options. `source_workbook` stays reader-assigned.
+- The X-Ray legend keeps one entry per requirement when two requirements share a violation text.
 
 ## 0.1.0 - 2026-11-30
 

@@ -177,10 +177,10 @@ pub(super) fn xray_error(error: XRayError) -> PyErr {
 /// A checked, immutable X-Ray domain: the boxes, the quantities, the projection pairs, and the work
 /// settings.
 ///
-/// The variables are named `x0`, `x1`, and so on. Each quantity is active with the limits `(-inf,
-/// 0]`, so the evaluator returns deficits that already include any conversion. Use
-/// `configuration_json` and `from_json` for other metadata, activation, pair order, solver
-/// controls, and resource limits.
+/// The variables are named `x1`, `x2`, and so on, as in `from_stored_data`. Each quantity is
+/// active with the limits `(-inf, 0]`, so the evaluator returns deficits that already include any
+/// conversion. Use `configuration_json` and `from_json` for other metadata, activation, pair order,
+/// solver controls, and resource limits.
 ///
 /// Parameters:
 /// - `design_space` (`DesignBox`): finite outer intervals with positive widths.
@@ -239,7 +239,7 @@ impl PyXRayDomain {
         let variables = (0..dimension)
             .map(|i| {
                 DesignVariable::new(
-                    format!("x{i}"),
+                    format!("x{}", i + 1),
                     design_space.inner.lower()[i],
                     design_space.inner.upper()[i],
                     solution_box.inner.lower()[i],

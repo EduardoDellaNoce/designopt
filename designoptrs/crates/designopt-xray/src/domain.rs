@@ -142,8 +142,8 @@ pub struct QuantityOfInterest {
 }
 
 impl QuantityOfInterest {
-    /// Return a validated, active quantity with the display name `name`, the violation color `[255, 0, 0]`,
-    /// and the violation text `violated`.
+    /// Return a validated, active quantity with the display name `name`, the violation color `[238, 102, 119]`
+    /// (#EE6677, the red of bad designs), and the violation text `violated`.
     ///
     /// # Errors
     ///
@@ -158,7 +158,7 @@ impl QuantityOfInterest {
             lower,
             upper,
             active: true,
-            violation_color: [255, 0, 0],
+            violation_color: [238, 102, 119],
             violation_text: "violated".into(),
         };
         value.validate()?;

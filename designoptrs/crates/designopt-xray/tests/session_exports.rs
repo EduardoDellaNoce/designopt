@@ -5,8 +5,8 @@
 
 use designopt_xray::workbook::{configuration_from_workbook, configuration_workbook};
 use designopt_xray::{
-    JobControl, MeasuresEvaluator, XRayDomain, XRayError, XRayResourceLimits, XRaySession,
-    compute_projections, demo,
+    BundleEvidence, JobControl, MeasuresEvaluator, XRayDomain, XRayError, XRayResourceLimits,
+    XRaySession, compute_projections, demo,
 };
 
 /// Return a small current session whose inactive requirements exercise explicit infinity encoding.
@@ -406,6 +406,23 @@ fn resource_limits_reject_work_and_stale_exports_without_partial_results() {
             )
             .is_err()
     );
+}
+
+/// A public `BundleEvidence` copy writes the bundle of the session at the copy, also after a later edit.
+#[test]
+fn bundle_evidence_writes_the_copied_bundle_after_the_session_changes() {
+    let mut session = current_session();
+    let evidence: BundleEvidence = session.bundle_evidence().unwrap();
+    let mut changed = session.domain.config().clone();
+    changed.parameters[0].value = 2.0;
+    session.domain.replace_config(changed).unwrap();
+    assert!(matches!(
+        session.bundle_evidence(),
+        Err(XRayError::StaleResult)
+    ));
+    let folder = TemporaryFolder::new("bundle-evidence");
+    let files = evidence.write(&folder.0.join("bundle")).unwrap();
+    assert!(files.iter().any(|path| path.ends_with("results.csv")));
 }
 
 /// Native egui creates and tessellates actual cached sample shapes without creating a desktop window.

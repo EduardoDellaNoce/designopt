@@ -2,6 +2,8 @@
 //!
 //! A workbook lets a person set up an X-Ray session in a spreadsheet program.
 //! DesignOptPy reads and writes the same five shared sheets, so one workbook serves both implementations.
+//! The exception: this reader rejects the DesignOptPy option rows `reuse_unchanged_projections` and
+//! `batch_across_pairs`.
 //! The file suffix selects the format: `.ods` in any letter case is an OpenDocument spreadsheet (ODS).
 //! Every other path is an Office Open XML workbook (XLSX).
 //! The reader of [`designopt_io::workbook`] bounds the file structure before it parses a value.

@@ -37,6 +37,7 @@ from designoptpy.core.validation import validate_integer
 
 from ._xray_data import XRaySampleData
 from ._xray_types import (
+    _BAD_RGB,
     _VIOLATION_RGB,
     DesignParameter,
     DesignVariable,
@@ -144,9 +145,10 @@ class XRayDomain:
     change one field of one record, build it with ``dataclasses.replace`` and pass the complete
     tuple, for example ``domain.set_quantities_of_interest([replace(q, active=False), ...])``. A
     direct assignment to an option field, such as ``domain.patch_alpha = 0.5``, applies the
-    per-value checks of :meth:`configure`. Count options accept an integer or a whole-number real
-    such as ``2.0``. Mapping options also accept a sequence of name-value pairs. Pair indices start
-    at 0.
+    checks of :meth:`configure` against the other current fields. To change both physical limits,
+    use :meth:`configure`, which checks the new pair as one edit. Count options accept an integer
+    or a whole-number real such as ``2.0``. Mapping options also accept a sequence of name-value
+    pairs. Pair indices start at 0.
 
     Attributes
     ----------
@@ -349,7 +351,8 @@ class XRayDomain:
         Raises
         ------
         TypeError, ValueError
-            If ``name`` is an option field and the value is invalid. The field keeps its value.
+            If ``name`` is an option field and the value is invalid, or a physical limit would
+            exceed the other current limit. The field keeps its value.
 
         Notes
         -----
@@ -365,6 +368,18 @@ class XRayDomain:
                 raise ValueError("Box X-Ray accepts a model or stored sample_data, not both")
             if name == "sample_data" and value is not None and self.evaluator is not None:
                 raise ValueError("Box X-Ray accepts a model or stored sample_data, not both")
+            if name == "physical_lower":
+                _validate_physical_limits(value, self.physical_upper)
+            if name == "physical_upper":
+                _validate_physical_limits(self.physical_lower, value)
+        self._store(name, value)
+
+    def _store(self, name: str, value: object) -> None:
+        """Store a field without validation, and count a computation-input revision.
+
+        :meth:`configure` validates its whole update first and then stores each value here, so an
+        intermediate physical limit pair cannot reject a valid new pair.
+        """
         semantic_change = True
         if name == "quantities_of_interest" and hasattr(self, name):
             semantic_change = _requirement_key(self.quantities_of_interest) != _requirement_key(
@@ -682,12 +697,9 @@ class XRayDomain:
             and proposed.get("sample_data", self.sample_data) is not None
         ):
             raise ValueError("Box X-Ray accepts a model or stored sample_data, not both")
-        # Clear a source before its replacement is assigned. Every value is already valid.
-        for name in ("evaluator", "sample_data"):
-            if name in proposed and proposed[name] is None:
-                setattr(self, name, None)
+        # Every value and the pair checks hold for the complete update, so store without checks.
         for name, value in proposed.items():
-            setattr(self, name, value)
+            self._store(name, value)
 
     def set_design_variables(
         self,
@@ -1137,9 +1149,10 @@ class XRayDomain:
             raise RuntimeError("Box X-Ray domain does not define design variables")
 
     def _copy_from(self, other: XRayDomain) -> None:
-        """Assign every constructor field of a validated domain to this domain.
+        """Store every constructor field of a validated domain in this domain.
 
-        Ordinary assignments keep this identity and count the changed inputs as revisions.
+        The fields are stored without a second check, so an intermediate physical limit pair
+        cannot reject a valid new pair. The identity stays, and changed inputs count as revisions.
 
         Parameters
         ----------
@@ -1150,7 +1163,7 @@ class XRayDomain:
         object.__setattr__(self, "sample_data", None)
         for item in fields(self):
             if item.init:
-                setattr(self, item.name, getattr(other, item.name))
+                self._store(item.name, getattr(other, item.name))
 
 
 def _requirement_key(
@@ -1391,7 +1404,7 @@ def _quantity_from_mapping(value: Mapping[str, object]) -> QuantityOfInterest:
         If a limit is NaN or not real, or the record rejects a field.
     """
     color = np.asarray(
-        _mapping_value(value, "violation_color", "ColorWhenViolated", default=(1, 0, 0)),
+        _mapping_value(value, "violation_color", "ColorWhenViolated", default=_BAD_RGB),
         dtype=float,
     ).reshape(-1)
     active = _mapping_value(value, "active", "ActiveStatus", default=True)

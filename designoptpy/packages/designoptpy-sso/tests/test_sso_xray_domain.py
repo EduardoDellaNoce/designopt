@@ -485,6 +485,26 @@ def test_direct_option_assignment_applies_the_configure_checks() -> None:
     assert domain.marker_colors_criterion == "worst"
 
 
+def test_quantity_mapping_without_a_color_takes_the_record_default() -> None:
+    """A quantity given as a mapping without a color gets the default of the record."""
+    domain = _bounded_domain()
+    domain.set_quantities_of_interest([{"name": "load", "upper": 10.0}])
+    default = QuantityOfInterest("load").violation_color
+    assert domain.quantities_of_interest[0].violation_color == default
+
+
+def test_physical_limit_assignment_checks_the_pair_and_configure_moves_both_limits() -> None:
+    """Direct limit assignment checks the order; configure checks only the complete new pair."""
+    domain = _bounded_domain()
+    domain.configure(physical_lower=-1.0, physical_upper=0.0)
+    with pytest.raises(ValueError, match="must not exceed"):
+        domain.physical_lower = 5.0
+    assert domain.physical_lower == -1.0
+    # Each limit alone would cross the current other limit, but the complete pair is valid.
+    domain.configure(physical_lower=5.0, physical_upper=10.0)
+    assert (domain.physical_lower, domain.physical_upper) == (5.0, 10.0)
+
+
 @pytest.mark.parametrize("form", ["mapping", "pairs", "alternating"])
 @pytest.mark.parametrize("option", ["sampling_options", "optimization_options"])
 def test_every_option_input_form_owns_nested_values(form: str, option: str) -> None:

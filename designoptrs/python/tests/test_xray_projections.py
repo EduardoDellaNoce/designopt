@@ -20,6 +20,12 @@ class RetainedBatchMetadata(TypedDict):
 class NativeXRayBehavior(unittest.TestCase):
     """Check sampled evidence without inferring continuous-region certification."""
 
+    def test_default_variable_names_are_one_based_as_in_stored_data(self) -> None:
+        """The domain constructor names the variables x1, x2, ..., as from_stored_data does."""
+        domain = XRayDomain(DesignBox([0.0, 0.0], [1.0, 1.0]), DesignBox([0.2, 0.2], [0.4, 0.4]), ["q"])
+        names = [variable["name"] for variable in json.loads(domain.configuration_json)["variables"]]
+        self.assertEqual(names, ["x1", "x2"])
+
     def test_projection_preserves_channels_work_and_inactive_model_rejection(self) -> None:
         """Activation changes labels while raw margins and positive-infinity rejection stay visible."""
         outer = DesignBox([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])

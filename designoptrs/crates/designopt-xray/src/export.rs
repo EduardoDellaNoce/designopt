@@ -299,7 +299,7 @@ impl XRaySession {
     ///
     /// The freshness checks run here, once for the whole bundle. The projection arrays are shared, not copied
     /// (see [`Projection`]), so the copy costs no pass over the rows. The copy describes the session at this
-    /// moment; later edits do not change it. `BundleEvidence::write` then builds and writes the files of
+    /// moment; later edits do not change it. [`BundleEvidence::write`] then builds and writes the files of
     /// [`export_bundle`](Self::export_bundle), on any thread.
     ///
     /// # Errors
@@ -570,7 +570,7 @@ impl XRaySession {
 
     /// Create a new export directory with the results CSV, the session JSON, and one SVG per pair.
     ///
-    /// The call is [`bundle_evidence`](Self::bundle_evidence) followed by `BundleEvidence::write`. Every file
+    /// The call is [`bundle_evidence`](Self::bundle_evidence) followed by [`BundleEvidence::write`]. Every file
     /// is built in memory first; each SVG panel is 900 by 600 pixels. Then an owned staging directory beside
     /// `path` is filled and published through one rename, so a reader never sees a partial directory. Missing
     /// parent directories are created. Return the paths of the published files.

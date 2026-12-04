@@ -7,11 +7,13 @@ validation before any domain change, and resource limits."""
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import cast
+from typing import IO, cast
+from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
@@ -377,7 +379,14 @@ def test_excel_parser_reads_the_workbook_schema_and_reuses_objects(tmp_path: Pat
 
 
 @pytest.mark.parametrize(
-    "name", ["Number Of Samples Per Plot", "NumberOfSamplesPerPlot", " monitor", "evaluator"]
+    "name",
+    [
+        "Number Of Samples Per Plot",
+        "NumberOfSamplesPerPlot",
+        " monitor",
+        "evaluator",
+        "source_workbook",
+    ],
 )
 @pytest.mark.parametrize("value", ["2", None])
 def test_workbook_option_names_are_exact_file_option_names(
@@ -548,6 +557,17 @@ def test_workbook_optimization_options_select_the_requirement_space(tmp_path: Pa
     }
 
 
+def test_workbook_sets_the_boolean_work_options(tmp_path: Path) -> None:
+    """Other Options rows set ``reuse_unchanged_projections`` and ``batch_across_pairs``."""
+    path = tmp_path / "work.xlsx"
+    _write_xray_workbook(path)
+    _append_option(path, "reuse_unchanged_projections", True)
+    _append_option(path, "batch_across_pairs", "true")
+    domain, _ = parse_xray_workbook(path)
+    assert domain.reuse_unchanged_projections is True
+    assert domain.batch_across_pairs is True
+
+
 def test_other_options_numbers_accept_a_decimal_comma(tmp_path: Path) -> None:
     """A real-scalar option reads a decimal comma, as the numeric sheets do."""
     path = tmp_path / "comma.xlsx"
@@ -606,6 +626,27 @@ def test_workbook_vector_physical_limits_apply_per_physical_measure(tmp_path: Pa
     np.testing.assert_array_equal(projection.rows.is_feasible, [False, True])
 
 
+def test_workbook_replaces_physical_limits_of_a_supplied_domain(tmp_path: Path) -> None:
+    """A workbook loads new physical limits into a domain whose old limits do not overlap them."""
+    paths = []
+    for name, lower, upper in (("old", "-1", "0"), ("new", "5", "10")):
+        path = tmp_path / f"{name}.xlsx"
+        _write_xray_workbook(path)
+        workbook = load_workbook(path)
+        try:
+            workbook["Other Options"].append(["physical_lower", lower])
+            workbook["Other Options"].append(["physical_upper", upper])
+            workbook.save(path)
+        finally:
+            workbook.close()
+        paths.append(path)
+    domain, _ = parse_xray_workbook(paths[0])
+    parsed, _ = parse_xray_workbook(paths[1], domain_configuration=domain)
+    assert parsed is domain
+    np.testing.assert_array_equal(domain.physical_lower, 5.0)
+    np.testing.assert_array_equal(domain.physical_upper, 10.0)
+
+
 @pytest.mark.parametrize(
     ("parameter", "upper", "expected"),
     [
@@ -655,7 +696,9 @@ def test_quantity_active_column_deactivates_a_requirement(tmp_path: Path) -> Non
     assert [quantity.active for quantity in domain.quantities_of_interest] == [False, True]
 
 
-def test_workbook_validates_the_final_small_workload_once(tmp_path: Path) -> None:
+def test_workbook_plot_pairs_and_sample_count_keep_the_final_projection_small(
+    tmp_path: Path,
+) -> None:
     """Explicit plot pairs and sample count override expensive intermediate defaults."""
     workbook = Workbook()
     workbook.remove(workbook.active)
@@ -1026,14 +1069,25 @@ def test_workbook_reader_releases_the_file_after_success_or_missing_sheet(
     """The reader releases the file after a success or after a missing-sheet error."""
     filename = tmp_path / "reader-close.xlsx"
     _write_xray_workbook(filename, omit_options=omit_options)
-    if omit_options:
-        with pytest.raises(ValueError, match="missing sheets"):
+    # The digest, the archive check, and openpyxl all open the file through io.open.
+    original_open = io.open
+    streams: list[IO[bytes]] = []
+
+    def recording_open(file: str | os.PathLike[str], *args: int | str | None) -> IO[bytes]:
+        """Open a file as io.open does, and keep each stream of the workbook."""
+        stream = cast(IO[bytes], original_open(file, *args))  # type: ignore[call-overload]
+        if Path(file).resolve() == filename.resolve():
+            streams.append(stream)
+        return stream
+
+    with patch("io.open", recording_open):
+        if omit_options:
+            with pytest.raises(ValueError, match="missing sheets"):
+                parse_xray_workbook(filename)
+        else:
             parse_xray_workbook(filename)
-    else:
-        parse_xray_workbook(filename)
-    # On Windows, an open archive handle blocks deletion.
-    filename.unlink()
-    assert not filename.exists()
+    assert streams
+    assert all(stream.closed for stream in streams)
 
 
 def test_parsed_workbook_records_its_path_size_time_and_digest(tmp_path: Path) -> None:

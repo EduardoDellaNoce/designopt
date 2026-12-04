@@ -45,6 +45,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - `CsvOptions` has no `rectangular` field. `read_csv` and `write_csv` take `rectangular` as an argument (a keyword in Python), because the numerical CSV functions always require a rectangular table. `read_numeric_csv` now reports a ragged table with its rectangular-table error, and the Python `options` of the numerical functions reject a `rectangular` key.
 - Tightened validation: `workbook_model_data` and `read_workbook_model_data` return `InvalidInput` for a nonempty `quantity_columns` with a two-sheet workbook. The selection was checked only for duplicates and then ignored before.
 - The fixed-coordinate bar-property evaluators report that every node coordinate must be finite for a definition with NaN movable coordinates, instead of a model message that suggested NaN placeholders were allowed.
+- `QuantityOfInterest::new` gives the violation color `[238, 102, 119]` (#EE6677, was
+  `[255, 0, 0]`), as DesignOptPy does. A workbook quantity without a color text or fill takes it.
+- The Python `XRayDomain` constructor names the variables `x1`, `x2`, ... (was `x0`, `x1`, ...),
+  as `XRayDomain.from_stored_data` does.
+- `designopt_xray` exports `BundleEvidence`, the return type of `XRaySession::bundle_evidence`.
 
 ## 0.1.0 - 2026-11-30
 
