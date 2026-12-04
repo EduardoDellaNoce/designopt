@@ -1217,9 +1217,9 @@ class ConstrainedOptimizationResult(OptimizationResult):
         Evidence of the final first-order stationarity check of SLP, SQP, MMA, and the penalty
         and barrier methods. None when the check did not run (no CONVERGED claim, an infeasible
         design, ``stationarity=None`` in the solver options, or a method without the check,
-        such as the augmented Lagrangian) or did not complete (a budget denial). With every coordinate
-        fixed, a CONVERGED claim carries trivial evidence without any evaluation: stationary,
-        zero direction, and the threshold ``tolerance``.
+        such as the augmented Lagrangian) or did not complete (a budget denial). With every
+        coordinate fixed, a CONVERGED claim carries trivial evidence without any evaluation:
+        stationary, zero direction, and the threshold ``tolerance``.
     """
 
     final_constraints: ConstraintValues | None

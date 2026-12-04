@@ -151,11 +151,16 @@ def test_evaluation_batch_size_caps_rows_per_objective_call(
         ),
     ],
 )
-def test_derivative_option_conflicts_raise_before_the_run(build: Callable[[], object]) -> None:
+def test_derivative_option_conflicts_raise_before_the_run(
+    build: Callable[[], LocalOptions | LeastSquaresOptions | DerivativePolicy],
+) -> None:
     """Contradictory or malformed derivative options raise when the options record is built."""
     with pytest.raises(ValueError):
         build()
-    # A Boolean row cap is not a count.
+
+
+def test_boolean_row_cap_is_rejected() -> None:
+    """A Boolean evaluation_batch_size is not a row count and raises TypeError."""
     with pytest.raises(TypeError):
         LocalOptions(evaluation_batch_size=True)
 

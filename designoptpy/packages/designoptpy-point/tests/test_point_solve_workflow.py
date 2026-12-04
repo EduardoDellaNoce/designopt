@@ -319,7 +319,9 @@ def test_solver_spec_loads_a_small_existing_adapter_with_capability_validation()
         solve(problem, spec, options=LocalOptions())
 
 
-def test_solve_selects_the_scipy_method_and_seeds_differential_evolution() -> None:
+def test_solve_selects_the_scipy_method_and_seeds_differential_evolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Options reach SciPy: the selected method runs, and a seeded generator repeats a run."""
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2,
@@ -327,11 +329,21 @@ def test_solve_selects_the_scipy_method_and_seeds_differential_evolution() -> No
         [0.0, 0.0],
         [1.0, 1.0],
     )
+    # Record the method that reaches the SciPy call boundary.
+    import designoptpy.point.adapters as adapters
+
+    requested: list[object] = []
+    scipy_call = adapters.minimize
+
+    def recording_minimize(*arguments: object, **keywords: object) -> object:
+        """Record the requested method, then call SciPy."""
+        requested.append(keywords.get("method"))
+        return scipy_call(*arguments, **keywords)
+
+    monkeypatch.setattr(adapters, "minimize", recording_minimize)
     powell = solve(problem, "scipy-minimize", options=ScipyMinimizeOptions(method="Powell"))
     assert isinstance(powell, OptimizationResult)
-    # Powell reports its direction set direc; SLSQP (sequential least squares programming),
-    # the default method, does not.
-    assert "direc" in powell.backend_result
+    assert requested == ["Powell"]
     assert_allclose(powell.point, [0.3, 0.4], atol=1e-5)
     seeded = [
         solve(

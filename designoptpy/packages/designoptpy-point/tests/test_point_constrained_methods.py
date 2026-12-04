@@ -1998,7 +1998,7 @@ def test_augmented_lagrangian_observation_reuse_answers_an_empty_inner_request()
     [{"use_bfgs": True}, {"use_lagrangian_quadratic_formulation": False}],
 )
 def test_sqp_rejects_multiplier_seeds_that_no_hessian_reads(formulation: dict[str, bool]) -> None:
-    """SQP rejects multiplier seeds with BFGS or without the Lagrangian Hessian, which ignore them."""
+    """SQP rejects multiplier seeds with BFGS or without the Lagrangian Hessian, which skip them."""
     with pytest.raises(ValueError, match="initial_inequality_multipliers needs"):
         SqpOptions(initial_inequality_multipliers=1.0, **formulation)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="initial_equality_multipliers needs"):

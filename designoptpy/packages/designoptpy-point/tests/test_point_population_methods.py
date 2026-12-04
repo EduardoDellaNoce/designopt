@@ -383,8 +383,6 @@ def test_default_crossover_preserves_the_fitter_parent() -> None:
     )
     iteration = result.history[0]
     assert isinstance(iteration, GeneticIteration)
-    if not isinstance(iteration, GeneticIteration):
-        pytest.fail("the GA must retain GeneticIteration records")
     assert_allclose(iteration.offspring[[0, 2]], np.array([[0.1], [0.2]]), rtol=1e-12, atol=1e-12)
     assert_array_equal(iteration.crossover_is_offspring, np.ones(4, dtype=np.bool_))
     assert_array_equal(iteration.mutation_is_mutated, np.zeros(4, dtype=np.bool_))
@@ -713,9 +711,8 @@ def test_genetic_survivor_updates_keep_bounded_populations_and_paired_objectives
     assert np.all(result.problem.bounds.contains(result.final_population))
     iteration = result.history[0]
     assert isinstance(iteration, GeneticIteration)
-    if isinstance(iteration, GeneticIteration):
-        assert np.issubdtype(iteration.parent_indices.dtype, np.integer)
-        assert np.issubdtype(iteration.population_age.dtype, np.integer)
+    assert np.issubdtype(iteration.parent_indices.dtype, np.integer)
+    assert np.issubdtype(iteration.population_age.dtype, np.integer)
     assert_allclose(
         result.final_population_objectives,
         np.sum((result.final_population - [0.25, -0.5]) ** 2, axis=1),
@@ -797,11 +794,9 @@ def test_population_families_improve_or_retain_initial_best() -> None:
     swarm_iteration = swarm_result.history[0]
     assert isinstance(de_iteration, DifferentialEvolutionIteration)
     assert isinstance(swarm_iteration, ParticleSwarmIteration)
-    if isinstance(de_iteration, DifferentialEvolutionIteration):
-        assert np.issubdtype(de_iteration.donor_indices.dtype, np.integer)
-        assert de_iteration.accepted.dtype == np.bool_
-    if isinstance(swarm_iteration, ParticleSwarmIteration):
-        assert swarm_iteration.improved.dtype == np.bool_
+    assert np.issubdtype(de_iteration.donor_indices.dtype, np.integer)
+    assert de_iteration.accepted.dtype == np.bool_
+    assert swarm_iteration.improved.dtype == np.bool_
 
 
 @pytest.mark.parametrize(
