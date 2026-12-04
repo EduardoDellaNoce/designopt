@@ -5518,7 +5518,6 @@ class CsvOptions(TypedDict, total=False):
     max_rows: int
     max_columns: int
     max_field_bytes: int
-    rectangular: bool
 
 class LiteralLimits(TypedDict, total=False):
     """Work limits for one literal and all values nested in it, on parsing and on formatting."""

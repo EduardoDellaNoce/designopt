@@ -11,8 +11,8 @@ from designoptrs import (
     PreparedDistanceMetric, RunArchive, Scene3d, Workbook, WorkbookCell,
     contours_2d, diagnostic_svg, ellipsoid_scene, format_spreadsheet_value,
     heatmap_svg, isosurface_scene, isosurfaces_3d, parse_spreadsheet_value,
-    read_numeric_csv, staged_output_files, svg_grid, truss_diagnostic_svg,
-    write_numeric_csv,
+    read_csv, read_numeric_csv, staged_output_files, svg_grid, truss_diagnostic_svg,
+    write_csv, write_numeric_csv,
 )
 
 
@@ -69,6 +69,17 @@ class ScientificIoAndPlottingBehavior(unittest.TestCase):
             np.testing.assert_allclose(data["design_samples"][:2], [[2.0], [1.0]])
             self.assertTrue(np.isposinf(data["measure_samples"][0, 0]))
             self.assertTrue(np.isnan(data["measure_samples"][1, 0]))
+
+    def test_text_tables_take_the_width_rule_and_numeric_tables_reject_it(self) -> None:
+        """Only the text CSV functions accept the rectangular switch; numeric tables are always rectangular."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ragged.csv"
+            write_csv(path, [["a", "b"], ["c"]], rectangular=False)
+            self.assertEqual(read_csv(path, rectangular=False), [["a", "b"], ["c"]])
+            with self.assertRaises(ValueError):
+                read_csv(path)
+            with self.assertRaisesRegex(ValueError, "unknown CSV option: rectangular"):
+                read_numeric_csv(path, options={"rectangular": False})  # type: ignore[typeddict-unknown-key]
 
     def test_native_numeric_tables_literals_and_staged_outputs_preserve_missing_evidence(self) -> None:
         """Absent cells differ from NaN and a failed output group restores prior files."""
