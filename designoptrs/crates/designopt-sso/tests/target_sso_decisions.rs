@@ -456,7 +456,9 @@ fn geometry_change_skips_a_box_batch_that_cannot_converge() -> Result<()> {
     // Rows at or below 0.5 are good, so about half of the batch is good: purity below 0.95.
     let mut model = |rows: ArrayView2<'_, f64>| {
         DesignEvaluation::new(
-            rows.column(0).mapv(|x| x - 0.5).insert_axis(ndarray::Axis(1)),
+            rows.column(0)
+                .mapv(|x| x - 0.5)
+                .insert_axis(ndarray::Axis(1)),
             Array2::zeros((rows.nrows(), 0)),
         )
     };

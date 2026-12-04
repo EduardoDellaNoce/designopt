@@ -589,7 +589,10 @@ fn restricted_search_of_zero_variants_returns_the_empty_partition() -> Result<()
     let unrestricted = enumerate_assignment_schemes(0, AssignmentOrder::ByGroups, None)?;
     for rows in [vec![], vec![vec![]]] {
         let result = restricted_assignment_schemes(&[0], &[rows], AssignmentOrder::ByGroups, None)?;
-        assert_eq!(result.schemes_by_component, vec![unrestricted.schemes.clone()]);
+        assert_eq!(
+            result.schemes_by_component,
+            vec![unrestricted.schemes.clone()]
+        );
         assert_eq!(unrestricted.schemes.len(), 1);
         assert!(result.complete);
         assert_eq!(result.visited_states, 1);

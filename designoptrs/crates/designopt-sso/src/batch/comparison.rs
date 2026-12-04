@@ -7,8 +7,8 @@ use super::{
     BOX_TABLE, BatchCase, BatchConfiguration, BatchOptionValue, BoxRunMetrics, COMPONENT_TABLE,
     ComponentRunMetrics, TableColumn, TableWorkflow, limits::resolved_schedule,
 };
-use crate::components::{ComponentCountSchedule, ComponentSsoOptions};
-use crate::{BoxSsoOptions, OptimizationPhase};
+use crate::components::{ComponentCountSchedule, ComponentSsoOptions, ComponentTerminationReason};
+use crate::{BoxSsoOptions, OptimizationPhase, SsoTerminationReason};
 use designopt_core::{DesignOptError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -138,9 +138,21 @@ pub struct BatchMetricSeries {
     pub availability: MetricAvailability,
     /// Availability status (see [`BatchSeriesStatus`]).
     pub status: BatchSeriesStatus,
-    /// Hyphenated name of the primary termination reason of the run, such as `iteration-limit`.
-    /// Always `Some`, because run metrics always hold a termination reason.
-    pub run_status: Option<String>,
+    /// Primary termination reason of the run. It serializes as its hyphenated name, such as
+    /// `iteration-limit`.
+    pub run_status: BatchRunStatus,
+}
+
+/// Primary termination reason of the run of one [`BatchMetricSeries`].
+///
+/// It serializes as the hyphenated name of the wrapped reason, such as `iteration-limit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum BatchRunStatus {
+    /// Termination reason of a box run.
+    Box(SsoTerminationReason),
+    /// Termination reason of a component run.
+    Component(ComponentTerminationReason),
 }
 
 /// Comparison series of the selected runs of a batch, with the measure normalization.
@@ -255,13 +267,6 @@ fn selected_positions<O>(
         .collect())
 }
 
-/// Return the hyphenated serde name of a termination reason, such as `iteration-limit`.
-fn reason_name(reason: &impl Serialize) -> Option<String> {
-    serde_json::to_value(reason)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_string))
-}
-
 /// Return the series of one run from its aligned values.
 ///
 /// An unavailable measure is NaN. `normalization` `None` keeps the measures raw.
@@ -271,7 +276,7 @@ fn series(
     purity: Vec<f64>,
     evaluations: Vec<f64>,
     normalization: Option<f64>,
-    run_status: Option<String>,
+    run_status: BatchRunStatus,
 ) -> BatchMetricSeries {
     let measure: Vec<f64> = match normalization {
         Some(divisor) => measure.into_iter().map(|value| value / divisor).collect(),
@@ -315,7 +320,7 @@ fn box_series(id: &str, metrics: &BoxRunMetrics, normalization: Option<f64>) -> 
             .map(|m| m.cumulative_evaluations as f64)
             .collect(),
         normalization,
-        reason_name(&metrics.termination_reason),
+        BatchRunStatus::Box(metrics.termination_reason),
     )
 }
 
@@ -338,7 +343,7 @@ fn component_series(
             .map(|m| m.cumulative_evaluations as f64)
             .collect(),
         normalization,
-        reason_name(&metrics.termination_reason),
+        BatchRunStatus::Component(metrics.termination_reason),
     )
 }
 

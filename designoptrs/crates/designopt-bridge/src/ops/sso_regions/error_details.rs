@@ -2,7 +2,9 @@
 
 use super::shared::LatchSlot;
 use crate::ops::evidence::to_value;
-use crate::{BridgeError, BridgeResult, ErrorKind, HostFailure, PlainValue, Value};
+use crate::{
+    BridgeError, BridgeResult, ERROR_DETAILS_SCHEMA, ErrorKind, HostFailure, PlainValue, Value,
+};
 use designopt_regions::RegionError;
 use designopt_sso::batch::BatchFailure;
 
@@ -10,7 +12,7 @@ use designopt_sso::batch::BatchFailure;
 fn details(fields: Vec<(String, PlainValue)>) -> PlainValue {
     let mut record = vec![(
         "schema".into(),
-        PlainValue::Text("designopt.error-details/1".into()),
+        PlainValue::Text(ERROR_DETAILS_SCHEMA.into()),
     )];
     record.extend(fields);
     PlainValue::Record(record)

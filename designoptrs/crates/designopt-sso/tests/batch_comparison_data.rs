@@ -6,11 +6,11 @@
 
 use designopt_core::DesignOptError;
 use designopt_sso::batch::{
-    BatchCase, BatchConfiguration, BatchMetricSeries, BatchOptionValue, BatchSeriesStatus,
-    BoxIterationMetrics, BoxMeasureNormalization, BoxMeasureStage, BoxRunMetrics,
-    ComponentIterationMetrics, ComponentRunMetrics, OptionValues, SensitivitySelection,
-    batch_box_metric_series, batch_component_metric_series, prepare_box_options,
-    sensitivity_selections,
+    BatchCase, BatchConfiguration, BatchMetricSeries, BatchOptionValue, BatchRunStatus,
+    BatchSeriesStatus, BoxIterationMetrics, BoxMeasureNormalization, BoxMeasureStage,
+    BoxRunMetrics, ComponentIterationMetrics, ComponentRunMetrics, OptionValues,
+    SensitivitySelection, batch_box_metric_series, batch_component_metric_series,
+    prepare_box_options, sensitivity_selections,
 };
 use designopt_sso::components::ComponentTerminationReason;
 use designopt_sso::{BoxSsoOptions, IterationTimings, OptimizationPhase, SsoTerminationReason};
@@ -301,7 +301,14 @@ fn metric_series_match_the_reference_vectors() {
         assert_eq!(result.series.len(), expected.len(), "{name}");
         for (actual, wanted) in result.series.iter().zip(expected) {
             assert_series(actual, wanted, name);
-            assert_eq!(actual.run_status.as_deref(), Some("iteration-limit"));
+            assert_eq!(
+                actual.run_status,
+                BatchRunStatus::Box(SsoTerminationReason::IterationLimit)
+            );
+            assert_eq!(
+                serde_json::to_value(actual.run_status).expect("serializable"),
+                "iteration-limit"
+            );
         }
         assert!(result.box_series.is_none() && result.normalization.is_none());
     }
