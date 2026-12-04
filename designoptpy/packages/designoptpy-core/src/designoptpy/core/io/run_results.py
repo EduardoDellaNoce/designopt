@@ -152,9 +152,6 @@ def write_run_results(
 ) -> Path:
     """Write a results file, by default ``Results.json``, into an existing run folder.
 
-    Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (lesson code in
-    designopt-examples, no library component). This contract can change in DesignOptPy alone.
-
     The module docstring defines the format. The function builds the whole document first, so a
     rejected value or file name raises before any file is created. It then writes the text to a
     temporary file beside the destination and renames it onto the destination
@@ -307,9 +304,6 @@ def read_run_results(
     path: str | Path, *, input_limits: InputLimits | None = None
 ) -> dict[str, RunResultsValue]:
     """Read a results file and return its document with the tags decoded.
-
-    Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (lesson code in
-    designopt-examples, no library component). This contract can change in DesignOptPy alone.
 
     The module docstring defines the format.
 
