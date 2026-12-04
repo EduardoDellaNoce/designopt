@@ -621,7 +621,7 @@ def run(
                     axes.text(
                         0.02,
                         0.02,
-                        f"purity: share of good designs among {validation_samples:,}\n"
+                        f"purity: share of good designs among {disk_validation_samples:,}\n"
                         "new uniform samples in the returned box",
                         transform=axes.transAxes,
                         fontsize=10,

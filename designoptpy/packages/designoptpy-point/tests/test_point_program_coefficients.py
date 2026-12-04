@@ -377,6 +377,8 @@ def test_large_constant_cannot_hide_the_objective_degree(
 ) -> None:
     """A large constant does not hide a wrong objective degree from validation."""
     solver = optimization_quadratic_programming if quadratic else optimization_linear_programming
+    # Only the quadratic program takes a start design.
+    start = ([0.0],) if quadratic else ()
 
     def objective(points: FloatArray) -> FloatArray:
         """Return 1e10 plus the shifted polynomial of the selected power."""
@@ -385,9 +387,9 @@ def test_large_constant_cannot_hide_the_objective_degree(
     # A linear model cannot fit (x - 0.25)**2; a quadratic model cannot fit (x - 0.25)**4.
     if not accepted:
         with pytest.raises(ValueError, match="polynomial degree"):
-            solver(objective, [0.0], [-1.0], [1.0])
+            solver(objective, *start, [-1.0], [1.0])
         return
-    result = solver(objective, [0.0], [-1.0], [1.0])
+    result = solver(objective, *start, [-1.0], [1.0])
     assert result.success
     assert_allclose(result.point, [0.25], atol=1e-7, rtol=0.0)
 
@@ -409,9 +411,7 @@ def test_large_constant_cannot_hide_a_nonlinear_constraint() -> None:
 def test_large_constant_affine_model_keeps_analytic_endpoint() -> None:
     """Rounding near a large constant does not reject a valid slope over a wide domain."""
     # Over the width 1000, the slope changes the value by 1000; the value spacing is near 2.
-    result = optimization_linear_programming(
-        lambda points: 1e16 - points[:, 0], [0.0], [0.0], [1000.0]
-    )
+    result = optimization_linear_programming(lambda points: 1e16 - points[:, 0], [0.0], [1000.0])
     assert result.success
     assert_allclose(result.point, [1000.0], atol=1e-7, rtol=0.0)
     assert_allclose(result.objective_value - 1e16, -1000.0, atol=2.0, rtol=0.0)
@@ -422,7 +422,6 @@ def test_callback_lp_reaches_the_vertex_of_a_small_slope_with_simplex_evidence()
     # HiGHS treats this reduced cost as zero under its absolute tolerance 1e-7.
     result = optimization_linear_programming(
         lambda points: -1e-8 * points[:, 0],
-        [0.5],
         [0.0],
         [1.0],
         options=SimplexOptions(max_iterations=10),
@@ -440,9 +439,10 @@ def test_callback_program_rejects_a_candidate_that_the_true_constraint_violates(
     """The final callback check gives INFEASIBLE when the true constraint rejects a candidate."""
     solve = optimization_quadratic_programming if quadratic else optimization_linear_programming
     # The two probes see c(x) = 0.1 - (x - 1)**2 as x <= 0.8, but the true c(0.8) is 0.06.
+    start = ([0.5],) if quadratic else ()
     result = solve(
         (lambda x: (x[:, 0] - 2.0) ** 2) if quadratic else (lambda x: -x[:, 0]),
-        [0.5],
+        *start,
         [0.0],
         [1.0],
         lambda x: 0.1 - (x[:, [0]] - 1.0) ** 2,
@@ -467,11 +467,14 @@ def test_zero_model_validation_tolerance_is_rejected_before_any_callback(validat
         calls["rows"] += len(points)
         return -0.1 * points[:, 0] - 0.2 * points[:, 0]
 
-    for solve in (optimization_linear_programming, optimization_quadratic_programming):
+    for solve, start in (
+        (optimization_linear_programming, ()),
+        (optimization_quadratic_programming, ([0.5],)),
+    ):
         with pytest.raises(ValueError, match="validation_tolerance"):
             solve(
                 objective,
-                [0.5],
+                *start,
                 [0.0],
                 [1.0],
                 validate_model=validate,
@@ -492,7 +495,6 @@ def test_wrong_options_type_is_rejected_before_any_callback() -> None:
     with pytest.raises(TypeError, match="options must be SimplexOptions"):
         optimization_linear_programming(
             forbidden,
-            [0.5],
             [0.0],
             [1.0],
             options=ActiveSetOptions(),  # type: ignore[arg-type]
@@ -513,12 +515,12 @@ def test_wrong_options_type_is_rejected_before_any_callback() -> None:
 def test_numeric_affine_validation_rejects_a_deliberate_nonpolynomial_callback() -> None:
     """Independent validation rejects a sine callback given as an affine objective."""
     with pytest.raises(ValueError, match="objective_function"):
-        optimization_linear_programming(lambda x: np.sin(x[:, 0]), [0.5], [0.0], [2.0])
+        optimization_linear_programming(lambda x: np.sin(x[:, 0]), [0.0], [2.0])
 
 
 def test_callable_programs_support_absent_constraints_and_reject_nonmatching_models() -> None:
     """Bound-only callback programs solve, and a cubic objective fails the affine check."""
-    linear = optimization_linear_programming(lambda x: x[:, 0], [0.5], [0.0], [1.0])
+    linear = optimization_linear_programming(lambda x: x[:, 0], [0.0], [1.0])
     quadratic = optimization_quadratic_programming(
         lambda x: (x[:, 0] - 0.25) ** 2, [0.5], [0.0], [1.0]
     )
@@ -526,7 +528,7 @@ def test_callable_programs_support_absent_constraints_and_reject_nonmatching_mod
     np.testing.assert_allclose(linear.point, [0.0], atol=1e-8)
     np.testing.assert_allclose(quadratic.point, [0.25], atol=1e-8)
     with pytest.raises(ValueError, match="objective_function"):
-        optimization_linear_programming(lambda x: -(x[:, 0] ** 3), [0.5], [0.0], [2.0])
+        optimization_linear_programming(lambda x: -(x[:, 0] ** 3), [0.0], [2.0])
 
 
 @pytest.mark.parametrize("quadratic", [False, True])
@@ -614,9 +616,10 @@ def _counted_wrapper(
         return batch[:, 0] - 0.8, batch[:, 0] - 0.5
 
     solve = optimization_quadratic_programming if quadratic else optimization_linear_programming
+    start = ([0.5],) if quadratic else ()
     return solve(
         objective,
-        [0.5],
+        *start,
         [0.0],
         [1.0],
         constraints if constrained else None,
@@ -669,7 +672,8 @@ def test_callback_programs_probe_within_domain_and_report_all_model_work(
 
     # The active bound x <= 18 fixes the optimum of both -x and (x - 20)**2 on [10, 20].
     function = optimization_quadratic_programming if quadratic else optimization_linear_programming
-    result = function(objective, [15.0], [10.0], [20.0], constraint, validate_model=validate)
+    start = ([15.0],) if quadratic else ()
+    result = function(objective, *start, [10.0], [20.0], constraint, validate_model=validate)
     assert result.success
     np.testing.assert_allclose(result.point, [18.0], atol=1e-6)
     assert result.counts.objective == rows["objective"]
@@ -686,7 +690,6 @@ def test_callback_lp_qp_facades_and_history_controls() -> None:
 
     linear = optimization_linear_programming(
         lambda points: points[:, 0],
-        np.array([0.0]),
         np.array([0.0]),
         np.array([2.0]),
         lambda points: 1.0 - points[:, [0]],
@@ -877,7 +880,8 @@ def test_program_routes_check_the_validation_rows_before_any_callback(
             )
             return
         solve = optimization_quadratic_programming if quadratic else optimization_linear_programming
-        solve(objective, [0.5], [0.0], [1.0], validate_model=validate, probe_options=probes)
+        start = ([0.5],) if quadratic else ()
+        solve(objective, *start, [0.0], [1.0], validate_model=validate, probe_options=probes)
 
     if validate:
         message = "coefficient validation needs 4 rows, which exceeds max_evaluations (3)"

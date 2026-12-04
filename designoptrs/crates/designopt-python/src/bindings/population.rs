@@ -42,16 +42,20 @@ pub(super) fn population_options(
                 options.retain_populations = super::scalars::checked_extract(&value)?
             }
             "invalid_objective" => {
-                options.invalid_objective = match designopt_core::choice!(
-                    value.extract::<String>()?.as_str(),
-                    ["error", "positive-infinity", "reject"]
-                ) {
+                const POLICIES: &[&str] = &["error", "positive-infinity", "reject"];
+                let given = value.extract::<String>()?;
+                options.invalid_objective = match designopt_core::choice!(given.as_str(), POLICIES)
+                {
                     Some("error") => InvalidObjectivePolicy::Error,
                     Some("positive-infinity") => InvalidObjectivePolicy::PositiveInfinity,
                     Some("reject") => InvalidObjectivePolicy::Reject,
                     _ => {
                         return Err(PyValueError::new_err(
-                            "invalid_objective must be error, positive_infinity, or reject",
+                            designopt_core::choice_names::unknown_choice(
+                                "invalid_objective",
+                                &given,
+                                POLICIES,
+                            ),
                         ));
                     }
                 }
@@ -483,18 +487,22 @@ pub(super) fn scalar_options(
                     differential.crossover_probability = super::scalars::checked_extract(&value)?
                 }
                 ("differential-evolution", "crossover") => {
-                    differential.crossover = match designopt_core::choice!(
-                        value.extract::<String>()?.as_str(),
-                        ["whole-vector", "binomial"]
-                    ) {
-                        Some("whole-vector") => DifferentialCrossover::WholeVector,
-                        Some("binomial") => DifferentialCrossover::Binomial,
-                        _ => {
-                            return Err(PyValueError::new_err(
-                                "differential crossover must be whole_vector or binomial",
-                            ));
+                    const CROSSOVERS: &[&str] = &["whole-vector", "binomial"];
+                    let given = value.extract::<String>()?;
+                    differential.crossover =
+                        match designopt_core::choice!(given.as_str(), CROSSOVERS) {
+                            Some("whole-vector") => DifferentialCrossover::WholeVector,
+                            Some("binomial") => DifferentialCrossover::Binomial,
+                            _ => {
+                                return Err(PyValueError::new_err(
+                                    designopt_core::choice_names::unknown_choice(
+                                        "differential crossover",
+                                        &given,
+                                        CROSSOVERS,
+                                    ),
+                                ));
+                            }
                         }
-                    }
                 }
                 ("particle-swarm", "inertia") => {
                     swarm.inertia = super::scalars::checked_extract(&value)?

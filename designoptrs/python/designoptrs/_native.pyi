@@ -881,10 +881,6 @@ class CandidateRegion:
         """Return the region with finite evidence rows attached by its initialization or fixed-envelope rule."""
         ...
 
-    def evidence_classification_rows(self, samples: ArrayLike) -> int:
-        """Return the exact native classification-row cost before attaching finite evidence."""
-        ...
-
     def facet_deficits(self, samples: ArrayLike, *, tolerance: float | None=None) -> FloatArray:
         """Return the facet deficits of a hull region before aggregate ranking."""
         ...
@@ -1062,10 +1058,6 @@ class NativeEvaluator:
     @staticmethod
     def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None=None, precomputed_designs: ArrayLike | None=None, distance: Callable[[FloatArray, FloatArray], float] | None=None, distance_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, scorers: ScorerCallbacks | None=None, start_batch_row_metadata: StartBatchRowMetadata | None=None) -> NativeEvaluator:
         """Create a compensation evaluator: for each A-space row, search the bounded B-space for a valid design."""
-        ...
-
-    def evaluate(self, samples: ArrayLike) -> DesignEvaluation:
-        """Return checked deficits of finite rows."""
         ...
 
     def __call__(self, samples: ArrayLike) -> DesignEvaluation:
@@ -2673,7 +2665,7 @@ def recover_quadratic_program(objective: CoefficientFunction, lower: ArrayLike, 
     """Recover a `QuadraticProgram` from objective and constraint callbacks inside bounds."""
     ...
 
-def solve_linear_program_callbacks(objective: CoefficientFunction, initial_point: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, constraints: CoefficientFunction | None=None, options: CallbackProgramOptions | None=None, solver_options: SimplexOptions | None=None) -> LinearCallbackProgramResult:
+def solve_linear_program_callbacks(objective: CoefficientFunction, lower: ArrayLike, upper: ArrayLike, *, constraints: CoefficientFunction | None=None, options: CallbackProgramOptions | None=None, solver_options: SimplexOptions | None=None) -> LinearCallbackProgramResult:
     """Recover, optionally validate, and solve a callback linear program."""
     ...
 

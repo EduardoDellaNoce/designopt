@@ -482,9 +482,12 @@ def quality(session: nox.Session) -> None:
     session.run("python", "run_local_quality_checks.py", *session.posargs)
 
 
-@nox.session
-def tests(session: nox.Session) -> None:
+@nox.session(name="tests")
+def behavior_tests(session: nox.Session) -> None:
     """Run the behavior tests of ``run_all_tests.py`` in strict mode in a locked environment.
+
+    The function name stays outside the pytest ``test*`` pattern, so doctest collection of this file
+    does not run it as a test.
 
     Strict mode (``--fail-on-skips``) is defined in ``run_all_tests.py``. The session arguments
     go to the runner, for example to select test paths.

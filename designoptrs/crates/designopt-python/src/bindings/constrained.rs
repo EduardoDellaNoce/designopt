@@ -383,7 +383,7 @@ fn sequential_option(
                 super::programming::active_set_options(Some(value.cast::<PyDict>()?))?
         }
         // The SQP merit search policy: `kind` "golden-section" (the default when omitted) or
-        // "backtracking_search" for Armijo, with the controls of that policy.
+        // "backtracking-search" for Armijo, with the controls of that policy.
         "line_search_options" => {
             options.line_search_options = super::gradient::line_options(value.cast::<PyDict>()?)?
         }

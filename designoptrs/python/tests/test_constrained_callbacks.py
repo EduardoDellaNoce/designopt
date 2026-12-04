@@ -114,7 +114,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
         result = optimize_constrained("sqp", scalar, residuals,
             [0.0], DesignBox([-2.0], [2.0]), inequality_tolerances=[1e-6],
             callbacks={"gradient": gradient, "jacobian": jacobian,
-                "hessian": hessian, "hessian_model": "objective"})
+                "hessian": hessian, "hessian_model": "Objective"})  # type: ignore[typeddict-item]
         self.assertTrue(result["success"], result["message"])
         np.testing.assert_allclose(result["point"], [0.5], atol=2e-6)
         self.assertEqual(result["counts"]["objective"], objective_calls)

@@ -86,6 +86,12 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - `random_compatible_groups` returns the accepted groups with the new stop reason
   `"sampling-exhausted"` when the sampler finds no new group, instead of raising RuntimeError.
 - `CommonalityValidationResult.stop_reason` is typed `Literal["completed", "evaluation-budget"]`.
+- `optimization_linear_programming` takes no `initial_design` argument. The simplex never used it; pass the bounds after the objective.
+- Examples: the quadrotor cost fits (`motor_cost`, `frame_cost`, `esc_cost`, `battery_cost`, `propeller_cost`) take one vector of the property that sets the cost. `QuadrotorComponent.cost_column` names that property.
+- Examples: `car_crash_good_geometry` reports a zero-area good region (limit force equal to `E/(d1 + d2)`) with its own message instead of calling the region empty.
+- Examples: the disk figure of tutorial 2 states the disk validation count, not `validation_samples` of the sphere part.
+- Tooling: a `StageResult` built without a status derives it from the exit status and error, so a nonzero exit is never recorded as `passed`.
+- Tooling: the default security scan also covers the example sources.
 
 ## 0.1.0 - 2026-11-30
 

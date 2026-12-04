@@ -233,9 +233,9 @@ fn native_point_hulls_preserve_convex_geometry_and_reject_degeneracy() {
     );
 }
 
-/// Every empirical single-component cost matches its source-formula constant and ignores unused columns.
+/// Every empirical single-component cost reads its one cost column and matches its source-formula constant.
 #[test]
-fn empirical_costs_match_source_constants_and_ignore_unused_columns() {
+fn empirical_costs_read_the_cost_column_and_match_source_constants() {
     let designs = reference_quadrotor_design();
     let expected = [
         26.4725529883469,
@@ -254,15 +254,12 @@ fn empirical_costs_match_source_constants_and_ignore_unused_columns() {
         propeller_cost,
     ];
     for (component, expected) in QuadrotorComponent::all().into_iter().zip(expected) {
-        let first = component.first_column();
         let mut values = designs
-            .slice_axis(Axis(1), Slice::from(first..first + component.dimension()))
+            .column(component.first_column() + component.cost_column())
             .to_owned();
         let fit = fits[component.output_column()];
         close(fit(values.view()).unwrap()[0], expected);
-        values[[0, component.dimension() - 1]] *= 10.0;
-        close(fit(values.view()).unwrap()[0], expected);
-        values[[0, component.dimension() - 1]] = 0.0;
+        values[0] = 0.0;
         assert!(matches!(
             fit(values.view()),
             Err(DesignOptError::InvalidInput(_))
@@ -358,7 +355,7 @@ fn checked_inputs_and_numeric_failures_never_become_fake_feasibility() {
         .is_err()
     );
     assert!(matches!(
-        esc_cost(array![[1e6, 1.0]].view()),
+        esc_cost(array![1e6].view()),
         Err(DesignOptError::Numerical(_))
     ));
     let mut tiny = reference_quadrotor_design();

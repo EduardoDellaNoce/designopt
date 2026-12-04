@@ -153,25 +153,35 @@ def test_uav_compensation_run_folder_holds_the_figure_and_results(tmp_path: Path
 
 
 @pytest.mark.parametrize(
-    "keywords",
+    "keywords,error,match",
     [
-        {"n_runs": 0},
-        {"n_witness_samples": -1},
-        {"seed": 2**32},
-        {"compensation_max_evaluations": 0},
-        {"policy_maximum_optimizations": (1, 1)},
-        {"policy_maximum_optimizations": (-1, None, 3)},
-        {"n_preparation_starts": True},
-        {"feasibility_data_folder": "missing"},
-        {"show_figures": "yes"},
+        ({"n_runs": 0}, ValueError, r"^n_runs must"),
+        ({"n_witness_samples": -1}, ValueError, r"^n_witness_samples must"),
+        ({"seed": 2**32}, ValueError, r"^seed must"),
+        ({"compensation_max_evaluations": 0}, ValueError, r"^compensation_max_evaluations must"),
+        (
+            {"policy_maximum_optimizations": (1, 1)},
+            TypeError,
+            r"^policy_maximum_optimizations must",
+        ),
+        (
+            {"policy_maximum_optimizations": (-1, None, 3)},
+            ValueError,
+            r"^policy_maximum_optimizations\[0\] must",
+        ),
+        ({"n_preparation_starts": True}, TypeError, r"^n_preparation_starts must"),
+        ({"feasibility_data_folder": "missing"}, FileNotFoundError, r"^feasibility_data_folder is"),
+        ({"show_figures": "yes"}, TypeError, r"^show_figures must"),
     ],
 )
 def test_uav_compensation_rejects_invalid_settings_before_the_run_folder(
-    tmp_path: Path, keywords: dict[str, object]
+    tmp_path: Path, keywords: dict[str, object], error: type[Exception], match: str
 ) -> None:
-    """Each invalid setting raises before the run folder exists."""
+    """Each invalid setting raises its own named error before the run folder exists."""
     if "feasibility_data_folder" in keywords:
         keywords = {"feasibility_data_folder": tmp_path / "missing"}
-    with pytest.raises((TypeError, ValueError, FileNotFoundError)):
-        run(results_folder=tmp_path / "results", show_figures=False, **keywords)  # type: ignore[arg-type]
+    with pytest.raises(error, match=match):
+        # The invalid setting replaces show_figures=False, so no keyword repeats.
+        settings = {"show_figures": False, **keywords}
+        run(results_folder=tmp_path / "results", **settings)  # type: ignore[arg-type]
     assert not (tmp_path / "results").exists()

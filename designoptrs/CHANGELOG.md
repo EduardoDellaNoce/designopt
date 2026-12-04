@@ -62,6 +62,12 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Python `box_sso_defaults` includes `trimming.workers`.
 - Python `CandidateRegion.updated` and `region_trimming_candidates` have no `geometry_work`
   argument.
+- `solve_linear_program_callbacks` takes no `initial` argument, and the Python function and bridge operation take no `initial_point`. The simplex never used it.
+- Examples: the quadrotor cost fits (`motor_cost` and the others) take one `ArrayView1` of the property that sets the cost. `QuadrotorComponent::cost_column` names that property.
+- Examples: `car_crash_good_geometry` reports a zero-area good region (limit force equal to `E/(d1 + d2)`) with its own message instead of calling the region empty.
+- Python binding: choice errors list the canonical names (`backtracking-search`, `positive-infinity`, `whole-vector`, `ties-to-even`, `worst-case`, `line-search`, and others). `hessian_model` follows the choice-name rule, so `"Lagrangian"` is accepted. The direct-controls error names `method=sampling`.
+- Python stub: removed `CandidateRegion.evidence_classification_rows` and `NativeEvaluator.evaluate`, which the binding does not provide.
+- C++ example `lbfgs_callbacks` returns None at once when the evaluation ledger denies its probe.
 
 ## 0.1.0 - 2026-11-30
 

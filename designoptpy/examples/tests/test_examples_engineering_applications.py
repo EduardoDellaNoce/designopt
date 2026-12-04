@@ -174,6 +174,13 @@ def test_unreachable_crash_acceleration_limit_raises() -> None:
         car_crash_good_geometry([2000.0, 0.3, 0.3, 15.6], 1.0)
 
 
+def test_crash_acceleration_limit_at_the_equal_force_raises_zero_area() -> None:
+    """A limit force equal to ``E/(d1 + d2)`` leaves one good point and raises a zero-area error."""
+    with pytest.raises(ValueError, match="zero area"):
+        # E = 0.5 * 2 * 2**2 = 4 J and M = 2 * 1 = 2 N = E / (1 + 1): the good point is (2, 2).
+        car_crash_good_geometry([2.0, 1.0, 1.0, 2.0], 1.0)
+
+
 @pytest.mark.parametrize("count", [2, 5, 20, 101])
 def test_straight_bead_descent_is_grid_independent(count: int) -> None:
     """The straight-descent travel time is exact on every grid, despite the launch singularity."""

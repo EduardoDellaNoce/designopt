@@ -39,7 +39,7 @@ fn stale_scope_token_is_rejected_after_later_allocations() {
     drop(fresh);
 }
 
-/// Published error evidence never contains an array whose shape disagrees with its data.
+/// An adapter fault with an inconsistent evidence array publishes sanitized evidence that the getter returns.
 #[test]
 fn error_details_never_publish_inconsistent_arrays() {
     let _fixture = Fixture::new();
@@ -68,16 +68,14 @@ fn error_details_never_publish_inconsistent_arrays() {
     // SAFETY: error is live on this thread; details is a writable local slot.
     let code = unsafe { dopt_error_details(error.0, &mut details, ptr::null_mut()) };
     let details = ValueHandle(details);
-    if code == status::OK {
-        assert!(
-            Value::clone(&copy_value(details.0).unwrap())
-                .validate()
-                .is_ok(),
-            "published evidence violates the array contract"
-        );
-    } else {
-        assert!(details.0.is_null());
-    }
+    // The adapter path publishes sanitized evidence, so the getter succeeds.
+    assert_eq!(code, status::OK);
+    assert!(
+        Value::clone(&copy_value(details.0).unwrap())
+            .validate()
+            .is_ok(),
+        "published evidence violates the array contract"
+    );
 }
 
 struct MalformedEvidenceService;

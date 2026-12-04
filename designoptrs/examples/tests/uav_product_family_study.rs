@@ -11,8 +11,8 @@ use designopt_core::parallel::WorkerCount;
 use designopt_examples::applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
 use designopt_examples::uav_product_family::{
     EvaluationSeries, IndependentStart, UavStudyOptions, compensation_study, component_columns,
-    cost_summary, independent_designs, metaheuristic_study, preview_stored_designs, qualify_seeds,
-    solution_spaces,
+    component_unit_cost, cost_summary, independent_designs, metaheuristic_study,
+    preview_stored_designs, qualify_seeds, solution_spaces,
 };
 use designopt_examples::uav_seed_search::{UavSeedEvaluator, uav_problem, uav_variant_evaluator};
 use designopt_regions::{BoundingBoxRegion, Region};
@@ -574,4 +574,20 @@ fn shared_metaheuristic_assignments_keep_the_independent_choices() {
     };
     assert!(parallel.validate().is_err());
     assert!(study(&parallel).is_err());
+}
+
+/// A unit cost rejects an invalid coordinate that the cost fit does not read, and a short design.
+#[test]
+fn component_unit_cost_rejects_invalid_unread_coordinates() {
+    let motor = QuadrotorComponent::Motor;
+    for design in [
+        Array1::from(vec![2600.0, 48.0, f64::NAN]),
+        Array1::from(vec![2600.0, 48.0, 0.0]),
+        Array1::zeros(0),
+    ] {
+        assert!(matches!(
+            component_unit_cost(motor, design.view()),
+            Err(designopt_core::DesignOptError::InvalidInput(_))
+        ));
+    }
 }

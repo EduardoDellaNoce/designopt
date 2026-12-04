@@ -66,7 +66,6 @@ from designoptpy.point.results import (
 
 def optimization_linear_programming(
     objective_function: Callable[..., object],
-    initial_design: object,
     lower_bound: object,
     upper_bound: object,
     constraint_function: Callable[..., object] | None = None,
@@ -81,7 +80,7 @@ def optimization_linear_programming(
     """Recover an affine callback model and solve it with the dense two-phase simplex.
 
     The module docstring describes the four steps and the final callback check. The simplex
-    solves the recovered model independently of ``initial_design``. Its dense tableau grows with
+    needs no start design: Phase I finds its own feasible vertex. Its dense tableau grows with
     rows times columns, so this route is slow for large programs. Solve a large coefficient model
     with :func:`~designoptpy.point.solve_linear_program`, the HiGHS adapter.
     :func:`~designoptpy.point.simplex` describes the simplex statuses, checks, and evidence.
@@ -91,11 +90,8 @@ def optimization_linear_programming(
     objective_function : Callable[..., object]
         Scalar callback ``objective_function(points, **objective_options)`` with one design per
         row, assumed affine in the design variables.
-    initial_design : object
-        One design inside the bounds. The function uses it only to check the design width and the
-        bounds; it does not seed the simplex or select the probes.
     lower_bound, upper_bound : object
-        Lower and upper bound of each variable.
+        Lower and upper bound of each variable. Their length sets the design width.
     constraint_function : Callable[..., object] | None
         Constraint callback that returns the inequality and equality values, or None.
     objective_options, constraint_options : Mapping[str, object] | None
@@ -130,21 +126,16 @@ def optimization_linear_programming(
     TypeError
         ``options`` is not SimplexOptions, or ``probe_options`` is not CoefficientProbeOptions.
     ValueError
-        The design, bounds, callback outputs, or ``validation_tolerance`` are invalid, or step 2
+        The bounds, callback outputs, or ``validation_tolerance`` are invalid, or step 2
         rejects the model. Also, a recovery needs more probe rows than ``max_evaluations``, or
         ``validate_model`` is True and ``max_evaluations`` is below 4; these checks raise before
         any callback runs.
     """
 
-    initial = as_float_array(initial_design, name="initial_design").reshape(-1)
     bounds = Bounds(
         as_float_array(lower_bound, name="lower_bound"),
         as_float_array(upper_bound, name="upper_bound"),
     )
-    if initial.size != bounds.dimension:
-        raise ValueError("initial_design and bounds have incompatible dimensions.")
-    if not bool(bounds.contains(initial)[0]):
-        raise ValueError("initial_design must lie inside the supplied bounds.")
     if options is not None and not isinstance(options, SimplexOptions):
         raise TypeError("options must be SimplexOptions or None.")
     simplex_options = SimplexOptions() if options is None else options

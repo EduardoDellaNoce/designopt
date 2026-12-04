@@ -26,6 +26,9 @@ use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// Canonical line-search kinds of [`line_options`].
+const LINE_SEARCH_KINDS: &[&str] = &["golden-section", "backtracking-search"];
+
 /// Read a line-search dictionary: `kind` ("golden-section" or "backtracking-search") and its controls.
 ///
 /// An omitted control keeps its default. An unknown key raises `ValueError`.
@@ -35,7 +38,7 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
         .map(|value| value.extract())
         .transpose()?
         .unwrap_or_else(|| "golden-section".into());
-    match designopt_core::choice!(kind.as_str(), ["golden-section", "backtracking_search"]) {
+    match designopt_core::choice!(kind.as_str(), LINE_SEARCH_KINDS) {
         Some("golden-section") => {
             let mut options = GoldenSectionOptions::default();
             for (key, value) in dictionary {
@@ -71,7 +74,7 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
             }
             Ok(LineSearchOptions::GoldenSection(options))
         }
-        Some("backtracking_search") => {
+        Some("backtracking-search") => {
             let mut options = BacktrackingOptions::default();
             for (key, value) in dictionary {
                 let name: String = key.extract()?;
@@ -103,7 +106,11 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
             Ok(LineSearchOptions::Armijo(options))
         }
         _ => Err(PyValueError::new_err(
-            "line_search.kind must be golden-section or backtracking_search",
+            designopt_core::choice_names::unknown_choice(
+                "line_search.kind",
+                &kind,
+                LINE_SEARCH_KINDS,
+            ),
         )),
     }
 }

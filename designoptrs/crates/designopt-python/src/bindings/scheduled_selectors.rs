@@ -1,19 +1,19 @@
 //! Bind `ScheduledSelector`, the regional sampler configuration of scheduled learning requests.
 
-use super::acquisition::{PyResponseLimits, optimizer_options};
+use super::acquisition::PyResponseLimits;
 use super::bayesian_learning::{require_callable, sample_box};
 use super::learning_workflow::callback_result;
 use super::scalars::checked_extract;
 use super::surrogate::PyPrediction;
-use super::surrogate_optimal_sampling::python_optimizer;
+use super::surrogate_optimal_sampling::{optimal_options, python_optimizer};
 use super::surrogate_sampling::{line_options, pool_options};
 use super::{RealArray1, RealArray2};
 use designopt_core::{DesignBox, Result};
 use designopt_surrogate::{
     LearningWorkflowSelection, LineSearchSamplingOptions, OptimalSamplingCallbacks,
     OptimalSamplingOptions, Prediction, RaySamplingCallbacks, RegionalPoolOptions,
-    RegionalSamplingMode, ResponseLimits, SamplingAcquisitionProblem, SamplingNonconvergence,
-    ScheduledRegionalRequest, ScheduledRegionalSelector,
+    RegionalSamplingMode, ResponseLimits, SamplingAcquisitionProblem, ScheduledRegionalRequest,
+    ScheduledRegionalSelector,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -67,44 +67,6 @@ pub(super) struct PyScheduledSelector {
     optimizer: Option<Py<PyAny>>,
 }
 
-/// Read the options of the "optimal" method; `sample_limit_optimal_acquisition` documents the keys.
-fn optimal_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<OptimalSamplingOptions> {
-    let mut options = OptimalSamplingOptions::default();
-    if let Some(dictionary) = dictionary {
-        for (key, value) in dictionary {
-            let name: String = key.extract()?;
-            match name.as_str() {
-                "trial_count" => options.trial_count = checked_extract(&value)?,
-                "exploration_factor" => options.exploration_factor = checked_extract(&value)?,
-                "optimizer" => {
-                    options.optimizer = optimizer_options(Some(value.cast::<PyDict>()?))?
-                }
-                "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
-                "nonconvergence" => {
-                    options.nonconvergence = match designopt_core::choice!(
-                        value.extract::<String>()?.as_str(),
-                        ["use-candidate", "error"]
-                    ) {
-                        Some("use-candidate") => SamplingNonconvergence::UseCandidate,
-                        Some("error") => SamplingNonconvergence::Error,
-                        _ => {
-                            return Err(PyValueError::new_err(
-                                "nonconvergence must be use_candidate or error",
-                            ));
-                        }
-                    }
-                }
-                _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown optimal-sampling option: {name}"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(options)
-}
-
 #[pymethods]
 impl PyScheduledSelector {
     /// Check the method, its controls, and the callables.
@@ -137,7 +99,8 @@ impl PyScheduledSelector {
                 require_callable(callback.bind(py), name)?;
             }
         }
-        let settings = match designopt_core::choice!(method, ["random", "line-search", "optimal"]) {
+        const METHODS: &[&str] = &["random", "line-search", "optimal"];
+        let settings = match designopt_core::choice!(method, METHODS) {
             Some("random") => {
                 if ray_count.is_some()
                     || start_selector.is_some()
@@ -161,7 +124,7 @@ impl PyScheduledSelector {
                     || optimizer.is_some()
                 {
                     return Err(PyValueError::new_err(
-                        "line_search selectors accept ray_count, line-search options, start_selector, and direction_sampler",
+                        "line-search selectors accept ray_count, line-search options, start_selector, and direction_sampler",
                     ));
                 }
                 SelectorSettings::LineSearch {
@@ -185,7 +148,7 @@ impl PyScheduledSelector {
             }
             _ => {
                 return Err(PyValueError::new_err(
-                    "method must be random, line_search, or optimal",
+                    designopt_core::choice_names::unknown_choice("method", method, METHODS),
                 ));
             }
         };

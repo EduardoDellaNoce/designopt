@@ -163,17 +163,21 @@ pub(super) fn with_callbacks<T>(
                 .map(Option::flatten)
                 .map(|value| value.filter(|value| !value.is_none()))
         };
-        let model = match get("hessian_model")?
+        const HESSIAN_MODELS: &[&str] = &["lagrangian", "objective"];
+        let given = get("hessian_model")?
             .map(|value| value.extract::<String>())
             .transpose()?
-            .as_deref()
-            .unwrap_or("lagrangian")
-        {
-            "lagrangian" => ConstrainedHessianModel::Lagrangian,
-            "objective" => ConstrainedHessianModel::Objective,
+            .unwrap_or_else(|| "lagrangian".into());
+        let model = match designopt_core::choice!(given.as_str(), HESSIAN_MODELS) {
+            Some("lagrangian") => ConstrainedHessianModel::Lagrangian,
+            Some("objective") => ConstrainedHessianModel::Objective,
             _ => {
                 return Err(PyValueError::new_err(
-                    "hessian_model must be lagrangian or objective",
+                    designopt_core::choice_names::unknown_choice(
+                        "hessian_model",
+                        &given,
+                        HESSIAN_MODELS,
+                    ),
                 ));
             }
         };

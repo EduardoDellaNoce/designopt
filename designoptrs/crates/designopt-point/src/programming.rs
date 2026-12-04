@@ -4601,26 +4601,23 @@ pub fn recover_quadratic_program(
 
 /// Recover, validate, and solve a linear program given by callbacks.
 ///
-/// The [module docs](self#callback-programs) describe the steps. `initial` must be a finite design
-/// inside `bounds`; the function checks it but does not use it as a simplex start. The final
-/// constraint check uses the coordinate-scale allowance of the simplex method.
+/// The [module docs](self#callback-programs) describe the steps. The simplex method needs no start
+/// design: its Phase I finds a feasible vertex. `bounds` sets the design width. The final constraint
+/// check uses the coordinate-scale allowance of the simplex method.
 ///
 /// # Errors
 ///
-/// Returns `InvalidInput` when `initial` has a wrong length, a non-finite entry, or an entry
-/// outside `bounds`, and the errors of [`recover_linear_program`] and [`solve_linear_program`].
+/// The errors of [`recover_linear_program`] and [`solve_linear_program`].
 /// Returns `Evaluation` when the final constraint callback row has other group widths or a NaN
 /// residual.
 pub fn solve_linear_program_callbacks(
     objective: &mut dyn CoefficientFunction,
     mut constraints: Option<&mut dyn CoefficientFunction>,
-    initial: ArrayView1<'_, f64>,
     bounds: &ProgramBounds,
     callback_options: &CallbackProgramOptions,
     solver_options: &SimplexOptions,
 ) -> Result<CallbackProgramResult<LinearProgram>> {
     let started = Instant::now();
-    validate_callback_initial(initial, bounds)?;
     solver_options.validate()?;
     let recovery = recover_linear_program(
         objective,
