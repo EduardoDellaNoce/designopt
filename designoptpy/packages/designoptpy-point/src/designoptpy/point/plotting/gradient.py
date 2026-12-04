@@ -1,15 +1,26 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Draw local optimization steps and recorded line-search evaluations.
+"""Plot gradient steps and recorded line searches.
 
-Gradient views show derivative norms, derivative vectors, search directions, and accepted
-trajectories. Line-search views show the trial steps of one saved search.
-The detailed view distinguishes saved trial phases, selected steps, and failed no-motion fallbacks.
-Animations update saved evidence. Optional background curves evaluate the stored objective or merit
-callback.
+Gradient views show gradient norms, gradient vectors, search directions, and the accepted path.
+Line-search views show the trial steps of one recorded search. The plots use recorded evidence.
+Optional backgrounds evaluate the plotted scalar again; :mod:`designoptpy.point.plotting.base`
+describes these landscapes.
 
-Here, feasible means that the configured optimization constraints are satisfied.
+A gradient points in the direction of the steepest local increase. A descent method builds a
+search direction that seeks decrease. Curvature, conjugacy, and bound projection can make this
+direction differ from the negative gradient. A raw gradient can stay nonzero at a
+bound-constrained optimum, because the box blocks descent. Projected stationarity tests only the
+directions that stay inside the box. A gradient norm is therefore diagnostic evidence, not an
+optimality certificate.
+
+A line search tries step sizes along the search direction. Bracketing finds an interval that
+holds an acceptable step, sectioning refines that interval, and backtracking shrinks the step
+until it gives sufficient decrease (the Armijo condition). No phase means that a trial
+was accepted. A search that meets its criterion accepts its selected step. A rejected search,
+for example failed backtracking or a golden-section step without decrease, keeps the design
+unchanged: a no-motion fallback with step zero.
 """
 
 from __future__ import annotations
@@ -81,54 +92,40 @@ from .base import (
 
 
 def _gradient_iterations(result: OptimizationResult) -> tuple[GradientIteration, ...]:
-    """Return retained gradient iteration records in history order.
-
-    The function filters the retained history by ``GradientIteration`` type and preserves record
-    order.
-
-    Parameters
-    ----------
-    result : OptimizationResult
-        Result with retained history, which can contain other iteration-record types.
-
-    Returns
-    -------
-    tuple[GradientIteration, ...]
-        Matching retained gradient records in history order. Empty history returns an empty tuple.
-    """
+    """Return the ``GradientIteration`` records of the retained history, in history order."""
     return tuple(item for item in result.history if isinstance(item, GradientIteration))
 
 
 @_close_new_figures_on_error
 def plot_gradients(result: OptimizationResult) -> PlotResult:
-    """Plot gradient norms and accepted step sizes for a local result.
+    """Plot the Euclidean gradient norms and the accepted step sizes of a gradient-based result.
+
+    Both panels use the recorded iteration numbers across. The gradient of iteration ``k`` is the
+    gradient at the start of that step, before the design update. A panel uses a logarithmic axis
+    when its values are positive and span more than two decades, so late, small values stay
+    visible.
 
     Parameters
     ----------
     result : OptimizationResult
-        Local result whose history contains ``GradientIteration`` gradient
-        vectors and accepted step sizes.
+        Result whose history holds ``GradientIteration`` records with finite gradients, one entry
+        per design variable. A solver keeps them with ``retain_derivatives``.
 
     Returns
     -------
     PlotResult
-        Figure with gradient-norm and accepted-step-size axes.
+        Figure with a gradient-norm panel and an accepted-step-size panel.
+
+    Raises
+    ------
+    ValueError
+        The history has no gradient record, or a gradient is missing or not finite.
 
     Notes
     -----
-    The function filters retained records to gradient iterations. It plots Euclidean gradient
-    norms and accepted line-search step sizes against their recorded iteration numbers. The
-    gradient of iteration ``k`` is the gradient at the start of that step, so the label says
-    "at the step start". A
-    panel uses a logarithmic axis when its positive values span more than two decades, so
-    late, small values stay visible. Above 40 records the markers are dropped, and even and
-    odd iterations become two lines (solid and dashed): a step size or norm that alternates
-    from one iteration to the next, as in the zig-zag of steepest descent, then shows as two
-    separate curves instead of a solid band. Each
-    gradient belongs to its record starting_point, before the accepted design update. A raw gradient
-    can remain nonzero at a bound-constrained optimum because the box blocks descent. Projected
-    stationarity tests only feasible descent directions. The norm curve is diagnostic evidence, not
-    an optimality certificate.
+    Above 40 records, the markers are dropped and even and odd iterations become two lines (solid
+    and dashed). A value that alternates from step to step, as in the zig-zag of steepest descent,
+    then shows as two curves instead of a solid band.
     """
 
     gradient_steps = _gradient_iterations(result)
@@ -198,34 +195,35 @@ def plot_gradients(result: OptimizationResult) -> PlotResult:
 def plot_line_search(
     result: OptimizationResult, iteration: int = -1, *, ax: Axes | None = None
 ) -> PlotResult:
-    """Plot all objective samples made by one recorded line search.
+    """Plot the objective samples of one recorded line search against their step sizes.
+
+    The markers are colored by trial order, from light (first) to dark (last), and a thin dotted
+    line joins them in trial order. A dashed line marks the selected design-update step. It is
+    green, with a green circle at the accepted design, when the line-search criterion holds, and
+    grey otherwise, for example for a no-motion fallback. A missing objective value is not drawn.
+    :func:`plot_point_line_search_progress` shows the phases of the search.
 
     Parameters
     ----------
     result : OptimizationResult
-        Local result containing ``GradientIteration`` records with line-search traces.
+        Result whose history holds ``GradientIteration`` records with line-search traces.
     iteration : int
-        Index into the retained gradient iterations; negative indices follow
-        Python indexing: -1 selects the last record, -2 selects the second-last, and so on.
+        Index into the retained gradient records, with Python indexing: -1 is the last record.
     ax : Axes | None
-        Axes that receive the plot. ``None`` creates a new figure with one axes.
+        Axes that receive the plot, without a legend. None creates a figure with one axes and a
+        legend.
 
     Returns
     -------
     PlotResult
-        Figure with sampled objective values and the selected design-update step reference line.
+        Figure and the axes of the plot.
 
-    Notes
-    -----
-    The function selects one retained gradient iteration with ordinary Python indexing. It draws
-    stored trial objective values against step sizes as markers whose color gives the trial
-    order, from light (first) to dark (last), joined by a thin dotted line in trial order. A
-    dashed line marks the selected design-update step: green, with a green circle at the
-    accepted design, when the line-search criterion holds, and grey otherwise.
-    The dashed reference does not certify that the line-search criterion was satisfied. A failed
-    search can select a zero step as a no-motion fallback. Missing objective evidence becomes
-    ``NaN`` and is not drawn as a numeric sample. Use :func:`plot_point_line_search_progress` for
-    phase and completion distinctions.
+    Raises
+    ------
+    ValueError
+        The history has no gradient record, or the selected record has no line-search trace.
+    IndexError
+        ``iteration`` is outside the retained gradient records.
     """
 
     gradient_steps = _gradient_iterations(result)
@@ -301,24 +299,7 @@ def plot_line_search(
 
 
 def _plot_spatial_line(axis: Axes, points: np.ndarray, options: Mapping[str, object]) -> Line2D:
-    """Create a two- or three-dimensional line for spatial optimization data.
-
-    The function uses two coordinate columns for ordinary axes or three columns for spatial axes.
-
-    Parameters
-    ----------
-    axis : Axes
-        Target axes. Three-coordinate data require Axes3D.
-    points : np.ndarray
-        Real path coordinates, shape (n_points, 2) or (n_points, 3).
-    options : Mapping[str, object]
-        Matplotlib line keyword properties.
-
-    Returns
-    -------
-    Line2D
-        Created line, including a three-dimensional line when points have three columns.
-    """
+    """Draw a line through points with two or three columns; three columns require ``Axes3D``."""
     if points.shape[1] == 2:
         return axis.plot(points[:, 0], points[:, 1], **cast(dict[str, Any], dict(options)))[0]
     assert isinstance(axis, Axes3D)
@@ -334,24 +315,7 @@ def _plot_spatial_line(axis: Axes, points: np.ndarray, options: Mapping[str, obj
 
 
 def _set_spatial_line(line: Line2D, points: np.ndarray) -> None:
-    """Update a two- or three-dimensional line with sample coordinates.
-
-    The function replaces x and y data. If points have three columns, it also replaces the z
-    data.
-
-    Parameters
-    ----------
-    line : Line2D
-        Existing line with a matching two- or three-dimensional interface.
-    points : np.ndarray
-        Replacement real coordinates, shape (n_points, 2) or (n_points, 3).
-
-    Returns
-    -------
-    None
-        The function updates the line in place. Three-coordinate data also replace its z
-        values.
-    """
+    """Replace the data of a line with points of two or three columns."""
     line.set_data(points[:, 0], points[:, 1])
     if points.shape[1] == 3:
         cast(Any, line).set_3d_properties(points[:, 2])
@@ -363,30 +327,27 @@ def _spatial_quiver(
     delta: np.ndarray,
     options: Mapping[str, object],
 ) -> Artist:
-    """Draw one two- or three-dimensional vector at a sample point.
+    """Draw one arrow from ``start`` with the displacement ``delta``, in data units.
 
-    The function uses coordinate-unit scaling in two dimensions and unnormalized vectors in
-    three dimensions.
-    The vector components therefore retain the requested plotted lengths.
-
-    A quiver plot draws vector arrows at sample coordinates.
-    Keeping coordinate-unit scaling makes arrow lengths represent the supplied components.
+    Two-dimensional arrows use ``angles="xy"``, ``scale_units="xy"``, and ``scale=1``, and
+    three-dimensional arrows use ``normalize=False``. The drawn arrow therefore has the length of
+    ``delta``. Caller ``options`` replace these keywords.
 
     Parameters
     ----------
     axis : Axes
-        Target axes. Three-coordinate vectors require Axes3D.
+        Target axes; three-coordinate vectors require ``Axes3D``.
     start : np.ndarray
-        Real arrow-origin vector with shape (2,) or (3,).
+        Arrow origin, shape (2,) or (3,).
     delta : np.ndarray
-        Real arrow-displacement vector with the same shape as start.
+        Arrow displacement, the shape of ``start``.
     options : Mapping[str, object]
-        Matplotlib quiver properties compatible with the selected dimensional interface.
+        Matplotlib quiver keywords.
 
     Returns
     -------
     Artist
-        Arrow artist whose origin and displacement use the supplied coordinate units.
+        The arrow.
     """
     if start.size == 2:
         keyword_options = _artist_options(
@@ -421,12 +382,14 @@ def _frame_arrow_scales(
     vectors: tuple[np.ndarray, np.ndarray],
     bound_spans: np.ndarray,
 ) -> tuple[float, float]:
-    """Return the drawing multipliers of the gradient and search-direction arrows of one step.
+    """Return the drawing multipliers of the gradient and the search direction of one step.
+
+    The ``arrow_scale`` parameter of :func:`plot_point_gradient_progress` explains the choice.
 
     Parameters
     ----------
     requested : float | None
-        Finite multiplier of the caller for both arrows, or None for automatic multipliers.
+        Finite multiplier of both arrows, or None for automatic multipliers.
     step : np.ndarray
         Step displacement (end minus start), shape (n_variables,).
     vectors : tuple[np.ndarray, np.ndarray]
@@ -437,19 +400,10 @@ def _frame_arrow_scales(
     Returns
     -------
     tuple[float, float]
-        Multipliers of the gradient and of the search direction. A given ``requested`` applies to
-        both. Otherwise each multiplier draws its vector as long as the step; for a zero step, as
-        long as one tenth of the smallest finite bound span (1 when no span is finite). A zero
-        or nonfinite vector gets 1.
-
-    Notes
-    -----
-    A fixed multiplier fails across a run: an early direction can be thousands of times longer
-    than a late step, so the local view either loses the step or the arrow. The gradient and the
-    search direction can also differ in length by orders of magnitude (conjugate gradient and
-    quasi-Newton directions include curvature), so one shared multiplier hides the shorter
-    arrow. The automatic multipliers therefore show directions only, each at the length of the
-    step; the legend states the vector norms.
+        Multipliers of the gradient and of the search direction. A ``requested`` value applies to
+        both. Otherwise each multiplier draws its vector as long as the step, or, for a zero step,
+        as long as one tenth of the smallest finite positive bound span (1 when there is none). A
+        zero or nonfinite vector gets 1.
     """
     if requested is not None:
         return float(requested), float(requested)
@@ -484,91 +438,85 @@ def plot_point_gradient_progress(
     animation_options: AnimationOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot recorded gradients, search directions, and accepted design points.
+    """Plot the recorded gradients, search directions, and accepted designs of a local run.
+
+    The left panel is a local view of one step. It shows the gradient (purple arrow, named by the
+    gradient symbol) and the search direction (blue arrow, named ``d``) at the step start (open
+    circle), and the step end (dark circle). Its limits follow the step and its arrows, with equal
+    scaling of all coordinates (a cubic box for three variables). With a contour, grey marks the
+    space outside the bounds, where the field ends. The right panel shows the accepted path through
+    the shown step, from the start (open circle) to the final design (dark diamond). For two
+    variables, a dashed box on it marks the window of the local view, at least 3 % of the span wide.
+    A static figure shows the last retained step; an animation shows one step per frame.
 
     Parameters
     ----------
     result : OptimizationResult
-        Two- or three-variable local result containing ``GradientIteration``
-        gradients, search directions, and accepted points.
+        Result with two or three design variables whose history holds ``GradientIteration``
+        records with gradients and search directions.
     optimization_method : str
-        Method label displayed in the figure. No solver is executed.
+        Method name in the figure title. No solver runs.
     design_variable_names : tuple[str, ...] | None
-        Labels for the plotted design coordinates.
+        One axis label per design variable, or None for ``$x_{1}$``, ``$x_{2}$``, and so on.
     arrow_scale : float | None
-        Finite multiplier for both stored gradient and search-direction vectors, so their
-        lengths stay comparable. None (the default) shows directions only: each arrow is drawn
-        as long as the step (one tenth of the smallest bound span for a zero step), and the
-        legend states the norms of both vectors. Gradient and search direction can differ in
-        length by orders of magnitude, so a shared multiplier can hide the shorter arrow.
+        Finite multiplier of both the gradient and the search direction, so that their drawn
+        lengths stay comparable. None draws each arrow as long as the step (one tenth of the
+        smallest finite bound span for a zero step), and the legend states the norms of both
+        vectors. Tradeoff: one multiplier keeps the length ratio, but it can hide an arrow. The
+        gradient and the search direction can differ in length by orders of magnitude, and an
+        early direction can be thousands of times longer than a late step. The scale changes only
+        the drawing, not the stored vectors or the method step.
     show_contour : bool
-        Whether to draw the objective contour background.
+        True draws the landscape background, for two variables only.
     contour_levels : int | Sequence[float]
-        Positive number of contour levels, or the level values in increasing order, as
-        Matplotlib ``contour`` accepts them.
+        Number of contour levels, placed at value quantiles of the landscape, or increasing level
+        values.
     contour_resolution : int
-        Number of grid samples per plotted design dimension, at least two. The landscape costs
+        Grid nodes per design coordinate, at least two. The landscape costs
         ``contour_resolution**2`` callback rows. A ``landscape_grid`` replaces it.
     contour_use_design_space_limits : bool
-        Evaluate contours over problem bounds instead of history limits. A ``landscape_grid``
-        replaces it.
+        True spans the landscape over the bounds; False over the recorded history. A
+        ``landscape_grid`` replaces it.
     max_landscape_evaluations : int | None
-        Largest number of landscape grid points, nonnegative, checked before any objective
-        call: ``contour_resolution**2``, or the points of ``landscape_grid``. Default
-        1,000,000; None removes the cap.
+        Largest number of landscape grid points (``contour_resolution**2``, or the points of
+        ``landscape_grid``), nonnegative, checked before any callback. None removes the cap.
     landscape_batch_size : int | None
-        Largest number of grid rows per objective call, positive. Rows are evaluated in
-        consecutive blocks; the values do not depend on the block size. None (the default)
-        evaluates the grid in one call.
+        Largest number of grid rows per callback call, positive. None evaluates the grid in one
+        call. The values do not depend on the batch size.
     landscape_grid : LandscapeGrid | None
-        Prepared landscape of coordinates ``(0, 1)`` with values from
-        :func:`objective_landscape`, drawn instead of evaluating the objective (two variables
-        only). None (the default) evaluates the grid.
+        Prepared landscape of coordinates ``(0, 1)`` from :func:`objective_landscape`, drawn
+        without an objective call. None evaluates the grid.
     use_design_space_as_axis_limits : bool
-        Use problem bounds instead of observed data to set axis limits.
-        Observed limits pad the recorded path by 0.05 design units on each side.
+        True sets the axis limits from the bounds; False from the recorded path, padded by 0.05
+        design units on each side.
     style_options : ProgressStyleOptions | None
-        Overrides for contours, paths, points, gradient arrows, and search arrows.
+        Overrides for the contours, the path, the markers, and the arrows.
     animate : bool
-        Whether to return an animated rather than static rendering.
+        True returns an animation controller instead of a static plot.
     animation_options : AnimationOptions | None
-        Frame rate, slider, export, and pause controls when animated.
+        Frame rate, slider, export, and pause options of an animation.
     plot_options : PlotOptions | None
-        Static grid, title, figure-size, save, and close controls.
+        Styling and export of a static figure.
 
     Returns
     -------
     PlotResult | AnimationController
-        Static iteration/detail and accepted-path axes, or a controller stepping
-        through gradient and search-direction vectors.
+        The local-view axes and the path axes, or a controller with one frame per retained
+        gradient record.
+
+    Raises
+    ------
+    TypeError
+        A landscape option has the wrong type.
+    ValueError
+        The history has no gradient record or lacks gradients or search directions, the problem
+        does not have two or three variables, ``arrow_scale`` is not finite, or the landscape is
+        invalid or larger than ``max_landscape_evaluations`` (see :func:`objective_landscape`).
 
     Notes
     -----
-    The detail panel is a local view: its limits follow the current step and its arrows, with
-    equal scaling of all coordinates (a cubic box for three variables), and grey marks the space
-    outside the bounds where the objective field ends.
-    The detail panel draws each stored gradient (purple arrow, named by its gradient symbol) and
-    search direction (blue arrow, named ``d``)
-    at the starting point of one step (open circle), with the dashed step to its end point (dark
-    circle). The path panel reveals accepted points through the selected frame, from the start
-    (open circle) to the final design (dark diamond). Above 40 accepted points the markers
-    become small and the path line thin. A gradient measures local scalar
-    increase; the method builds a direction to seek decrease. Curvature, conjugacy, and bound
-    projection can make that direction differ from the negative gradient. Display scaling changes
-    arrow lengths, not their stored values or the method step. A nonzero raw gradient can remain at
-    a bound-constrained optimum when the box blocks descent. Feasible or projected stationarity,
-    rather than raw-gradient length alone, tests those allowed directions. Optional contours apply
-    only to two-variable problems. Backgrounds prefer the saved ``result.merit_function`` and
-    otherwise evaluate the problem objective. A merit value combines objectives into one scalar and
-    applies the saved constraint penalty policy. See
-    :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
-    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
-    Background evaluations can call user callbacks again; they do not alter completed solver counts.
-    Unavailable landscape values (``+inf``) are masked and hatched in grey, with the legend entry
-    "objective unavailable"; NaN, ``-inf``, or a landscape without a finite value raises
-    ``ValueError``. A landscape larger than ``max_landscape_evaluations`` raises
-    ``ValueError`` before any objective call.
-    The method name labels the figure; it does not start a solver.
+    Above 40 accepted designs, the path line is thinner, and markers show only about ten landmark
+    designs, so that overlapping markers do not hide the route.
     """
 
     landscape = _landscape_settings(
@@ -598,24 +546,7 @@ def plot_point_gradient_progress(
     def marker_style(
         marker: str, size: float, face: object, edge: object, label: str
     ) -> dict[str, object]:
-        """Return the default style of one marker series without a connecting line.
-
-        Parameters
-        ----------
-        marker : str
-            Matplotlib marker shape.
-        size : float
-            Marker size in points.
-        face, edge : object
-            Matplotlib colors for the marker fill and edge.
-        label : str
-            Legend label for the marker.
-
-        Returns
-        -------
-        dict[str, object]
-            Line-style keyword dictionary for a marker with no connecting line.
-        """
+        """Return the line keywords of one marker series without a connecting line."""
         return {
             "marker": marker,
             "markersize": size,
@@ -862,26 +793,7 @@ def plot_point_gradient_progress(
         )
 
         def update(frame: int) -> tuple[Artist, ...]:
-            """Draw the recorded data for one animation frame.
-
-            Parameters
-            ----------
-            frame : int
-                Zero-based (first index is 0) animation frame index.
-
-            Returns
-            -------
-            tuple[Artist, ...]
-                Point, step, and newly drawn gradient/search-direction artists.
-
-            Notes
-            -----
-            The callback selects one retained transition and places derivative arrows at its
-            saved starting point. It replaces the previous arrows and reveals the accepted path
-            through this transition. The frame index selects evidence; the record's iteration
-            number identifies completed work. This callback stays nested because it shares the
-            figure artists and current arrow list.
-            """
+            """Draw gradient step ``frame`` and the accepted path through it; return the artists."""
             for artist in vector_artists:
                 artist.remove()
             vector_artists.clear()
@@ -1084,67 +996,63 @@ def plot_point_line_search_progress(
     animation_options: AnimationOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot or animate one complete line-search evaluation trace.
+    """Plot or animate the trials of one recorded line search, by phase.
+
+    The module docstring explains the phases and the no-motion fallback. Each phase has its own
+    item color and marker: bracketing trials are cyan circles, sectioning trials yellow squares,
+    backtracking trials (Armijo records included) purple downward triangles, and other saved
+    phases grey diamonds under their own names. Faint dotted vertical lines mark every trial step.
+    A missing objective value is not drawn. The selected step is drawn apart from its phase:
+
+    - criterion met: a large green circle and a green dashed reference line;
+    - criterion unmet: a large open green circle and a grey reference line;
+    - no-motion fallback: a red cross and a grey reference line, because the search rejected its
+      trials.
+
+    An animation reveals one trial per frame, rings the newest trial, and names its phase in the
+    legend title. The reference line stays on every frame, and its legend entry ends in
+    "(end result)".
 
     Parameters
     ----------
     result : OptimizationResult
-        Local result whose ``GradientIteration`` history contains line-search evaluations.
+        Result whose history holds ``GradientIteration`` records with line-search traces.
     iteration : int
-        Index into retained gradient iterations. Negative indices count from the end.
+        Index into the retained gradient records, with Python indexing: -1 is the last record.
     ax : Axes | None
-        Axes that receive the plot. ``None`` creates a new figure with one axes.
-        An animation adds its slider to the figure that owns ``ax``.
+        Axes that receive the plot; they keep the font of the caller. An animation adds its slider
+        to their figure. None creates a figure in the package style.
     plot_objective_value_along_line : bool
-        Draw a discretized objective curve along the selected search direction.
+        True draws the plotted scalar along the search direction, from step zero to the largest
+        trial or selected step. The curve calls the callbacks again (see
+        :mod:`designoptpy.point.plotting.base`), and every value must be finite.
     objective_value_along_line_discretization : int
-        Number of curve samples; must be at least two.
+        Number of curve samples, at least two.
     pause_between_frames : bool
-        Pause ``1 / frames_per_second`` seconds after each interactive step, that is a slider
-        change or an explicit ``set_frame`` call. Timer playback and exports do not pause. This
-        value replaces the ``pause_between_frames`` field of ``animation_options``.
+        Replaces ``pause_between_frames`` of ``animation_options`` (see :class:`AnimationOptions`).
     style_options : ProgressStyleOptions | None
-        Overrides for objective curve, evaluation categories, and accepted point.
+        Overrides for the curve, the phase markers, and the selected step.
     animate : bool
-        Whether to return an animated rather than static rendering.
+        True returns an animation controller instead of a static plot.
     animation_options : AnimationOptions | None
-        Frame rate, slider, and export controls when animated.
+        Frame rate, slider, and export options of an animation. A slider label left at
+        ``"frame"`` becomes ``"trial"``.
     plot_options : PlotOptions | None
-        Static grid, title, figure-size, save, and close controls.
+        Styling and export of a static figure.
 
     Returns
     -------
     PlotResult | AnimationController
-        Static trace for the selected line search, or a controller revealing one
-        evaluation and its saved phase per frame.
+        The static plot, or a controller with one frame per trial.
 
-    Notes
-    -----
-    The function selects a retained gradient iteration with ordinary Python indexing, including
-    negative indices. It draws saved bracketing, sectioning, and backtracking phases separately.
-    Armijo records use the backtracking category because they test sufficient decrease. Other
-    saved phase names remain distinct instead of being classified as sectioning. The function
-    highlights the selected design-update step separately from its trial phase. A rejected search,
-    failed backtracking or a golden-section step without decrease, returns step zero, displayed as a
-    no-motion fallback. Its criterion was not satisfied; the rejected trial evidence remains
-    visible. Missing objective values become ``NaN`` so they are not drawn as numeric samples. The
-    optional background evaluates the saved scalar policy along the recorded search direction.
-    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
-    objective. A merit value combines objectives into one scalar and applies the saved constraint
-    penalty policy. See :class:`~designoptpy.point.results.OptimizationResult` for the
-    ``evaluation_options`` contract. Recorded scalar histories follow the method's evaluation policy
-    at the full recorded designs. Background evaluations can call user callbacks again; they do not
-    alter completed solver counts. Animation reveals successive evaluations; the selected-step
-    reference is drawn on every frame, and its legend entry says "(end result)".
-
-    Each saved phase has its own item color and marker: bracketing trials are cyan circles,
-    sectioning trials yellow squares, backtracking trials purple downward triangles, and other
-    phases grey diamonds. A selected step whose criterion holds is a large green circle with a
-    green dashed reference line. A step selected with its criterion unmet is a large open green
-    circle with a grey reference line. A no-motion fallback is a red cross with a grey
-    reference line, because the search rejected its trials. Faint dotted vertical lines mark
-    every trial step. A ``None`` axes creates a figure in the package style; a supplied axes
-    keeps the font of its caller.
+    Raises
+    ------
+    ValueError
+        The history has no gradient record, the selected record has no trial,
+        ``objective_value_along_line_discretization`` is not an integer of at least two, or the
+        curve does not have one finite value per sample.
+    IndexError
+        ``iteration`` is outside the retained gradient records.
     """
 
     gradient_steps = _gradient_iterations(result)
@@ -1366,25 +1274,7 @@ def plot_point_line_search_progress(
         trace_artist.set_visible(False)
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Draw the recorded data for one animation frame.
-
-        Parameters
-        ----------
-        frame : int
-            Zero-based (first index is 0) animation frame index.
-
-        Returns
-        -------
-        tuple[Artist, ...]
-            Saved-phase scatters, selected-step reference, and evaluation markers.
-
-        Notes
-        -----
-        The callback reveals line-search trials through the selected frame with their recorded
-        categories. The selected-step reference stays drawn on every frame, as a result of the
-        whole search. It reuses the figure artists and masks captured here instead of rerunning
-        objective evaluations. The legend title names the phase of the newest trial.
-        """
+        """Reveal the trials through ``frame``, ring the newest trial, and return the artists."""
         for indices, artist in phase_artists:
             artist.set_visible(True)
             visible_indices = indices[indices <= frame]

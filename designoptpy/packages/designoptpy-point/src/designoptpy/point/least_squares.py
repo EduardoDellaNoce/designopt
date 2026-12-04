@@ -1,15 +1,35 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Define residual problems, evaluate residuals and Jacobians, and retain result evidence.
+"""Residual least-squares problems, their solver options, and their result.
 
-The minimized scalar is ``F(x) = 0.5 * r(x).T @ r(x)``. Residual callbacks
-take points with one sample per row; Jacobian callbacks take one design vector and put
-residual derivatives in rows. These rules describe continuous problems with optional design
-bounds (infinite limits allowed) and an optional cap on the residual callback rows. Bounds
-express physical parameter limits, for example a positive rate constant; the row cap limits the
-work of an expensive simulation. A scalar-objective adapter allows ordinary result plotting
-without discarding the residual structure used by Gauss-Newton and Levenberg-Marquardt.
+A least-squares problem minimizes ``F(x) = 0.5 * r(x).T @ r(x)``, half the squared norm of a
+residual vector r. Its gradient is ``J.T @ r``, where the Jacobian J has one row per residual and
+one column per design variable. Gauss-Newton and Levenberg-Marquardt use J to build a local
+linear model of r. They therefore keep the residual structure instead of treating the residuals
+as separate objectives.
+
+Stationarity. A minimum can have nonzero residuals, so the solvers test the gradient, not the
+residuals. A design is stationary when no first-order decrease of F remains. With bounds, an
+active bound can block the descent of a gradient component. The projected gradient ``pg`` sets
+each blocked component to zero; without active bounds it equals ``J.T @ r``. A run converges
+when ``pg`` is small; a small step alone does not prove stationarity.
+
+Jacobian. An analytic Jacobian comes from a formula in a callback. Otherwise the solvers
+estimate J by finite differences: residual evaluations at probe designs near x. The probes stay
+inside the design bounds. Bounds express physical parameter limits, for example a positive rate
+constant. The evaluation budget limits the residual callback rows of an expensive simulation.
+
+:meth:`LeastSquaresProblem.to_optimization_problem` gives the equivalent scalar problem, so that
+the ordinary result plots apply.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designoptpy.point import LeastSquaresProblem
+>>> problem = LeastSquaresProblem(lambda x: x - np.array([1.0, 2.0]), initial_design=[0.0, 0.0])
+>>> problem.objective(np.array([[0.0, 0.0]]))
+array([2.5])
 """
 
 from __future__ import annotations
@@ -53,38 +73,38 @@ type JacobianFunction = Callable[[FloatArray], FloatArray]
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LeastSquaresProblem(ImmutableArrayRecord):
-    """Bounded residual minimization with one finite starting design.
+    """Residual minimization from one finite starting design, with optional bounds and budget.
 
-    The problem stores one finite starting design, residual callbacks, optional design bounds, and
-    an optional cap on the residual callback rows. The methods minimize half the squared residual
-    norm rather than treating residual columns as separate objectives.
-
-    The evaluator invokes the supplied residual function or object through function-call syntax.
-    Such an object is callable; the evaluator invokes it as a callback.
-    An analytic Jacobian comes from a formula.
-    Finite differences estimate it from perturbed residual evaluations.
-
-    Parameters
+    Attributes
     ----------
-    residual : callable
-        Maps points of shape ``(n_samples, n_variables)`` to finite residuals
-        of shape ``(n_samples, n_residuals)``. For a single sample a vector
-        of residuals is also accepted. The residual count must remain fixed.
+    residual : ResidualFunction
+        Callable that maps designs, shape (n_samples, n_variables), to finite residuals, shape
+        (n_samples, n_residuals). For one design a residual vector is also accepted. The residual
+        count must not change between calls.
     initial_design : FloatArray
-        One design vector, or a matrix containing exactly one row, inside ``bounds``.
-    jacobian : callable | None
-        Optional analytic derivative, mapping ``(n_variables,)`` to a finite
-        ``(n_residuals, n_variables)`` matrix. Otherwise the solvers use finite differences.
+        One design vector, or a matrix with exactly one row, inside ``bounds``. Stored as a vector.
+    jacobian : JacobianFunction | None
+        Optional analytic Jacobian: maps one design, shape (n_variables,), to a finite matrix,
+        shape (n_residuals, n_variables). None uses finite differences.
     name : str | None
-        Optional descriptive name, preserved by the scalar adapter.
+        Optional problem name, kept by the scalar adapter.
     bounds : Bounds | None
-        Optional closed design box with one interval per variable; outward infinite limits are
-        allowed. None means ``-inf`` to ``inf`` in every coordinate. Every residual evaluation,
-        including finite-difference probes and line-search trials, stays inside the box.
+        Closed design box, one interval per variable; infinite outward limits are allowed. None
+        means no bounds. Every residual evaluation stays inside the box, finite-difference probes
+        and line-search trials included.
     evaluation_budget : EvaluationBudget | None
-        Optional cap ``total`` on the residual callback rows. Each residual call costs one row;
+        Optional cap ``total`` on the residual callback rows. Each residual row costs one row;
         analytic Jacobian calls cost none. A row that does not fit ends the run with
         ``MAX_EVALUATIONS`` at the last accepted design. None, or a total of None, sets no cap.
+
+    Raises
+    ------
+    TypeError
+        ``residual`` or ``jacobian`` is not callable, ``bounds`` is not Bounds or None, or
+        ``evaluation_budget`` is not EvaluationBudget or None.
+    ValueError
+        ``initial_design`` is not one nonempty finite design, or it does not match or lie inside
+        ``bounds``.
     """
 
     residual: ResidualFunction
@@ -95,22 +115,7 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     evaluation_budget: EvaluationBudget | None = None
 
     def __post_init__(self) -> None:
-        """Validate residual callbacks, bounds, and the budget, and keep one starting vector.
-
-        The method requires exactly one nonempty design and callable residual and optional
-        Jacobian providers. It requires bounds with one interval per design variable that contain
-        the starting design. Residual methods build one local linear model at this starting
-        design.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`LeastSquaresProblem`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this LeastSquaresProblem instance in place. It
-            returns no value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         if not callable(self.residual):
             raise TypeError("residual must be callable.")
@@ -137,9 +142,6 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     def design_bounds(self) -> Bounds:
         """Design box of the solvers: ``bounds``, or infinite limits when ``bounds`` is None.
 
-        The property has no explicit inputs. It reads ``bounds`` and ``initial_design`` from this
-        LeastSquaresProblem instance.
-
         Returns
         -------
         Bounds
@@ -151,26 +153,26 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         return Bounds(np.full(dimension, -np.inf), np.full(dimension, np.inf))
 
     def evaluate_residuals(self, points: ArrayLike) -> FloatArray:
-        """Evaluate finite residuals with one sample per row, rejecting ambiguous shapes.
+        """Evaluate the residuals of each design row and check their shape and values.
 
-        The method normalizes inputs to design rows and returns finite residual rows with at least
-        one residual column. For one sample, it accepts a residual vector and converts it to one
-        row. Row alignment keeps each residual vector attached to its evaluated design.
+        The callback receives a copy of the designs. For one design, a residual vector becomes one
+        row.
 
         Parameters
         ----------
         points : array_like
-            Finite design rows with the same coordinate count as the initial design.
+            Finite designs, one per row, with the width of the initial design.
 
         Returns
         -------
-        ndarray of shape (n_samples, n_residuals)
-            Independent finite real residual values with at least one output column.
+        FloatArray
+            Finite residuals, shape (n_samples, n_residuals) with at least one column. A copy of the
+            callback output.
 
         Raises
         ------
         ValueError
-            Design or residual shapes, real values, or finite values violate the contract.
+            A design or residual shape is wrong, or a value is not finite.
         """
         samples = as_points(points, dimension=self.initial_design.size)
         values = as_float_array(self.residual(samples.copy()), name="residual")
@@ -183,26 +185,22 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         return values.copy()
 
     def objective(self, points: FloatArray) -> FloatArray:
-        """Return ``0.5 * sum(residual**2)`` per design for scalar solvers.
-
-        The method returns half the sum of squared residuals for each design row.
-        It rejects arithmetic overflow, so the scalar adapter remains finite.
-        Squaring combines residual magnitudes without cancellation between their signs.
+        """Return ``0.5 * sum(residual**2)`` for each design row.
 
         Parameters
         ----------
         points : FloatArray
-            Finite design samples with one design per row.
+            Finite designs, one per row.
 
         Returns
         -------
-        ndarray of shape (n_samples,)
-            Half the squared Euclidean norm of each residual vector.
+        FloatArray
+            Half the squared residual norm of each design, shape (n_samples,).
 
         Raises
         ------
         ValueError
-            Residual data violate their contract or the computed cost is nonfinite.
+            The residuals violate their contract, or a cost overflows to infinity.
         """
         residuals = self.evaluate_residuals(points)
         with np.errstate(over="ignore"):
@@ -212,21 +210,15 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         return np.asarray(values, dtype=np.float64)
 
     def to_optimization_problem(self) -> OptimizationProblem:
-        """Adapt to the common scalar problem with the same bounds and budget.
+        """Return the equivalent scalar problem with the same start, name, bounds, and budget.
 
-        The method returns the equivalent scalar objective problem. Coordinates without bounds get
-        explicitly infinite limits. This conversion between residual and scalar problem interfaces
-        is an adapter. It supports common result inspection while residual solvers retain the
-        original residual structure.
-
-        The method has no explicit inputs. It reads ``design_bounds``, ``evaluation_budget``,
-        ``initial_design``, ``name``, and ``objective`` from this LeastSquaresProblem instance.
+        The scalar problem uses :meth:`objective` and :attr:`design_bounds`. It supports the common
+        result inspection; the residual solvers keep the residual structure.
 
         Returns
         -------
         OptimizationProblem
-            Scalar objective problem with the same start, name, bounds (:attr:`design_bounds`),
-            evaluation budget, and residual cost callback.
+            Scalar problem whose objective is the residual cost.
         """
         return OptimizationProblem(
             self.objective,
@@ -239,101 +231,97 @@ class LeastSquaresProblem(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LeastSquaresOptions(ImmutableArrayRecord):
-    """Shared controls for residual-based local methods.
+    """Options of the residual solvers: Gauss-Newton and Levenberg-Marquardt.
 
-    The options set work limits, derivative controls, stopping thresholds, and iteration
-    retention. A stationary least-squares objective requires a small projected J.T @ r, even when
-    residuals are nonzero.
+    The module docstring defines the projected gradient ``pg`` and stationarity. Here eps is the
+    float64 machine epsilon, and ``||.||_inf`` is the largest absolute component.
 
-    ``gradient_tolerance`` (default ``1e-8``) is relative to the gradient at the start. A run
-    converges when ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)``. Here ``pg`` is the
-    projected gradient, ``J.T @ r`` with each component set to zero whose descent an active bound
-    blocks, and ``pg0`` is its value at the initial design. Without active bounds ``pg`` is
-    ``J.T @ r``. This is the only success criterion, and the methods test it before every
-    attempted step. Below an initial gradient norm of one the threshold is absolute.
+    Attributes
+    ----------
+    max_iterations : int, default=100
+        Largest number of attempted steps, rejected steps included, at least 0. After the last
+        permitted step the run ends with ``MAX_ITERATIONS`` without a new Jacobian, unless the step
+        tolerance requested the stationarity test.
+    gradient_tolerance : float, default=1e-8
+        Stationarity tolerance, finite and at least 0. A run converges when
+        ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)``, where ``pg0`` is the projected
+        gradient at the initial design. This is the only success criterion, and the solvers test it
+        before every attempted step. Below an initial gradient norm of one, the threshold is
+        absolute. The relative threshold keeps the test reachable at large residual scales, where
+        finite-difference noise exceeds an absolute ``1e-8``. Tradeoff: above an initial norm of
+        one, it is looser than an absolute threshold of the same value. The default is stricter
+        than the ``1e-6`` of the scalar gradient methods, because residual methods converge fast
+        near a solution with small residuals.
+    step_tolerance : float, default=1e-12
+        Finite and at least 0. A step with ``||step|| <= step_tolerance * (1 + ||x||)`` requests
+        the stationarity test at the new design. A failed test reports ``STALLED``.
+    jacobian_step : float, default=cbrt(eps)
+        Finite positive base step of the finite-difference Jacobian, relative or absolute, as
+        ``use_relative_step_size`` selects.
+    first_derivative_stencil : {"three-point", "two-point"}, default="three-point"
+        Nominal finite-difference stencil. ``"two-point"`` uses one one-sided probe per free
+        coordinate instead of two. Tradeoff: the truncation error grows from ``O(h**2)`` to
+        ``O(h)``; set ``jacobian_step`` to ``sqrt(eps)`` for a relative error near ``1e-8``. The
+        stationarity test then uses the less accurate ``J.T @ r``, so a run near the tolerance can
+        end with another status.
+    jacobian_relative_points : tuple[int, ...] | None, default=None
+        None uses the nominal stencil. At least two distinct integer offsets select a general
+        stencil of :func:`designoptpy.core.numdiff.gradient`. It uses ``jacobian_step``,
+        ``use_relative_step_size``, ``typical_x``, ``evaluation_batch_size``, the bounds, and the
+        known residual at the design as its base value. Near a bound the stencil shifts to the open
+        side and its step shrinks. It conflicts with ``"two-point"``. Tradeoff: a wider stencil
+        costs more residual rows per Jacobian. Match the step to the stencil, because the
+        ``jacobian_step`` default does not depend on it: for example, the five-point central
+        stencil ``(-2, -1, 0, 1, 2)`` balances its errors near ``eps**(1/5)``.
+    typical_x : float | FloatArray, default=1.0
+        Positive finite typical magnitude of the coordinates: one scalar, or one value per
+        variable. The relative step of coordinate i is ``jacobian_step * max(|x_i|, typical_x_i)``.
+        With finite bounds and ``typical_x_i >= max(|lower_i|, |upper_i|)``, coordinate i then has
+        the constant step ``jacobian_step * typical_x_i`` at every design inside the bounds.
+    use_relative_step_size : bool, default=True
+        True scales the step as ``typical_x`` states. False uses ``jacobian_step`` as the absolute
+        step of every coordinate, nominal or general stencil, and ignores ``typical_x``. Tradeoff:
+        an absolute step can round away at a large coordinate; the stencil check then raises
+        ValueError.
+    evaluation_batch_size : int | None, default=1
+        Largest number of probe rows in one residual call of the finite-difference Jacobian, at
+        least 1. 1 makes one call per probe. None sends all probes of one Jacobian in one call. An
+        integer ``k >= 2`` cuts the sweep into calls of at most k rows. The Jacobian is the same
+        for a callback that treats its rows independently. Tradeoffs of large calls: the budget
+        admits or denies a whole call, so a run near its row limit can stop before it spends the
+        remaining rows (the status stays ``MAX_EVALUATIONS``); the batch count falls below the row
+        count; and a callback whose batch arithmetic differs at rounding level gives other last
+        bits. A callback that accepts only one design per call needs 1.
+    retain_derivatives : bool, default=True
+        True keeps the Jacobian, the gradient ``J.T @ r``, and the step in each record. False
+        stores empty arrays, so the history grows with the residual and design sizes instead of
+        ``n_residuals * n_variables`` per attempt, and a rejected Levenberg-Marquardt trial does
+        not copy the Jacobian. Results, counts, and statuses do not change.
+    retain_derivative_records : bool, default=False
+        True stores the :class:`~designoptpy.core.numdiff.DerivativeResult` of each
+        finite-difference Jacobian in the ``jacobian_record`` of its iteration: the probe designs,
+        their residuals, the stencil offsets, the steps, and the row count. The record is None for
+        an analytic Jacobian and for a rejected Levenberg-Marquardt trial, which reuses the
+        Jacobian of its unchanged design. Independent of ``retain_derivatives`` and of history
+        thinning. Tradeoff: memory, about ``2 n`` designs and ``2 n`` residual rows per Jacobian
+        for n variables. Iterates, counts, and statuses do not change.
+    history_stride : int, default=1
+        Keep the first, the latest, and every ``history_stride``-th record, at least 1.
+    history_limit : int | None, default=None
+        Keep only this many of the most recent records, at least 1. None keeps all. Counts and
+        ``n_iterations`` include every attempt either way.
+    stop_callback : StopCallback | None, default=None
+        Called after each attempt; see :class:`~designoptpy.point.results.StopCallback`.
 
-    ``step_tolerance`` (default ``1e-12``) is the stop rule. A step with
-    ``||step|| <= step_tolerance * (1 + ||x||)`` requests the stationarity test at the resulting
-    design. A failed test reports ``STALLED``. ``jacobian_step`` (default ``cbrt(eps)``) is the
-    positive finite scalar step of the finite-difference Jacobian: relative by default, or
-    absolute with ``use_relative_step_size=False``.
-
-    ``first_derivative_stencil`` (default ``"three-point"``) selects the finite-difference
-    Jacobian stencil. ``"two-point"`` uses one one-sided probe per free coordinate instead of
-    two. Tradeoff: the truncation error grows from ``O(h**2)`` to ``O(h)``; set
-    ``jacobian_step`` to ``sqrt(eps)`` for a relative error near ``1e-8``. The stationarity test
-    then uses ``J.T @ r`` from the less accurate Jacobian, so a run near the tolerance can end
-    with another status.
-
-    ``jacobian_relative_points`` (default None) keeps the nominal stencil of
-    ``first_derivative_stencil``. A tuple of at least two distinct integers selects a general
-    stencil of :func:`designoptpy.core.numdiff.gradient` for the residual Jacobian, with
-    ``jacobian_step``, ``use_relative_step_size``, ``typical_x``, ``evaluation_batch_size``, the
-    problem bounds, and the known residual vector at the design as its base value. Near a bound
-    the stencil shifts to the open side and its step shrinks. It raises ValueError with
-    ``first_derivative_stencil="two-point"``. Tradeoff: a wider stencil costs more residual rows
-    per Jacobian, and its step should match the stencil, because the ``jacobian_step`` default
-    does not depend on the stencil; for example the five-point central stencil
-    ``(-2, -1, 0, 1, 2)`` balances its errors near ``eps**(1/5)``.
-
-    ``typical_x`` (default ``1.0``) is the positive finite typical magnitude of the design
-    coordinates, one scalar or one value per design variable. A relative Jacobian step of
-    coordinate i is ``jacobian_step * max(abs(x_i), typical_x_i)``, so the default gives the scale
-    ``max(abs(x_i), 1)``. ``jacobian_step`` stays one scalar, so ``typical_x`` gives one physical
-    step per coordinate: with finite bounds, ``use_relative_step_size=True``, and
-    ``typical_x_i >= max(abs(lower_i), abs(upper_i))``, coordinate i uses the constant step
-    ``jacobian_step * typical_x_i`` at every design inside the bounds.
-
-    ``use_relative_step_size`` (default True) scales the Jacobian step by
-    ``max(abs(x_i), typical_x_i)``. False uses ``jacobian_step`` as the absolute step of every
-    coordinate at every design, nominal or general stencil; ``typical_x`` is then unused.
-    Tradeoff: an absolute step can round away at a large coordinate; the stencil check then
-    raises ValueError.
-
-    ``evaluation_batch_size`` (default ``1``) is the largest number of probe rows in one residual
-    call of the finite-difference Jacobian. ``1`` makes one residual call per probe, two per free
-    coordinate. None sends all probe designs of one Jacobian to the residual callback in one call,
-    as rows. An integer ``k >= 2`` cuts the sweep into consecutive calls of at most ``k`` rows,
-    and the evaluation budget admits each call on its own. The Jacobian is the same for a residual
-    callback that treats its rows independently. Tradeoffs of large calls: the evaluation budget
-    admits or denies a whole call, so a run near its row limit can stop before it spends the
-    remaining rows (the status stays ``MAX_EVALUATIONS``), the batch count falls below the row
-    count, and a residual callback whose batch arithmetic differs at rounding level gives other
-    last bits. A callback that accepts only one design per call needs ``1``.
-
-    ``retain_derivatives`` (default True) decides whether each record keeps the Jacobian, the
-    gradient ``J.T @ r``, and the step. False stores empty arrays, so the history grows with the
-    residual and design sizes instead of ``n_residuals * n_variables`` per attempt, and a
-    rejected Levenberg-Marquardt trial no longer copies the Jacobian again. Results, counts,
-    and statuses do not change.
-
-    ``retain_derivative_records`` (default False) keeps no finite-difference record. True stores
-    in each iteration record the :class:`~designoptpy.core.numdiff.DerivativeResult` of the
-    finite-difference Jacobian that the iteration computed (``jacobian_record``): the evaluated
-    probe designs, their residual vectors, the stencil offsets, the requested steps, and the row
-    count. It is None for an analytic Jacobian and for a rejected Levenberg-Marquardt trial,
-    which reuses the Jacobian of its unchanged design. The switch is independent of
-    ``retain_derivatives`` and of history thinning. Tradeoff: a record holds about ``2 n`` rows
-    of ``n`` coordinates and ``2 n`` residual rows per Jacobian; iterates, counts, and statuses
-    do not change.
-
-    ``max_iterations`` counts attempted steps (including rejected ones). After the last permitted
-    step the run ends with ``MAX_ITERATIONS`` without a new Jacobian, unless the stop rule
-    requested the stationarity test. ``history_stride`` retains first, latest, and stride-aligned
-    records; ``history_limit`` (None or positive) keeps only the most recent retained records;
-    ``stop_callback`` observes every attempt. Counts and ``n_iterations`` include every attempt.
-    ``LeastSquaresProblem.evaluation_budget`` limits the residual callback rows separately; a
-    denied row reports ``MAX_EVALUATIONS``.
-
-    Here, J is the residual Jacobian and r is the residual vector, and eps is the float64 machine
-    epsilon. The infinity norm is the largest absolute component.
-    Stationarity means no first-order objective decrease remains, even when residuals are nonzero.
-    The relative threshold keeps the test reachable for large residual scales, where
-    finite-difference noise exceeds an absolute ``1e-8``. Tradeoff: for an initial gradient norm
-    above one, the test is looser than an absolute threshold of the same value. The default
-    ``1e-8`` is stricter than the
-    ``1e-6`` of the scalar gradient methods, because residual methods converge fast near a
-    solution with small residuals.
+    Raises
+    ------
+    TypeError
+        A count or ``evaluation_batch_size`` is a bool or not an integer, a switch is not a bool,
+        an offset of ``jacobian_relative_points`` is not an integer, or ``stop_callback`` is not
+        callable.
+    ValueError
+        A count, tolerance, step, or ``typical_x`` is outside its domain, the stencil is not a
+        listed name, the offsets repeat or are fewer than two, or offsets meet ``"two-point"``.
     """
 
     max_iterations: int = 100
@@ -352,32 +340,7 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
-        """Validate work, derivative, stopping, and retained-history controls.
-
-        The method requires discrete counts, finite nonnegative thresholds, and a positive
-        Jacobian step. Gradient tolerance certifies stationarity; step tolerance only identifies
-        stalled movement.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`LeastSquaresOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this LeastSquaresOptions instance in place. It
-            returns no value.
-
-        Raises
-        ------
-        TypeError
-            A count or ``evaluation_batch_size`` is a Boolean or not an integer, a switch is not
-            a Boolean, an offset of ``jacobian_relative_points`` is not an integer, or
-            ``stop_callback`` is not callable.
-        ValueError
-            A count, tolerance, step, or ``typical_x`` leaves its domain, the stencil is not a
-            listed name, the offsets repeat or are fewer than two, or general offsets meet the
-            two-point stencil.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         validate_integer(self.history_stride, "history_stride", minimum=1)
@@ -426,22 +389,26 @@ class LeastSquaresOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LeastSquaresResult(OptimizationResult):
-    """Standard scalar result retaining the residual problem and final residuals.
+    """Result of a residual solver, with the residual problem and the final residuals.
 
-    ``problem`` is the scalar adapter; ``least_squares_problem`` retains the
-    original residual/Jacobian callbacks. ``counts.objective`` counts residual
-    design evaluations, including finite-difference probes; ``counts.gradient``
-    counts Jacobian evaluations, analytic or numerical. ``final_residuals`` is the residual
-    vector at ``point``, shape (n_residuals,), or None when the evaluation budget denied the
-    initial evaluation; ``point`` is then the initial design and ``objective_value`` is NaN.
+    ``problem`` is the scalar adapter of the residual problem. ``counts.objective`` counts residual
+    rows, finite-difference probes included, and ``counts.gradient`` counts Jacobian evaluations,
+    analytic or numerical. :class:`~designoptpy.point.OptimizationStatus` defines each status.
 
-    ``gradient_norm`` is the infinity norm of the projected gradient of ``J.T @ r`` at ``point``,
-    the quantity of the stationarity test: the cost gradient with each blocked component set to
-    zero. It is None when the solver did not compute a finite gradient at exactly that design:
-    after an accepted step without a new Jacobian (``MAX_ITERATIONS`` or ``STOPPED`` after an
-    accepted step, or a budget denial of the new linearization), after a denied initial
-    evaluation, with ``max_iterations=0``, and after an overflowed gradient. ``CONVERGED`` and
-    ``STALLED`` always have a value. It does not depend on history retention.
+    Attributes
+    ----------
+    least_squares_problem : LeastSquaresProblem
+        The original residual problem with its callbacks.
+    final_residuals : FloatArray | None
+        Residual vector at ``point``, shape (n_residuals,). None when the budget denied the initial
+        evaluation; ``point`` is then the initial design and ``objective_value`` is NaN.
+    gradient_norm : float | None
+        ``||pg||_inf`` at ``point``: the quantity of the stationarity test. None when the solver
+        did not compute a finite gradient at exactly that design: after an accepted step without a
+        new Jacobian (``MAX_ITERATIONS`` or ``STOPPED`` after an accepted step, or a budget denial
+        of the new Jacobian), after a denied initial evaluation, with ``max_iterations=0``, and
+        after an overflowed gradient. ``CONVERGED`` and ``STALLED`` always have a value. It does not
+        depend on history retention.
     """
 
     least_squares_problem: LeastSquaresProblem
@@ -450,34 +417,24 @@ class LeastSquaresResult(OptimizationResult):
 
 
 class _LeastSquaresEvaluator:
-    """Count residual probes, enforce the row cap, and validate a fixed residual dimension.
+    """Count residual rows, enforce the row cap, and keep the residual count fixed.
 
-    The class counts residual and Jacobian evaluations and keeps the residual width fixed.
-    Stable dimensions make Jacobian rows correspond to the same residual output groups at every
-    step. Before each residual call, the class reserves the rows of that call in
-    ``evaluation_budget.total``: one row, or every probe row of one batched call. A call
-    that does not fit raises ``EvaluationBudgetExceededError`` without a call, so a denied call
-    spends no model work. Analytic Jacobian calls use no row, because the cap counts the rows sent
-    to the residual callback.
+    A fixed residual count keeps each Jacobian row tied to the same residual at every step. Before
+    each residual call, the evaluator reserves the rows of that call in ``evaluation_budget.total``.
+    A call that does not fit raises ``EvaluationBudgetExceededError`` before the callback runs, so a
+    denied call spends no model work. Analytic Jacobian calls use no row, because the cap counts the
+    rows sent to the residual callback.
     """
 
     def __init__(self, problem: LeastSquaresProblem, options: LeastSquaresOptions) -> None:
-        """Initialize residual work accounting and the optional hard row cap.
+        """Start the counters; the first residual call fixes the residual count.
 
         Parameters
         ----------
         problem : LeastSquaresProblem
-            Validated residual problem with an optional total callback-row budget.
+            Validated residual problem with an optional row budget.
         options : LeastSquaresOptions
-            Solver controls. The finite-difference Jacobian reads ``jacobian_step``,
-            ``first_derivative_stencil``, ``jacobian_relative_points``, ``typical_x``,
-            ``use_relative_step_size``, and ``evaluation_batch_size``.
-
-        Returns
-        -------
-        None
-            The method initializes residual and Jacobian counters. It leaves the residual
-            dimension unknown until the first evaluation.
+            Solver options; the finite-difference Jacobian reads its derivative fields.
         """
         self.problem = problem
         self.options = options
@@ -489,11 +446,7 @@ class _LeastSquaresEvaluator:
         self.jacobian_evaluations = 0
 
     def residual(self, point: FloatArray) -> FloatArray:
-        """Evaluate one residual vector, including numerical-derivative probes.
-
-        The method reserves one budget row, returns the residual vector, and increases the
-        residual evaluation count. It rejects width changes because the solver linearizes a fixed
-        residual system.
+        """Evaluate the residual vector of one design; :meth:`residual_rows` states the rules.
 
         Parameters
         ----------
@@ -503,12 +456,12 @@ class _LeastSquaresEvaluator:
         Returns
         -------
         FloatArray
-            Finite residual vector, shape (n_residuals,). The first call fixes n_residuals.
+            Finite residual vector, shape (n_residuals,).
 
         Raises
         ------
         EvaluationBudgetExceededError
-            The row does not fit the remaining ``evaluation_budget``; the residual is not called.
+            The row does not fit the remaining budget; the callback is not called.
         ValueError
             The residual count differs from the first call, or the problem rejects the output.
         """
@@ -517,8 +470,7 @@ class _LeastSquaresEvaluator:
     def residual_rows(self, points: FloatArray) -> FloatArray:
         """Evaluate the residuals of several designs in one callback call.
 
-        The method reserves one budget row per design, counts one batch, and returns one
-        residual row per design. :meth:`residual` is the one-design form.
+        The method reserves one budget row per design and counts one batch.
 
         Parameters
         ----------
@@ -533,7 +485,7 @@ class _LeastSquaresEvaluator:
         Raises
         ------
         EvaluationBudgetExceededError
-            The rows do not fit the remaining ``evaluation_budget``; the residual is not called.
+            The rows do not fit the remaining budget; the callback is not called.
         ValueError
             The residual count differs from the first call, or the problem rejects the output.
         """
@@ -553,22 +505,18 @@ class _LeastSquaresEvaluator:
     def jacobian(
         self, point: FloatArray, residuals: FloatArray, *, retain_record: bool = False
     ) -> tuple[FloatArray, DerivativeResult | None]:
-        """Evaluate or approximate the residual derivative with outputs in rows.
+        """Evaluate the analytic Jacobian, or estimate it by finite differences inside the bounds.
 
-        The method uses the analytic callback when supplied; otherwise it approximates residual
-        derivatives with bound-aware finite differences. Without ``jacobian_relative_points``
-        it uses the nominal stencil; with them, the general stencil of
-        :func:`designoptpy.core.numdiff.gradient`. ``evaluation_batch_size`` sets the probe rows
-        of one residual call: one probe per call, all probes in one call, or chunks. The stencil
-        reuses the known residual vector at ``point`` as its base value, so it makes no residual
-        call there. The method requires one Jacobian row per residual and one column per design
-        coordinate. Each call adds one to the Jacobian count; numerical probes also add to the
-        residual count.
+        Without ``jacobian_relative_points`` the method uses the nominal stencil; with them, the
+        general stencil of :func:`designoptpy.core.numdiff.gradient`. ``evaluation_batch_size`` sets
+        the probe rows of one residual call. The stencil reuses the known residuals at ``point`` as
+        its base value, so it makes no residual call there. Each call adds one to the Jacobian
+        count; numerical probes also add to the residual count.
 
         Parameters
         ----------
         point : FloatArray
-            Design vector inside the problem bounds, shape (n_variables,).
+            Design vector inside the bounds, shape (n_variables,).
         residuals : FloatArray
             Residual vector already evaluated at ``point``, shape (n_residuals,).
         retain_record : bool
@@ -579,14 +527,14 @@ class _LeastSquaresEvaluator:
         jacobian : FloatArray
             Finite Jacobian copy, shape (n_residuals, n_variables).
         record : DerivativeResult | None
-            Finite-difference record with ``retain_record``: its ``values[0]`` equals the
-            Jacobian, and its rows are the residual probes of this Jacobian. None without
-            ``retain_record`` or for an analytic Jacobian.
+            Finite-difference record with ``retain_record``: its ``values[0]`` equals the Jacobian,
+            and its rows are the residual probes. None without ``retain_record`` or for an analytic
+            Jacobian.
 
         Raises
         ------
         EvaluationBudgetExceededError
-            A finite-difference probe does not fit the remaining ``evaluation_budget``.
+            A finite-difference probe does not fit the remaining budget.
         ValueError
             The Jacobian has another shape or holds NaN or infinity.
         """
@@ -633,21 +581,17 @@ class _LeastSquaresEvaluator:
         return value.copy(), record
 
     def counts(self) -> EvaluationCounts:
-        """Expose sample and batch counts under the common result convention.
+        """Return the work counts under the common result convention.
 
-        The property reports residual design evaluations as objective rows, residual calls as
-        objective batches, and Jacobian calls as gradient work. One-point residual probes make
-        row and batch counts equal; a batched Jacobian sweep is one batch of many rows.
-
-        The property has no explicit inputs. It reads ``jacobian_evaluations``,
-        ``residual_evaluations``, and ``residual_batches`` from this _LeastSquaresEvaluator
-        instance.
+        Residual rows count as objective rows, residual calls as objective batches, and Jacobian
+        calls as gradient work. One-design residual calls make the row and batch counts equal; a
+        batched Jacobian sweep is one batch of many rows.
 
         Returns
         -------
         EvaluationCounts
-            Nonnegative objective rows and batches (residual evaluations) and gradient work
-            (Jacobian calls). Constraint counts are zero, because the problem has no constraints.
+            Objective rows and batches, and gradient work. Constraint counts are zero, because the
+            problem has no constraints.
         """
         return EvaluationCounts(
             objective=self.residual_evaluations,
@@ -657,11 +601,7 @@ class _LeastSquaresEvaluator:
 
 
 def _residual_cost(residual: FloatArray) -> float:
-    """Compute the half-squared residual norm, rejecting arithmetic overflow.
-
-    The function returns half the residual inner product when it is finite.
-    It rejects overflow, because an infinite squared norm cannot provide a valid finite
-    least-squares objective.
+    """Return ``0.5 * residual @ residual``, rejecting overflow.
 
     Parameters
     ----------
@@ -671,7 +611,7 @@ def _residual_cost(residual: FloatArray) -> float:
     Returns
     -------
     float
-        Cost ``0.5 * residual @ residual``, finite and nonnegative.
+        Finite nonnegative cost.
 
     Raises
     ------

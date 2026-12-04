@@ -1,14 +1,33 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Draw objective and constraint histories beside recorded design trajectories.
+"""Draw objective and constraint histories beside the recorded design path.
 
-Each design panel projects the recorded path onto two design coordinates.
-Optional contours evaluate objective or constraint callbacks on coordinate slices.
-Animations reveal retained points and population states in sequence.
-The plots show recorded optimization progress without executing a solver.
+A design panel projects the recorded path onto two design coordinates. Its background is an
+objective landscape (see :mod:`designoptpy.point.plotting.base`). The plots draw recorded
+progress; they run no solver.
 
-Here, feasible means that the configured optimization constraints are satisfied.
+Order colors. Each recorded design is a point whose color gives its iteration, from light
+(early) to dark (late). The objective history uses the same colors, so a point of a
+projection can be found in the history.
+
+Panel layout. By default, the design panels show the unordered coordinate pairs. When
+``selected_pairs`` and ``panel_budget`` leave every pair of three to
+:data:`MAX_TRIANGLE_VARIABLES` variables shown, the pairs form the lower triangle of a
+scatterplot matrix: each column shares one variable across and each row one variable up. The
+objective history then fills the empty upper-right corner.
+
+Constraint violation. The largest raw violation of a design is its largest positive
+inequality residual or absolute equality residual, with no tolerance allowance
+(``ConstraintValues.violation``). Feasibility uses the tolerances of the constraint sources
+(``ConstraintValues.feasible``), so a design with a small positive raw violation can be
+feasible. The violation is in residual units, so the scaling of the residuals changes it. It
+need not equal the solver merit or the objective of a feasibility recovery. Solvers record
+constraint values for the designs that they accept, not for the start design. One constraint
+evaluation at the start lets the violation history start where the objective history starts.
+
+Animation. A frame index selects a stored state. The iteration axes and captions use the saved
+iteration numbers, so sparse retention does not renumber completed solver work.
 """
 
 from __future__ import annotations
@@ -86,7 +105,7 @@ MAX_TRIANGLE_VARIABLES = 6
 
 
 def _panel_grid(panel_count: int, max_columns: int = 3) -> tuple[int, int]:
-    """Return the rows and columns of a near-square panel grid.
+    """Return the rows and columns of a panel grid, filled row by row.
 
     Parameters
     ----------
@@ -129,100 +148,85 @@ def plot_objective_value_progress_nd(
     selected_pairs: Sequence[tuple[int, int]] | None = None,
     panel_budget: int | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot pairwise design projections of the recorded path beside the objective history.
+    """Plot projections of the recorded design path beside the objective history.
 
-    A two-variable result shows one design panel; an ``n``-variable result shows ``n(n-1)/2``.
+    A result of ``n`` variables shows ``n(n - 1) / 2`` design panels, unless ``selected_pairs``
+    or ``panel_budget`` chooses fewer. The panels fill a grid of up to three columns, design
+    panels first and the objective history last, or a matrix (see the module docstring). An open
+    circle marks the start and an open diamond the final design. Above 40 recorded designs, only
+    about ten evenly spaced designs and the last one carry a marker, and the legend names the
+    stride. The objective axis is logarithmic when its positive values span more than two
+    decades. A population result also shows its final population, and its path joins the best
+    design of each generation.
 
     Parameters
     ----------
     result : OptimizationResult
-        Scalar result providing ``point_history``, ``objective_history``,
-        problem bounds, and an objective callback for optional contours.
+        Scalar result.
     algorithm : str | None
-        Algorithm label displayed as the figure title. No solver is executed.
+        Figure title. No solver runs.
     show_contour : bool
-        Whether to draw the objective contour background.
+        True draws the objective landscape behind each design panel.
     contour_levels : int | Sequence[float]
         Positive number of contour levels, placed at evenly spaced quantiles of the sampled
         values, or the level values in increasing order.
     contour_resolution : int
-        Number of grid samples per plotted design dimension, at least two. Each shown pair
-        costs ``contour_resolution**2`` callback rows.
+        Grid points per plotted coordinate, at least 2. Each shown pair costs
+        ``contour_resolution**2`` callback rows.
     contour_use_design_space_limits : bool
-        Whether to evaluate contours over problem bounds instead of history limits.
+        True evaluates the landscapes over the bounds; False over the history limits.
     max_landscape_evaluations : int | None
-        Largest number of landscape grid points, summed over the shown pairs
-        (``pairs * contour_resolution**2``), nonnegative, checked before any objective call.
-        Default 1,000,000; None removes the cap.
+        Largest number of landscape grid points, summed over the shown pairs, nonnegative,
+        checked before any callback. None removes the cap.
     landscape_batch_size : int | None
-        Largest number of grid rows per objective call, positive. Rows are evaluated in
-        consecutive blocks; the values do not depend on the block size. None (the default)
-        evaluates each pair grid in one call.
+        Largest number of grid rows per callback call, positive. The values do not depend on it.
+        None evaluates each grid in one call.
     include_legend : bool
-        Whether to add a legend above the first design panel and above the objective panel.
+        True adds legends above the first design panel and above the objective panel.
     include_arrow : bool
-        Whether to draw a direction arrow on the last recorded step.
+        True draws an arrow along the last recorded step.
     arrow_scale : float
-        Arrowhead width as a fraction of the larger coordinate display span.
+        Finite nonnegative arrowhead width, as a fraction of the larger display span.
     line_type : HistoryRenderer
-        Requested Matplotlib line or trajectory representation.
+        Renderer of the objective history.
     use_design_space_as_axis_limits : bool
-        Whether to use problem bounds instead of observed data to set axis limits.
+        True uses the bounds as axis limits; False uses the observed data.
     show_grid : bool | str
-        Whether to display axes grid lines.
+        True shows the major grid, False hides it, and ``"minor"`` also shows minor grid lines.
     variable_names : tuple[str, ...] | None
-        Optional labels for design variables; default ``$x_{1}$``, ``$x_{2}$``, and so on.
+        One label per design variable; None gives ``$x_{1}$``, ``$x_{2}$``, and so on.
     style_options : ProgressStyleOptions | None
-        Per-artist contour, path, point, population, arrow, and objective-line overrides.
+        Overrides of the contour, path, recorded-design, population, arrow, and objective-line
+        artists.
     animate : bool
-        Whether to return an animated rather than static rendering.
+        True returns an animation that reveals the path, the history, and the retained
+        populations of a population result, one recorded design per frame.
     animation_options : AnimationOptions | None
-        Frame rate, slider, export, and pause controls when animated.
+        Frame rate, slider, export, and pause controls of an animation.
     plot_options : PlotOptions | None
-        Static grid, title, figure-size, save, and close controls.
-        A folder ``save_path`` receives ``objective_progress.png``.
-    selected_pairs : sequence of pairs, optional
-        Zero-based (first index is 0) coordinate projections to draw; defaults to every unordered
-        pair.
+        Styling and export of a static figure. A folder ``save_path`` receives
+        ``objective_progress.png``.
+    selected_pairs : Sequence[tuple[int, int]] | None
+        Zero-based coordinate pairs to draw, in order; None draws every unordered pair.
     panel_budget : int | None
-        Positive maximum of total panels, including objective history, or None for no limit.
-        Extra pairs are omitted, and the figure title names how many pairs it shows.
+        Positive largest number of panels, the objective history included, or None for no
+        limit. Extra pairs are left out, and the title names how many pairs the figure shows.
 
     Returns
     -------
     PlotResult | AnimationController
-        Static pairwise projections plus objective history, or a controller
-        revealing path, population, arrows, and history through time. The objective axes are
-        the last axes.
+        The static figure and its axes, the objective axes last, or an animation controller.
 
-    Notes
-    -----
-    The panels fill a grid of up to three columns, design projections first and the objective
-    history last. The function uses unordered coordinate pairs unless explicit pairs select
-    other projections. It holds coordinates outside each contour pair at their initial values.
-    Each background is a fixed coordinate slice; the path projects full recorded designs onto
-    that pair. When omitted coordinates change, recorded scalar values generally differ from the
-    background at the same projected coordinates.
-
-    Each recorded design is a point whose color gives its iteration, from light (early) to dark
-    (late); the objective history uses the same colors, so a point in a projection can be found
-    in the history. An open circle marks the start and a dark diamond the final design. Above
-    40 recorded designs the path drops its per-point outline. Backgrounds prefer the saved
-    ``result.merit_function`` and otherwise evaluate the problem
-    objective. A merit value combines objectives into one scalar and applies the saved constraint
-    penalty policy. See :class:`~designoptpy.point.results.OptimizationResult` for the
-    ``evaluation_options`` contract. Recorded scalar histories follow the method's evaluation policy
-    at the full recorded designs. Background evaluations can call user callbacks again; they do not
-    alter completed solver counts. The objective panel uses retained iteration numbers and a
-    logarithmic axis when its positive values span more than two decades. A panel
-    budget limits coordinate views while keeping the objective history. Animation reveals the
-    trajectory and, for population results, the corresponding retained populations. Frame indices
-    select stored states; axes and iteration captions use the saved completed-iteration identifiers.
-    Sparse retention therefore does not renumber completed solver work.
-    Unavailable landscape values (``+inf``) are masked and hatched in grey, with the legend entry
-    "objective unavailable"; NaN, ``-inf``, or a landscape without a finite value raises
-    ``ValueError``. Landscapes larger than ``max_landscape_evaluations`` raise ``ValueError``
-    before any objective call.
+    Raises
+    ------
+    TypeError
+        A landscape keyword has the wrong type.
+    ValueError
+        ``arrow_scale`` is negative or not finite; ``panel_budget`` is not a positive integer;
+        ``selected_pairs`` holds a pair that is not two distinct valid zero-based indices;
+        ``line_type`` is not a listed renderer; the landscapes need more grid points than
+        ``max_landscape_evaluations``; or a landscape value is NaN or ``-inf``, or no value is
+        finite.
     """
 
     dimension = result.problem.bounds.dimension
@@ -292,21 +296,19 @@ def plot_objective_value_progress_nd(
     def step_arrow(axis: Axes, first: int, second: int, end: int) -> Artist:
         """Draw the recorded step that ends at path row ``end`` in one projection.
 
-        The head width scales with the larger of the current x and y display spans.
-
         Parameters
         ----------
         axis : Axes
-            Projection axes receiving the arrow.
+            Projection axes.
         first, second : int
-            Zero-based path-coordinate indices for the displayed x and y directions.
+            Zero-based coordinates of the x and y directions.
         end : int
-            Path-row index with 1 <= end < len(path). The arrow runs from row end - 1 to row end.
+            Path row with ``1 <= end < len(path)``; the arrow runs from row ``end - 1`` to it.
 
         Returns
         -------
         Artist
-            Arrow in path-coordinate units. Its head width scales with the current display span.
+            Arrow in design units; its head width scales with the current display span.
         """
         delta = path[end, [first, second]] - path[end - 1, [first, second]]
         return axis.arrow(
@@ -538,26 +540,7 @@ def plot_objective_value_progress_nd(
     ]
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Draw the recorded data for one animation frame.
-
-        Parameters
-        ----------
-        frame : int
-            Zero-based (first index is 0) animation frame index.
-
-        Returns
-        -------
-        tuple[Artist, ...]
-            Path, population, objective-history, and arrow artists modified for this frame.
-
-        Notes
-        -----
-        The callback reveals the recorded path and objective values through the selected frame.
-        It uses stored iteration identifiers for the objective axis and aligned population
-        frames. It reuses shared projection artists and replaces only the current displacement
-        arrows. This callback stays nested because it shares artist lists, path data, and
-        coordinate pairs.
-        """
+        """Reveal the path, the history, and the population through frame ``frame``."""
         stop = frame + 1
         shown_marks = marked_rows < stop
         updated: list[Artist] = []
@@ -612,18 +595,7 @@ def plot_objective_value_progress_nd(
         return tuple(updated)
 
     def ringed_update(frame: int) -> tuple[Artist, ...]:
-        """Draw one frame and ring its current design in every panel.
-
-        Parameters
-        ----------
-        frame : int
-            Zero-based (first index is 0) animation frame index.
-
-        Returns
-        -------
-        tuple[Artist, ...]
-            Artists of :func:`update` and the current-design rings.
-        """
+        """Draw one frame and ring its current design in every panel."""
         updated = update(frame)
         for ring, (first, second) in zip(rings, pairs, strict=False):
             _set_marker_offsets(ring, path[frame : frame + 1, [first, second]])
@@ -652,13 +624,7 @@ def _feasibility(result: OptimizationResult) -> np.ndarray:
     -------
     np.ndarray
         Integer flags, shape (n_path_rows,): 1 feasible, 0 infeasible, -1 unknown. The initial
-        row and rows of records without constraint evidence are unknown.
-
-    Notes
-    -----
-    Feasibility uses the source tolerances of each constraint
-    (``ConstraintValues.feasible``), so a design with a small positive raw violation can be
-    feasible.
+        row and the rows of records without constraint evidence are unknown.
     """
     flags = np.full(len(result.history) + 1, -1, dtype=np.int64)
     for index, item in enumerate(result.history):
@@ -752,25 +718,15 @@ def _start_constraint_state(
     result : OptimizationResult
         Result whose ``initial_point`` is the start design.
     records : Sequence[ConstrainedIteration]
-        Nonempty constraint records; a record with iteration 0 already holds the start.
+        Nonempty constraint records; a record of iteration 0 already holds the start.
     evaluate : bool
         False returns None without a constraint evaluation.
 
     Returns
     -------
     tuple[float, bool] | None
-        Largest raw violation (``ConstraintValues.violation``) and feasibility under the
-        source tolerances (``ConstraintValues.feasible``) of the start, or None when
-        ``evaluate`` is False, the problem has no constraint sources, or a record of iteration 0
-        exists.
-
-    Notes
-    -----
-    Solvers record constraint values for the designs that they accept, not for the start.
-    One call of the constraint sources at the start design (``evaluate_constraints``) gives
-    the violation at iteration 0, so the violation history starts where the objective
-    history starts. The call can run user callbacks once more; it does not change the solver
-    counts in the result.
+        Largest raw violation and feasibility of the start, or None when ``evaluate`` is False,
+        the problem has no constraint sources, or a record of iteration 0 exists.
     """
     if not evaluate or not result.problem.has_constraints or records[0].iteration == 0:
         return None
@@ -812,17 +768,17 @@ def _violation_panel(
         Legend entry of the tolerance line. A figure that states the tolerance value elsewhere
         uses a short entry, so the value appears once.
 
-    Notes
-    -----
-    When the positive violations span more than two decades above the tolerance (or above the
-    smallest positive violation), the axis is symmetric logarithmic: linear from zero to that
-    threshold and logarithmic above it. Small violations of infeasible designs then stay
-    apart from zero.
-
     Returns
     -------
     tuple[Line2D, PathCollection, PathCollection]
         Violation line (the first line of the axes), feasible markers, infeasible markers.
+
+    Notes
+    -----
+    When the positive violations span more than two decades above the tolerance (or above the
+    smallest positive violation), the axis is symmetric logarithmic: linear from zero to that
+    threshold and logarithmic above it. Small violations of infeasible designs then stay apart
+    from zero.
     """
     (line,) = axis.plot(
         iterations,
@@ -921,112 +877,95 @@ def plot_constraint_optimization_progress(
     animation_options: AnimationOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot constrained spatial progress and objective and violation histories.
+    """Plot the constrained design path beside the objective and violation histories.
+
+    For two variables, the figure has three panels: the design space, the objective history, and
+    the largest raw violation (see the module docstring), from zero upward. Green filled circles
+    mark feasible designs and red crosses infeasible ones, in all three panels. The start is an
+    open circle; an evaluated start has its feasibility marker inside it. Optional boundaries are
+    the zero contours of the constraint residuals, and a hatched red region shows where an
+    inequality residual is positive on the grid. Other dimensions get the two history panels only.
 
     Parameters
     ----------
     result : OptimizationResult
-        Constrained result whose history contains ``ConstrainedIteration``
-        residual matrices alongside accepted design/objective history.
+        Result whose history holds ``ConstrainedIteration`` records.
     optimization_method : str | None
-        Method label displayed as the figure title. No solver is executed.
+        Figure title. No solver runs.
     design_variable_names : tuple[str, str] | None
-        Labels for the plotted design coordinates; default ``$x_{1}$`` and ``$x_{2}$``.
+        Labels of the two design coordinates; None gives ``$x_{1}$`` and ``$x_{2}$``.
     show_contour : bool
-        Whether to draw the objective contour background.
+        True draws the objective landscape behind the design panel.
     show_constraint_boundaries : bool
-        Whether to draw zero contours for every inequality and equality residual through
-        ``plot_constraint_boundaries_2d``, and shade the region where an inequality is
-        violated.
+        True draws the zero contour of every inequality and equality residual and shades the
+        region where an inequality is violated. The module docstring of
+        :mod:`designoptpy.point.plotting.base` states the cost.
     contour_levels : int | Sequence[float]
         Positive number of contour levels, placed at evenly spaced quantiles of the sampled
         values, or the level values in increasing order.
     contour_resolution : int
-        Number of grid samples per plotted design dimension, at least two. The grid costs
-        ``contour_resolution**2`` callback rows. A ``landscape_grid`` replaces it.
+        Grid points per plotted coordinate, at least 2. A ``landscape_grid`` replaces it.
     contour_use_design_space_limits : bool
-        Whether to evaluate contours over problem bounds instead of history limits. A
+        True evaluates the landscape over the bounds; False over the history limits. A
         ``landscape_grid`` replaces it.
     max_landscape_evaluations : int | None
         Largest number of landscape grid points, nonnegative, checked before any callback:
-        ``contour_resolution**2``, or the points of ``landscape_grid``. Default 1,000,000;
-        None removes the cap.
+        ``contour_resolution**2``, or the points of ``landscape_grid``. None removes the cap.
     landscape_batch_size : int | None
-        Largest number of grid rows per objective, merit, or constraint call, positive. Rows
-        are evaluated in consecutive blocks; the values do not depend on the block size. None
-        (the default) evaluates the grid in one call.
+        Largest number of grid rows per objective, merit, or constraint call, positive. The
+        values do not depend on it. None evaluates the grid in one call.
     landscape_grid : LandscapeGrid | None
-        Prepared landscape of coordinates ``(0, 1)`` from :func:`objective_landscape`, drawn
-        instead of evaluating the objective (two variables only). The objective background
-        needs its ``values``; the constraint boundaries are evaluated on its points and
-        ignore the values. None (the default) evaluates the grid.
+        Prepared landscape of coordinates ``(0, 1)`` from :func:`objective_landscape`. The
+        objective background needs its ``values``; the constraint boundaries are evaluated on its
+        points. Only a two-variable problem uses it. None evaluates the grid.
     use_design_space_as_axis_limits : bool
-        Whether to use problem bounds instead of observed data to set axis limits.
+        True uses the bounds as axis limits; False uses the observed data.
     arrow_scale : float
-        Scale for the static schematic reference arrow, relative to each coordinate display span.
-        The function normalizes the lower-corner-to-second-retained-point direction, then
-        stretches its components by these spans.
+        Finite nonnegative length of the schematic reference arrow, as a fraction of each
+        display span (see Notes).
     include_legend : bool
-        Whether to add legends above the panels, including one entry per constraint kind.
+        True adds legends above the panels, with one entry per constraint kind.
     evaluate_start_constraints : bool
-        True (the default) evaluates the constraint sources once at the start design, which no
-        solver record holds. The violation history then starts at iteration 0, and the start
-        gets a feasibility marker. The evaluation can run user callbacks once more. False
-        evaluates nothing; the violation history then starts at the first record.
+        True evaluates the constraint sources once at the start design, which can run user
+        callbacks once more. The violation history then starts at iteration 0, and the start
+        gets a feasibility marker. False evaluates nothing, and the violation history starts at
+        the first record.
     style_options : ProgressStyleOptions | None
-        Per-artist overrides for contour, path, point, and constraint artists.
+        Overrides of the contour, path, point, and constraint artists.
     animate : bool
-        Whether to return an animated rather than static rendering.
+        True returns an animation that reveals the path one recorded design per frame. It
+        requires two variables.
     animation_options : AnimationOptions | None
-        Frame rate, slider, export, and pause controls when animated.
+        Frame rate, slider, export, and pause controls of an animation.
     plot_options : PlotOptions | None
-        Static grid, title, figure-size, save, and close controls.
+        Styling and export of a static figure. A folder ``save_path`` receives
+        ``constraint_progress.png``.
 
     Returns
     -------
     PlotResult | AnimationController
-        Static design-space, objective-history, and violation-history axes (in that order) for
-        two variables, objective and violation axes otherwise, or a controller revealing the
-        accepted constrained path by iteration.
+        The static figure with its design, objective, and violation axes, in that order (the
+        design axes only for two variables), or an animation controller.
+
+    Raises
+    ------
+    TypeError
+        A landscape keyword has the wrong type.
+    ValueError
+        The history has no ``ConstrainedIteration`` record; ``animate`` is True for other than
+        two variables; ``arrow_scale`` is negative or not finite; the landscape needs more grid
+        points than ``max_landscape_evaluations``; ``landscape_grid`` describes other coordinates
+        than ``(0, 1)``, or has no values for the objective background; or a landscape value is
+        NaN or ``-inf``, or no value is finite.
 
     Notes
     -----
-    The function uses retained constraint records to calculate the raw largest constraint
-    violation: the largest positive inequality residual or absolute equality residual, with zero
-    tolerance allowance (``ConstraintValues.violation``). A positive raw violation can coexist with
-    feasibility accepted under nonzero source tolerances. Residual units and scaling affect this
-    value; it need not equal the solver merit or recovery objective. Recovery instead sums
-    positive inequalities and squared equality residuals. The displayed measure preserves the
-    recorded residual values. The violation axis starts at zero.
-
-    Green filled circles mark designs that are feasible under the source tolerances
-    (``ConstraintValues.feasible``), and red crosses mark infeasible ones, in all three
-    panels. The start is an open circle; with
-    ``evaluate_start_constraints`` its evaluated feasibility marker lies inside it.
-    Two-variable results show spatial progress beside the objective and violation histories.
-    Other dimensions support static history panels only. Animation requires exactly two
-    variables. Optional boundaries are zero contours of each constraint residual; the hatched
-    red region is where at least one inequality residual is positive on the grid.
-    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
-    objective. A merit value combines
-    objectives into one scalar and applies the saved constraint penalty policy. See
-    :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
-    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
-    Background evaluations can call user callbacks again; they do not alter completed solver counts.
-    The constraint boundaries use one constraint evaluation of the grid; with a merit background,
-    it is the evaluation of the merit batch. Each constraint callback runs once per grid row.
-    The reference arrow starts at ten percent of each coordinate span above the lower display
-    corner. It is drawn only when ``arrow_scale`` is at least 0.03, because a shorter arrow
-    reads as a stray dash. Let ``d`` run from that corner to the second retained path point and
-    let ``s`` contain the display spans. The arrow displacement is
-    ``arrow_scale * s * d / ||d||``; a zero direction gives zero displacement. This arrow
-    remains fixed across animation frames and does not connect accepted iterates. With unequal
-    spans, component-wise stretching can change the arrow's direction in design units. The
-    method name labels the figure; it does not start a solver.
-    Unavailable landscape values (``+inf``) are masked and hatched in grey, with the legend entry
-    "objective unavailable"; NaN, ``-inf``, or a landscape without a finite value raises
-    ``ValueError``. A landscape larger than ``max_landscape_evaluations`` raises ``ValueError``
-    before any callback.
+    The reference arrow is a schematic direction cue, fixed across animation frames; it does not
+    join recorded designs. It starts 10 percent of each display span above and right of the lower
+    display corner. Let ``d`` run from that corner to the second recorded design and let ``s``
+    hold the display spans. The arrow displacement is ``arrow_scale * s * d / ||d||``, so unequal
+    spans can change its direction in design units. A zero ``d`` or an ``arrow_scale`` below 0.03
+    draws no arrow, because a shorter arrow reads as a stray dash.
     """
 
     landscape = _landscape_settings(
@@ -1153,18 +1092,7 @@ def plot_constraint_optimization_progress(
         latest_infeasible = spatial_axis.scatter([], [], **{**_INFEASIBLE_MARKER, "zorder": 3.45})
 
         def show_latest(row: int) -> None:
-            """Draw the feasibility marker of path row ``row`` above the earlier markers.
-
-            Parameters
-            ----------
-            row : int
-                Zero-based path row of the latest shown design.
-
-            Returns
-            -------
-            None
-                The function updates the two top-layer markers in place.
-            """
+            """Draw the feasibility marker of path row ``row`` above the earlier markers."""
             point = path[row : row + 1, :2]
             empty_point = np.empty((0, 2))
             _set_marker_offsets(latest_feasible, point if flags[row] == 1 else empty_point)
@@ -1279,26 +1207,7 @@ def plot_constraint_optimization_progress(
         )
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Draw the recorded data for one animation frame.
-
-        Parameters
-        ----------
-        frame : int
-            Zero-based (first index is 0) animation frame index.
-
-        Returns
-        -------
-        tuple[Artist, ...]
-            Start, feasible, infeasible, final, path, objective, and violation artists.
-
-        Notes
-        -----
-        The callback reveals the path and objective prefix, then includes only constraint records
-        already reached. Constraint frame positions preserve alignment when the history mixes
-        record types. Stored iteration identifiers preserve completed-work coordinates when
-        retention is sparse. This callback stays nested because it shares paths, histories, frame
-        maps, and artists.
-        """
+        """Reveal the path, the objective, and the constraint records through frame ``frame``."""
         stop = frame + 1
         cast(Line2D, path_line).set_data(path[:stop, 0], path[:stop, 1])
         revealed = np.arange(path.shape[0]) < stop
@@ -1379,18 +1288,7 @@ def plot_constraint_optimization_progress(
         _add_legend_entry(history_axis, constraint_rings[1], "current design")
 
         def ringed_update(frame: int) -> tuple[Artist, ...]:
-            """Draw one frame and ring its current design in all three panels.
-
-            Parameters
-            ----------
-            frame : int
-                Zero-based (first index is 0) animation frame index.
-
-            Returns
-            -------
-            tuple[Artist, ...]
-                Artists of the frame update and the three current-design rings.
-            """
+            """Draw one frame and ring its current design in all three panels."""
             updated = update(frame)
             _set_marker_offsets(constraint_rings[0], path[frame : frame + 1, :2])
             _set_marker_offsets(
@@ -1420,30 +1318,26 @@ def _constraint_history_plot(
     start_objective: float,
     start_state: tuple[float, bool] | None,
 ) -> PlotResult:
-    """Plot recorded objective values and largest constraint violations.
+    """Plot the objective values and the largest violations of the constraint records.
 
-    The function draws objective values associated with retained constraint records beside their
-    largest constraint violations (``ConstraintValues.violation``). It uses each record's stored
-    iteration identifier for objective and violation histories. Complete records keep their
-    evidence attached to the same design. Green circles mark feasible designs and red crosses
-    infeasible ones in both panels.
+    Both panels use the stored iteration number of each record, so each value stays attached to
+    its design. Green circles mark feasible designs and red crosses infeasible ones.
 
     Parameters
     ----------
     records : Sequence[ConstrainedIteration]
-        Selected records with aligned objectives, residuals, and retained iteration identifiers.
+        Retained constraint records.
     optimization_method : str | None
-        Optional method label for the figure.
+        Optional method label of the figure.
     styles : ProgressStyleOptions
         ``objective_line`` and ``violation_history`` style the two histories.
     plot_options : PlotOptions | None
-        Scoped formatting and output controls.
+        Styling and export of the figure.
     start_objective : float
-        Objective of the start design, drawn at iteration 0 as an open circle, as in the
-        two-variable view. On a linear axis, a start more than three paddings outside the
-        finite recorded range would flatten the history. It is then drawn as an open triangle
-        on the axis edge, and its legend entry states its value. A start at or below zero keeps the
-        objective axis linear.
+        Objective of the start design, drawn at iteration 0 as an open circle. On a linear axis,
+        a start more than three paddings outside the finite recorded range would flatten the
+        history; it is then an open triangle on the axis edge, and its legend entry states its
+        value. A start at or below zero keeps the objective axis linear.
     start_state : tuple[float, bool] | None
         Largest violation and feasibility of the start design, drawn at iteration 0 of the
         violation panel, or None to start the violation history at the first record.
@@ -1451,7 +1345,7 @@ def _constraint_history_plot(
     Returns
     -------
     PlotResult
-        Objective and violation histories against the same retained iteration coordinates.
+        The figure with its objective and violation axes, which share the iteration axis.
     """
     iterations = np.asarray([item.iteration for item in records])
     violation = np.asarray([float(item.constraints.violation()[0]) for item in records])

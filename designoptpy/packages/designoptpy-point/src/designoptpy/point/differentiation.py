@@ -1,32 +1,90 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Approximate bounded derivatives, store their relative steps, and update Hessian approximations.
+"""Finite-difference derivatives inside bounds, and BFGS updates of Hessian approximations.
 
-The module uses polynomial finite difference weights, a guarded Broyden-Fletcher-Goldfarb-Shanno
-(BFGS) inverse update, and a Powell-damped direct BFGS update. One-sided probes preserve endpoint
-domains; curvature checks and damping keep the updated matrices positive definite.
+Finite differences. A finite difference estimates a derivative from callback values at
+probe designs near the point. A stencil is the set of probe offsets, in units of the step
+h, and their weights for one derivative. The weights differentiate the polynomial through
+the probe values. The three-point first-derivative weights w satisfy ``sum(w) = 0``,
+``sum(w * o) = 1``, and ``sum(w * o**2) = 0`` for the offsets o. The second-derivative
+weights v satisfy ``sum(v) = 0``, ``sum(v * o) = 0``, and ``sum(v * o**2) = 2``. These
+moment equations make the weights exact for every quadratic polynomial.
 
-Supported numeric domain: ordinary engineering magnitudes in double precision.
-Coordinate i uses the step h_i = relative_step_i * max(abs(x_i), typical_x_i). The relative
-step and the typical magnitude ``typical_x`` are one scalar or one value per design variable.
-The solvers can also select the absolute step h_i = step_i (``use_relative_step_size=False``)
-and general stencils of :mod:`designoptpy.core.numdiff` (``*_relative_points`` options).
-Each derivative uses the nominal unit weights of its stencil, the textbook three-point weights,
-or on request the two-point weights of a one-sided first difference.
-The weighted sum of value differences is divided by h after the summation. The division happens
-once for a first derivative and twice for a second derivative. For a mixed entry, it happens
-first by the smaller and then by the larger of the two steps. No h**2 is formed, so a step whose
-square is not a normal float64 number stays usable. The sums are not rescaled when they leave the
-float64 range.
-A stencil raises ValueError that names relative_step and the design variable in two cases.
-In the first case, the distinct finite probes of the stencil (three, or two for the two-point
-stencil) do not fit inside the bounds. A box one
-floating-point spacing wide is an example. In the second case, float64 rounding moves a probe
-from its nominal offset o by more than ``max(1e-6 * abs(o), 32 * spacing(max abs(o)))`` in units
-of h. The nominal weights then do not describe the evaluated points. A step near the rounding
-scale of the coordinate is an example.
+- An interior coordinate uses the central offsets (-1, 0, 1).
+- Near a bound, the one-sided offsets (0, 1, 2) or (-2, -1, 0) keep every probe inside the
+  box, and h shrinks to fit the available span.
+- The two-point stencil, (0, 1) or (-1, 0), needs one probe per coordinate instead of two.
+- A fixed coordinate (equal bounds) cannot move, so its derivative is zero.
+
+The method assumes that the callback is smooth at the probe scale. Coordinate i uses the
+relative step ``h_i = relative_step_i * max(abs(x_i), typical_x_i)``, or, in
+:class:`DerivativePolicy`, optionally an absolute step. ``typical_x`` sets the scale near
+``x_i = 0``, where ``abs(x_i)`` gives none (Dennis and Schnabel). A smaller step reduces the
+truncation error of the formula, but the difference quotient amplifies the rounding error
+of the callback values, and any callback noise, by 1 / h. So a smaller step is not always
+more accurate. The two errors balance at these steps, with eps the float64 machine
+epsilon:
+
+==================  ================  ==============  ==================
+Formula             Truncation error  Rounding error  Balance
+==================  ================  ==============  ==================
+two-point first     O(h)              O(eps / h)      h = eps**(1/2)
+three-point first   O(h**2)           O(eps / h)      h = eps**(1/3)
+three-point second  O(h**2)           O(eps / h**2)   h = eps**(1/4)
+==================  ================  ==============  ==================
+
+The step constants :data:`DEFAULT_GRADIENT_STEP`, :data:`TWO_POINT_GRADIENT_STEP`, and
+:data:`DEFAULT_HESSIAN_STEP` follow this table. No step adapts to the noise level of a
+callback.
+
+Arithmetic and supported domain. The weighted sum of value differences,
+``sum(w * (f - f0))`` with f0 the value at the point, is divided by h after the summation:
+once for a first derivative, twice for a second derivative, and for a mixed entry first by
+the smaller and then by the larger of the two steps. No h**2 is formed, so a step whose
+square is not a normal float64 number stays usable. The sums are not rescaled when they
+leave the float64 range. The functions support ordinary engineering magnitudes in double
+precision. A stencil raises ValueError that names the step control and the design variable
+in two cases:
+
+- its distinct finite probes do not fit inside the bounds, for example in a box one
+  float64 spacing wide;
+- float64 rounding moves a probe from its nominal offset o by more than
+  ``max(1e-6 * abs(o), 32 * spacing(max abs(o)))`` in units of h, for example for a step
+  near the rounding scale of the coordinate. The nominal weights then do not describe the
+  evaluated points.
+
 A derivative that is not finite raises ValueError that names its entry.
+
+Quasi-Newton updates. A quasi-Newton method approximates the Hessian, or its inverse, and
+updates the approximation from the step s and the gradient change y of each iteration. The
+Broyden-Fletcher-Goldfarb-Shanno (BFGS) update satisfies the secant condition
+``B_new @ s = y``, or ``H_new @ y = s`` for the inverse H, so the new matrix maps the step
+to the observed gradient change. It keeps the matrix positive definite when the curvature
+``s @ y`` is positive.
+
+- :func:`bfgs_inverse_update` skips a pair with too little curvature (a guarded update).
+- :func:`damped_bfgs_hessian_update` instead applies Powell damping. The direct BFGS update
+  is ``B - (B s)(B s).T / (s.T B s) + y y.T / (s.T y)``. Damping replaces y in it with
+  ``r = theta * y + (1 - theta) * B s``, with ``theta = 1`` when
+  ``s.T y >= 0.2 * s.T B s``, and ``theta = 0.8 * s.T B s / (s.T B s - s.T y)`` otherwise.
+  Then ``s.T @ r >= 0.2 * s.T B s > 0``, so the update stays positive definite, and
+  ``r = y`` whenever the curvature is sufficient. A Lagrangian of a nonconvex problem has
+  negative curvature along some directions. Damping still uses the information of such a
+  step, at the cost of the inexact secant condition ``B_new @ s = r``. Skipping the step
+  would leave the model stale (Nocedal and Wright, Numerical Optimization, Procedure 18.2;
+  Powell, 1978).
+
+Examples
+--------
+A design at the upper bound gets a one-sided stencil, which is exact for a quadratic:
+
+>>> import numpy as np
+>>> from designoptpy.point import Bounds
+>>> bounds = Bounds(lower=np.zeros(2), upper=np.ones(2))
+>>> gradient = finite_difference_gradient(lambda x: float(x @ x), [1.0, 0.5], bounds=bounds)
+>>> bool(np.allclose(gradient, [2.0, 1.0]))
+True
 """
 
 from __future__ import annotations
@@ -48,16 +106,15 @@ from designoptpy.point.problem import Bounds, _as_real_scalar
 DEFAULT_GRADIENT_STEP = float(np.cbrt(np.finfo(np.float64).eps))
 """Default relative step of first derivatives, ``cbrt(eps)``, about ``6.1e-6``.
 
-A three-point first difference has truncation error ``O(h**2)`` and rounding error
-``O(eps / h)``, where eps is the float64 machine epsilon (about ``2.2e-16``). The two errors
-balance near ``h = eps**(1/3)``.
+It balances the errors of the three-point first difference (see the module docstring); the
+relative error is then about ``eps**(2/3)``, near ``4e-11``.
 """
 
 TWO_POINT_GRADIENT_STEP = float(np.sqrt(np.finfo(np.float64).eps))
 """Matching relative step of the two-point first difference, ``sqrt(eps)``, about ``1.5e-8``.
 
-A two-point first difference has truncation error ``O(h)`` and rounding error ``O(eps / h)``.
-The two errors balance near ``h = sqrt(eps)``, where the relative error is about ``1e-8``.
+It balances the errors of the two-point first difference; the relative error is then about
+``1e-8``.
 """
 
 FirstDerivativeStencil = Literal["three-point", "two-point"]
@@ -67,41 +124,36 @@ InverseUpdateForm = Literal["product", "rank-two"]
 """Arithmetic form of :func:`bfgs_inverse_update`: ``"product"`` or ``"rank-two"``."""
 
 BfgsSkipReason = Literal["no-change", "curvature", "nonfinite"]
-"""Reason why :func:`bfgs_inverse_update_with_record` skipped an update.
-
-``"no-change"``: the step or the gradient change is zero. ``"curvature"``: the secant curvature
-is not above its threshold. ``"nonfinite"``: the curvature or the updated matrix is not finite.
-"""
+"""Reason why a BFGS inverse update was skipped; see ``BfgsInverseUpdateRecord.skip_reason``."""
 
 DEFAULT_HESSIAN_STEP = 1e-4
 """Default relative step of second derivatives, ``1e-4``.
 
-A three-point second difference has truncation error ``O(h**2)`` and rounding error
-``O(eps / h**2)``. The two errors balance near ``h = eps**(1/4)``, about ``1.2e-4``.
+It is near the balance ``eps**(1/4)``, about ``1.2e-4``, of the three-point second
+difference; the relative error is then about ``1e-8``.
 """
 
 
 def _stencil_table(
     offsets: list[float], first: list[float], second: list[float]
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
-    """Return one read-only nominal stencil: offsets, both weight sets, and offset tolerances.
+    """Return one read-only nominal stencil: offsets, weights, and offset tolerances.
 
-    The tolerance of offset o is ``max(1e-6 * |o|, 32 * spacing(max |o|))`` in units of h. It
-    depends only on the nominal offsets, so the table stores it once.
+    The tolerance of offset o is the largest accepted rounding shift (see the module
+    docstring). It depends only on the nominal offsets, so the table stores it once.
 
     Parameters
     ----------
     offsets : list[float]
         Nominal probe offsets in units of h, in ascending order.
     first, second : list[float]
-        Nominal first- and second-derivative weights, one per offset; the second list is
-        empty for a two-point stencil, which has no second-derivative weights.
+        Nominal first- and second-derivative weights, one per offset. The second list is empty
+        for a two-point stencil.
 
     Returns
     -------
     tuple[FloatArray, FloatArray, FloatArray, FloatArray]
-        Read-only arrays: the offsets, the first weights, the second weights, and the largest
-        accepted rounding shift of each offset.
+        Read-only offsets, first weights, second weights, and tolerances.
     """
     nominal = np.array(offsets)
     tolerance = np.maximum(1e-6 * np.abs(nominal), 32.0 * np.spacing(np.max(np.abs(nominal))))
@@ -111,10 +163,8 @@ def _stencil_table(
     return table
 
 
-# Nominal three-point stencils: offsets in units of h, and unit weights. The first-derivative
-# weights w satisfy sum(w) = 0, sum(w * o) = 1, and sum(w * o**2) = 0; the second-derivative
-# weights v satisfy sum(v) = 0, sum(v * o) = 0, and sum(v * o**2) = 2. These moment equations
-# make the weights exact for every quadratic polynomial. A derivative is sum(w * (f - f0)) / h or
+# Nominal three-point stencils: offsets in units of h, and the unit weights that satisfy the
+# moment equations of the module docstring. A derivative is sum(w * (f - f0)) / h or
 # sum(v * (f - f0)) / h / h, where f0 is the value at the point.
 _CENTRAL_STENCIL = _stencil_table([-1.0, 0.0, 1.0], [-0.5, 0.0, 0.5], [1.0, -2.0, 1.0])
 _FORWARD_STENCIL = _stencil_table([0.0, 1.0, 2.0], [-1.5, 2.0, -0.5], [1.0, -2.0, 1.0])
@@ -127,107 +177,84 @@ _BACKWARD_TWO_POINT_STENCIL = _stencil_table([-1.0, 0.0], [-1.0, 1.0], [])
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class DerivativePolicy(ImmutableArrayRecord):
-    """Store the finite-difference steps and stencils of the constrained point algorithms.
+    """Finite-difference steps and stencils of the constrained point solvers.
 
-    The options of sequential linear programming (SLP), sequential quadratic programming (SQP),
-    the method of moving asymptotes (MMA), and the penalty method take this policy, and the
-    stationarity check of the SciPy adapters takes it too. The methods differentiate the
-    objective, the stacked constraint residuals, and the SQP Hessian with these controls. The
-    meaning of each step follows ``use_relative_step_size``: by default coordinate ``i`` uses the
-    physical step ``step * max(abs(x_i), typical_x_i)``, so perturbations remain meaningful
-    near zero and at large coordinates. With ``use_relative_step_size=False`` it uses the
-    absolute step ``step`` at every design.
+    Sequential linear programming (SLP), sequential quadratic programming (SQP), the method of
+    moving asymptotes (MMA), and the penalty method take this policy in their options, and so
+    does the stationarity check of the SciPy adapters. The solvers differentiate the
+    objective, the constraint residuals, and the SQP Hessian with it. The module docstring
+    explains the stencils and the choice of step.
 
     Attributes
     ----------
-    gradient_step, jacobian_step : float
-        Positive finite real scalar steps of the objective gradient and of the constraint
-        Jacobian, defaulting to ``cbrt(float64 epsilon)`` (:data:`DEFAULT_GRADIENT_STEP`, about
-        ``6.1e-6``). Here epsilon is the float64 machine precision, about ``2.2e-16``. Set the
-        step to match a general stencil; the default fits the three-point stencil.
-    hessian_step : float
-        Positive finite real scalar step of the numerical SQP Hessian, defaulting to ``1e-4``
-        (:data:`DEFAULT_HESSIAN_STEP`).
-    first_derivative_stencil : {"three-point", "two-point"}
-        Stencil of the finite-difference gradients and Jacobians that SLP, SQP, and MMA
-        estimate in each iteration; default ``"three-point"``. The final stationarity check of
-        the constrained methods keeps the three-point stencil.
-        ``"two-point"`` uses one one-sided probe per free coordinate instead of two, so a
-        numerical first derivative costs about half the rows. Tradeoff: the truncation error
-        grows from ``O(h**2)`` to ``O(h)``. Set the step to
-        :data:`~designoptpy.point.differentiation.TWO_POINT_GRADIENT_STEP` (``sqrt(eps)``) for a
-        relative error near ``1e-8``; the default step gives about ``6e-6``. The stationarity
-        test then uses the less accurate derivative, so iterates, counts, and statuses near a
-        tolerance can change.
-    gradient_relative_points, jacobian_relative_points : tuple[int, ...] | None
-        None (default) keeps the nominal three-point or two-point stencils. A tuple of at least
-        two distinct integers selects a general stencil of
-        :func:`designoptpy.core.numdiff.gradient` for the objective gradient or the constraint
-        Jacobian of each SLP, SQP, and MMA iteration, with the policy step, step mode,
-        ``typical_x``, row cap, the problem bounds, and the known value at the design. Near a
-        bound the stencil shifts and its step shrinks, as in the core function. It raises
-        ValueError with ``first_derivative_stencil="two-point"``. The final stationarity check
-        keeps the nominal three-point stencil. Tradeoff: a wider stencil costs more rows per
-        derivative, and its step should match the stencil, because the step defaults do not
-        depend on the stencil; for example the five-point central stencil ``(-2, -1, 0, 1, 2)``
-        balances its errors near ``eps**(1/5)``.
-    hessian_relative_points : tuple[int, ...] | None
-        None (default) keeps the nominal three-point Hessian stencil. A tuple of at least three
-        distinct integers selects a general stencil of :func:`designoptpy.core.numdiff.hessian`
-        for the numerical SQP Hessian, with ``hessian_step``, the step mode, ``typical_x``, the
-        row cap, the problem bounds, and the known center value when
-        ``SqpOptions.reuse_observations`` is True. It raises ValueError with
-        ``two_probe_mixed_derivatives=True``. Tradeoff: a wider stencil costs about
-        ``(k - 1)**2`` rows per coordinate pair for ``k`` offsets.
-    typical_x : float | FloatArray
-        Positive finite typical magnitude of the design coordinates, one scalar or one value per
-        design variable; default ``1.0``, which gives the step scale ``max(abs(x_i), 1)``.
-        Only relative steps use it. The steps of this policy stay scalar, so ``typical_x`` gives
-        one physical step per coordinate: with finite bounds, ``use_relative_step_size=True``,
-        and ``typical_x_i >= max(abs(lower_i), abs(upper_i))``, coordinate ``i`` uses the
-        constant step ``step * typical_x_i`` at every design inside the bounds.
-    use_relative_step_size : bool
-        True (default) scales each step by ``max(abs(x_i), typical_x_i)``. False uses the
-        absolute step ``step`` at every design, for every finite-difference derivative of the
-        policy, nominal or general; ``typical_x`` is then unused. Tradeoff: an absolute step can
-        round away at a large coordinate; the stencil check then raises ValueError.
-    evaluation_batch_size : int | None
-        Largest number of probe rows in one callback call; default ``1``, one probe design per
-        call. None sends all probe designs of one sweep to the callback in one call: the
-        objective gradient, the constraint Jacobian, the SQP Hessian, and the final stationarity
-        check each make one call per sweep and callback instead of up to two calls per free
-        coordinate (about ``2 * n**2`` for a Hessian). An integer ``k >= 2`` cuts each sweep into
-        consecutive calls of at most ``k`` rows. The derivative is the same for a callback that
-        treats its rows independently. Tradeoffs: an evaluation budget admits or denies each
-        call, so with large calls a run near its row limit stops before it spends the remaining
-        rows (the status stays ``MAX_EVALUATIONS``), the batch counts fall, and a callback whose
-        batch arithmetic differs at rounding level gives other last bits. A callback that
-        accepts only one design per call needs ``1``. :func:`finite_difference_jacobian`
-        describes the batch form.
-    two_probe_mixed_derivatives : bool
-        False (default) estimates each mixed entry of the SQP Hessian with four corner
-        probes per pair of central coordinates. True uses the two-probe mixed formula of
-        :func:`~designoptpy.point.differentiation.finite_difference_hessian`: an interior
-        Hessian then costs ``n**2 + n`` objective rows instead of ``2 n**2``. Tradeoff: the
-        truncation error gains ``h_i h_j f_iijj / 4`` and the worst-case rounding error is about
-        three times larger, so iterates, iteration counts, and statuses can change.
+    gradient_step, jacobian_step : float, default=cbrt(eps)
+        Positive finite scalar steps of the objective gradient and the constraint Jacobian. The
+        default, :data:`DEFAULT_GRADIENT_STEP`, fits the three-point stencil. Match the step to
+        another stencil.
+    hessian_step : float, default=1e-4
+        Positive finite scalar step of the numerical SQP Hessian (:data:`DEFAULT_HESSIAN_STEP`).
+        The gradient default would give a second-difference rounding error near ``6e-6``.
+    first_derivative_stencil : {"three-point", "two-point"}, default="three-point"
+        Stencil of the finite-difference gradients and Jacobians of each SLP, SQP, and MMA
+        iteration. ``"two-point"`` uses one one-sided probe per free coordinate instead of two,
+        so a derivative costs about half the rows. Tradeoff: the
+        truncation error grows from O(h**2) to O(h). Set the steps to
+        :data:`TWO_POINT_GRADIENT_STEP` for a relative error near ``1e-8``; the default step
+        gives about ``6e-6``. The stationarity tests then use the less accurate derivative, so
+        iterates, counts, and statuses near a tolerance can change. The final stationarity
+        check keeps the three-point stencil.
+    gradient_relative_points, jacobian_relative_points : tuple[int, ...] | None, default=None
+        None keeps the nominal stencils. At least two distinct integers select a general stencil of
+        :func:`designoptpy.core.numdiff.gradient` for the gradient or the Jacobian of each SLP, SQP,
+        and MMA iteration, with the policy step, step mode, ``typical_x``, row cap, the problem
+        bounds, and the known value at the design. Near a bound the stencil shifts and its step
+        shrinks. The final stationarity check keeps the three-point stencil. Tradeoff: a wider
+        stencil costs more rows per derivative, and its step should match it; for example the
+        five-point central stencil ``(-2, -1, 0, 1, 2)`` balances its errors near ``eps**(1/5)``.
+    hessian_relative_points : tuple[int, ...] | None, default=None
+        None keeps the nominal Hessian stencil. At least three distinct integers select a general
+        stencil of :func:`designoptpy.core.numdiff.hessian` for the numerical SQP Hessian, with
+        ``hessian_step``, the step mode, ``typical_x``, the row cap, the problem bounds, and the
+        known center value when ``SqpOptions.reuse_observations`` is True. Tradeoff: a stencil of k
+        offsets costs about ``(k - 1)**2`` rows per coordinate pair.
+    typical_x : float | FloatArray, default=1.0
+        Positive finite typical magnitude of the design coordinates, one scalar or one value
+        per design variable. The default gives the step scale ``max(abs(x_i), 1)``. Only relative
+        steps use it. With finite bounds, relative steps, and
+        ``typical_x_i >= max(abs(lower_i), abs(upper_i))``, coordinate i uses the constant step
+        ``step * typical_x_i`` at every design inside the bounds.
+    use_relative_step_size : bool, default=True
+        True scales each step by ``max(abs(x_i), typical_x_i)``. False uses the absolute step
+        ``step`` at every design, for every derivative of the policy, nominal or general;
+        ``typical_x`` is then unused. Tradeoff: an absolute step can round away at a large
+        coordinate; the stencil check then raises ValueError.
+    evaluation_batch_size : int | None, default=1
+        Largest number of probe rows in one callback call, at least 1; 1 sends one probe design
+        per call. None sends all probe designs of one sweep in one call: the objective
+        gradient, the constraint Jacobian, the SQP Hessian, and the final stationarity check
+        then each make one call per sweep and callback, instead of up to two calls per free
+        coordinate (about ``2 * n**2`` for a Hessian). An integer k >= 2 cuts each sweep into
+        consecutive calls of at most k rows. The derivative is the same for a callback that
+        treats its rows independently. Tradeoffs: those of the batch form of
+        :func:`finite_difference_jacobian` (a budget stop still reports MAX_EVALUATIONS), and
+        lower batch counts. A callback that accepts only one design per call needs 1.
+    two_probe_mixed_derivatives : bool, default=False
+        False estimates each mixed entry of the SQP Hessian with four corner probes per pair of
+        central coordinates. True uses the two-probe mixed formula of
+        :func:`finite_difference_hessian`, which states its cost and accuracy tradeoff.
+        Iterates, iteration counts, and statuses can then change.
 
-    Notes
-    -----
-    This policy carries point-algorithm controls through iterations and final verification.
-    A smaller step reduces the truncation error of a difference formula but increases the
-    rounding error from the callback values. The interior stencils are three-point central
-    differences. A central first difference has truncation error ``O(h**2)`` and rounding error
-    ``O(eps / h)``; the two balance near ``h = eps**(1/3)``, where the relative error is about
-    ``eps**(2/3)``, near ``4e-11``. The step ``sqrt(eps)`` balances the forward difference
-    instead and leaves a rounding error near ``1e-8`` for the central stencil. A central second
-    difference has rounding error ``O(eps / h**2)``; it balances its truncation error near
-    ``h = eps**(1/4)``, about ``1.2e-4``, where the relative error is about ``1e-8``. At
-    ``h = cbrt(eps)`` the rounding error of a second difference grows to about ``6e-6``.
-    These values are also the :class:`LocalOptions` defaults. They do not
-    adapt to the noise level of a callback. The batched core functions
-    :func:`designoptpy.core.numdiff.gradient` and :func:`designoptpy.core.numdiff.hessian`
-    compute the general stencils of this policy.
+    Raises
+    ------
+    TypeError
+        ``use_relative_step_size`` or ``two_probe_mixed_derivatives`` is not a bool,
+        ``evaluation_batch_size`` is not None or an integer, or a stencil offset is a bool or
+        not an integer.
+    ValueError
+        A step is a bool, not real, not finite, not positive, or not a scalar; ``typical_x`` is
+        not positive and finite; the stencil name is unknown; ``evaluation_batch_size`` is
+        below 1; offsets repeat or are too few; or general offsets are combined with
+        ``first_derivative_stencil="two-point"`` or ``two_probe_mixed_derivatives=True``.
     """
 
     gradient_step: float = DEFAULT_GRADIENT_STEP
@@ -243,29 +270,7 @@ class DerivativePolicy(ImmutableArrayRecord):
     two_probe_mixed_derivatives: bool = False
 
     def __post_init__(self) -> None:
-        """Validate the steps, the stencils, the step mode, and the row cap.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`DerivativePolicy`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this DerivativePolicy instance in place. It
-            returns no value.
-
-        Raises
-        ------
-        TypeError
-            If ``use_relative_step_size`` or ``two_probe_mixed_derivatives`` is not a boolean,
-            if ``evaluation_batch_size`` is not None or an integer, or if a stencil offset is a
-            Boolean or not an integer.
-        ValueError
-            If a step is Boolean, nonreal, NaN, infinite, nonpositive, or nonscalar, if
-            ``typical_x`` is not positive and finite, if the stencil is not a listed name, if
-            ``evaluation_batch_size`` is below one, if offsets repeat or are too few, or if
-            general offsets conflict with the two-point stencil or the two-probe mixed formula.
-        """
+        """Validate the fields; the class docstring states their domains."""
 
         for name in ("gradient_step", "jacobian_step", "hessian_step"):
             value = getattr(self, name)
@@ -310,18 +315,17 @@ class DerivativePolicy(ImmutableArrayRecord):
 
 
 def _positive_coordinate_control(value: object, name: str) -> float | FloatArray:
-    """Validate a positive finite scalar or a vector with one value per design variable.
+    """Validate a positive finite scalar, or a vector with one value per design variable.
 
-    Finite-difference steps and typical magnitudes apply per coordinate. A scalar applies to
-    every coordinate; a vector holds one entry per design variable. The options record does not
-    know the problem dimension, so the derivative functions check the vector length later.
+    The options record does not know the problem dimension, so the derivative functions check
+    the vector length later.
 
     Parameters
     ----------
     value : object
         Candidate real scalar or one-dimensional array.
     name : str
-        Field name used in the error messages.
+        Field name for the error messages.
 
     Returns
     -------
@@ -331,8 +335,8 @@ def _positive_coordinate_control(value: object, name: str) -> float | FloatArray
     Raises
     ------
     ValueError
-        The value is complex, has more than one axis, is empty, or holds an entry that is not
-        finite and positive.
+        The value is a bool or complex, has more than one axis, is empty, or holds an entry
+        that is not finite and positive.
     """
     if isinstance(value, (bool, np.bool_)):
         raise ValueError(f"{name} must be a positive finite real scalar or vector.")
@@ -347,32 +351,29 @@ def _positive_coordinate_control(value: object, name: str) -> float | FloatArray
 def _relative_points(value: object, name: str, minimum: int) -> tuple[int, ...] | None:
     """Validate the integer offsets of a general finite-difference stencil.
 
+    Only distinct offsets give a solvable system of moment equations: a first derivative needs
+    two, a second derivative three. :mod:`designoptpy.core.numdiff` checks the weights later.
+
     Parameters
     ----------
     value : object
         None, or a sequence of Python or NumPy integers.
     name : str
-        Field name used in the error messages.
+        Field name for the error messages.
     minimum : int
-        Smallest number of offsets: two for a first derivative, three for a Hessian.
+        Smallest number of offsets.
 
     Returns
     -------
     tuple[int, ...] | None
-        The offsets as a tuple of built-in integers in the supplied order, or None.
+        The offsets as built-in integers in the supplied order, or None.
 
     Raises
     ------
     TypeError
-        The value is not a sequence, or an offset is a Boolean or not an integer.
+        The value is not a sequence, or an offset is a bool or not an integer.
     ValueError
         The offsets repeat, or there are fewer than ``minimum``.
-
-    Notes
-    -----
-    Only distinct offsets give a solvable system of polynomial moment equations. A first
-    derivative needs two of them and a second derivative three. The moment and
-    representability checks of the weights run later, in :mod:`designoptpy.core.numdiff`.
     """
     if value is None:
         return None
@@ -387,24 +388,14 @@ def _relative_points(value: object, name: str, minimum: int) -> tuple[int, ...] 
 
 
 def _evaluation_batch_size(value: object) -> int | None:
-    """Validate the row cap per callback call of the solver finite differences.
-
-    Parameters
-    ----------
-    value : object
-        None, or a Python or NumPy integer of at least one.
-
-    Returns
-    -------
-    int | None
-        The cap as a built-in integer, or None for one call per sweep.
+    """Validate the row cap per callback call: None, or an integer of at least 1.
 
     Raises
     ------
     TypeError
-        The value is a Boolean, a float, or another non-integer.
+        The value is a bool, a float, or another non-integer.
     ValueError
-        The value is below one.
+        The value is below 1.
     """
     return None if value is None else validate_integer(value, "evaluation_batch_size", minimum=1)
 
@@ -412,24 +403,19 @@ def _evaluation_batch_size(value: object) -> int | None:
 def _coordinate_controls(
     relative_step: float | FloatArray, typical_x: float | FloatArray, size: int
 ) -> tuple[FloatArray, FloatArray]:
-    """Expand and validate the per-coordinate relative steps and typical magnitudes.
-
-    The function repeats a scalar for every design variable, or accepts one value per design
-    variable. Both controls must be finite and positive, because the step
-    ``relative_step * max(|x|, typical_x)`` must be a positive length. ``typical_x`` sets the step
-    scale near ``x = 0``, where ``|x|`` gives no scale. This rule appears in Dennis and Schnabel.
+    """Expand and validate the relative steps and typical magnitudes of every coordinate.
 
     Parameters
     ----------
     relative_step, typical_x : float | FloatArray
-        Scalar or shape ``(size,)`` controls.
+        Scalar controls, or vectors of shape (size,).
     size : int
         Number of design variables.
 
     Returns
     -------
     steps, typical : FloatArray
-        Validated controls, each with shape ``(size,)``.
+        Validated controls, each of shape (size,).
 
     Raises
     ------
@@ -459,65 +445,46 @@ def _stencil(
     two_point: bool = False,
     use_relative_step_size: bool = True,
 ) -> tuple[FloatArray, FloatArray, FloatArray, float]:
-    """Return bounded probe offsets, nominal unit weights, and the step.
+    """Return the probe offsets, nominal unit weights, and step of one design coordinate.
 
-    The function returns the probes, weights, and step for one design coordinate. The caller has
-    validated ``base_step`` and ``typical_x``. The step is
-    h = base_step * max(abs(x_i), typical_x), or h = base_step with
-    ``use_relative_step_size=False``. An interior coordinate uses the nominal offsets
-    (-1, 0, 1) in units of h. Near a bound, the offsets (0, 1, 2) or (-2, -1, 0) use the available
-    side, and h shrinks to at most half the available span. When neither side holds the central
-    stencil, as in an interval narrower than 2 h, the function uses the side with more room.
-    Ties use the upper side. Otherwise a design at the upper bound of such an interval would get
-    a step of zero. A fixed coordinate returns zero weights and step zero, because no independent
-    movement is allowed.
-
-    With ``two_point`` the function returns a two-point first-difference stencil instead: the
-    offsets (0, 1) when h fits above the point, else (-1, 0) when it fits below. When it fits on
-    neither side, h shrinks to the larger side, with ties on the upper side.
-
-    The probes are the rounded float64 values of ``x_i + o * h``. The weights belong to the
-    nominal offsets o, so they stay the textbook values. The weighted sum is a derivative only
-    if the rounded probes lie at their nominal offsets. The represented offset
-    ``(probe - x_i) / h`` must therefore differ from o by at most ``max(1e-6 * |o|,
-    32 * spacing(max |o|))``. A step near the rounding scale of ``x_i`` fails this test.
-
-    A stencil is the set of probe offsets and weights used for one derivative.
-    The module docstring states the supported domain and its ValueError signals.
+    The module docstring gives the stencils, the step rule, and the domain checks. Near a
+    bound, h shrinks to at most half the available span. When neither side holds the central
+    stencil, as in an interval narrower than 2 h, the function uses the side with more room,
+    and the upper side on a tie, so that a design at a bound still gets a positive step. The
+    two-point stencil uses (0, 1) when h fits above the point, else (-1, 0) when it fits
+    below; otherwise h shrinks to the side with more room, the upper side on a tie.
 
     Parameters
     ----------
     point : FloatArray
-        Finite design vector, shape (n_variables,), inside ``bounds``.
+        Finite design vector inside ``bounds``, shape (n_variables,).
     index : int
         Coordinate to differentiate, in ``[0, n_variables)``.
     base_step : float
-        Validated positive finite step control of this coordinate: a relative step, or an
-        absolute step with ``use_relative_step_size=False``.
+        Validated positive finite step control of this coordinate: relative, or absolute with
+        ``use_relative_step_size=False``.
     typical_x : float
-        Validated positive finite typical magnitude of this coordinate. Only relative steps use
-        it.
+        Validated positive finite typical magnitude of this coordinate.
     bounds : Bounds | None
-        Design bounds that every probe must respect, or None for no bounds.
+        Design bounds that every probe must respect, or None.
     two_point : bool
         True returns a two-point first-difference stencil; False (default) a three-point one.
     use_relative_step_size : bool
-        True (default) scales ``base_step`` by ``max(abs(x_i), typical_x)``; False uses it as
-        the absolute step. The error messages name ``relative_step`` or ``absolute step``.
+        True (default) scales ``base_step`` by ``max(abs(x_i), typical_x)``. The error messages
+        name ``relative_step`` or ``absolute step`` accordingly.
 
     Returns
     -------
     offsets : FloatArray
-        Probe offsets from ``point[index]``, shape (3,), or (2,) for a two-point stencil, after
-        float64 rounding of the probes. A fixed coordinate returns one zero offset, shape (1,).
+        Probe offsets from ``point[index]`` after float64 rounding of the probes, shape (3,) or
+        (2,). A fixed coordinate gives one zero offset, shape (1,).
     first_weights : FloatArray
-        Nominal unit weights w: ``sum(w * (f - f0)) / h`` is the first derivative. The array is
-        read-only, because it is the module table.
+        Read-only nominal weights w: ``sum(w * (f - f0)) / h`` is the first derivative.
     second_weights : FloatArray
-        Nominal unit weights v: ``sum(v * (f - f0)) / h / h`` is the second derivative. The array
-        is read-only, and empty for a two-point stencil.
+        Read-only nominal weights v: ``sum(v * (f - f0)) / h / h`` is the second derivative.
+        Empty for a two-point stencil.
     step : float
-        The step h, positive; zero for a fixed coordinate.
+        The step h: positive, or zero for a fixed coordinate.
 
     Raises
     ------
@@ -588,19 +555,18 @@ def _probe_design(
     """Return a copy of ``point`` with each listed coordinate moved by its offset.
 
     The probe equals ``bounds.clip`` of the whole moved design, bit for bit, at a constant cost
-    per probe. The caller passes ``point`` after one ``bounds.clip``, so the coordinates that the
-    probe does not move already hold their clipped values. The clip of a design inside the bounds
-    changes only the sign of a zero coordinate at a zero bound: ``numpy.clip`` returns the bound
-    when a value equals it, so ``-0.0`` at the bound ``0.0`` becomes ``0.0``. The function clips
-    each moved coordinate with the same rule. This clip also removes a last-bit rounding of
+    per probe. The caller passes ``point`` after one ``bounds.clip``, so the unmoved
+    coordinates already hold their clipped values. The function clips each moved coordinate
+    with the comparisons of ``numpy.clip``: a value equal to a bound becomes the bound, so
+    ``-0.0`` at the bound ``0.0`` becomes ``0.0``. The clip also removes a last-bit rounding of
     ``x_i + offset`` past a bound.
 
     Parameters
     ----------
     point : FloatArray
-        Design vector inside ``bounds`` after ``bounds.clip``, shape (n_variables,).
+        Design vector after ``bounds.clip``, shape (n_variables,).
     moves : tuple[tuple[int, float], ...]
-        Pairs (coordinate, offset) of the probe; a Hessian mixed probe moves two coordinates.
+        Pairs (coordinate, offset); a mixed Hessian probe moves two coordinates.
     bounds : Bounds | None
         Design bounds, or None for no clipping.
 
@@ -624,17 +590,17 @@ def _probe_design(
 def _batch_values(
     function: Callable[[FloatArray], ArrayLike], rows: FloatArray, width: int | None
 ) -> FloatArray:
-    """Evaluate all design rows in one callback call and validate one output row per design.
+    """Evaluate all design rows in one callback call and require one finite output row per design.
 
     Parameters
     ----------
     function : Callable[[FloatArray], ArrayLike]
-        Batch callback: design rows of shape (n_rows, n_variables) to an array of shape
-        (n_rows, n_outputs), or of shape (n_rows,) for one output per row.
+        Batch callback: design rows, shape (n_rows, n_variables), to outputs of shape
+        (n_rows, n_outputs), or (n_rows,) for one output.
     rows : FloatArray
         Design rows, shape (n_rows, n_variables), with at least one row.
     width : int | None
-        Output width that the rows must have, or None to accept the width of this call.
+        Required output width, or None to accept the width of this call.
 
     Returns
     -------
@@ -662,23 +628,22 @@ def _sweep_callback(
     rows: Callable[[FloatArray], ArrayLike] | None,
     evaluation_batch_size: int | None,
 ) -> tuple[Callable[[FloatArray], ArrayLike] | Callable[[FloatArray], float], bool]:
-    """Select the callback form of a nominal sweep for a row cap per call.
+    """Select the callback form of a nominal sweep for the row cap ``evaluation_batch_size``.
 
-    The solver options cap the rows of one callback call with ``evaluation_batch_size``. The
-    nominal sweeps know two callback forms: one design per call (``batched=False``) and all
-    designs in one call (``batched=True``). This function maps the cap onto them.
+    The nominal sweeps know two forms: one design per call (``batched=False``) and all designs
+    in one call (``batched=True``). This function maps the cap onto them.
 
     Parameters
     ----------
     single : Callable[[FloatArray], ArrayLike] | Callable[[FloatArray], float]
         Callback of one design vector, for example ``ObjectiveEvaluator.scalar``.
     rows : Callable[[FloatArray], ArrayLike] | None
-        Callback of design rows, for example ``ObjectiveEvaluator.values``. It may be None only
+        Callback of design rows, for example ``ObjectiveEvaluator.values``. It can be None only
         with ``evaluation_batch_size=1``.
     evaluation_batch_size : int | None
-        ``1`` evaluates one design per call through ``single``; None sends the whole sweep in
-        one call to ``rows``; an integer ``k >= 2`` cuts the sweep into consecutive calls of at
-        most ``k`` rows of ``rows``.
+        1 evaluates one design per call through ``single``. None sends the whole sweep to
+        ``rows`` in one call. An integer k >= 2 cuts the sweep into consecutive calls of at
+        most k rows of ``rows``.
 
     Returns
     -------
@@ -690,7 +655,7 @@ def _sweep_callback(
     Raises
     ------
     ValueError
-        ``rows`` is None while the cap is not ``1``.
+        ``rows`` is None while the cap is not 1.
     """
     if evaluation_batch_size == 1:
         return single, False
@@ -704,7 +669,7 @@ def _sweep_callback(
 def _chunked_rows(
     function: Callable[[FloatArray], ArrayLike], size: int
 ) -> Callable[[FloatArray], FloatArray]:
-    """Return a row callback that evaluates its rows in consecutive calls of at most ``size``.
+    """Return a row callback that evaluates its rows in consecutive calls of at most ``size`` rows.
 
     Parameters
     ----------
@@ -716,30 +681,13 @@ def _chunked_rows(
     Returns
     -------
     Callable[[FloatArray], FloatArray]
-        Callback of design rows that returns the stacked outputs, shape ``(n_rows, n_outputs)``.
-        Each call of ``function`` is a separate call, so an evaluation budget admits or denies
-        each one on its own.
+        Callback of design rows that returns the stacked finite outputs, shape
+        (n_rows, n_outputs). Each chunk is a separate call, so an evaluation budget admits or
+        denies each one on its own.
     """
 
     def evaluate(designs: FloatArray) -> FloatArray:
-        """Evaluate the rows in chunks and stack the outputs.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design rows, shape ``(n_rows, n_variables)``, with at least one row.
-
-        Returns
-        -------
-        FloatArray
-            Finite outputs, shape ``(n_rows, n_outputs)``.
-
-        Raises
-        ------
-        ValueError
-            A chunk returns another number of rows, another width, or a value that is not
-            finite.
-        """
+        """Evaluate the rows in chunks and stack the outputs; see :func:`_batch_values`."""
         parts: list[FloatArray] = []
         for start in range(0, designs.shape[0], size):
             width = parts[0].shape[1] if parts else None
@@ -768,23 +716,20 @@ def _general_stencil_derivative(
 
     The function runs :func:`designoptpy.core.numdiff.gradient` (``order=1``) or
     :func:`designoptpy.core.numdiff.hessian` (``order=2``) at the single design ``point``. The
-    solver passes its accounted row evaluator, so every row counts in the evaluation budget, and
-    a denied row raises the budget error of the solver. The known value at ``point`` is the
-    ``base_value`` of the core function, so a stencil that uses offset zero needs no row there.
-
-    A core plan without rows (no free coordinate) still makes one call with zero rows, to
-    declare the output width. The function answers that call itself with an empty
-    ``(0, output_width)`` array, without a callback call or a budget reservation, so a design
-    without a free coordinate costs no batch.
+    solver passes its counted row evaluator, so every row counts in the evaluation budget. The
+    known value at ``point`` is the ``base_value`` of the core function, so a stencil that uses
+    offset zero needs no row there. A core plan without rows (no free coordinate) still makes
+    one zero-row call to declare the output width. The function answers that call itself, so a
+    design without a free coordinate costs no callback call and no budget.
 
     Parameters
     ----------
     rows : Callable[[FloatArray], ArrayLike]
-        Accounted callback of design rows, one output row per design.
+        Counted callback of design rows, one output row per design.
     point : FloatArray
-        Design vector inside ``bounds``, shape ``(n_variables,)``.
+        Design vector inside ``bounds``, shape (n_variables,).
     order : {1, 2}
-        Derivative order: 1 for a gradient or Jacobian, 2 for a Hessian.
+        1 for a gradient or Jacobian, 2 for a Hessian.
     relative_points : tuple[int, ...]
         Distinct integer stencil offsets.
     base_step : float | FloatArray
@@ -803,14 +748,13 @@ def _general_stencil_derivative(
     evaluation_batch_size : int | None
         Largest number of rows in one callback call, or None for one call.
     retain_record : bool
-        True keeps the evaluation trace in the returned result.
+        True keeps the evaluation trace in the result.
 
     Returns
     -------
     DerivativeResult
         Core result of the single design. Its trace is empty without ``retain_record``. Its
-        ``batch_metadata`` is always empty: the solver callbacks supply no call metadata, so
-        solver records keep none.
+        ``batch_metadata`` is empty, because the solver callbacks supply no call metadata.
 
     Raises
     ------
@@ -819,18 +763,7 @@ def _general_stencil_derivative(
     """
 
     def answer(designs: FloatArray) -> object:
-        """Evaluate the rows, and answer a zero-row call without a callback.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design rows, shape ``(n_rows, n_variables)``.
-
-        Returns
-        -------
-        object
-            Callback outputs, or an empty ``(0, output_width)`` array for zero rows.
-        """
+        """Evaluate the rows; answer a zero-row call with an empty ``(0, output_width)`` array."""
         if designs.shape[0] == 0:
             return np.empty((0, output_width))
         return rows(designs)
@@ -866,81 +799,58 @@ def finite_difference_gradient(
     batched: bool = False,
     stencil: FirstDerivativeStencil = "three-point",
 ) -> FloatArray:
-    """Approximate the gradient of a scalar function within its design domain.
+    """Estimate the gradient of a scalar function by finite differences inside the bounds.
 
-    The function returns one derivative per design coordinate for a finite scalar objective.
-    It uses central three-point weights inside bounds and one-sided weights near an endpoint,
-    or one-sided two-point weights with ``stencil="two-point"``.
-    A fixed coordinate contributes zero because no independent movement is allowed.
-    The function evaluates the objective once at ``point``, or not at all when ``value_at_point``
-    is supplied. Then it evaluates the objective twice for each coordinate that is not fixed,
-    or once with the two-point stencil.
-    By default each evaluation is one callback call with one design vector. With
-    ``batched=True`` all these designs go to the callback in one call, as rows of one matrix;
-    :func:`finite_difference_jacobian` describes this batch form.
-    The step is always relative. For an absolute step, a general stencil, a row budget, or a
-    cap on the rows per call, use :func:`designoptpy.core.numdiff.gradient`.
-
-    A stencil is a set of probe positions and derivative weights.
-    Central probes use both sides of the point.
-    One-sided probes use the side permitted by the bounds.
-    The weights differentiate a polynomial fitted through nearby callback values.
-    The method assumes local smoothness at the probe scale. Smaller steps reduce truncation
-    error, but they amplify floating-point rounding and callback noise. A smaller step is
-    therefore not always more accurate. The default step ``cbrt(eps)`` balances the
-    truncation error ``O(h**2)`` of the three-point formulas against the rounding error
-    ``O(eps / h)``.
+    The module docstring explains the stencils, the step, and the supported domain. The
+    function evaluates ``function`` once at ``point``, unless ``value_at_point`` is given, then
+    twice per free coordinate, or once with ``stencil="two-point"``. For an absolute step, a
+    general stencil, a row budget, or a cap on the rows per call, use
+    :func:`designoptpy.core.numdiff.gradient`.
 
     Parameters
     ----------
     function : Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray]
-        Finite scalar objective callback evaluated at one design vector. With ``batched=True``,
-        a callback that maps design rows, shape ``(n_rows, n_variables)``, to one finite value
-        per row, shape ``(n_rows,)``.
-    point : object
-        Design point to evaluate.
+        Finite scalar function of one design vector. With ``batched=True``, a function that
+        maps design rows, shape (n_rows, n_variables), to one finite value per row, shape
+        (n_rows,).
+    point : ArrayLike
+        Design vector, inside ``bounds``.
     relative_step : float | FloatArray
-        Positive finite perturbation scale, one scalar or one value per variable; default
-        ``cbrt(eps)``, about ``6.1e-6``. Coordinate i starts with step
-        ``relative_step[i] * max(abs(point[i]), typical_x[i])``. Near a bound, the function reduces
-        the step to fit two one-sided offsets in the available span. Three distinct finite
-        probe coordinates must be representable for each nonfixed variable.
+        Positive finite relative step, one scalar or one value per variable; default
+        :data:`DEFAULT_GRADIENT_STEP`. Near a bound the step shrinks to fit the one-sided
+        probes.
     typical_x : float | FloatArray
-        Positive finite typical coordinate magnitude, one scalar or one value per variable;
-        default ``1.0``. It sets the step scale where ``abs(point[i])`` is smaller.
+        Positive finite typical magnitude, one scalar or one value per variable; default 1.0.
+        It sets the step scale where ``abs(point[i])`` is smaller.
     bounds : Bounds | None
-        Optional callback domain. Endpoints use one-sided stencils and fixed
-        coordinates have zero derivatives.
+        Domain of the function. Every probe stays inside it. None means no bounds.
     value_at_point : float | None
         Finite ``function(point)`` when the caller already has it, for example the current
-        objective value of a solver. The function then makes no callback at ``point``. The value
-        must equal ``function(point)``; a different value gives a wrong derivative. None
-        evaluates the function at ``point``.
+        objective value of a solver. The function then does not call ``function`` at ``point``.
+        A value that differs from ``function(point)`` gives a wrong derivative.
     batched : bool
         False (default) calls ``function`` once per design vector. True calls it once with all
-        designs of the stencil as rows. See :func:`finite_difference_jacobian`.
+        designs as rows; :func:`finite_difference_jacobian` states the tradeoffs.
     stencil : {"three-point", "two-point"}
-        First-derivative stencil; default ``"three-point"``. ``"two-point"`` uses the one-sided
-        difference ``(f(x + h e_i) - f(x)) / h``, or ``(f(x) - f(x - h e_i)) / h`` for a
-        coordinate without room above, with one probe per coordinate instead of two. Tradeoff:
-        the truncation error grows from ``O(h**2)`` to ``O(h)``. Its matching step is
-        :data:`TWO_POINT_GRADIENT_STEP`, ``sqrt(eps)``, with a relative error near ``1e-8``
-        instead of about ``4e-11`` for the three-point stencil at ``cbrt(eps)``; with the default
-        step ``cbrt(eps)`` the two-point error is near ``6e-6``.
+        Default ``"three-point"``. ``"two-point"`` uses ``(f(x + h e_i) - f(x)) / h``, or
+        ``(f(x) - f(x - h e_i)) / h`` for a coordinate without room above: one probe per
+        coordinate instead of two. Tradeoff: the truncation error grows from O(h**2) to O(h).
+        With its matching step :data:`TWO_POINT_GRADIENT_STEP` the relative error is near
+        ``1e-8``, against about ``4e-11`` for the three-point stencil at its default step. With
+        the default step, the two-point error is near ``6e-6``.
 
     Returns
     -------
     FloatArray
-        Gradient vector with one entry per design coordinate.
+        Gradient, shape (n_variables,).
 
     Raises
     ------
     TypeError
-        ``batched`` is not a boolean.
+        ``batched`` is not a bool.
     ValueError
-        If an input or callback output is invalid, ``stencil`` is not a listed name, the
-        stencil is outside the supported numeric domain, or a derivative is not finite. The
-        module docstring states the domain.
+        An input or a callback output is invalid, ``stencil`` is not a listed name, a stencil
+        is outside the supported domain, or a derivative is not finite.
     """
 
     gradient, _ = _gradient_sweep(
@@ -971,49 +881,46 @@ def _gradient_sweep(
     use_relative_step_size: bool,
     retain_record: bool,
 ) -> tuple[FloatArray, DerivativeResult | None]:
-    """Run the nominal gradient sweep of :func:`finite_difference_gradient` with a step mode.
+    """Run the gradient sweep of :func:`finite_difference_gradient` with a choice of step mode.
 
-    The function wraps the scalar objective as a one-output function and runs
-    :func:`_jacobian_sweep`. The solvers call it directly, because the public function keeps its
-    relative ``relative_step`` keyword.
+    The function wraps the scalar function as a one-output function and runs
+    :func:`_jacobian_sweep`. The solvers call it directly, because the public function keeps
+    the relative ``relative_step`` keyword.
 
     Parameters
     ----------
     function : Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray]
-        Scalar objective of one design vector, or with ``batched`` a callback of design rows
-        with one value per row.
+        Scalar function of one design vector, or with ``batched`` of design rows.
     point : ArrayLike
         Design vector inside ``bounds``.
     base_step : float | FloatArray
-        Positive finite step control, one scalar or one value per variable: relative, or
-        absolute with ``use_relative_step_size=False``.
+        Positive finite step, one scalar or one value per variable: relative, or absolute with
+        ``use_relative_step_size=False``.
     typical_x : float | FloatArray
         Positive finite typical magnitude of the relative steps.
     bounds : Bounds | None
-        Callback domain, or None.
+        Domain of the function, or None.
     value_at_point : float | None
-        Known objective at ``point``, or None to evaluate it.
+        Known value at ``point``, or None to evaluate it.
     batched : bool
-        True sends all designs of the sweep to ``function`` in one call.
+        True sends all designs of the sweep in one call.
     stencil : {"three-point", "two-point"}
         Nominal first-derivative stencil.
     use_relative_step_size : bool
         True scales the step by ``max(abs(x_i), typical_x_i)``; False uses it as is.
     retain_record : bool
-        True also returns the finite-difference record of the sweep.
+        True also returns the record of the sweep.
 
     Returns
     -------
     gradient : FloatArray
-        Finite gradient, shape ``(n_variables,)``.
+        Finite gradient, shape (n_variables,).
     record : DerivativeResult | None
         Record of the sweep (see :func:`_jacobian_sweep`), or None without ``retain_record``.
 
     Raises
     ------
-    TypeError
-        ``batched`` is not a boolean.
-    ValueError
+    TypeError, ValueError
         As :func:`finite_difference_gradient`.
     """
     evaluation_point = as_float_array(point, name="point").reshape(-1)
@@ -1051,94 +958,67 @@ def finite_difference_jacobian(
     batched: bool = False,
     stencil: FirstDerivativeStencil = "three-point",
 ) -> FloatArray:
-    """Approximate a Jacobian within the design domain, with outputs in rows.
+    """Estimate a Jacobian by finite differences inside the bounds, with the outputs in rows.
 
-    The function returns output derivatives in rows and design coordinate derivatives in columns.
-    It approximates each derivative with polynomial weights from bounded three-point probes, or
-    from two-point probes with ``stencil="two-point"``. It evaluates the callback once at
-    ``point``, or not at all when ``value_at_point`` is supplied. Then it evaluates the callback
-    twice for each design coordinate that is not fixed, or once with the two-point stencil.
-    A one-sided stencil also has a probe at ``point``; it reuses that value instead of a second
-    callback.
-    Column i is ``sum(w * (f - f0)) / h_i`` with the nominal unit weights w.
+    The module docstring explains the stencils, the step, and the supported domain. The
+    function evaluates ``function`` once at ``point``, unless ``value_at_point`` is given, then
+    twice per free coordinate, or once with ``stencil="two-point"``. Column i is
+    ``sum(w * (f - f0)) / h_i``. A one-sided stencil also has a probe at ``point``; it reuses
+    the value there. For an absolute step, a general stencil, a row budget, or a cap on the
+    rows per call, use :func:`designoptpy.core.numdiff.gradient`.
 
-    The function works in three steps: it builds the probe designs of every coordinate, it
-    evaluates them, and it forms the weighted sums. By default, the evaluation calls the
-    callback once per design vector, in the order of the coordinates. With ``batched=True`` it
-    calls the callback once with all designs as the rows of one matrix: the point first when
-    ``value_at_point`` is None, then the probes in the same order. The weights and the order of
-    the sums are the same in both forms. The batch form therefore gives the same derivative for
-    a callback that treats its rows independently, with one callback call instead of up to
-    ``2 * n_variables + 1``. A vectorized or parallel model can evaluate the probes together.
-    Tradeoffs of the batch form: a callback whose batch arithmetic differs at rounding level
-    gives other last bits, and the finite-difference quotient amplifies them by ``1 / h``. An
-    evaluation budget admits or denies the whole batch, so a run near its row limit stops before
-    it spends the remaining rows. A callback that accepts only one design per call fails.
-    The step is always relative. For an absolute step, a general stencil, a row budget, or a
-    cap on the rows per call, use :func:`designoptpy.core.numdiff.gradient`.
+    The function builds the probe designs of every coordinate, evaluates them, and then forms
+    the weighted sums. By default, it calls ``function`` once per design vector, in the order
+    of the coordinates. With ``batched=True`` it calls ``function`` once with all designs as
+    the rows of one matrix: the point first when ``value_at_point`` is None, then the probes in
+    the same order. The weights and the order of the sums are the same in both forms, so the
+    batch form gives the same derivative for a callback that treats its rows independently,
+    with one call instead of up to ``2 * n_variables + 1``. A vectorized or parallel model can
+    then evaluate the probes together. Tradeoffs of the batch form:
 
-    A stencil is a set of probe positions and derivative weights.
-    Central probes use both sides of the point.
-    One-sided probes use the side permitted by the bounds.
-    The weights differentiate a polynomial fitted through nearby callback values.
-    The method assumes local smoothness at the probe scale. Smaller steps reduce truncation
-    error, but they amplify floating-point rounding and callback noise. A smaller step is
-    therefore not always more accurate. The default step ``cbrt(eps)`` balances the
-    truncation error ``O(h**2)`` of the three-point formulas against the rounding error
-    ``O(eps / h)``.
+    - A callback whose batch arithmetic differs at rounding level gives other last bits, and
+      the difference quotient amplifies them by 1 / h.
+    - An evaluation budget admits or denies the whole batch, so a run near its row limit stops
+      before it spends the remaining rows.
+    - A callback that accepts only one design per call fails.
 
     Parameters
     ----------
     function : Callable[[FloatArray], ArrayLike]
-        Scalar- or vector-valued callback to differentiate or evaluate, called with one design
-        vector. With ``batched=True``, a callback that maps design rows, shape
-        ``(n_rows, n_variables)``, to one output row per design, shape ``(n_rows, n_outputs)``,
-        or shape ``(n_rows,)`` for one output. The function copies each output before its next
-        call, so the callback can return one reused output array.
-    point : object
-        Design point to evaluate.
+        Scalar or vector function of one design vector. With ``batched=True``, a function that
+        maps design rows, shape (n_rows, n_variables), to one output row per design, shape
+        (n_rows, n_outputs), or (n_rows,) for one output. The function copies each output
+        before the next call, so the callback can return one reused output array.
+    point : ArrayLike
+        Design vector, inside ``bounds``.
     relative_step : float | FloatArray
-        Positive finite perturbation scale, one scalar or one value per variable; default
-        ``cbrt(eps)``, about ``6.1e-6``. Coordinate i starts with step
-        ``relative_step[i] * max(abs(point[i]), typical_x[i])``. Near a bound, the function reduces
-        the step to fit two one-sided offsets in the available span. Three distinct finite
-        probe coordinates must be representable for each nonfixed variable.
+        As in :func:`finite_difference_gradient`.
     typical_x : float | FloatArray
-        Positive finite typical coordinate magnitude, one scalar or one value per variable;
-        default ``1.0``. It sets the step scale where ``abs(point[i])`` is smaller.
+        As in :func:`finite_difference_gradient`.
     bounds : Bounds | None
-        Optional callback domain. Endpoints use one-sided stencils and fixed
-        coordinates have zero derivatives.
+        Domain of the function. Every probe stays inside it. None means no bounds.
     value_at_point : object | None
-        Callback output at ``point`` when the caller already has it. The function then makes
-        no callback at ``point``. The value must equal ``function(point)``; a different value
-        gives a wrong derivative. None evaluates the callback at ``point``.
+        ``function(point)`` when the caller already has it. The function then does not call
+        ``function`` at ``point``. A value that differs from ``function(point)`` gives a wrong
+        derivative.
     batched : bool
         False (default) calls ``function`` once per design vector. True calls it once with all
-        designs as rows; a design that needs no evaluation adds no row, and without any such
-        design the function makes no call.
+        designs as rows. Without any design to evaluate, it makes no call.
     stencil : {"three-point", "two-point"}
-        First-derivative stencil; default ``"three-point"``. ``"two-point"`` uses the one-sided
-        difference ``(f(x + h e_i) - f(x)) / h``, or ``(f(x) - f(x - h e_i)) / h`` for a
-        coordinate without room above, with one probe per coordinate instead of two. Tradeoff:
-        the truncation error grows from ``O(h**2)`` to ``O(h)``. Its matching step is
-        :data:`TWO_POINT_GRADIENT_STEP`, ``sqrt(eps)``, with a relative error near ``1e-8``
-        instead of about ``4e-11`` for the three-point stencil at ``cbrt(eps)``; with the default
-        step ``cbrt(eps)`` the two-point error is near ``6e-6``.
+        As in :func:`finite_difference_gradient`.
 
     Returns
     -------
     FloatArray
-        Matrix with one row per flattened output and one column per design coordinate.
+        Jacobian, shape (n_outputs, n_variables), with the outputs flattened.
 
     Raises
     ------
     TypeError
-        ``batched`` is not a boolean.
+        ``batched`` is not a bool.
     ValueError
-        If an input or callback output is invalid, ``stencil`` is not a listed name, the
-        stencil is outside the supported numeric domain, or a derivative is not finite. The
-        module docstring states the domain.
+        An input or a callback output is invalid, ``stencil`` is not a listed name, a stencil
+        is outside the supported domain, or a derivative is not finite.
     """
 
     jacobian, _ = _jacobian_sweep(
@@ -1169,37 +1049,37 @@ def _jacobian_sweep(
     use_relative_step_size: bool,
     retain_record: bool,
 ) -> tuple[FloatArray, DerivativeResult | None]:
-    """Run the nominal Jacobian sweep of :func:`finite_difference_jacobian` with a step mode.
+    """Run the Jacobian sweep of :func:`finite_difference_jacobian` with a choice of step mode.
 
-    The function builds the probe designs, evaluates them in one call per design or in one
-    batched call, and forms the weighted sums, as :func:`finite_difference_jacobian` describes.
-    With ``use_relative_step_size=False`` coordinate i uses the absolute step ``step[i]``.
+    With ``use_relative_step_size=False``, coordinate i uses the absolute step
+    ``base_step[i]``. With ``retain_record``, the function also returns the record of the
+    sweep, a :class:`designoptpy.core.numdiff.DerivativeResult`:
 
-    With ``retain_record`` it also returns the finite-difference record of the sweep, a
-    :class:`designoptpy.core.numdiff.DerivativeResult`: ``values`` holds the Jacobian with shape
-    ``(1, n_outputs, n_variables)``; ``evaluation_points`` and ``function_values`` hold the
-    evaluated designs and their outputs in call order (a known ``value_at_point`` adds no row);
-    ``relative_points`` holds the nominal offsets, ``(-1, 0, 1)`` or ``(0, 1)``; ``step_sizes``
-    holds the requested physical steps, shape ``(1, n_variables)``, before they shift or shrink
-    at a bound; ``evaluations`` counts the evaluated designs; ``batch_metadata`` is empty.
+    - ``values``: the Jacobian, shape (1, n_outputs, n_variables);
+    - ``evaluation_points`` and ``function_values``: the evaluated designs and their outputs,
+      in call order (a known ``value_at_point`` adds no row);
+    - ``relative_points``: the nominal offsets, ``(-1, 0, 1)`` or ``(0, 1)``;
+    - ``step_sizes``: the requested physical steps, shape (1, n_variables), before they shift
+      or shrink at a bound;
+    - ``evaluations``: the number of evaluated designs; ``batch_metadata`` is empty.
 
     Parameters
     ----------
     function : Callable[[FloatArray], ArrayLike]
-        Callback of one design vector, or with ``batched`` a callback of design rows.
+        Function of one design vector, or with ``batched`` of design rows.
     point : ArrayLike
         Design vector inside ``bounds``.
     base_step : float | FloatArray
-        Positive finite step control, one scalar or one value per variable: relative, or
-        absolute with ``use_relative_step_size=False``.
+        Positive finite step, one scalar or one value per variable: relative, or absolute with
+        ``use_relative_step_size=False``.
     typical_x : float | FloatArray
         Positive finite typical magnitude of the relative steps.
     bounds : Bounds | None
-        Callback domain, or None.
+        Domain of the function, or None.
     value_at_point : object | None
-        Known callback output at ``point``, or None to evaluate it.
+        Known output at ``point``, or None to evaluate it.
     batched : bool
-        True sends all designs to ``function`` in one call.
+        True sends all designs in one call.
     stencil : {"three-point", "two-point"}
         Nominal first-derivative stencil.
     use_relative_step_size : bool
@@ -1210,15 +1090,13 @@ def _jacobian_sweep(
     Returns
     -------
     jacobian : FloatArray
-        Finite Jacobian, shape ``(n_outputs, n_variables)``.
+        Finite Jacobian, shape (n_outputs, n_variables).
     record : DerivativeResult | None
         Record of the sweep, or None without ``retain_record``.
 
     Raises
     ------
-    TypeError
-        ``batched`` is not a boolean.
-    ValueError
+    TypeError, ValueError
         As :func:`finite_difference_jacobian`.
     """
     if not isinstance(batched, bool):
@@ -1323,16 +1201,16 @@ def _requested_steps(
     Parameters
     ----------
     point : FloatArray
-        Design vector, shape ``(n_variables,)``.
+        Design vector, shape (n_variables,).
     steps, typical : FloatArray
-        Validated step controls and typical magnitudes, shape ``(n_variables,)``.
+        Validated step controls and typical magnitudes, shape (n_variables,).
     use_relative_step_size : bool
         True gives ``steps * max(abs(point), typical)``; False gives ``steps``.
 
     Returns
     -------
     FloatArray
-        Requested steps, shape ``(n_variables,)``, with the arithmetic of :func:`_stencil`.
+        Requested steps, shape (n_variables,), with the arithmetic of :func:`_stencil`.
     """
     if use_relative_step_size:
         return np.asarray(steps * np.maximum(np.abs(point), typical), dtype=np.float64)
@@ -1350,83 +1228,66 @@ def finite_difference_hessian(
     batched: bool = False,
     two_probe_mixed: bool = False,
 ) -> FloatArray:
-    """Approximate a symmetric Hessian within the design domain.
+    """Estimate the symmetric Hessian of a scalar function by finite differences inside the bounds.
 
-    The function returns a symmetric matrix of second derivatives for a finite scalar objective.
-    It uses second derivative weights for diagonal entries and products of first derivative
-    weights for mixed entries. It evaluates the objective once at ``point``, or not at all when
-    ``value_at_point`` is supplied. A diagonal entry is ``sum(v * (f - f0)) / h_i / h_i``. A
-    mixed entry is
-    ``sum(w_i * w_j * (f - f0)) / min(h_i, h_j) / max(h_i, h_j)``; division by the smaller step
-    first keeps a large step from removing the entry by underflow. By default each distinct
-    probe design is one callback call. With ``batched=True`` all distinct probe designs go to
-    the callback in one call, as rows of one matrix; :func:`finite_difference_jacobian`
-    describes the tradeoffs of this batch form. ``two_probe_mixed=True`` selects a cheaper
-    mixed formula for pairs of central coordinates. The step is always relative. For an
-    absolute step, a general stencil, a row budget, or a cap on the rows per call, use
-    :func:`designoptpy.core.numdiff.hessian`.
-
-    A stencil is a set of probe positions and derivative weights.
-    Central probes use both sides of the point.
-    One-sided probes use the side permitted by the bounds.
-    The weights differentiate a polynomial fitted through nearby callback values.
-    The method assumes local smoothness at the probe scale. Smaller steps reduce truncation
-    error, but they amplify floating-point rounding and callback noise. A smaller step is
-    therefore not always more accurate. The default step ``1e-4`` balances the truncation
-    error ``O(h**2)`` of a second difference against its rounding error ``O(eps / h**2)``.
+    The module docstring explains the stencils, the step, and the supported domain. A diagonal
+    entry is ``sum(v * (f - f0)) / h_i / h_i``. A mixed entry uses the products of the
+    first-derivative weights of both coordinates:
+    ``sum(w_i * w_j * (f - f0)) / min(h_i, h_j) / max(h_i, h_j)``. The division by the smaller
+    step first keeps a large step from removing the entry by underflow. The function evaluates
+    ``function`` once at ``point``, unless ``value_at_point`` is given, and once at each
+    distinct probe design. For an absolute step, a general stencil, a row budget, or a cap on
+    the rows per call, use :func:`designoptpy.core.numdiff.hessian`.
 
     Parameters
     ----------
     function : Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray]
-        Finite scalar objective callback evaluated at one design vector. With ``batched=True``,
-        a callback that maps design rows, shape ``(n_rows, n_variables)``, to one finite value
-        per row, shape ``(n_rows,)``.
-    point : object
-        Design point to evaluate.
+        Finite scalar function of one design vector. With ``batched=True``, a function that
+        maps design rows, shape (n_rows, n_variables), to one finite value per row, shape
+        (n_rows,).
+    point : ArrayLike
+        Design vector, inside ``bounds``.
     relative_step : float | FloatArray
-        Positive finite perturbation scale, one scalar or one value per variable; default
-        ``1e-4``. Coordinate i starts with step
-        ``relative_step[i] * max(abs(point[i]), typical_x[i])``. Near a bound, the function reduces
-        the step to fit two one-sided offsets in the available span. Three distinct finite
-        probe coordinates must be representable for each nonfixed variable.
+        Positive finite relative step, one scalar or one value per variable; default
+        :data:`DEFAULT_HESSIAN_STEP`. Near a bound the step shrinks to fit the one-sided
+        probes.
     typical_x : float | FloatArray
-        Positive finite typical coordinate magnitude, one scalar or one value per variable;
-        default ``1.0``. It sets the step scale where ``abs(point[i])`` is smaller.
+        As in :func:`finite_difference_gradient`.
     bounds : Bounds | None
-        Optional callback domain. Endpoints use one-sided stencils and fixed
-        coordinates have zero derivatives.
+        Domain of the function. Every probe stays inside it. None means no bounds.
     value_at_point : float | None
         Finite ``function(point)`` when the caller already has it, for example the current
-        objective value of a solver. The function then makes no callback at ``point``. The value
-        must equal ``function(point)``; a different value gives a wrong Hessian. None evaluates
-        the function at ``point``.
+        objective value of a solver. The function then does not call ``function`` at ``point``.
+        A value that differs from ``function(point)`` gives a wrong Hessian.
     batched : bool
         False (default) calls ``function`` once per distinct design vector. True calls it once
-        with all distinct designs as rows.
+        with all distinct designs as rows; :func:`finite_difference_jacobian` states the
+        tradeoffs.
     two_probe_mixed : bool
-        False (default) uses the product stencil: four corner probes ``x +/- h_i e_i +/- h_j e_j``
-        per pair of central coordinates. True uses the two-probe mixed formula for such a pair:
+        False (default) uses the product stencil: four corner probes
+        ``x +/- h_i e_i +/- h_j e_j`` per pair of central coordinates. True uses the two-probe
+        mixed formula for such a pair,
         ``[d(+i+j) + d(-i-j) - d(+i) - d(-i) - d(+j) - d(-j)] / (2 h_i h_j)`` with
         ``d(a) = f(x + a) - f(x)``. It reuses the four diagonal probes and evaluates only the
         two corners ``x + h_i e_i + h_j e_j`` and ``x - h_i e_i - h_j e_j``, so an interior
         Hessian costs ``n**2 + n`` rows instead of ``2 n**2``. A pair with a one-sided stencil
-        keeps the product stencil. Tradeoff: both formulas are exact for quadratics with
-        truncation error ``O(h**2)``, but the two-probe formula adds ``h_i h_j f_iijj / 4`` to the
+        keeps the product stencil. Tradeoff: both formulas are exact for quadratics, with
+        truncation error O(h**2), but the two-probe formula adds ``h_i h_j f_iijj / 4`` to the
         truncation error, and its worst-case rounding error is about three times larger (six
         differences with weight 1/2 instead of four with weight 1/4).
 
     Returns
     -------
     FloatArray
-        Symmetric matrix with one row and column per design coordinate.
+        Symmetric Hessian, shape (n_variables, n_variables).
 
     Raises
     ------
     TypeError
-        ``batched`` or ``two_probe_mixed`` is not a boolean.
+        ``batched`` or ``two_probe_mixed`` is not a bool.
     ValueError
-        If an input or callback output is invalid, the stencil is outside the supported
-        numeric domain, or a derivative is not finite. The module docstring states the domain.
+        An input or a callback output is invalid, a stencil is outside the supported domain,
+        or a derivative is not finite.
     """
 
     _, hessian, _ = _second_order_sweep(
@@ -1456,62 +1317,49 @@ def finite_difference_gradient_and_hessian(
     batched: bool = False,
     two_probe_mixed: bool = False,
 ) -> tuple[FloatArray, FloatArray]:
-    """Approximate the gradient and the Hessian from the probes of one Hessian stencil.
+    """Estimate the gradient and the Hessian from the probes of one Hessian stencil.
 
-    The function returns the gradient and the symmetric Hessian of a finite scalar objective. The
-    diagonal probes of the Hessian stencil are the probes of a gradient stencil with the same
-    step, so the first-derivative weights give the gradient from those values. The gradient
-    therefore costs no callback beyond the Hessian. It equals
-    :func:`finite_difference_gradient` with the same ``relative_step``, ``typical_x``, and
-    ``bounds``, up to rounding.
-
-    The probes, weights, domain rules, the batch form, and the two-probe mixed formula are those
-    of :func:`finite_difference_hessian`; the mixed formula does not change the gradient. The
-    gradient uses the Hessian step, ``1e-4`` by default. Its three-point truncation error,
-    ``O(h**2)``, is then larger than with the gradient default ``cbrt(eps)``. The step is
-    always relative; :func:`designoptpy.core.numdiff.hessian` offers absolute steps, general
-    stencils, and its ``gradient_values``.
+    The diagonal probes of the Hessian stencil are the probes of a gradient stencil with the
+    same step, so the first-derivative weights give the gradient at no extra callback cost.
+    The gradient equals :func:`finite_difference_gradient` with the same ``relative_step``,
+    ``typical_x``, and ``bounds``, up to rounding. The probes, the batch form, and the
+    two-probe mixed formula are those of :func:`finite_difference_hessian`; the mixed formula
+    does not change the gradient. Tradeoff: the gradient uses the Hessian step, so its
+    truncation error is larger than with the gradient default. For absolute steps and general
+    stencils, use :func:`designoptpy.core.numdiff.hessian` and its ``gradient_values``.
 
     Parameters
     ----------
     function : Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray]
-        Finite scalar objective callback evaluated at one design vector, or with
-        ``batched=True`` a callback that maps design rows to one finite value per row.
-    point : object
-        Design point to evaluate.
+        As in :func:`finite_difference_hessian`.
+    point : ArrayLike
+        Design vector, inside ``bounds``.
     relative_step : float | FloatArray
         Positive finite relative step of both derivatives, one scalar or one value per
-        variable; default ``1e-4``.
+        variable; default :data:`DEFAULT_HESSIAN_STEP`.
     typical_x : float | FloatArray
-        Positive finite typical coordinate magnitude, one scalar or one value per variable;
-        default ``1.0``.
+        As in :func:`finite_difference_gradient`.
     bounds : Bounds | None
-        Optional callback domain. Endpoints use one-sided stencils and fixed
-        coordinates have zero derivatives.
+        Domain of the function. Every probe stays inside it. None means no bounds.
     value_at_point : float | None
-        Finite ``function(point)`` when the caller already has it. The function then makes no
-        callback at ``point``. None evaluates the function at ``point``.
+        Finite ``function(point)`` when the caller already has it. The function then does not
+        call ``function`` at ``point``.
     batched : bool
-        False (default) calls ``function`` once per distinct design vector. True calls it once
-        with all distinct designs as rows.
+        As in :func:`finite_difference_hessian`.
     two_probe_mixed : bool
-        False (default) uses four corner probes per pair of central coordinates; True uses the
-        two-probe mixed formula of :func:`finite_difference_hessian`.
+        As in :func:`finite_difference_hessian`.
 
     Returns
     -------
     gradient : FloatArray
-        Gradient vector, shape ``(n_variables,)``.
+        Gradient, shape (n_variables,).
     hessian : FloatArray
-        Symmetric Hessian, shape ``(n_variables, n_variables)``.
+        Symmetric Hessian, shape (n_variables, n_variables).
 
     Raises
     ------
-    TypeError
-        ``batched`` or ``two_probe_mixed`` is not a boolean.
-    ValueError
-        If an input or callback output is invalid, the stencil is outside the supported
-        numeric domain, or a derivative is not finite. The module docstring states the domain.
+    TypeError, ValueError
+        As :func:`finite_difference_hessian`.
     """
 
     gradient, hessian, _ = _second_order_sweep(
@@ -1544,41 +1392,28 @@ def _second_order_sweep(
     use_relative_step_size: bool,
     retain_record: bool,
 ) -> tuple[FloatArray, FloatArray, DerivativeResult | None]:
-    """Evaluate one bounded Hessian stencil and assemble the gradient and the Hessian.
+    """Evaluate one Hessian stencil and assemble the gradient and the Hessian.
 
-    The function evaluates the diagonal probes of every coordinate and the mixed probes of every
-    coordinate pair. The diagonal probe values give the first derivative with the weights w and
-    the second derivative with the weights v. The mixed probe values give the mixed entries. Each
-    sum is divided by the steps after the summation.
-
-    The function works in three steps. It builds the probe designs, it evaluates them, and it
-    forms the weighted sums. It evaluates each distinct probe design once. A one-sided stencil
-    has a nonzero mixed weight at its offset zero, so its mixed probes along another coordinate
-    repeat that coordinate's diagonal probes, or the point itself. The repeated design reuses
-    the known value. For a deterministic function the Hessian is unchanged. The scalar form
-    evaluates the distinct designs one call each, in the order of the coordinates: the diagonal
-    probes of coordinate i, then the mixed probes of the pairs (i, j) with j > i. The batch form
-    sends the same designs in the same order as the rows of one call.
-
-    With ``two_probe_mixed``, a pair of central coordinates uses the two corners
-    ``x + h_i e_i + h_j e_j`` and ``x - h_i e_i - h_j e_j`` and the four diagonal probes of the
-    pair. The Taylor series of f around x gives
-    ``d(+i+j) + d(-i-j) - d(+i) - d(-i) - d(+j) - d(-j) = 2 h_i h_j f_ij + O(h**4)``: the
-    quadratic terms ``h_i**2 f_ii`` and ``h_j**2 f_jj`` cancel, and the odd terms cancel between
-    each probe and its mirror. The weights 1/2 and -1/2 on these six differences then give the
-    mixed entry with the same division by the steps as the product stencil.
+    The function builds the distinct probe designs, evaluates them, and forms the weighted
+    sums. The diagonal probes give the first derivative with the weights w and the second
+    derivative with the weights v; the mixed probes give the mixed entries. A one-sided stencil
+    has a nonzero weight at offset zero, so its mixed probes can repeat a diagonal probe or the
+    point itself. Each distinct design is evaluated once, and a repeat reuses the value. The
+    scalar form makes one call per design, in coordinate order: the diagonal probes of
+    coordinate i, then the mixed probes of the pairs (i, j) with j > i. The batch form sends
+    the same designs in the same order as the rows of one call.
 
     Parameters
     ----------
     function : Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray]
-        Finite scalar objective callback; with ``batched`` a callback of design rows.
-    point : object
-        Design point inside ``bounds``.
+        Finite scalar function; with ``batched``, a function of design rows.
+    point : ArrayLike
+        Design vector inside ``bounds``.
     base_step, typical_x : float | FloatArray
         Step controls, one scalar or one value per variable. ``base_step`` is relative, or
         absolute with ``use_relative_step_size=False``.
     bounds : Bounds | None
-        Optional callback domain.
+        Domain of the function, or None.
     value_at_point : float | None
         Known ``function(point)``, or None to evaluate it.
     batched : bool
@@ -1588,27 +1423,33 @@ def _second_order_sweep(
     use_relative_step_size : bool
         True scales the step by ``max(abs(x_i), typical_x_i)``; False uses it as is.
     retain_record : bool
-        True also returns the finite-difference record of the sweep.
+        True also returns the record of the sweep.
 
     Returns
     -------
     gradient, hessian : FloatArray
-        Unchecked gradient, shape ``(n,)``, and symmetric Hessian, shape ``(n, n)``. Entries
-        can be infinite after overflow; the callers check them.
+        Unchecked gradient, shape (n,), and symmetric Hessian, shape (n, n). Entries can be
+        infinite after overflow; the callers check them.
     record : DerivativeResult | None
-        With ``retain_record``, the record of the sweep: ``values`` holds the Hessian with shape
-        ``(1, 1, n, n)`` and ``gradient_values`` the axial gradient with shape ``(1, 1, n)``;
-        ``evaluation_points`` and ``function_values`` hold the evaluated designs and their
-        values in call order (a known ``value_at_point`` adds no row); ``relative_points`` is
-        ``(-1, 0, 1)``, also for the two-probe mixed formula; ``step_sizes`` holds the requested
-        physical steps, shape ``(1, n)``, before bound fitting. None without ``retain_record``.
+        With ``retain_record``, the record of the sweep, with the fields of
+        :func:`_jacobian_sweep`: ``values`` holds the Hessian, shape (1, 1, n, n), and
+        ``gradient_values`` the gradient, shape (1, 1, n). ``relative_points`` is
+        ``(-1, 0, 1)``, also for the two-probe mixed formula. None without ``retain_record``.
 
     Raises
     ------
     TypeError
-        ``batched`` or ``two_probe_mixed`` is not a boolean.
+        ``batched`` or ``two_probe_mixed`` is not a bool.
     ValueError
-        An input or callback output is invalid, or a stencil is outside the supported domain.
+        An input or a callback output is invalid, or a stencil is outside the supported domain.
+
+    Notes
+    -----
+    The two-probe mixed formula follows from the Taylor series of f around x:
+    ``d(+i+j) + d(-i-j) - d(+i) - d(-i) - d(+j) - d(-j) = 2 h_i h_j f_ij + O(h**4)``. The
+    quadratic terms ``h_i**2 f_ii`` and ``h_j**2 f_jj`` cancel, and the odd terms cancel
+    between each probe and its mirror. The weights 1/2 and -1/2 on these six differences then
+    give the mixed entry with the same division by the steps as the product stencil.
     """
     if not isinstance(batched, bool):
         raise TypeError("batched must be a boolean.")
@@ -1645,18 +1486,7 @@ def _second_order_sweep(
     }
 
     def position_of(moves: tuple[tuple[int, float], ...]) -> int:
-        """Return the position of one probe design, and add the design when it is new.
-
-        Parameters
-        ----------
-        moves : tuple[tuple[int, float], ...]
-            Pairs (coordinate, offset) that define the probe.
-
-        Returns
-        -------
-        int
-            Index into the distinct designs, or -1 for the point itself.
-        """
+        """Return the index of one probe design, -1 for the point itself; add a new design."""
         design = _probe_design(clipped_point, moves, bounds)
         key = np.ascontiguousarray(design + 0.0, dtype=np.float64).tobytes()
         if key not in positions:
@@ -1709,18 +1539,7 @@ def _second_order_sweep(
         design_values = [_finite_scalar(function(design)) for design in designs]
 
     def difference(position: int) -> float:
-        """Return ``f(design) - f0`` for one design position; the point itself gives zero.
-
-        Parameters
-        ----------
-        position : int
-            Index into the distinct designs, or -1 for the point itself.
-
-        Returns
-        -------
-        float
-            Value difference from the point.
-        """
+        """Return ``f(design) - f0`` for a design index; the point itself (-1) gives zero."""
         return (center_value if position < 0 else design_values[position]) - center_value
 
     # Step 3: form the weighted sums and divide by the steps. Overflow gives a derivative that
@@ -1771,23 +1590,7 @@ def _second_order_sweep(
 
 
 def _require_finite_gradient(gradient: FloatArray) -> None:
-    """Raise ValueError that names the first gradient entry that is not finite.
-
-    Parameters
-    ----------
-    gradient : FloatArray
-        Assembled gradient of a scalar function, shape ``(n,)``.
-
-    Returns
-    -------
-    None
-        The function returns normally when every entry is finite.
-
-    Raises
-    ------
-    ValueError
-        An entry is NaN or infinite after its difference quotient left the float64 range.
-    """
+    """Raise ValueError that names the first gradient entry that is not finite."""
     nonfinite = np.flatnonzero(~np.isfinite(gradient))
     if nonfinite.size:
         raise ValueError(
@@ -1797,23 +1600,7 @@ def _require_finite_gradient(gradient: FloatArray) -> None:
 
 
 def _require_finite_hessian(hessian: FloatArray) -> None:
-    """Raise ValueError that names the first Hessian entry that is not finite.
-
-    Parameters
-    ----------
-    hessian : FloatArray
-        Assembled Hessian, shape ``(n, n)``.
-
-    Returns
-    -------
-    None
-        The function returns normally when every entry is finite; otherwise it raises ValueError.
-
-    Raises
-    ------
-    ValueError
-        An entry is NaN or infinite after its difference quotient left the float64 range.
-    """
+    """Raise ValueError that names the first Hessian entry that is not finite."""
     nonfinite = np.argwhere(~np.isfinite(hessian))
     if nonfinite.size:
         row, column = (int(position) for position in nonfinite[0])
@@ -1824,23 +1611,7 @@ def _require_finite_hessian(hessian: FloatArray) -> None:
 
 
 def _validate_domain(point: FloatArray, bounds: Bounds | None) -> None:
-    """Reject incompatible derivative domains before callback evaluation.
-
-    The function requires matching point and bound dimensions and a point inside the bounds.
-    It validates the domain before constructing callback probes.
-
-    Parameters
-    ----------
-    point : FloatArray
-        Design vector, shape (n_variables,).
-    bounds : Bounds | None
-        Design bounds, or None for no bounds.
-
-    Returns
-    -------
-    None
-        The function returns normally when the optional bounds contain the point and match its
-        dimension.
+    """Require bounds of the point dimension that contain the point, before any callback runs.
 
     Raises
     ------
@@ -1854,27 +1625,24 @@ def _validate_domain(point: FloatArray, bounds: Bounds | None) -> None:
 
 
 def _finite_vector(value: object, width: int | None = None) -> FloatArray:
-    """Require finite callback outputs with a stable flattened output width.
-
-    The function flattens real finite callback outputs and requires the established output width.
-    A stable width keeps derivative rows aligned across probes.
+    """Flatten one callback output and require finite values of a stable width.
 
     Parameters
     ----------
     value : object
         Raw callback output at one probe.
     width : int | None
-        Output width established by an earlier probe, or None at the first probe.
+        Output width of an earlier probe, or None at the first probe.
 
     Returns
     -------
     FloatArray
-        Flattened finite real output, shape (width,).
+        Flattened finite output, shape (width,).
 
     Raises
     ------
     ValueError
-        The output holds NaN or infinity, or its flattened size differs from ``width``.
+        The output is not finite, or its flattened size differs from ``width``.
     """
     values = as_float_array(value, name="function").reshape(-1)
     if not np.all(np.isfinite(values)) or (width is not None and values.size != width):
@@ -1883,20 +1651,7 @@ def _finite_vector(value: object, width: int | None = None) -> FloatArray:
 
 
 def _finite_scalar(value: object) -> float:
-    """Require exactly one finite scalar callback output for scalar derivatives.
-
-    The function requires one finite real callback value.
-    Scalar gradients and Hessians need a single objective value at each probe.
-
-    Parameters
-    ----------
-    value : object
-        Raw callback output at one probe.
-
-    Returns
-    -------
-    float
-        The single finite output value.
+    """Require exactly one finite callback value and return it as a float.
 
     Raises
     ------
@@ -1908,26 +1663,15 @@ def _finite_scalar(value: object) -> float:
 
 
 def _validated_curvature_tolerance(value: float) -> float:
-    """Return the BFGS curvature tolerance after checking its domain.
+    """Return the BFGS curvature tolerance after checking that it is finite and nonnegative.
 
-    The threshold ``t * norm(s) * norm(y)`` must be a nonnegative finite curvature. A negative
-    t would accept negative secant curvature, which makes the updated matrix indefinite.
-
-    Parameters
-    ----------
-    value : float
-        Candidate relative curvature threshold.
-
-    Returns
-    -------
-    float
-        The validated threshold.
+    A negative tolerance would accept negative curvature, which makes the updated matrix
+    indefinite.
 
     Raises
     ------
     TypeError, ValueError
-        The value is not one real number (``_as_real_scalar``). ValueError also when it is
-        negative or not finite.
+        The value is not one real number. ValueError also when it is negative or not finite.
     """
     tolerance = _as_real_scalar(value, name="curvature_tolerance")
     if not np.isfinite(tolerance) or tolerance < 0.0:
@@ -1943,47 +1687,41 @@ def bfgs_inverse_update(
     curvature_tolerance: float = 1e-12,
     form: InverseUpdateForm = "product",
 ) -> tuple[FloatArray, bool]:
-    """Apply a guarded BFGS inverse-Hessian update.
+    """Apply a guarded BFGS update to an inverse-Hessian approximation.
 
-    The function updates the inverse Hessian from a displacement and gradient change when
-    curvature and arithmetic checks pass. The Broyden-Fletcher-Goldfarb-Shanno (BFGS) formula
-    satisfies the inverse secant relation for that step. When a guard fails, the function returns
-    an unchanged matrix copy and False.
-
-    The inverse secant relation is H @ y = s, where s is displacement and y is gradient change.
-    Positive s.T @ y permits an update consistent with positive curvature.
+    The update satisfies the inverse secant condition ``H_new @ y = s`` (see the module
+    docstring). A pair with too little curvature, or an update that leaves the float64 range,
+    is skipped. :func:`bfgs_inverse_update_with_record` makes the same decision and also
+    returns the reason.
 
     Parameters
     ----------
     inverse_hessian : object
-        Current square inverse-Hessian approximation. It is copied unchanged if
-        the guarded update is rejected.
+        Current symmetric inverse-Hessian approximation H, shape (n, n).
     step : object
-        Candidate design displacement or line-search step.
+        Design change s, n real values.
     gradient_change : object
-        Difference between consecutive objective gradients.
+        Gradient change y, n real values.
     curvature_tolerance : float
-        Finite nonnegative relative secant-curvature threshold t; default ``1e-12``. The update
-        requires ``s.T @ y > t * norm(s) * norm(y)`` for displacement s and gradient change y.
-        This relative guard rejects insufficient positive curvature
-        and nearly orthogonal secant data.
+        Finite relative curvature threshold t >= 0; default ``1e-12``. The update requires
+        ``s @ y > t * norm(s) * norm(y)``. This guard rejects too little or negative curvature
+        and nearly orthogonal pairs, which would make the matrix indefinite or badly
+        conditioned.
     form : {"product", "rank-two"}
         Arithmetic of the update; default ``"product"``. ``"product"`` forms
-        ``(I - rho s y.T) H (I - rho y s.T) + rho s s.T`` with two dense matrix products, at a
-        cost of ``O(n**3)``. ``"rank-two"`` forms the expanded, equal formula
+        ``(I - rho s y.T) H (I - rho y s.T) + rho s s.T`` with two dense matrix products,
+        O(n**3) work. ``"rank-two"`` forms the equal expanded formula
         ``H - (u (Hy).T + (Hy) u.T) + (1 + y.T Hy / (s.T y)) u s.T`` with ``u = s / (s.T y)``:
-        one matrix-vector product and three outer products, ``O(n**2)``. Tradeoff: the two
-        forms agree in exact arithmetic only. The rounding of the matrix differs, so iterates
-        can differ in the last bits, and an intermediate overflow can differ, so the finiteness
-        guard and the returned flag can differ at extreme magnitudes. The product form is a
-        congruence of H, which keeps positive definiteness more robustly under rounding.
+        one matrix-vector product and three outer products, O(n**2) work. Tradeoff: the forms
+        agree only in exact arithmetic. Iterates can differ in the last bits, and at extreme
+        magnitudes an intermediate overflow, and so the returned flag, can differ. The product
+        form is a congruence of H, so it keeps positive definiteness more robustly under
+        rounding.
 
     Returns
     -------
     tuple[FloatArray, bool]
-        Symmetric updated inverse Hessian and an application flag. When
-        curvature or finiteness checks fail, the returned matrix is an
-        unchanged copy and the flag is ``False``.
+        The symmetrized updated matrix and True, or an unchanged copy of H and False.
 
     Raises
     ------
@@ -1999,10 +1737,8 @@ def bfgs_inverse_update(
     Rounding makes the computed update slightly unsymmetric, so the function returns
     ``0.5 * H + 0.5 * H.T``. Halving before the addition keeps every finite entry finite;
     ``0.5 * (H + H.T)`` can overflow at entries near the float64 maximum. The finiteness test
-    follows the symmetrization, so ``True`` always comes with a finite matrix. An update that
-    leaves the float64 range is skipped like an update with too little curvature, and the run
-    keeps a finite positive definite matrix. The function returns the matrix and
-    ``record.applied`` of :func:`bfgs_inverse_update_with_record`.
+    follows the symmetrization, so True always comes with a finite matrix. A skipped update
+    keeps the previous matrix, so a run keeps a finite positive definite matrix.
     """
     matrix, record = bfgs_inverse_update_with_record(
         inverse_hessian,
@@ -2016,31 +1752,38 @@ def bfgs_inverse_update(
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class BfgsInverseUpdateRecord(ImmutableArrayRecord):
-    """Describe one guarded BFGS inverse-Hessian update: the decision and its terms.
+    """Decision and terms of one guarded BFGS inverse-Hessian update.
 
-    :func:`bfgs_inverse_update_with_record` returns this record with the next matrix. It names
-    why an update was skipped and, on request, keeps the three terms of the rank-two formula
-    ``H + second_term - third_term``, so a reader can see which part of the update dominates.
+    :func:`bfgs_inverse_update_with_record` returns this record with the next matrix. With
+    ``u = s / (y @ s)`` and ``c = 1 + (y @ H @ y) / (y @ s)``, the update is
+    ``H_new = H + c * outer(u, s) - (outer(u, H @ y) + outer(H @ y, u))``, followed by
+    symmetrization. The record calls the three parts ``first_term``, ``second_term``, and
+    ``third_term``, so a reader can see which part dominates.
 
     Attributes
     ----------
     applied : bool
         True when the returned matrix is the updated one.
     skip_reason : BfgsSkipReason | None
-        None when applied. Otherwise the first failed check, in this order: ``"no-change"``
-        (every entry of the step s, or of the gradient change y, is zero), ``"nonfinite"`` (the
-        curvature ``y @ s`` is NaN or infinite), ``"curvature"`` (``not curvature >
-        curvature_threshold``, also for a NaN threshold), and ``"nonfinite"`` (the symmetrized
-        updated matrix has a NaN or infinite entry).
+        None when applied. Otherwise the first failed check, in this order:
+
+        1. ``"no-change"``: every entry of the step s, or of the gradient change y, is zero.
+           Such a pair carries no curvature information.
+        2. ``"nonfinite"``: the curvature ``y @ s`` is NaN or infinite. An overflow is an
+           arithmetic failure, not a curvature verdict, so this check comes first.
+        3. ``"curvature"``: ``not curvature > curvature_threshold``. The negated comparison
+           also skips a NaN threshold, which occurs for ``t = 0`` when the product of the
+           norms overflows.
+        4. ``"nonfinite"``: the symmetrized updated matrix has a NaN or infinite entry.
     curvature : float
         Secant curvature ``y @ s`` as computed, also when it is not finite.
     curvature_threshold : float
         ``curvature_tolerance * (norm(y) * norm(s))`` as computed; NaN or positive infinity
         when the product of the norms leaves the float64 range.
     first_term : FloatArray | None
-        Copy of the current matrix H, shape ``(n, n)``.
+        Copy of the current matrix H, shape (n, n).
     second_term : FloatArray | None
-        ``c * outer(u, s)`` with ``u = s / curvature`` and ``c = 1 + (y @ H @ y) / curvature``.
+        ``c * outer(u, s)``.
     third_term : FloatArray | None
         ``outer(u, H @ y) + outer(H @ y, u)``.
 
@@ -2048,10 +1791,9 @@ class BfgsInverseUpdateRecord(ImmutableArrayRecord):
     -----
     The three terms are present only when the caller asked for them and the update arithmetic
     ran: for an applied update, or for a ``"nonfinite"`` skip of the updated matrix. Otherwise
-    they are None, which means unavailable, not zero. A term can hold infinity when the
-    arithmetic overflowed. The terms describe the expanded rank-two formula. They rebuild the
-    ``"rank-two"`` update bit for bit; the ``"product"`` update equals them in exact arithmetic
-    only.
+    they are None, which means unavailable, not zero. A term can hold infinity after an
+    overflow. The terms rebuild the ``"rank-two"`` update bit for bit; the ``"product"``
+    update equals them only in exact arithmetic.
     """
 
     applied: bool
@@ -2074,60 +1816,40 @@ def bfgs_inverse_update_with_record(
 ) -> tuple[FloatArray, BfgsInverseUpdateRecord]:
     """Apply a guarded BFGS inverse-Hessian update and record why it was applied or skipped.
 
-    The function makes the same decision and returns the same matrix as
-    :func:`bfgs_inverse_update`. It also returns a :class:`BfgsInverseUpdateRecord` with the
-    skip reason, the curvature, its threshold, and, with ``include_terms=True``, the three
-    terms of the update. A skipped update returns an unchanged copy of the matrix.
-
-    The function tests, in this order:
-
-    1. ``"no-change"``: every entry of the step s, or of the gradient change y, is zero. Such a
-       pair carries no curvature information.
-    2. ``"nonfinite"``: the curvature ``y @ s`` is NaN or infinite. An overflow is an arithmetic
-       failure, not a curvature verdict, so this test comes before the curvature test.
-    3. ``"curvature"``: ``not curvature > t * (norm(y) * norm(s))``. The relative guard rejects
-       too little or negative curvature and nearly orthogonal secant pairs, which would make
-       the matrix indefinite or badly conditioned. The negated comparison also skips a NaN
-       threshold, which occurs for ``t = 0`` when the product of the norms overflows.
-    4. ``"nonfinite"``: the symmetrized updated matrix has a NaN or infinite entry.
-
-    The norms and the curvature are computed with overflow and invalid-value warnings off: the
-    record reports such a failure, so no ``RuntimeWarning`` is emitted.
-
-    The BFGS inverse update satisfies the inverse secant relation ``H_new @ y = s``. With
-    ``u = s / (y @ s)`` and ``c = 1 + (y @ H @ y) / (y @ s)`` it is
-    ``H_new = H + c * outer(u, s) - (outer(u, H @ y) + outer(H @ y, u))``, followed by
-    symmetrization. The record calls the three parts ``first_term`` (H), ``second_term``, and
-    ``third_term``.
+    The function makes the decision and returns the matrix of :func:`bfgs_inverse_update`. It
+    also returns a :class:`BfgsInverseUpdateRecord`, which lists the checks and their order. A
+    skipped update returns an unchanged copy of H. The norms and the curvature are computed
+    with overflow and invalid-value warnings off, because the record reports such a failure.
 
     Parameters
     ----------
     inverse_hessian : object
-        Current square inverse-Hessian approximation H, shape ``(n, n)``.
+        Current symmetric inverse-Hessian approximation H, shape (n, n).
     step : object
-        Design displacement s, n real values.
+        Design change s, n real values.
     gradient_change : object
         Gradient change y, n real values.
     curvature_tolerance : float
-        Finite nonnegative relative secant-curvature threshold t; default ``1e-12``.
+        Finite relative curvature threshold t >= 0; default ``1e-12``. See
+        :func:`bfgs_inverse_update`.
     form : {"product", "rank-two"}
         Arithmetic of the update; default ``"product"``. See :func:`bfgs_inverse_update`.
     include_terms : bool
-        False (default) leaves the three terms None. True stores them when the update arithmetic
-        ran. Tradeoff: the record then holds three more ``n x n`` matrices, and with
-        ``form="product"`` the function computes them separately, ``O(n**2)`` extra work.
+        False (default) leaves the three terms None. True stores them when the update
+        arithmetic ran. Tradeoff: the record then holds three more n-by-n matrices, and with
+        ``form="product"`` the function computes them separately, O(n**2) extra work.
 
     Returns
     -------
     matrix : FloatArray
-        Symmetric updated inverse Hessian, or an unchanged copy of H when the update is skipped.
+        Symmetrized updated inverse Hessian, or an unchanged copy of H.
     record : BfgsInverseUpdateRecord
         Decision, skip reason, curvature, threshold, and optional terms.
 
     Raises
     ------
     TypeError
-        ``include_terms`` is not a boolean.
+        ``include_terms`` is not a bool.
     ValueError
         ``curvature_tolerance`` is negative or not finite, or ``form`` is not a listed name.
 
@@ -2152,18 +1874,7 @@ def bfgs_inverse_update_with_record(
         threshold = float(curvature_tolerance * scale)
 
     def skipped(reason: BfgsSkipReason) -> tuple[FloatArray, BfgsInverseUpdateRecord]:
-        """Return an unchanged copy of H and the record of a skip before the arithmetic.
-
-        Parameters
-        ----------
-        reason : BfgsSkipReason
-            Failed check.
-
-        Returns
-        -------
-        tuple[FloatArray, BfgsInverseUpdateRecord]
-            Copy of H and a record without terms.
-        """
+        """Return an unchanged copy of H and the record of a skip before the update arithmetic."""
         record = BfgsInverseUpdateRecord(
             applied=False,
             skip_reason=reason,
@@ -2219,21 +1930,21 @@ def bfgs_inverse_update_with_record(
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class BfgsUpdateRecord:
-    """Describe one Powell-damped BFGS update of a Hessian approximation.
+    """Decision and curvature of one Powell-damped BFGS update of a Hessian approximation.
 
-    :func:`damped_bfgs_hessian_update` returns this record with the updated matrix. Sequential
-    quadratic programming (SQP) keeps it in each iteration record, so a reader can see when a
-    step had too little curvature and how strongly the update was damped.
+    :func:`damped_bfgs_hessian_update` returns this record with the updated matrix. SQP keeps
+    it in each iteration record, so a reader can see when a step had too little curvature and
+    how strongly the update was damped.
 
     Attributes
     ----------
     skipped : bool
-        True when the update was not applied: the design change is zero, or the model curvature
-        ``s.T @ B @ s`` is not positive. The matrix is then returned unchanged.
+        True when the update was not applied: the design change is zero, or the model
+        curvature ``s.T @ B @ s`` is not positive. The matrix is then returned unchanged.
     damping : float
-        Powell damping factor theta in ``(0, 1]``. One means the plain BFGS update; a smaller
-        value means that the step had less than ``0.2`` times the model curvature. One for a
-        skipped update.
+        Powell damping factor theta in (0, 1]. One means the plain BFGS update; a smaller value
+        means that the step had less than 0.2 times the model curvature. One for a skipped
+        update.
     curvature : float
         Secant curvature ``s.T @ y`` of the step, before damping.
     model_curvature : float
@@ -2251,54 +1962,35 @@ def damped_bfgs_hessian_update(
     step: object,
     gradient_change: object,
 ) -> tuple[FloatArray, BfgsUpdateRecord]:
-    """Apply one Powell-damped BFGS update to a direct Hessian approximation.
+    """Apply one Powell-damped BFGS update to a Hessian approximation.
 
-    The function updates the symmetric positive definite matrix B with the design change s and the
-    gradient change y of one step. It returns the updated matrix and a
-    :class:`BfgsUpdateRecord`. If s is zero, or ``s.T @ B @ s`` is not positive, it returns an
-    unchanged copy with ``skipped=True``. Otherwise it always applies the update: a step with too
-    little or negative curvature is damped, not skipped. BFGS means
-    Broyden-Fletcher-Goldfarb-Shanno. Sequential quadratic programming uses this update.
+    The module docstring explains Powell damping. A step with too little or negative
+    curvature is damped, not skipped. Only a zero step, or a model curvature ``s.T @ B @ s``
+    that is not positive, skips the update. The function returns ``0.5 * B + 0.5 * B.T`` of
+    the updated matrix.
 
     Parameters
     ----------
     hessian : object
-        Current Hessian approximation B, a symmetric positive definite real matrix of shape
-        ``(n, n)``.
+        Current Hessian approximation B, a symmetric positive definite real matrix, shape
+        (n, n).
     step : object
         Design change ``s = x_next - x_current``, n real values.
     gradient_change : object
-        Gradient change y of the approximated function, n real values. For a Lagrangian
-        Hessian, use ``y = grad_L(x_next, lambda_next) - grad_L(x_current, lambda_next)``: both
-        gradients with the newest multipliers.
+        Gradient change y, n real values. For a Lagrangian Hessian, use
+        ``y = grad_L(x_next, lambda_next) - grad_L(x_current, lambda_next)``: both gradients
+        with the newest multipliers.
 
     Returns
     -------
     tuple[FloatArray, BfgsUpdateRecord]
-        Updated symmetric positive definite matrix of shape ``(n, n)`` (an unchanged copy when
-        skipped), and the update record.
+        Updated symmetric positive definite matrix, shape (n, n), or an unchanged copy when
+        skipped, and the update record.
 
     Raises
     ------
     FloatingPointError
         The updated matrix is not finite.
-
-    Notes
-    -----
-    The secant condition ``B_new @ s = y`` asks the new matrix to map the design change to the
-    gradient change, which estimates curvature from two designs. The BFGS rank-two update
-    ``B - (B s)(B s).T / (s.T B s) + y y.T / (s.T y)`` satisfies it and keeps B positive
-    definite when ``s.T @ y > 0``. A Lagrangian has negative curvature along some directions of
-    a nonconvex problem, so ``s.T @ y`` can be zero or negative. Powell damping replaces y with
-    ``r = theta * y + (1 - theta) * B s``. Here ``theta = 1`` when ``s.T y >= 0.2 * s.T B s``,
-    and ``theta = 0.8 * s.T B s / (s.T B s - s.T y)`` otherwise.
-    Then ``s.T @ r >= 0.2 * s.T B s > 0``, so the update stays positive definite. Also
-    ``r = y`` (the plain BFGS update) whenever the curvature is sufficient. The damped matrix
-    satisfies ``B_new @ s = r`` instead of ``B_new @ s = y``. This is the tradeoff: a positive
-    definite model that still uses the information of a negative-curvature step, at the cost
-    of an inexact secant condition on such steps. Skipping such a step would leave the model
-    stale. The function returns ``0.5 * B + 0.5 * B.T``. The formulas use plain floating-point
-    arithmetic (Nocedal and Wright, Numerical Optimization, Procedure 18.2; Powell, 1978).
 
     Examples
     --------
@@ -2350,30 +2042,26 @@ def damped_bfgs_hessian_update(
 def is_negligible_step(step: object, reference: object) -> tuple[bool, float, FloatArray]:
     """Classify a step as negligible when no coordinate moves beyond its rounding scale.
 
-    The function returns True when every step coordinate is within its own tolerance. For
-    coordinate i the tolerance is ``10 * spacing(max_j |reference[j, i]|)``, where ``spacing(a)``
-    is the gap from ``a`` to the next larger float64 value. An empty reference uses
-    ``10 * spacing(0)``. SLP and SQP pass the current and the candidate design as the two
-    reference rows.
-
-    A step that the floating-point design can represent is real motion, however small. Only a
-    step within a few units in the last place of the coordinate cannot change the stored
-    design, so only such a step is negligible. Each coordinate keeps its own scale, so a large
-    coordinate cannot hide the motion of a small one.
+    A step that the float64 design can represent is real motion, however small. Only a step
+    within a few units in the last place cannot change the stored design. The tolerance of
+    coordinate i is ``10 * spacing(max_j abs(reference[j, i]))``, where ``spacing(a)`` is the
+    gap from a to the next larger float64 value; an empty reference uses ``10 * spacing(0)``.
+    Each coordinate keeps its own scale, so a large coordinate cannot hide the motion of a
+    small one.
 
     Parameters
     ----------
     step : object
-        Candidate design displacement or line-search step, shape ``(n_variables,)``.
+        Design change, shape (n_variables,).
     reference : object
-        Reference designs that set the rounding scale: one ``(n_variables,)`` vector or
-        ``(n_reference, n_variables)`` rows.
+        Designs that set the rounding scale, for example the current and the candidate design:
+        one vector of shape (n_variables,) or rows of shape (n_reference, n_variables).
 
     Returns
     -------
     tuple[bool, float, FloatArray]
-        Negligibility decision, Euclidean step norm, and the per-coordinate tolerance with
-        shape ``(n_variables,)``, in that order.
+        The decision, the Euclidean step norm, and the tolerance of each coordinate, shape
+        (n_variables,).
 
     Raises
     ------

@@ -1,16 +1,60 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Count objective and constraint callback rows and batches for each solver call.
+"""Accounting boundary of the point solvers: row counts, the evaluation budget, and final checks.
 
-The module includes nested solver work and enforces the optional total callback row limit.
-A rejected batch raises ``EvaluationBudgetExceededError`` from ``designoptpy.point.results``.
-A rejected final feasibility check gives a ``MAX_EVALUATIONS`` result instead.
-The module counts user callback work at its call boundary; coefficient arithmetic does not
-invoke a user model. A callback is a supplied callable that the solver invokes. A callable is a
-function or object that supports function-call syntax.
+Every point solver runs inside :func:`account_evaluations`, the accounting boundary that
+:mod:`designoptpy.point.results` defines. The boundary wraps the objective and the nonlinear
+constraint callbacks, so it counts every row that reaches them, also the rows of nested solvers,
+feasibility searches, derivatives, and result selection. Linear constraints use coefficient
+arithmetic and cost no row. The boundary reserves a whole batch before the call: a batch that would
+exceed the total of ``problem.evaluation_budget`` raises
+:class:`~designoptpy.point.results.EvaluationBudgetExceededError` and is not called.
 
-Here, feasible means that the configured optimization constraints are satisfied.
+Final check
+-----------
+After the solver returns a scalar result, the boundary decides ``feasible`` for the returned
+design. It reads one observation of the constraints of that design, its constraint witness, so
+that the verdict and the reported objective describe the same observation. A feasible design
+must also lie inside the bounds and the integer domain. The boundary takes the first available
+source in this order:
+
+1. A Bayesian or sampling result names its returned observation with
+   ``selected_observation_index``; that constraint row decides, with or without a budget. A
+   sampling verdict also requires a finite objective. A Bayesian fresh final observation that
+   the budget denied leaves the verdict unavailable.
+2. Under a finite budget (a numeric ``total``), when a two-phase workflow returns a refinement
+   phase that solved a tightened problem (keyword ``refinement_backoff``), the verdict of that
+   phase. Its own boundary judged the design with one counted query of the original
+   constraints, so a second query would only spend budget.
+3. Under a finite budget, the record of the result: a one-row ``final_constraints``.
+4. Under a finite budget, the verified observations of the design from all batches, when they
+   all agree on one verdict. A verified observation is an objective batch with one output row
+   per design whose constraint rows were also observed, finite or not: a non-finite objective
+   value says nothing about the constraint rows. This rule matches the design by coordinates
+   only, so it cannot tell which observation the solver accepted. Conflicting verdicts come
+   only from a noisy or stateful callback; the rule then certifies nothing. Agreeing verdicts
+   are correct, but the reported objective can come from another observation of the design.
+5. Otherwise, a fresh counted constraint query at the design, when the problem has constraints
+   and the design lies inside the domain. For a noisy or stateful callback the query can
+   disagree with earlier observations. It costs one row per nonlinear callback, and each
+   callback reserves its own row, so the budget can deny the equality callback after the
+   inequality callback spent its row.
+
+Without a finite budget (no budget, or ``total=None``), only rules 1 and 5 apply, so an
+unlimited budget counts the same rows as no budget. Under a finite budget, rule 4 depends on the
+observations that exist, so a non-finite objective batch can add or remove the final query;
+the objective rows do not change. A workflow that solved a tightened problem (keyword
+``constraint_backoff``) skips rules 1, 3, and 4, because those records describe the tightened
+problem.
+
+The verdict sets ``feasible`` and ``success`` together. A converged result at an infeasible
+design gets INFEASIBLE in ``status`` and ``solver_status``, because the verdict describes the
+solver run; budget and stop statuses stay. A NaN objective marks a run without an evaluated
+design, for example after a denied initial batch: no query runs and ``feasible`` is None. When
+the budget denies the final query, the result keeps its design with ``feasible=None``,
+``success=False``, and status MAX_EVALUATIONS, and ``solver_status`` keeps the nominal
+termination.
 """
 
 from __future__ import annotations
@@ -47,168 +91,52 @@ from designoptpy.point.results import (
 def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationResult](
     solver: Callable[Concatenate[OptimizationProblem, P], R],
 ) -> Callable[Concatenate[OptimizationProblem, P], R]:
-    """Count actual callback batches and rows across one complete solver invocation.
+    """Wrap a point solver so that every call is counted, budgeted, and checked.
 
-    The function returns a wrapped solver with separate objective and constraint counters. A
-    function that wraps another function this way is a decorator.
-    The wrapper counts rows before each callback invocation and rejects a batch whose rows, added
-    to the rows of both callback kinds so far, exceed the configured total row limit.
-
-    The callback wrappers preserve values and calling conventions. Nested
-    solvers keep independent counters; the outer invocation includes their
-    user-model work, feasibility searches, derivatives, and result selection.
-    Linear coefficient arithmetic does not invoke a user model and is excluded.
-
-    The wrapper projects the initial design into its bound and integer domain before invoking the
-    solver. Then it qualifies a scalar result against its domain and configured residual
-    acceptance rules. The observation whose constraint rows qualify the returned design is its
-    constraint witness. The reported objective and the feasibility verdict should come from that
-    one observation. The witness rules are:
-
-    - A Bayesian or sampling result identifies the observation of its returned design by
-      ``selected_observation_index``. Its constraint row qualifies the design, with or without a
-      budget, so the final check spends no constraint row. A sampling verdict also requires the
-      finite objective of the documented sampling feasibility rule.
-    - Under a finite evaluation budget (a ``problem.evaluation_budget`` with a numeric
-      ``total``), other results take the witness in this order: (1) the result's own record of
-      the returned design, ``final_constraints`` of a constrained, pattern-search, Nelder-Mead,
-      or covariance matrix adaptation evolution strategy (CMA-ES) result; (2) the verified
-      observations of the returned design from all batches, for example for a population member
-      found in an earlier generation, when they all agree on one feasibility verdict.
-
-      An objective batch whose constraint rows were also observed is verified evidence,
-      whatever the number of objective columns and whether or not its values are finite. A
-      non-finite value (NaN or an infinity) says nothing about the constraint rows of its
-      design, so it does not remove that observation from the feasibility evidence. The
-      incumbent observation (the best feasible design seen) is one of these verified
-      observations. It also requires one raw scalar objective per row, because the boundary does
-      not scalarize, and only a row with a finite value can become the incumbent. The finiteness
-      filter therefore applies only to incumbent selection.
-
-      Rule (2) is a fallback for methods that keep no witness, for example differential
-      evolution, the genetic algorithm, particle swarm, and the gradient methods. It matches
-      the returned point by coordinate equality alone, so it does not know which observation
-      the solver accepted. Equal coordinates with conflicting verdicts occur only for a noisy
-      or stateful callback. Then no observation can be chosen safely, so rule (2) certifies
-      nothing and the final qualification query runs. When the verdicts agree, every verified
-      observation of the design gives the same verdict, but the reported objective can still
-      come from another observation of the same design. Only verified observations take part:
-      an objective batch without matched constraint rows, or with an output that is not one
-      row per design, is not verified evidence. Rule (1) has no such limit, because the solver
-      keeps the witness of the accepted observation itself.
-
-      Effect on budgeted row counts: a non-finite batch can add or remove the final
-      qualification query, one query at the returned design. A completed query costs one
-      constraint row per nonlinear callback: one row for a ``combined`` callback, and two rows
-      for separate ``inequality`` and ``equality`` callbacks. When the batch holds the only
-      observation of the returned design, rule (2) certifies the design and no query runs.
-      When its verdict at the returned design conflicts with another observation, rule (2)
-      certifies nothing, and the query runs or ends in the budget stop below. Each callback
-      reserves its own row, so the budget can deny the equality callback after the inequality
-      callback has spent its row. Objective rows and runs without a budget do not change.
-    - Without a finite budget (no budget, or ``EvaluationBudget(total=None)``, which is
-      unlimited), or without such an observation, final residual qualification makes another
-      counted constraint call: a fresh query can differ for a noisy or stateful callback. An
-      unlimited budget therefore counts the same rows as no budget.
-      A finite budget that denies this query gives the budget-stop result described below.
-
-    A workflow can pass the keyword ``return_constraint_tolerance`` to the wrapped function. The
-    wrapper reads it, like ``options``, and passes it on. A float value ``t`` replaces the source
-    tolerances in every route above: each residual column of the returned design passes when
-    ``c <= t`` and ``|h| <= t``, and the bounds and integer coordinates stay exact. A verified
-    observation is then judged from its raw residual excess, which the wrapper keeps next to its
-    flags. None, the default, keeps the source tolerances.
-
-    A workflow that solved a tightened problem passes the keyword ``constraint_backoff`` with a
-    positive value. The wrapper then ignores the selected row, ``final_constraints``, and the
-    verified observations, because the records of the result describe the tightened problem, and
-    one counted query of the original constraints decides ``feasible``. A denied query gives
-    MAX_EVALUATIONS with ``feasible=None``, as above.
-
-    A two-phase workflow whose refinement phase solved a tightened problem passes the keyword
-    ``refinement_backoff`` with a positive value instead. The accounting boundary of that phase
-    has already judged the refinement design with one counted query of these original
-    constraints, with the same tolerance and domain. When the workflow returns the refinement
-    design, under a finite budget, that verdict and its raw violation (held by
-    ``refinement_result``) are the witness of the returned design. They come before rules (1)
-    and (2), so the tightened phase costs one query and a budget that admitted it is not
-    exhausted by a second query of the same design.
-
-    The wrapper also reports ``constraint_violation``: the largest raw excess (tolerance zero) of
-    the returned design over its bound, integer, linear, and nonlinear requirements, from the same
-    evidence as the verdict, and None when the verdict is unavailable.
-
-    A NaN objective value marks a run without an evaluated design, for example after a denied
-    initial batch; then no constraint query runs and ``feasible`` is None.
-    Qualification updates feasible and success together; converged infeasible results receive
-    INFEASIBLE status. This verdict also sets ``solver_status``, because it describes the solver
-    run. A converged status never comes from best-feasible selection, so the two statuses agree.
-    Result subclasses also keep useful_completion consistent with verified feasibility.
-    When the evaluation budget denies the final constraint check, the result keeps its design,
-    with ``feasible=None`` (unavailable), ``success=False``, and status ``MAX_EVALUATIONS``;
-    ``solver_status`` keeps the nominal termination of the solver.
-
-    The wrapper saves the effective scalarization and constraint-merit policy in
-    ``evaluation_options``: the ``evaluation`` field of the solver options, or the default policy
-    when the options have none. A result keeps a policy that a nested solver already saved.
-    ``OptimizationResult.merit_function`` rebuilds the merit from this policy for later landscape
-    plots. Those later plot callbacks occur after the invocation and do not increase its completed
-    counts.
-
-    The wrapper measures the wall-clock time of the whole invocation with ``time.perf_counter``,
-    from the solver call to the end of the final feasibility check, and saves it in
-    ``elapsed_seconds``. A nested solver has its own boundary, so its result keeps its own time.
-
-    The wrapper returns the caller's problem in ``problem`` when the solver returned the counted
-    problem, so a later call of the result's callbacks is not counted and cannot exceed the
-    budget. The sub-results that a ``solve`` workflow retains get the caller's callbacks when the
-    workflow returns; see ``workflow_wrappers._with_caller_callbacks``.
+    A function that wraps another function this way is a decorator. The wrapper projects the
+    initial design into its bound and integer domain, runs the solver with counted callbacks,
+    and then makes the final check of the module docstring. Nested solvers keep their own
+    counters; the outer call also counts their rows.
 
     Parameters
     ----------
     solver : Callable
-        Point solver called as ``solver(problem, *args, **kwargs)``. It returns a scalar
+        Point solver called as ``solver(problem, *args, **kwargs)``. It returns an
         ``OptimizationResult`` or a ``MultiobjectiveOptimizationResult``.
 
     Returns
     -------
     Callable
-        Solver with the same parameters. Its result reports the counted rows and batches,
-        the final feasibility verdict, the saved evaluation policy, and the elapsed time.
+        Solver with the same parameters. Its result holds the counted rows and batches in
+        ``counts`` and ``elapsed_seconds`` of the whole call, final check included. When the
+        solver returned the counted problem, ``problem`` is the caller's problem again, so a
+        later call of the result's callbacks is neither counted nor budgeted. A scalar result
+        also holds ``feasible``, ``success``, and a possibly changed status from the final
+        check; ``constraint_violation`` from the same evidence (None when the verdict is
+        unavailable); and ``evaluation_options``: the ``evaluation`` field of the ``options``
+        keyword, or the default policy, unless a nested solver already saved one. A Bayesian
+        ``useful_completion`` also requires feasibility.
+        The wrapper reads these keywords of the call and passes them on:
+
+        - ``return_constraint_tolerance`` (float | None): one tolerance ``t`` that replaces
+          the source tolerances in every rule. A residual column passes when ``c <= t`` and
+          ``|h| <= t``; bounds and integer coordinates stay exact. None (default) keeps the
+          source tolerances.
+        - ``constraint_backoff`` (float): a positive value marks a tightened problem; one
+          counted query of the original constraints decides.
+        - ``refinement_backoff`` (float): a positive value marks a tightened refinement phase
+          (rule 2).
     """
 
     @wraps(solver)
     def counted(problem: OptimizationProblem, *args: P.args, **kwargs: P.kwargs) -> R:
-        """Run the solver and return its result with actual callback work counts.
-
-        The wrapper keeps counters and matched objective and constraint evidence local to this
-        invocation. Nested solvers call these wrapped callbacks, so their model work also reaches
-        this boundary.
-
-        Parameters
-        ----------
-        problem : OptimizationProblem
-            Caller's problem. The solver receives a copy with counted callbacks and a projected
-            initial design.
-        *args : P.args
-            Remaining positional solver arguments, passed unchanged.
-        **kwargs : P.kwargs
-            Remaining keyword arguments, passed unchanged. The ``options`` keyword supplies the
-            saved evaluation policy when it has an ``evaluation`` field.
-
-        Returns
-        -------
-        R
-            Solver result with nonnegative row and batch counts and ``elapsed_seconds`` >= 0.
-            Its ``problem`` is the caller's problem when the solver returned the counted copy. A
-            scalar result also carries the final feasibility verdict and the saved evaluation
-            policy.
+        """Run the solver with counted callbacks and return the qualified result.
 
         Raises
         ------
         EvaluationBudgetExceededError
-            A callback batch of the solver run would exceed the total row limit in
-            ``problem.evaluation_budget``. A denied final feasibility check does not raise.
+            A batch of the solver run would exceed ``problem.evaluation_budget``. A denied
+            final check does not raise.
         """
         rows = {"objective": 0, "constraints": 0}
         batches = {"objective": 0, "constraints": 0}
@@ -236,25 +164,13 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         nonlinear_tolerance = 0.0 if source is None else source.tolerance
 
         def capture_incumbent() -> None:
-            """Reuse matched callback evidence without spending final-check rows.
+            """Record the last objective batch as verified evidence once its rows are matched.
 
-            The function matches the last objective design rows with recorded constraint design
-            rows. It appends the feasibility flags of a matched batch to the retained evidence,
-            whatever the number of objective columns and whether or not its values are finite.
-            The final check certifies a design from this evidence only when all of its rows at
-            that design agree. Then the function selects the lowest feasible objective among the
-            rows with a finite value when the objective gives one raw scalar per row, without
-            making another callback request. The finiteness filter applies only to this incumbent
-            selection: a NaN cannot be ranked, and an infinite value is not a useful best design.
-
-            The function has no explicit inputs. It reads objective and constraint evidence
-            retained by the enclosing accounting boundary.
-
-            Returns
-            -------
-            None
-                The function updates matched feasibility evidence and, when possible, the best
-                finite feasible scalar-objective design. It does not request model rows.
+            When every nonlinear callback has observed the same rows as the last objective
+            batch, the function stores the feasibility flags and raw excess of those rows, and
+            updates the incumbent from the feasible rows with a finite scalar objective. It
+            calls no callback. A NaN cannot be ranked and an infinite value is not a useful
+            best design, so the finiteness filter applies only to the incumbent.
             """
             nonlocal incumbent
             if last_objective is None:
@@ -322,22 +238,17 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         def wrap[T](
             callback: Callable[..., T], kind: str, callback_kind: str = "objective"
         ) -> Callable[..., T]:
-            """Wrap one callback with row admission, accounting, and optional evidence capture.
-
-            The wrapper keeps the output unchanged. It shares this invocation's counters and latest
-            observations. Separate constraint callbacks must match objective rows before they
-            certify feasibility.
+            """Return ``callback`` with row admission, counting, and evidence capture.
 
             Parameters
             ----------
             callback : Callable
-                User objective or nonlinear constraint callback that takes design rows.
+                User objective or nonlinear constraint callback.
             kind : str
-                Counter: ``"objective"`` or ``"constraints"``. Both counters share the total
-                row limit.
+                Counter: ``"objective"`` or ``"constraints"``. Both share the row limit.
             callback_kind : str
-                Evidence slot of a constraint callback: ``"combined"``, ``"inequality"``, or
-                ``"equality"``. Objective callbacks use the default ``"objective"``.
+                Evidence slot: ``"objective"``, ``"combined"``, ``"inequality"``, or
+                ``"equality"``.
 
             Returns
             -------
@@ -347,31 +258,16 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 
             @wraps(callback)
             def evaluate(points: object) -> T:
-                """Reserve the complete batch, invoke the callback, and retain budget evidence.
+                """Reserve the batch, call the callback, and keep its rows as evidence.
 
-                The function rejects a batch before invocation when its rows exceed the remaining
-                total limit, the limit minus the rows of both callback kinds so far.
-                It records work at the callback boundary, so rejected batches spend no model rows.
-                With a finite evaluation budget (a numeric ``total``), it keeps the latest design
-                rows and output of this callback kind. A budget stop can then report the best
-                feasible design seen so far (the incumbent), and the final check can reuse the
-                observed constraint rows of the returned design.
-
-                Parameters
-                ----------
-                points : object
-                    One design vector or design rows, shape (n_samples, n_variables).
-
-                Returns
-                -------
-                T
-                    Callback output, unchanged.
+                Under a finite budget the function keeps the latest rows and output of this
+                callback, so a budget stop can report the incumbent and the final check can
+                reuse the observed constraint rows.
 
                 Raises
                 ------
                 EvaluationBudgetExceededError
-                    The rows of this batch would exceed the total row limit. The batch is not
-                    invoked and not counted.
+                    The batch would exceed the row limit. It is neither called nor counted.
                 """
                 nonlocal last_objective
                 validated = as_points(points)
@@ -399,23 +295,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             return evaluate
 
         def constraints(source: NonlinearConstraints | None) -> NonlinearConstraints | None:
-            """Instrument the nonlinear residual callbacks of one constraint source.
-
-            The function rebuilds separate or combined callbacks with this invocation's accounting
-            wrappers. The linear constraints of the problem stay unchanged: their matrix operations
-            need no user callback and therefore add no callback rows.
-
-            Parameters
-            ----------
-            source : NonlinearConstraints | None
-                Nonlinear constraint source of the problem, or None when the problem has none.
-
-            Returns
-            -------
-            NonlinearConstraints | None
-                Copy of ``source`` whose callbacks count into the ``constraints`` callback kind, or
-                None.
-            """
+            """Return a copy of ``source`` whose nonlinear callbacks are counted, or None."""
             if source is None:
                 return None
             combined = (
@@ -513,16 +393,10 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 captured_feasibility = tightened_refinement.feasible
                 evidence_excess = tightened_refinement.constraint_violation
             elif finite_budget and not evidence_unavailable and not original_query:
-                # Under a finite budget, take the constraint witness of the returned design in
-                # this order: (1) the result's own record of that design (final_constraints of
-                # a constrained, pattern-search, Nelder-Mead, or CMA-ES result), the witness of
-                # the accepted observation; (2) the verified observations of that design from
-                # all batches, when they all agree on one verdict. Rule (2) matches coordinates
-                # only, so it serves only results that keep no witness of their own. It cannot
-                # tell which equal-coordinate observation the solver accepted. Conflicting
-                # verdicts come from a noisy or stateful callback, so rule (2) then certifies
-                # nothing and the final query below runs. The incumbent observation is one of
-                # these verified observations, so it needs no separate rule.
+                # Rules 3 and 4 of the module docstring: the result's own witness first, then
+                # the verified observations when they agree. Rule 4 matches coordinates only, so
+                # it serves only results that keep no witness. The incumbent observation is one
+                # of these verified observations, so it needs no separate rule.
                 recorded = getattr(result, "final_constraints", None)
                 if isinstance(recorded, ConstraintValues) and recorded.sample_count == 1:
                     captured_feasibility = bool(recorded.feasible(tolerance)[0])
@@ -649,21 +523,14 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 def _domain_excess(problem: OptimizationProblem, points: object) -> FloatArray:
     """Return the largest raw bound and integer excess of each design row.
 
-    The bound excess of a coordinate is ``max(lower - x, x - upper, 0)``; an infinite bound gives
-    zero. A declared integer coordinate adds ``|x - rint(x)|``. A row inside the domain gives
-    exactly zero, so the value agrees with :meth:`OptimizationProblem.domain_contains`.
-
-    Parameters
-    ----------
-    problem : OptimizationProblem
-        Problem whose bounds and integer coordinates define the domain.
-    points : object
-        Finite design rows, shape (n_samples, n_variables), or one design vector.
+    The bound excess is ``max(lower - x, x - upper, 0)``; an infinite bound gives zero. An integer
+    coordinate adds ``|x - rint(x)|``. A row inside the domain gives exactly zero, in agreement
+    with :meth:`OptimizationProblem.domain_contains`.
 
     Returns
     -------
     FloatArray
-        Nonnegative largest excess of each row, shape (n_samples,), in design units.
+        Excess of each row, at least 0, shape (n_samples,), in design units.
     """
     samples = as_points(points, dimension=problem.bounds.dimension)
     lower, upper = problem.bounds.lower, problem.bounds.upper
@@ -677,23 +544,7 @@ def _domain_excess(problem: OptimizationProblem, points: object) -> FloatArray:
 
 
 def _linear_excess(problem: OptimizationProblem, points: object) -> FloatArray:
-    """Return the largest raw linear-constraint excess of each design row.
-
-    Coefficient arithmetic evaluates the linear rows, so the function costs no callback row.
-
-    Parameters
-    ----------
-    problem : OptimizationProblem
-        Problem whose ``linear_constraints`` are evaluated.
-    points : object
-        Finite design rows, shape (n_samples, n_variables), or one design vector.
-
-    Returns
-    -------
-    FloatArray
-        Largest positive inequality residual or absolute equality residual of each row,
-        tolerance zero, shape (n_samples,); zeros without linear constraints.
-    """
+    """Return the largest raw linear-constraint excess of each row; zeros without linear rows."""
     samples = as_points(points, dimension=problem.bounds.dimension)
     if problem.linear_constraints is None:
         return np.zeros(samples.shape[0])
@@ -701,29 +552,25 @@ def _linear_excess(problem: OptimizationProblem, points: object) -> FloatArray:
 
 
 def with_row_cap(problem: OptimizationProblem, row_cap: int) -> OptimizationProblem:
-    """Return a copy of ``problem`` whose evaluation budget also enforces a solver row cap.
+    """Return a copy of ``problem`` whose budget also enforces a solver's own row cap.
 
-    Nelder-Mead and covariance matrix adaptation evolution strategy (CMA-ES) own a
-    ``max_evaluations`` option: one total cap on the objective and nonlinear constraint callback
-    rows, including the final feasibility check. The accounting boundary enforces a cap only
-    through ``problem.evaluation_budget``, so the copy holds the smaller of the two caps. The
-    solver returns the constraint witness of its accepted design in ``final_constraints``, and
-    under this finite budget the final check reuses it without a new callback row. A final
-    check without a witness that does not fit the cap ends the run with ``MAX_EVALUATIONS`` and
-    ``feasible=None``, and ``solver_status`` keeps the nominal termination.
+    A solver with a ``max_evaluations`` option caps the objective and nonlinear constraint rows,
+    final check included. The boundary enforces caps only through ``problem.evaluation_budget``,
+    so the copy holds the smaller cap. Under this finite budget the final check reuses the
+    ``final_constraints`` of the solver without a new row.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Caller's problem, with or without an evaluation budget.
+        Caller's problem, with or without a budget.
     row_cap : int
-        Positive solver cap on the total callback rows.
+        Positive row cap of the solver.
 
     Returns
     -------
     OptimizationProblem
         Copy with ``evaluation_budget.total = min(row_cap, problem budget)``; an unlimited
-        problem budget (None, or a total of None) gives ``row_cap``.
+        problem budget gives ``row_cap``.
     """
     budget = problem.evaluation_budget
     total = row_cap if budget is None or budget.total is None else min(row_cap, budget.total)

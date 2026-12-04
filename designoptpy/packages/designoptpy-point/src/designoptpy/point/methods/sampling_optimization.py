@@ -1,68 +1,37 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Evaluate designs and select the lowest scalar objective among feasible rows.
+"""Direct sampling: evaluate designs and select the lowest objective among the feasible rows.
 
-The function returns the selected design, counts, retained batch-incumbent (best candidate so
-far) records, and, by default, every evaluated design with its scalar value and constraint
-residuals. A row is feasible when its objective is finite, its constraint residuals satisfy
-their tolerances, and the row lies in the design domain (inside the bounds, with integer values
-in the integer coordinates). When no row is feasible, the function returns the lowest sampled
-objective with infeasibility evidence. The first evaluated row supplies initial_point and
-initial_objective_value.
+Sampling compares observed values only. It needs no gradient and no model, so it suits
+nonsmooth, noisy, or discontinuous objectives, parameter sweeps, and baselines for other
+solvers. It returns the best sampled row and certifies no optimum.
+
+Here a row is feasible when its design is feasible, as :mod:`designoptpy.point.problem` defines
+it, and its objective is finite. The incumbent (best candidate so far) is the lowest feasible
+objective, or the lowest objective of all rows while none is feasible.
 
 The algorithm has two steps:
 
-1. The function chooses the row source once: the supplied ``points``, or the initial designs
-   followed by generated rows. It validates supplied points once. By default, every supplied
-   point must lie inside the bounds, and integer coordinates are rounded to the problem's
-   feasible lattice. With outside_points="sweep", every supplied point is evaluated exactly as
-   supplied, without clipping or integer rounding. The function keeps at most the first
-   ``max_evaluations`` rows. Generated rows come from one sampler call for all rows before the
-   loop (the default), or, with ``lazy_sampling=True``, from one sampler call per batch just
-   before that batch is evaluated (lazy sampling).
-2. The function runs one batch loop. Each batch evaluates the objective and all constraints of
-   its rows, updates the incumbent, and stops early when a feasible incumbent reaches an active
-   objective threshold. Any threshold above negative infinity is active; positive infinity
-   accepts the first batch that contains a feasible design.
+1. Choose the row source once: the supplied ``points``, or the initial designs followed by
+   generated rows. The generated rows come from one sampler call before the loop, or, with lazy
+   sampling, from one sampler call per batch just before that batch.
+2. Run one batch loop. Each batch evaluates the objective and all constraints of its rows,
+   updates the incumbent, and stops early when a feasible incumbent reaches an active objective
+   threshold. The last batch can therefore include rows after the first threshold hit.
 
-Sweep rows outside the domain (outside the bounds, or with a fractional value in an integer
-coordinate) are diagnostics, not candidates: they are evaluated and recorded but they are
-infeasible, so a feasible inside row always takes priority and an outside row cannot satisfy the
-threshold. The last batch can include rows after the first threshold hit. When batch_size is
-omitted, each batch has ``ceil(sqrt(sample_count))`` rows, which gives progress records and stop
-callback opportunities during long sweeps. This direct comparison uses no gradients or
-population-update model.
+Lazy sampling changes only when rows are generated. A threshold or callback stop then leaves the
+later batches ungenerated: the sampler does no work for them, the random generator draws no
+values for them, and no memory holds them. A sampler that builds a joint design in each call,
+such as a Latin hypercube, can give another row set when it is called per batch.
 
-Lazy sampling changes only when rows are generated. The default uniform sampler draws one value
-per coordinate in row order, so its lazy batches hold exactly the rows of one eager call. A
-custom or stratified sampler, such as a Latin hypercube, builds its own design in each call, so
-per-batch calls can give another row set. A threshold or callback stop then leaves the later
-batches ungenerated: the sampler does no work for them, and no memory holds them.
+A sweep evaluates the supplied points exactly as given. Its rows outside the domain are
+diagnostics, not candidates: they are evaluated and recorded but infeasible. A feasible inside
+row thus always takes priority, and an outside row cannot satisfy the threshold.
 
-Success requires a feasible sample at or below an active objective_threshold (status
-OBJECTIVE_THRESHOLD). Processing ``max_evaluations`` rows without success is a budget stop
-(MAX_EVALUATIONS). Processing every supplied point, fewer than ``max_evaluations``, without success
-reports EVALUATIONS_COMPLETED. Both have success False; ``feasible`` True then marks a usable
-incumbent. Success does not certify stationarity or a global optimum.
-Stationarity requires no first-order objective decrease in a feasible direction.
-
-The result records the processing position of the returned design in
-``selected_observation_index`` and its constraint residuals in ``selected_constraints``. The
-accounting boundary qualifies the returned design from that observation, so final qualification
-spends no extra constraint row and pairs the reported objective with the constraint residuals of
-the same observation. ``retain_populations=False`` drops the arrays of every evaluated row and
-keeps only this selected observation, so the result memory does not grow with the row count.
-
-When the problem ``evaluation_budget`` denies a batch, the run stops with MAX_EVALUATIONS and the
-incumbent of the completed batches, and the message names the denied callback kind. A denied
-first batch leaves no observation: the result holds the first planned row with a NaN objective,
-empty evaluated arrays, ``selected_observation_index=None``, and ``n_iterations=0``. A zero
-``max_evaluations`` also leaves no observation: the run calls no model and no sampler and
-reports MAX_EVALUATIONS with a placeholder design and a NaN objective.
-
-The feasible lattice is the set of integer-coordinate combinations allowed by the bounds.
-An incumbent is the best candidate found so far.
+The returned design is one evaluated row. The final qualification uses the constraint residuals
+observed together with its objective (``selected_constraints``). It thus spends no extra
+constraint row, and it pairs the objective with the residuals of the same observation.
 
 Examples
 --------
@@ -80,8 +49,6 @@ Examples
 True
 >>> np.allclose(result.point, [1.0], atol=1e-12)
 True
-
-Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -119,71 +86,60 @@ from designoptpy.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SamplingOptions(ImmutableArrayRecord):
-    """Configure generated or explicit sampling and complete-batch stopping.
-
-    The default max_evaluations=1000 caps the processed rows of both generated and explicit
-    sampling; zero evaluates nothing. Explicit points replace the initial sample set; the solver
-    validates all of them, then keeps the first max_evaluations rows. The default
-    outside_points='reject' requires explicit designs inside the bounds. objective_threshold
-    defaults to negative infinity, which disables threshold stopping. If batch_size is omitted,
-    each batch has ceil(sqrt(sample_count)) rows. By default the solver generates the complete
-    candidate set with one sampler call before evaluating batches; ``lazy_sampling=True``
-    generates the rows of each batch just before the batch is evaluated. Retained batch history
-    and stop callbacks observe completed evaluations rather than speculative candidates.
+    """Options of :func:`sampling_optimization`.
 
     Attributes
     ----------
-    history_limit : int | None
-        Maximum retained iteration records after stride thinning; None retains all selected records.
-        A positive integer when supplied.
-    history_stride : int
-        The history retains the first, latest, and each stride-th iteration; one keeps the
-        full trace. Stop callbacks still observe every completed iteration. A positive integer.
-    max_evaluations : int
-        Maximum processed sample rows, a nonnegative integer, default 1000. Zero evaluates
-        nothing and calls no sampler. Generated sampling plans exactly this many rows. An explicit
-        point set longer than this cap is truncated to its first max_evaluations rows: the run is
-        cheaper, but the later points are not searched.
-    batch_size : int | None
-        Maximum callback rows per batch. If None, the batch size is
-        ``ceil(sqrt(sample_count))``, independent of the threshold. A smaller batch can save
-        evaluations after a useful candidate appears; a larger batch makes fewer callback calls.
-    objective_threshold : float
-        Objective value at or below which a feasible incumbent stops sampling after its batch.
-        Any value except NaN. Negative infinity disables the early stop; positive infinity
-        accepts the first batch that contains a feasible design (a finite objective).
-    points : FloatArray | None
-        Explicit designs to evaluate instead of generated rows. The initial result record is the
-        first evaluated row. With outside_points="reject", integer coordinates are rounded to
-        their lattice.
-    outside_points : str
-        "reject" requires supplied points inside bounds before evaluation and rounds their
-        integer coordinates; "sweep" evaluates every supplied point exactly as supplied, without
-        clipping or integer rounding. Sweep rows outside the bounds or with a fractional value in
-        an integer coordinate are evaluated and recorded but are infeasible, so they cannot
-        become the incumbent while an inside row is feasible and they cannot satisfy the
-        threshold.
-    rng : Generator | int | None
-        Random generator of the generated points: a NumPy Generator, a nonnegative integer
-        seed, or None for fresh operating-system entropy. Explicit ``points`` draw nothing.
-    stop_callback : StopCallback | None
-        Optional callback called after each iteration. A true return value requests termination.
-    lazy_sampling : bool
-        Generate the rows of each batch just before the batch is evaluated; default False.
-        Applies to generated rows only, so explicit ``points`` raise ValueError. Each batch first
-        takes the remaining initial-design rows; the sampler then supplies the missing rows of
-        the batch, and a batch that the initial designs fill makes no sampler call. The default
-        uniform sampler draws one value per coordinate in row order, so lazy batches give
-        exactly the rows of one eager call. A custom or stratified sampler is called once per
-        batch with that batch's missing row count, so it can return another row set.
-        Tradeoff: a threshold or callback stop leaves later rows ungenerated (less memory and no
-        sampler work for them); the generator stops earlier.
-    retain_populations : bool
-        Whether the result keeps the arrays of every evaluated row (``evaluated_points``,
-        ``evaluated_objectives``, ``evaluated_constraints``); default True. False keeps only the
-        selected observation, the first observation, the counts, the status, and the
-        batch-incumbent history, so the result memory does not grow with the row count. Counts
-        and decisions do not depend on it.
+    max_evaluations : int, default=1000
+        Largest number of processed rows, at least 0. Generated sampling plans exactly this many
+        rows. A longer point set is cut to its first ``max_evaluations`` rows: the run is cheaper,
+        but the later points are not searched. Zero evaluates nothing and calls no sampler.
+    batch_size : int | None, default=None
+        Largest number of rows per callback batch, at least 1. None uses ``ceil(sqrt(n))`` for
+        ``n`` planned rows, which gives progress records and stop-callback calls during long
+        sweeps. Tradeoff: a smaller batch can save evaluations after a good row appears; a
+        larger batch makes fewer callback calls.
+    objective_threshold : float, default=-inf
+        A feasible incumbent at or below this value stops the run after its batch. Any value
+        except NaN. Negative infinity disables the stop; positive infinity stops after the first
+        batch that holds a feasible row.
+    points : FloatArray | None, default=None
+        Designs to evaluate instead of generated rows, a nonempty finite vector or matrix. The
+        solver checks all of them before it cuts the set to ``max_evaluations`` rows.
+    outside_points : {'reject', 'sweep'}, default="reject"
+        ``'reject'`` requires ``points`` inside the bounds and rounds their integer coordinates
+        (``problem.project``). ``'sweep'`` evaluates every point exactly as supplied, without
+        clipping or rounding; its rows outside the domain are infeasible (see the module
+        docstring).
+    rng : Generator | int | None, default=None
+        Random source of the generated rows: a NumPy Generator, an integer seed of at least 0, or
+        None for fresh operating-system entropy. Explicit ``points`` draw nothing.
+    lazy_sampling : bool, default=False
+        True generates the rows of each batch just before the batch is evaluated. It applies to
+        generated rows only, so explicit ``points`` raise ValueError. Each batch first takes the
+        remaining initial designs, then calls the sampler for its missing rows; a batch that the
+        initial designs fill makes no sampler call. The default uniform sampler draws one value per
+        coordinate in row order, so it gives exactly the rows of one eager call. The module
+        docstring states the tradeoff.
+    retain_populations : bool, default=True
+        True keeps the arrays of every evaluated row in the result. False keeps only the selected
+        observation, the first observation, the counts, the status, and the iteration records, so
+        the result memory does not grow with the row count. Counts and decisions do not depend on
+        it.
+    history_stride : int, default=1
+        Keep the first, the latest, and every ``history_stride``-th iteration record, at least 1.
+    history_limit : int | None, default=None
+        Keep at most this many of the most recent records, at least 1. None keeps all.
+        ``stop_callback`` still sees every batch.
+    stop_callback : StopCallback | None, default=None
+        Called after each batch with the record of the incumbent. A True return stops the run with
+        STOPPED.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type or a value outside its domain, or ``lazy_sampling`` is True
+        with explicit ``points``.
     """
 
     outside_points: str = "reject"
@@ -199,29 +155,7 @@ class SamplingOptions(ImmutableArrayRecord):
     retain_populations: bool = True
 
     def __post_init__(self) -> None:
-        """Validate sampling controls and freeze caller-supplied arrays and mappings.
-
-        The method rejects invalid budgets, shapes, callback types, and random generators.
-        It permits infinite objective thresholds: negative infinity disables the early stop and
-        positive infinity accepts the first feasible batch. It rejects lazy sampling of explicit
-        points, because explicit points supply every row and lazy sampling would have no effect.
-        Domain containment depends on the problem bounds and is checked by the solver.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`SamplingOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this SamplingOptions instance in place. It
-            returns no value.
-
-        Raises
-        ------
-        TypeError, ValueError
-            A sampling control has an unsupported type, shape, or value, or ``lazy_sampling``
-            is True with explicit ``points``.
-        """
+        """Validate the fields; the class docstring states their domains and the errors."""
         _normalize_real_fields(self)
         object.__setattr__(
             self,
@@ -267,54 +201,43 @@ def sampling_optimization(
     sampling_function: SamplingFunction | None = None,
     sampling_options: Mapping[str, object] | None = None,
 ) -> SamplingResult:
-    """Evaluate supplied or generated points and select the best feasible objective.
+    """Evaluate supplied or generated designs and return the best feasible one.
 
-    A row is feasible when its objective is finite, its constraint residuals satisfy their
-    tolerances, and it lies in the design domain. If no row is feasible, the function retains the
-    unconstrained sample minimum with separate infeasibility evidence. A sampler receives
-    ``(problem, remaining_count, rng, options)`` and returns exactly that many design rows. The
-    sampler is a keyword argument of this function, as in the genetic algorithm and differential
-    evolution; SamplingOptions holds no sampler. The function validates every supplied point and
-    keeps at most ``max_evaluations`` rows. Generated rows come from one sampler call for all rows
-    before complete-batch evaluation, or, with ``options.lazy_sampling``, from one sampler call
-    per batch just before that batch. Any threshold above negative infinity is active. The method
-    compares observations directly and does not certify global optimality.
+    The module docstring explains the method and its limits.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem containing the objective, constraints, bounds, and initial design.
+        Problem with the objective, the constraints, the bounds, and the initial designs. Generated
+        sampling needs finite bounds, and its initial designs are the first rows.
     options : SamplingOptions | None
-        Sample count, batching, objective threshold, row generation, retention, and random
-        generator. If omitted, the function uses :class:`SamplingOptions` defaults.
+        None uses ``SamplingOptions()``.
     sampling_function : SamplingFunction | None
-        Optional ``(problem, remaining_count, rng, sampling_options) -> designs`` callback
-        that generates the candidate rows after the initial designs. The callback returns
-        ``remaining_count`` finite rows with one column per design variable. With lazy sampling,
-        ``remaining_count`` is the positive missing row count of one batch. If omitted, the
-        function samples uniformly within the finite bounds. Explicit ``options.points`` replace
-        sampling.
+        ``(problem, count, rng, sampling_options) -> designs``. It returns ``count`` finite rows
+        with one column per design variable, for the rows after the initial designs. With lazy
+        sampling, ``count`` is the missing row count of one batch, at least 1; otherwise it is at
+        least 0. The solver projects the rows onto the domain (``problem.project``). None samples
+        uniformly inside the bounds. Explicit ``options.points`` replace sampling.
     sampling_options : Mapping[str, object] | None
-        Dictionary-like option names and values passed as the sampling callback's fourth
-        argument; omitted means an empty mapping.
+        Fourth argument of the sampler, a mapping with string keys. None passes an empty mapping.
 
     Returns
     -------
     SamplingResult
-        Best feasible design, or the sample objective minimum when none is feasible.
-        The result includes counts, best-so-far batch records, the selected observation
-        (``selected_observation_index`` and ``selected_constraints``), and, unless
-        ``retain_populations`` is False, the evaluated designs, objectives, and constraints.
-        ``success`` is True only for OBJECTIVE_THRESHOLD. Processing ``max_evaluations`` rows
-        reports MAX_EVALUATIONS; processing every supplied point, fewer than the cap, reports
-        EVALUATIONS_COMPLETED. Both have ``success`` False; ``feasible`` tells whether the
-        design is usable. A batch that ``problem.evaluation_budget`` denies also ends the run
-        with MAX_EVALUATIONS and the incumbent of the completed batches; a denied first batch
-        returns the first planned row with a NaN objective and no observation. A zero
-        ``max_evaluations`` calls no model and no sampler and returns MAX_EVALUATIONS with
-        ``n_iterations=0``, a NaN objective, no observation, and ``feasible=None``. Its design is
-        a placeholder: the first supplied point after the domain policy (explicit points), or the
-        projected bound midpoint ``project(0.5 * lower + 0.5 * upper)`` (generated rows).
+        The incumbent, the counts, one incumbent record per batch, the selected observation, and,
+        with ``retain_populations``, every evaluated row. The first evaluated row gives
+        ``initial_point`` and ``initial_objective_value``.
+        :class:`~designoptpy.point.OptimizationStatus` defines each status. Processing
+        ``max_evaluations`` rows without success gives MAX_EVALUATIONS; processing every supplied
+        point, fewer than this cap, gives EVALUATIONS_COMPLETED. ``feasible`` then tells whether the
+        design is usable. A batch that ``problem.evaluation_budget`` denies ends the run with
+        MAX_EVALUATIONS, the incumbent of the completed batches, and a message that names the
+        denied callback kind. A denied first batch or a zero ``max_evaluations`` leaves no
+        observation: MAX_EVALUATIONS with ``n_iterations=0``, a NaN objective, and
+        ``feasible=None``. The design is then the first planned row after a denial. A zero
+        ``max_evaluations`` calls no model and no sampler, and its design is a placeholder: the
+        first supplied point after the domain policy, or the projected bound midpoint
+        ``project(0.5 * lower + 0.5 * upper)`` for generated rows.
 
     Raises
     ------
@@ -322,9 +245,9 @@ def sampling_optimization(
         ``sampling_function`` is not callable, or ``sampling_options`` is not a mapping with
         string keys.
     ValueError
-        A supplied point lies outside the bounds under ``outside_points="reject"``, generated
-        sampling has infinite bounds or more initial designs than ``max_evaluations``, or the
-        sampler returns another shape or a non-finite value.
+        A point lies outside the bounds with ``outside_points='reject'``. Generated sampling has a
+        nonfinite bound or more initial designs than ``max_evaluations``. The sampler returns
+        another shape or a nonfinite value.
     """
 
     options = SamplingOptions() if options is None else options
@@ -345,22 +268,12 @@ def sampling_optimization(
     dimension = problem.bounds.dimension
 
     def generated_rows(count: int) -> FloatArray:
-        """Return ``count`` validated rows from the uniform sampler or the supplied sampler.
-
-        Parameters
-        ----------
-        count : int
-            Number of rows to generate, nonnegative.
-
-        Returns
-        -------
-        FloatArray
-            Finite generated rows, shape (count, n_variables), before projection.
+        """Return ``count`` checked rows from the uniform or the custom sampler, before projection.
 
         Raises
         ------
         ValueError
-            The supplied sampler returns another shape or a non-finite value.
+            The custom sampler returns another shape or a nonfinite value.
         """
         if sampling_function is None:
             return generator.uniform(
@@ -587,35 +500,13 @@ def _unobserved_result(
     retain_populations: bool,
     initial_rng_state: Mapping[str, Any] | None,
 ) -> SamplingResult:
-    """Return the MAX_EVALUATIONS result of a sampling run without any evaluated row.
+    """Return the MAX_EVALUATIONS result of a run without an evaluated row.
 
-    A zero ``max_evaluations`` or a budget denial of the first batch leaves no observation. The
-    result holds ``point`` as a placeholder with a NaN objective (not a number, the unavailable
-    value), ``selected_observation_index=None``, zero completed iterations, and zero-row
-    evidence. The NaN objective tells the accounting boundary that no evaluated design exists,
-    so it runs no constraint query and reports ``feasible=None``.
-
-    Parameters
-    ----------
-    problem : OptimizationProblem
-        Solved problem.
-    point : FloatArray
-        Placeholder design, shape (n_variables,): the first planned row of a denied batch, or
-        the zero-budget placeholder.
-    message : str
-        Termination explanation.
-    counts : EvaluationCounts
-        Rows that the evaluator counted before the denial; zero for a zero budget. The
-        accounting boundary replaces them with the counts at the callback boundary.
-    retain_populations : bool
-        True gives zero-row evaluated arrays; False gives None for them.
-    initial_rng_state : Mapping[str, Any] | None
-        Bit-generator state before the first draw, or None for explicit points.
-
-    Returns
-    -------
-    SamplingResult
-        Result with status MAX_EVALUATIONS, ``success`` False, and no observation.
+    A zero ``max_evaluations`` or a denied first batch leaves no observation. The result holds
+    ``point`` as a placeholder with a NaN objective. The NaN tells the accounting boundary that no
+    evaluated design exists, so it runs no constraint query and reports ``feasible=None``.
+    ``counts`` holds the rows counted before the denial; the accounting boundary replaces them with
+    its own counts. ``retain_populations`` selects zero-row arrays (True) or None (False).
     """
     return SamplingResult(
         problem=problem,

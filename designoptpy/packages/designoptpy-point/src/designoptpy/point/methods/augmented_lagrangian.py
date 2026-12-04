@@ -1,65 +1,42 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Minimize a constrained objective through bounded augmented-Lagrangian subproblems.
+"""Augmented-Lagrangian method for bounded problems with inequality and equality constraints.
 
-The method accepts one continuous initial point, finite or outward infinite bounds, and configured
-constraint residuals. It uses Python inverse Broyden-Fletcher-Goldfarb-Shanno (BFGS) optimization
-for each inner solve unless a callback replaces it; the default inner :func:`quasi_newton`
-accepts outward infinite bounds. It returns original objective values, residuals, counts, and
-outer records containing inner results and multiplier updates. For vector objectives, the original
-scalar is the sum of its columns. Success requires feasibility, complementarity, and projected
-Lagrangian stationarity. Complementarity measures whether each inequality multiplier vanishes
-when its constraint is inactive. Bound-aware finite differences estimate the stationarity
-gradient. This first-order check does not prove a local minimum.
+The method minimizes ``f(x)`` subject to ``c(x) <= 0``, ``h(x) = 0``, and the bounds. The
+Lagrangian ``L = f + lambda @ c + mu @ h`` adds the residuals weighted by the multipliers lambda
+(inequalities, at least 0) and mu (equalities). The augmented Lagrangian adds a quadratic penalty
+with the penalty parameter ``p > 0``. Each outer iteration minimizes it over the box with the
+multipliers fixed::
 
-Stationarity uses the projected gradient of the Lagrangian ``L = f + lambda @ c + mu @ h`` with the
-updated multipliers: the gradient with each component set to zero where the coordinate lies at a
-bound and the negative gradient points out of the box. Its infinity norm is zero exactly when no
-bound-feasible first-order descent of L remains, and it keeps gradient units, so a box narrower
-than the tolerance cannot certify a nonstationary design. The test is
-``||pg||_inf <= stationarity_tolerance * max(1, ||pg_0||_inf)``, where ``pg_0`` is the projected
-objective gradient at the initial design (the Lagrangian with the zero starting multipliers). This
-is the stationarity test of the line-search methods and of the default inner solver. The
-multiplier terms already carry the constraint gradients, so the box is the only remaining
-constraint of this test.
+    f + mu @ h + p/2 * ||h||**2 + (||max(0, lambda + p*c)||**2 - ||lambda||**2) / (2*p)
 
-For c <= 0, h = 0, p > 0, lambda >= 0 and mu, minimize:
+An inner bounded solver solves this subproblem. The method
+then updates ``lambda = max(0, lambda + p*c)`` and ``mu = mu + p*h``. The multiplier updates
+enforce the constraints, so p does not need to grow at every iteration, as in a pure penalty
+method (:func:`penalty_barrier`). The method increases p only when the progress measure
+decreases too slowly. That measure is the largest magnitude of the equality residuals and of the
+shifted inequality residuals ``max(c, -lambda / p)``, so it also sees a positive multiplier on an
+inactive inequality.
 
-    f + mu @ h + p/2 * ||h||**2
-      + (||max(0, lambda + p*c)||**2 - ||lambda||**2)/(2*p).
+Convergence uses three Karush-Kuhn-Tucker (KKT) checks at the inner result, with the updated
+multipliers:
 
-After each inner solve, the method updates lambda = max(0, lambda + p*c) and mu = mu + p*h. The
-Lagrangian combines objective and constraint terms through these multipliers. Multiplier updates
-can enforce constraints without increasing p at every iteration. The method increases p only when
-the feasibility and inactive-multiplier progress measure decreases too slowly. Each outer record
-contains the inner penalty, starting multipliers, updated multipliers, and endpoint optimality
-residuals. These residuals support the Karush-Kuhn-Tucker (KKT) checks. The local method does not
-certify global optimality or prove that the problem is infeasible.
+- feasibility: the largest positive inequality or absolute equality residual;
+- complementarity: ``max(abs(lambda * c))``, which vanishes when each inequality multiplier is
+  zero where its constraint is inactive;
+- projected stationarity: the infinity norm of the projected gradient of L. The projected
+  gradient sets a component to zero where the coordinate lies at a bound and the negative
+  gradient points out of the box. Its norm is zero exactly when no bound-feasible first-order
+  descent of L remains. The multiplier terms already carry the constraint gradients, so the box
+  is the only remaining constraint of this test. The test is relative to
+  ``max(1, ||pg_0||_inf)``, with the projected objective gradient pg_0 at the initial design
+  (the Lagrangian with zero multipliers there), as in the line-search methods.
 
-Row counts. Before the first subproblem, one objective gradient at the initial design sets the
-stationarity scale; it costs objective rows only. Each outer iteration needs the objective and
-the residuals at the returned design. It reuses them as the base value of the stationarity
-stencil, so the stencil evaluates only its probe designs. Each probe design costs one objective
-row and one row per nonlinear constraint callback.
-
-Observation reuse (``reuse_observations``, default on). The subproblem objective keeps the
-objective value and the residuals of every design that one inner solve observed, seeded with the
-accepted design. The inner start, which is the accepted design, and the returned design, which
-the inner solver evaluated, then need no new callback rows: up to one objective row and one row
-per nonlinear constraint callback fewer at each end of every outer iteration. A batched inner
-request with some known rows sends only the unknown rows; a request without rows makes no
-callback. The reuse assumes a deterministic model
-whose callbacks treat their rows independently. Each record states the served rows in
-``reused_rows``.
-
-The inner solves call the counted callbacks of the run, so the problem ``evaluation_budget`` also
-limits them. When the budget denies a batch, the run stops with MAX_EVALUATIONS at the last
-completed outer iterate, also when the inner solver caught the denial and returned early. An
-interrupted inner solve is not evidence for convergence. A denied initial evaluation returns the
-initial design with a NaN objective and no residuals. A denial in the initial scale gradient
-returns the initial design with its objective and residuals. This is the budget-stop contract of
-:mod:`designoptpy.point.methods.constrained`.
+Bound-aware finite differences estimate the stationarity gradients. The checks are first-order
+evidence: the method does not prove a local minimum, does not certify global optimality, and
+does not prove that a problem is infeasible. This method does not run the final stationarity
+check of :mod:`designoptpy.point.methods.constrained`.
 
 Examples
 --------
@@ -80,8 +57,6 @@ References
 ----------
 NEOS Guide, Augmented Lagrangian Methods:
 https://neos-guide.org/guide/algorithms/augmented-lagrangian/
-
-Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -125,79 +100,65 @@ from designoptpy.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class AugmentedLagrangianOptions(ImmutableArrayRecord):
-    """Configure bounded augmented-Lagrangian inner solves and outer multiplier updates.
-
-    The defaults are 50 outer solves, initial_penalty=10, maximum_penalty=1e12, and
-    penalty_growth=10. required_progress=0.25 sets the residual reduction needed to avoid
-    increasing the penalty. By default the options require feasibility
-    (constraint_tolerance=1e-6), projected stationarity=1e-5, and complementarity=1e-6.
-    These are Karush-Kuhn-Tucker (KKT) residual checks. gradient_step=1e-6 sets the bound-aware
-    final derivatives. The default inner solver uses Broyden-Fletcher-Goldfarb-Shanno (BFGS)
-    updates with its own LocalOptions. A caller-supplied inner solver owns its configuration.
-    Callbacks and outer-history thinning do not change completed solve counts.
-
-    The Lagrangian adds constraint residuals weighted by multipliers to the objective.
-    Complementarity requires each inequality multiplier times its residual to vanish.
-    Projected stationarity is the infinity norm of the projected gradient of the updated
-    Lagrangian: blocked components at active bounds are zero. The test scales its tolerance by
-    ``max(1, ||pg_0||_inf)`` with the projected objective gradient ``pg_0`` at the initial design,
-    as the line-search methods do. This first-order check does not prove a local minimum.
-    functools.partial can fix a supplied solver's option arguments before the outer method calls
-    it.
+    """Options of :func:`augmented_lagrangian`.
 
     Attributes
     ----------
-    max_iterations : int
-        Maximum outer solves; zero returns the evaluated initial point.
-    initial_penalty, maximum_penalty : float
-        Positive starting penalty and finite cap on its growth.
-    penalty_growth : float
-        Factor greater than one used when progress is insufficient. The factor must be finite.
-    required_progress : float
-        Required residual reduction factor, strictly between zero and one.
-    constraint_tolerance : float
-        Absolute nonnegative tolerance of the KKT feasibility check
-        ``max(0, max(c), max(abs(h))) <= constraint_tolerance``, in residual units. It has the
-        name of the constraint tolerance of the other methods. The final ``feasible`` verdict
-        uses the tolerance of each constraint source, as in the other constrained methods; with
-        the default source tolerance 1e-6 both limits agree.
-    stationarity_tolerance : float
-        Finite nonnegative tolerance of the projected Lagrangian gradient, relative to
-        ``max(1, ||pg_0||_inf)``; the check passes when
-        ``||pg||_inf <= stationarity_tolerance * max(1, ||pg_0||_inf)``. Below an initial
+    max_iterations : int, default=50
+        Largest number of outer iterations, at least 0. Zero returns the evaluated initial design.
+    initial_penalty : float, default=10.0
+        Starting penalty parameter p, finite and positive, at most ``maximum_penalty``.
+    maximum_penalty : float, default=1e12
+        Cap of the growth of p, finite and positive.
+    penalty_growth : float, default=10.0
+        Factor that multiplies p after insufficient progress, finite and greater than 1.
+    required_progress : float, default=0.25
+        Factor in (0, 1). Progress is insufficient when the progress measure exceeds
+        ``required_progress`` times its previous value.
+    constraint_tolerance : float, default=1e-6
+        Tolerance of the KKT feasibility check ``max(0, max(c), max(abs(h)))``, finite and at
+        least 0, in residual units. The final ``feasible`` verdict uses the tolerance of each
+        constraint source instead; with the default source tolerance 1e-6 both limits agree.
+    stationarity_tolerance : float, default=1e-5
+        Tolerance of the projected Lagrangian gradient, finite and at least 0. The check passes
+        when ``||pg||_inf <= stationarity_tolerance * max(1, ||pg_0||_inf)``. Below an initial
         projected gradient norm of one it is absolute, in Lagrangian units per design unit.
-    complementarity_tolerance : float
-        Absolute nonnegative tolerance of ``max(abs(multiplier * inequality))``, in objective
-        units.
-    gradient_step : float
-        Positive relative finite-difference step of the stationarity gradients and of the initial
-        scale gradient.
+    complementarity_tolerance : float, default=1e-6
+        Tolerance of ``max(abs(lambda * c))``, finite and at least 0, in objective units.
+    gradient_step : float, default=1e-6
+        Relative finite-difference step of the stationarity gradients and of the initial scale
+        gradient, finite and positive.
     inner_options : LocalOptions
-        Controls for the default BFGS inner solver. A caller-supplied inner solver
-        instead owns its configuration, for example through functools.partial.
-    reuse_observations : bool
-        True (default) answers a design that the current inner solve or the outer loop already
-        evaluated from the stored objective value and residuals, without a callback: the inner
-        start and the inner endpoint above all. The counted rows fall, and under an evaluation
-        budget a run can stop later. The reuse assumes a deterministic model whose callbacks
-        treat their rows independently, because a batched request then sends only its unknown
-        rows. Set False for a model that can change between calls; every request then reaches
-        the callbacks.
-    history_stride : int
-        The history retains the first, the latest, and stride-aligned outer records. A positive
-        integer.
-    history_limit : int | None
-        Maximum retained outer records after stride thinning. None keeps every selected
-        record; a nonnegative cap keeps the most recent records, and ``0`` keeps no record.
-        Counts and ``n_iterations`` still include every iteration, and ``stop_callback`` still
-        sees every completed record.
-    retain_inner_results : bool
-        True (default) keeps the inner optimization result of each outer iteration in
-        ``AugmentedLagrangianIteration.inner_result``. False stores None; the outer endpoints,
-        multipliers, penalties, and every decision stay. One inner result can hold a full inner
-        history, so False saves memory for long runs.
-    stop_callback : StopCallback | None
-        Called after each outer solve, before checking convergence.
+        Options of the default inner :func:`quasi_newton`; default
+        ``LocalOptions(max_iterations=300, objective_tolerance=1e-12)``. A supplied
+        ``inner_optimizer`` owns its configuration, for example through ``functools.partial``.
+    reuse_observations : bool, default=True
+        True answers a design that the current inner solve already observed from the stored
+        objective value and residuals, without a callback. The store starts with the accepted
+        design, so the inner start and the inner endpoint usually cost no rows: up to one objective
+        row and one row per nonlinear constraint callback fewer at each end of every outer
+        iteration. A batched request sends only its unknown rows, and a request without unknown
+        rows makes no callback. Under an evaluation budget a run can then stop later. The reuse
+        assumes a deterministic model whose callbacks treat their rows independently. Set False
+        for a model that can change between calls; every request then reaches the callbacks.
+    history_stride : int, default=1
+        Keep the first, the latest, and every ``history_stride``-th outer record, at least 1.
+    history_limit : int | None, default=None
+        Keep only this many of the most recent records, at least 0; 0 keeps none. None keeps all.
+        ``n_iterations`` and the counts include every iteration, and ``stop_callback`` receives
+        every record.
+    retain_inner_results : bool, default=True
+        True keeps the inner result of each outer iteration in
+        ``AugmentedLagrangianIteration.inner_result``. False stores None; the decisions do not
+        change. One inner result can hold a full inner history, so False saves memory in long runs.
+    stop_callback : StopCallback | None, default=None
+        Called after each outer iteration, before the convergence test. A True return stops the
+        run with STOPPED.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type or a value outside its domain.
     """
 
     max_iterations: int = 50
@@ -219,30 +180,7 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
-        """Validate penalty growth, optimality tolerances, and inner-solver controls.
-
-        The method requires ordered positive penalty limits and growth above one.
-        It requires progress strictly between zero and one.
-        These ranges permit stronger penalties when residual reduction is insufficient.
-        The optimality checks still apply their separate tolerances.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`AugmentedLagrangianOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this AugmentedLagrangianOptions instance in
-            place. It returns no value.
-
-        Raises
-        ------
-        TypeError
-            If counts are not integers, inner_options has the wrong type, reuse_observations or
-            retain_inner_results is not a boolean, or stop_callback is not callable.
-        ValueError
-            If counts, penalties, progress, or tolerances violate their declared limits.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         validate_integer(self.history_stride, "history_stride", minimum=1)
@@ -279,21 +217,35 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class AugmentedLagrangianIteration(ConstrainedIteration):
-    """Record one inner solve and its updated constrained optimality evidence.
+    """One outer iteration: the inner solve, its endpoint, and the updated KKT evidence.
 
-    penalty and starting_*_multipliers define the inner augmented objective. inequality_multipliers
-    and equality_multipliers store endpoint updates. stationarity is the infinity norm of the
-    projected gradient of the updated Lagrangian at point: the gradient with each component zero
-    where point lies at a bound and the negative gradient points out of the box.
-    stationarity_threshold is
-    ``stationarity_tolerance * max(1, ||pg_0||_inf)``, the limit that the stationarity check
-    applies. constraint_violation is the largest positive inequality or absolute equality residual.
-    complementarity is max(abs(multiplier * inequality)). progress_measure also checks multipliers
-    on inactive inequalities. inner_result retains the bounded subproblem's termination evidence
-    and history; it is None when ``AugmentedLagrangianOptions.retain_inner_results`` is False.
-    reused_rows counts the design rows of this outer iteration that the observation
-    memo answered without a callback (``reuse_observations``); each would otherwise cost one
-    objective row and one row per nonlinear constraint callback.
+    ``point``, ``objective_value``, and ``constraints`` describe the inner endpoint.
+
+    Attributes
+    ----------
+    starting_point : FloatArray
+        Design before the iteration, the start of the inner solve, shape (n_variables,).
+    penalty : float
+        Penalty parameter p of the subproblem.
+    starting_inequality_multipliers, starting_equality_multipliers : FloatArray
+        Multipliers of the subproblem.
+    inequality_multipliers, equality_multipliers : FloatArray
+        Multipliers after the update at ``point``.
+    constraint_violation : float
+        Largest positive inequality or absolute equality residual at ``point``.
+    stationarity : float
+        Infinity norm of the projected gradient of the updated Lagrangian at ``point``.
+    stationarity_threshold : float
+        ``stationarity_tolerance * max(1, ||pg_0||_inf)``, the limit of the stationarity check.
+    complementarity : float
+        ``max(abs(lambda * c))`` with the updated multipliers.
+    progress_measure : float
+        Largest magnitude of the equality residuals and of the shifted inequality residuals
+        ``max(c, -lambda / p)``, with the multipliers of the subproblem.
+    inner_result : OptimizationResult | None
+        Result of the inner solve; None when ``retain_inner_results`` is False.
+    reused_rows : int
+        Design rows of this iteration that the observation store answered without a callback.
     """
 
     starting_point: FloatArray
@@ -313,30 +265,24 @@ class AugmentedLagrangianIteration(ConstrainedIteration):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class AugmentedLagrangianResult(ConstrainedOptimizationResult):
-    """Constrained result with the final multipliers and KKT residuals of the augmented Lagrangian.
+    """Result of :func:`augmented_lagrangian`, with the final multipliers and KKT residuals.
 
     The fields hold the evidence of the last completed outer iteration, independent of the
-    history retention (``history_limit``, ``history_stride``, ``retain_inner_results``). They let a
-    caller read the final optimality evidence also when no record is retained.
+    history retention, so it is available also when no record is kept.
 
     Attributes
     ----------
     inequality_multipliers : FloatArray | None
-        Nonnegative inequality multiplier estimates at the returned design, shape
-        (n_inequalities,): the multipliers after the last completed outer update. Zeros before
-        the first completed iteration, also after a denied initial scale gradient. None only
-        when the evaluation budget denied the initial evaluation, so no residual was observed.
+        Inequality multipliers, at least 0, shape (n_inequalities,). Zeros before the first
+        completed iteration. None only when the budget denied the initial evaluation.
     equality_multipliers : FloatArray | None
-        Signed equality multiplier estimates, shape (n_equalities,), with the same rules.
+        Equality multipliers, shape (n_equalities,), with the same rules.
     stationarity : float | None
-        Infinity norm of the projected gradient of the updated Lagrangian at the returned
-        design, from the last completed iteration. None before the first completed iteration.
+        Projected Lagrangian gradient norm of the last completed iteration. None before the first.
     stationarity_threshold : float | None
-        Threshold ``stationarity_tolerance * max(1, ||pg_0||_inf)`` of that check. None before the
-        first completed iteration.
+        Limit of that check. None before the first completed iteration.
     complementarity : float | None
-        ``max(abs(multiplier * inequality))`` of the last completed iteration, in objective units.
-        None before the first completed iteration.
+        ``max(abs(lambda * c))`` of the last completed iteration. None before the first.
     """
 
     inequality_multipliers: FloatArray | None = None
@@ -353,60 +299,48 @@ def augmented_lagrangian(
     options: AugmentedLagrangianOptions | None = None,
     inner_optimizer: Callable[[OptimizationProblem], OptimizationResult] | None = None,
 ) -> AugmentedLagrangianResult:
-    """Minimize a bounded or outward unbounded continuous objective with augmented Lagrangians.
+    """Minimize a constrained objective with the augmented-Lagrangian method.
 
-    The method uses one initial design and configured inequality and equality constraints.
-    The default inner method uses inverse Broyden-Fletcher-Goldfarb-Shanno (BFGS)
-    updates; inner_optimizer can replace it.
-    The method estimates the objective gradient at the initial design once; its projected norm
-    scales the stationarity tolerance.
-    It validates the inner candidate, updates multipliers, and checks feasibility,
-    complementarity, and projected stationarity.
-    It returns original objective values, actual residuals, exact callback accounting,
-    and outer records with inner results.
-    Multiplier updates reduce the need for continually increasing the quadratic
-    penalty in this local method.
-
-    The Lagrangian adds constraint residuals weighted by multipliers to the objective.
-    Complementarity requires each inequality multiplier times its residual to vanish.
-    Projected stationarity is the infinity norm of the updated Lagrangian gradient with the
-    components that the box blocks set to zero.
-    This first-order check does not prove a local minimum.
-    Together with feasibility, these form the Karush-Kuhn-Tucker (KKT) optimality checks.
+    The module docstring explains the method. Before the first subproblem, one objective gradient at
+    the initial design sets the stationarity scale. Each outer iteration then evaluates the
+    objective and the residuals at the inner endpoint, unless the observation store holds them, and
+    one stationarity gradient there with these values as the stencil base. A probe design costs one
+    objective row and one row per nonlinear constraint callback.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        One initial point, finite or outward infinite bounds, and linear and/or nonlinear
-        constraints. Inequalities follow c <= 0 and equalities h = 0. The default inner
-        :func:`quasi_newton` accepts infinite bounds; a supplied inner_optimizer must accept the
-        bounds that it receives.
+        One continuous initial design, finite or outward infinite bounds, and at least one linear
+        or nonlinear constraint source.
     options : AugmentedLagrangianOptions | None
-        Outer controls and the default inner solver's configuration.
-    inner_optimizer : Callable | None
-        Optional solver accepting a box-only OptimizationProblem and returning
-        OptimizationResult. Its point must be finite and inside the box. A
-        nonconverged inner solve may still advance the outer method, but cannot
-        bypass its KKT checks. STOPPED and NUMERICAL_ERROR propagate outward.
-        A denial by the problem ``evaluation_budget`` inside the inner solve stops the
-        outer method, also when the inner solver catches it and returns a result.
+        None uses ``AugmentedLagrangianOptions()``.
+    inner_optimizer : Callable[[OptimizationProblem], OptimizationResult] | None
+        Solver of each box-constrained subproblem; None uses :func:`quasi_newton` with
+        ``options.inner_options``. It must accept the bounds it receives and return one finite
+        design inside them. An inner result that did not converge can still advance the outer
+        method. An inner STOPPED or NUMERICAL_ERROR ends the run with that status.
 
     Returns
     -------
     AugmentedLagrangianResult
-        Original objective, constraint residuals, complete callback accounting
-        including inner solves and probes, read-only outer history, and the final multipliers,
-        stationarity, its threshold, and complementarity of the last completed outer iteration
-        (independent of history retention). The status is CONVERGED
-        when the three KKT checks pass. The other statuses are STOPPED, NUMERICAL_ERROR,
-        MAX_ITERATIONS, and MAX_EVALUATIONS (the evaluation budget denied a batch). A budget
-        stop keeps the last
-        completed outer iterate; the interrupted iteration has no record, and
-        ``counts.subproblems`` also counts its inner solve when that solve returned. A denied
-        initial evaluation gives the initial design, a NaN objective, and
-        ``final_constraints=None``. A denied initial scale gradient gives the initial design
-        with its objective and residuals. ``counts.gradient`` adds the gradients of the inner
-        solves, the initial scale gradient, and each stationarity gradient.
+        Final design with its original objective (not the augmented value) and residuals, the
+        outer history, the counts, and the KKT
+        evidence of the last completed iteration. The status is CONVERGED when the three KKT
+        checks pass, else STOPPED, NUMERICAL_ERROR, MAX_ITERATIONS, or MAX_EVALUATIONS.
+        Budget stops follow :mod:`designoptpy.point.methods.constrained`, also for a denial inside
+        an inner solve that the inner solver caught. The interrupted iteration has no record, and
+        ``counts.subproblems`` counts its inner solve when that solve returned. A denied initial
+        scale gradient returns the initial design with its objective and residuals.
+        ``counts.gradient`` adds the inner gradients, the scale gradient, and the stationarity
+        gradients.
+
+    Raises
+    ------
+    ValueError
+        The problem has no constraint source, or the inner result is not one finite design of the
+        problem dimension inside the bounds.
+    TypeError
+        ``inner_optimizer`` is not callable or does not return an OptimizationResult.
     """
     controls = AugmentedLagrangianOptions() if options is None else options
     starting_point = _single_initial_point(problem)
@@ -654,27 +588,22 @@ def augmented_lagrangian(
 
 @dataclass(slots=True, eq=False)
 class _ObservationMemo:
-    """Keep the objective value and the residuals of each design that one inner solve observed.
+    """Store of the objective value and residuals of each design that one inner solve observed.
 
-    The memo is keyed by the exact float64 bytes of a design row (``x + 0.0``, so -0.0 and 0.0
-    give one key). The outer loop seeds it with the accepted design, whose values it already
-    holds, and then lets it answer every repeated design of the inner solve and the inner
-    endpoint without a callback. A request with some known rows evaluates only the unknown
-    rows, in one objective call and one constraint call. This removal of rows from a batch
-    assumes row-independent callbacks, and the reuse assumes a deterministic model: a model that
-    changes between calls needs ``reuse_observations=False``. A served row is not a new
+    The key is the exact float64 bytes of a design row (``x + 0.0``, so -0.0 and 0.0 give one
+    key). The outer loop seeds the store with the accepted design. A served row is not a new
     observation, so the counted callbacks never see it; ``reused_rows`` counts it instead.
+    ``AugmentedLagrangianOptions.reuse_observations`` states the assumptions.
 
     Attributes
     ----------
     tolerances : tuple[FloatArray | float | None, FloatArray | float | None]
-        Tolerances of the inequality and equality residuals, as ``ConstraintValues`` keeps them;
-        they belong to the
-        constraint sources, so every observation shares them.
+        Tolerances of the inequality and equality residuals. They belong to the constraint
+        sources, so every observation shares them.
     entries : dict[bytes, tuple[float, FloatArray, FloatArray]]
         Objective value, inequality row, and equality row of each observed design.
     reused_rows : int
-        Design rows that the memo answered without a callback.
+        Design rows answered without a callback.
     """
 
     tolerances: tuple[FloatArray | float | None, FloatArray | float | None]
@@ -683,52 +612,21 @@ class _ObservationMemo:
 
     @staticmethod
     def key(point: FloatArray) -> bytes:
-        """Return the memo key of one design row.
-
-        Parameters
-        ----------
-        point : FloatArray
-            Design vector, shape (n_variables,).
-
-        Returns
-        -------
-        bytes
-            Exact float64 bytes of ``point + 0.0``.
-        """
+        """Return the exact float64 bytes of ``point + 0.0``, the store key of one design."""
         return np.ascontiguousarray(point + 0.0, dtype=np.float64).tobytes()
 
     def store(self, point: FloatArray, value: float, residuals: ConstraintValues) -> None:
-        """Keep the observed objective value and one-row residuals of ``point``.
-
-        Parameters
-        ----------
-        point : FloatArray
-            Design vector, shape (n_variables,).
-        value : float
-            Objective value of the evaluator at ``point``.
-        residuals : ConstraintValues
-            One-row residuals at ``point``.
-
-        Returns
-        -------
-        None
-            The entry is added or replaced in place.
-        """
+        """Add or replace the objective value and one-row residuals of ``point``."""
         self.entries[self.key(point)] = (value, residuals.inequality[0], residuals.equality[0])
 
     def lookup(self, point: FloatArray) -> tuple[float, ConstraintValues] | None:
-        """Return the kept observation of exactly ``point``, counting it as reused, or None.
-
-        Parameters
-        ----------
-        point : FloatArray
-            Design vector, shape (n_variables,).
+        """Return the stored observation of exactly ``point`` and count it as reused, or None.
 
         Returns
         -------
         tuple[float, ConstraintValues] | None
-            Objective value and one-row residuals with the source tolerances, or None for an
-            unknown design.
+            Objective value and one-row residuals with the source tolerances, or None for an unknown
+            design.
         """
         entry = self.entries.get(self.key(point))
         if entry is None:
@@ -745,7 +643,10 @@ class _ObservationMemo:
         evaluator: ObjectiveEvaluator,
         constraints: Callable[[ArrayLike], ConstraintValues],
     ) -> tuple[FloatArray, FloatArray, FloatArray]:
-        """Return objective values and residual rows, evaluating only the unknown rows.
+        """Return the objective values and residual rows of ``points``; evaluate only unknown rows.
+
+        The unknown rows go to the objective in one call and to the constraints in one call, and the
+        store keeps their observations.
 
         Parameters
         ----------
@@ -759,9 +660,8 @@ class _ObservationMemo:
         Returns
         -------
         values, inequality, equality : FloatArray
-            Objective values, shape (n_samples,), and residual rows, shapes
-            (n_samples, n_inequalities) and (n_samples, n_equalities), in the order of the rows.
-            A request without rows gives these empty shapes without a callback.
+            Shapes (n_samples,), (n_samples, n_inequalities), and (n_samples, n_equalities), in the
+            order of the rows. Zero rows give these empty shapes without a callback.
         """
         rows = as_points(points, dimension=evaluator.problem.bounds.dimension)
         if rows.shape[0] == 0:
@@ -804,13 +704,11 @@ class _ObservationMemo:
 
 @dataclass(frozen=True, slots=True)
 class _AugmentedObjective:
-    """Evaluate a fixed-state augmented objective over design rows.
+    """Augmented-Lagrangian objective of design rows, with fixed multipliers and penalty.
 
-    The class combines the base scalar with equality and nonnegative shifted-inequality
-    multiplier terms. If penalty is zero, it uses the ordinary Lagrangian without squared
-    penalties. Fixed multiplier state ensures each inner solve sees one unchanged subproblem.
-    With a ``memo``, known designs take their objective value and residuals from it and only the
-    unknown rows reach the callbacks.
+    The fixed state gives the inner solver one unchanged subproblem. A zero penalty gives the
+    Lagrangian ``f + lambda @ c + mu @ h`` itself, which the stationarity gradient
+    differentiates. With a ``memo``, known designs take their values from it.
     """
 
     evaluator: ObjectiveEvaluator
@@ -821,48 +719,13 @@ class _AugmentedObjective:
     memo: _ObservationMemo | None = None
 
     def scalar(self, point: FloatArray) -> float:
-        """Evaluate the fixed-state objective at one design vector.
-
-        The method converts point to one sample row and returns its scalar value.
-        This adapter gives numerical differentiation the same objective as the inner
-        batch callback.
-
-        Parameters
-        ----------
-        point : FloatArray
-            Design vector, shape (n_variables,).
-
-        Returns
-        -------
-        float
-            Augmented objective at ``point``.
-        """
+        """Return the objective at one design, shape (n_variables,), for finite differences."""
         return float(self(point.reshape(1, -1))[0])
 
     def __call__(self, points: FloatArray) -> FloatArray:
-        """Return one fixed-state augmented objective per design row.
+        """Return the augmented-Lagrangian value of each design row, shape (n_samples,).
 
-        The method adds equality multiplier and quadratic terms to the base scalar.
-        For inequalities, it uses nonnegative shifted multipliers.
-        It subtracts the starting multipliers' squared norm from their shifted squared norm.
-        If penalty is zero, it returns the ordinary Lagrangian without quadratic terms.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design matrix with shape (n_samples, n_variables).
-
-        Returns
-        -------
-        FloatArray
-            Transformed objective vector with shape (n_samples,).
-
-        Notes
-        -----
-        Positive penalty uses max(0, lambda + penalty*c).
-        This truncation keeps inequality multipliers nonnegative.
-        Holding these multipliers fixed gives the inner solver one unchanged scalar model.
-        The zero-penalty branch supplies the updated Lagrangian for stationarity differentiation.
+        The module docstring gives the formula. With a zero penalty the values are the Lagrangian.
         """
         if self.memo is None:
             base_values = self.evaluator.values(points)
@@ -884,19 +747,5 @@ class _AugmentedObjective:
 
 
 def _maximum_absolute(values: FloatArray) -> float:
-    """Return the largest absolute residual, or zero for an empty family.
-
-    The infinity norm makes feasibility, stationarity, and complementarity checks
-    comparable to scalar tolerances.
-
-    Parameters
-    ----------
-    values : FloatArray
-        Residual or multiplier values of any shape; an empty array is allowed.
-
-    Returns
-    -------
-    float
-        Infinity norm ``max(abs(values))``, nonnegative; zero for an empty array.
-    """
+    """Return ``max(abs(values))``, or 0 for an empty array."""
     return float(np.max(np.abs(values), initial=0.0))

@@ -1,60 +1,44 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Search a finite box with covariance matrix adaptation evolution strategy (CMA-ES).
+"""Covariance matrix adaptation evolution strategy (CMA-ES) in a finite box.
 
-The solver accepts one continuous initial design, finite bounds, and optional linear and
-nonlinear constraints. It returns the best evaluated design, actual row counts, and retained
-population/distribution records. It normalizes free coordinates to [0, 1] and removes fixed
-coordinates from the sampling distribution. It mirrors each proposed coordinate repeatedly at
-the box faces.
+CMA-ES samples a population of designs from a Gaussian distribution, ranks them, and moves the
+distribution toward the best ones. It compares designs only, so it needs no derivatives. In each
+generation it samples m + sigma*C**(1/2)*z with the mean m, the step size sigma, the covariance C,
+and standard normal vectors z. It recombines the best half of the ranked offspring into a new
+mean with positive logarithmic weights. Then it adapts the distribution:
 
-``max_evaluations`` caps the objective rows plus the nonlinear constraint callback rows; each
-design costs ``1 + callback_count`` rows. A generation starts only when the entire population
-fits the remaining rows: ``floor(remaining_rows / rows_per_design)`` designs. A batch that the
-problem ``evaluation_budget`` denies also stops the run with MAX_EVALUATIONS instead of raising.
-A denied initial evaluation returns the initial design with a NaN objective, and a denied
-generation keeps the best evaluated design.
+- An evolution path is a weighted sum of successive mean steps.
+- Cumulative step-size adaptation (CSA) changes sigma from the length of a whitened evolution
+  path. Whitening multiplies a step by C**(-1/2), which removes the current directional scaling.
+- The rank-one update adds the outer product of a second evolution path to C. The rank-mu update
+  adds the weighted outer products of the selected (mirrored) steps.
+- The covariance eigenvalues are floored relative to the largest, so that whitening stays
+  defined.
 
-Convergence requires both a small normalized sampling scale and a small objective spread. These
-checks do not certify stationarity or a global optimum. Stationarity requires no first-order
-objective decrease in a feasible direction.
+The learning rates follow from the number of free coordinates and the effective number of
+parents. This variant has no negative (active) weights, no automatic restarts, and no elitist
+parent selection, which would keep earlier parents in the next selection pool. The incumbent
+(best design so far) stays available when later populations are worse.
 
-Constraints enter the ranking through ``options.constraint_selection``. The default
-``"feasible-first"`` ranks each offspring by the pair (largest tolerance-adjusted constraint excess,
-objective), so a feasible offspring ranks before an infeasible one, and the incumbent is the best
-feasible design when one was observed. Convergence also requires a population without an infeasible
-member. ``"scalar-merit"`` ranks by the merit of ``options.evaluation``: its penalty, barrier,
-merit-weight, and multiplier terms. There ``penalty_constant=0`` adds no term, so the search itself
-is unconstrained, and the penalty merit gives no feasibility guarantee.
+Bounds. The solver normalizes each free coordinate to [0, 1] and leaves fixed coordinates out of
+the distribution. It mirrors each sampled coordinate at the box faces, as many times as
+necessary. Mirroring changes the Gaussian distribution near the bounds, and with it the
+invariance properties of the classical method.
 
-Tradeoff of the default: results on a directly constrained problem differ from a scalar ranking,
-and a run can use more evaluations, because objective agreement cannot stop an infeasible
-population.
+Convergence requires both a small sampling scale and a small spread of the offspring values.
+Neither test uses derivatives, so convergence proves neither a global minimum nor first-order
+stationarity (no feasible direction of first-order objective decrease).
 
-The incumbent keeps the constraint values observed in the same
-callback batch as its accepted objective value (its constraint witness). The result returns this
-witness in ``final_constraints``, and the accounting boundary classifies the incumbent with it.
-Thus the final check needs no new callback row and stays inside ``max_evaluations``, and the
-verdict never comes from another observation with equal coordinates. A converged infeasible
-design reports INFEASIBLE.
-
-The solver samples m + sigma*C**(1/2)*z from a Gaussian distribution and ranks its observed
-objectives. It recombines the best half with positive logarithmic weights. Cumulative step-size
-adaptation (CSA) uses whitened mean steps to update sigma. A second evolution path supplies the
-rank-one covariance update. A rank-mu update adds covariance information from selected repaired
-steps. Learning rates use the free dimension and effective parent count. The solver floors
-covariance eigenvalues relative to the largest so whitening remains defined.
-
-Mirroring changes the Gaussian distribution and classical CMA-ES
-invariance near bounds. This variant has no active negative weights, automatic restarts, or elitist
-parent selection. The reported best observation remains available even when later populations are
-worse.
-
-Whitening multiplies a step by the inverse covariance square root to remove its current directional
-scaling. An evolution path is a weighted accumulation of successive mean steps. The rank-one update
-uses one path outer product; the rank-mu update sums selected step outer products. Elitist parent
-selection would keep earlier parents in the next selection pool.
+Constraints. Under ``constraint_selection="feasible-first"``, the offspring are ranked by the
+pair (largest tolerance-adjusted constraint excess, objective). A feasible offspring therefore
+ranks before an infeasible one, and the incumbent is the best feasible design when one was
+observed. No convergence is reported while an offspring is infeasible. Under ``"scalar-merit"``
+the ranking reads the merit of ``evaluation``; with a zero penalty the search ignores the
+constraints, and a penalty merit gives no feasibility guarantee. The incumbent keeps its
+constraint witness (see :mod:`designoptpy.point.results`), and the final feasibility verdict
+uses it.
 
 Examples
 --------
@@ -69,8 +53,6 @@ Examples
 True
 >>> result.history[0].covariance.flags.writeable
 False
-
-Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -112,64 +94,79 @@ from designoptpy.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
-    """Configure covariance matrix adaptation evolution strategy (CMA-ES) search and retention.
+    """Options of :func:`covariance_matrix_adaptation`.
 
-    The defaults are 300 generations, 100000 callback rows, and initial_step_size=0.2 in
-    normalized coordinates. population_size=None uses 4 + floor(3*log(d)) for d free variables;
-    explicit sizes require at least four. point_tolerance=1e-7 bounds sigma times the largest
-    covariance standard deviation. objective_tolerance=1e-10 bounds offspring objective spread.
-    Convergence requires both checks.
+    Attributes
+    ----------
+    max_iterations : int, default=300
+        Largest number of generations, at least 0.
+    max_evaluations : int, default=100000
+        Largest number of callback rows, at least 1. A design costs one objective
+        row plus one row per nonlinear constraint callback. The initial design and the final
+        feasibility check count too; linear constraints cost no row. A generation starts only when
+        all its designs fit in the remaining rows.
+    population_size : int | None, default=None
+        Offspring per generation, at least 4. None uses ``4 + floor(3 * ln(d))`` for d
+        free coordinates.
+    initial_step_size : float, default=0.2
+        Initial sigma in normalized coordinates, finite and positive.
+    point_tolerance : float, default=1e-7
+        Convergence tolerance of the sampling scale: sigma times the largest standard deviation of
+        C, in normalized coordinates. Finite and at least 0.
+    objective_tolerance : float, default=1e-10
+        Convergence tolerance of the spread (largest minus smallest value) of the offspring of one
+        generation. Finite and at least 0. Both tests must pass.
+    history_stride : int, default=1
+        Keep the first, the latest, and every ``history_stride``-th generation record, at least 1.
+        ``stop_callback`` still receives every generation.
+    history_limit : int | None, default=None
+        Keep only this many of the most recent records, at least 1. None keeps all.
+    evaluation : EvaluationOptions, default=EvaluationOptions()
+        Objective scalarization and, under ``"scalar-merit"``, the constraint merit terms. A merit
+        term under ``"feasible-first"`` raises ValueError, because that mode would not read it.
+    rng : Generator | int | None, default=None
+        Random generator of the normal draws: a NumPy Generator, a seed (integer at least 0), or
+        None for operating-system entropy. The result records the state before the first draw in
+        ``initial_rng_state``.
+    stop_callback : StopCallback | None, default=None
+        Called after each generation, before the convergence test. A True return stops the run
+        with STOPPED.
+    constraint_selection : {"feasible-first", "scalar-merit"}, default="feasible-first"
+        Ranking of the offspring, matched under the choice-name rule of
+        :mod:`designoptpy.core.choices`. The module docstring explains
+        both modes. Tradeoff of the default: results on a directly constrained problem differ from a
+        scalar ranking, and a run can use more evaluations, because objective agreement cannot stop
+        an infeasible population.
+    reuse_eigendecomposition : bool, default=False
+        False decomposes the covariance again at the start of each generation. True reuses
+        the floored eigenpairs that the previous covariance update computed, which saves one
+        ``O(d**3)`` eigendecomposition per generation. Tradeoff: the offspring change at rounding
+        level, so a seeded run can follow another path after many generations; the sampling
+        distribution is the same.
+    skip_infeasible_objectives : bool, default=False
+        True evaluates the constraints of each generation first and the objective only at the
+        feasible offspring. It requires ``"feasible-first"``, which reads the
+        objective of an infeasible design only to break an exact excess tie. A skipped design has
+        the value positive infinity (unavailable, not rejected); its positive
+        ``population_constraint_excess`` marks it. Changed signals: two infeasible offspring with
+        equal excess no longer compare objectives, so the parents, the search path, and the result
+        can differ. The incumbent value and ``initial_objective_value`` are positive infinity while
+        their design is infeasible. ``counts.objective`` counts only the evaluated rows, the
+        callback order becomes constraints first, and ``max_evaluations`` still reserves the full
+        cost of each design. Contract: a row-independent objective callback. In the mapped workflows
+        the option adds model rows; keep it off there.
+    retain_evaluations : bool, default=False
+        True keeps the objective decomposition (``ObjectiveEvaluation``) of every evaluated design:
+        ``population_evaluations`` and ``evaluation`` of each generation record, and
+        ``initial_population_evaluations`` and ``final_evaluation`` of the result. A None entry
+        marks a skipped objective. It changes no row count, random draw, design, or status.
+        Tradeoff: the penalty and barrier policies run for every evaluated row, also with
+        ``penalty_constant=0``, and memory grows with the evaluated rows.
 
-    max_evaluations counts the objective rows plus the nonlinear constraint callback rows,
-    including the initial design and the final feasibility check; linear constraint rows cost no
-    callback row. A design costs ``1 + problem.constraints.callback_count`` rows, and each
-    generation must fit completely in the remaining rows.
-
-    history_stride retains the first, latest, and stride-aligned generations. history_limit (None
-    or positive) keeps only the most recent retained generations. stop_callback still receives
-    every completed generation.
-
-    rng is the random generator of the normal draws: a NumPy Generator, a nonnegative integer
-    seed, or None for fresh operating-system entropy. The solver converts it with
-    ``numpy.random.default_rng`` and records the state before the first draw in
-    ``initial_rng_state`` of the result. constraint_selection selects the ranking, compared
-    exactly: ``"feasible-first"`` (default) ranks by constraint excess and then the objective, and
-    ``"scalar-merit"`` ranks by the merit of evaluation. evaluation configures objective
-    scalarization, and under ``"scalar-merit"`` the constraint merit terms; a merit term under
-    ``"feasible-first"`` raises ValueError, because that mode would not read it.
-    These sampling-spread checks measure a contracted search distribution rather than checking
-    whether any feasible first-order objective decrease remains.
-
-    reuse_eigendecomposition (default False) selects how each generation finds the square root
-    of the covariance. By default, the generation decomposes the covariance again. True reuses
-    the floored eigenpairs that the covariance update of the previous generation computed (the
-    unit eigenpairs of the identity in the first generation), which removes one ``O(d**3)``
-    eigendecomposition per generation. Tradeoff: the sampled offspring change at rounding
-    level, so a seeded run can follow another path after many generations; the sampling
-    distribution is the same.
-
-    skip_infeasible_objectives (default False) evaluates the constraints of each generation
-    first and the objective only at the feasible offspring, the rows with zero excess. It
-    requires ``constraint_selection="feasible-first"``, which reads the objective of an
-    infeasible design only to break an exact excess tie. A skipped design has the objective
-    value positive infinity (unavailable, not rejected); its positive
-    ``population_constraint_excess`` marks it. Changed signals: two infeasible offspring with
-    equal excess no longer compare objectives, so the selected parents, the search path, and
-    the result can differ. The incumbent objective and ``initial_objective_value`` are positive
-    infinity while their design is infeasible. ``counts.objective`` counts only the evaluated
-    rows, the callback order becomes constraints first, and ``max_evaluations`` still reserves
-    ``1 + problem.constraints.callback_count`` rows per design. Contract: a row-independent
-    objective callback. In the mapped workflows the option adds model rows; keep it off there.
-
-    retain_evaluations (default False) selects whether the records keep the objective
-    decomposition (``ObjectiveEvaluation``) of the evaluated designs. True runs the penalty and
-    barrier policies of ``evaluation`` for every evaluated row, also with
-    ``penalty_constant=0``, and keeps one record per row: ``population_evaluations`` (the
-    offspring) and ``evaluation`` (the incumbent) of each generation record, and
-    ``initial_population_evaluations`` (the evaluated initial mean) and ``final_evaluation``
-    (the returned design) of the result. A ``None`` entry marks an objective that
-    ``skip_infeasible_objectives`` skipped. It changes no callback row count, no random draw, no
-    design, and no status. Tradeoff: policy work and memory grow with the evaluated rows.
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type or a value outside its domain.
     """
 
     max_iterations: int = 300
@@ -189,26 +186,7 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     retain_evaluations: bool = False
 
     def __post_init__(self) -> None:
-        """Validate sampling controls and freeze the configuration before objective work.
-
-        The method requires a positive initial scale and nonnegative spread tolerances.
-        It validates row and generation budgets, callbacks, and the random generator control.
-        These controls keep the sampling distribution and stopping comparisons defined.
-
-        No explicit inputs. The initialized fields are documented on
-        :class:`CovarianceMatrixAdaptationOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this CovarianceMatrixAdaptationOptions instance in
-            place. It returns no value.
-
-        Raises
-        ------
-        TypeError, ValueError
-            A sampling control has an unsupported type or value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         validate_integer(self.max_evaluations, "max_evaluations", minimum=1)
@@ -244,14 +222,31 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class CovarianceMatrixAdaptationIteration(PopulationIteration):
-    """Record one repaired population and the sampling distribution before and after its update.
+    """One CMA-ES generation: the offspring and the distribution before and after its update.
 
-    population contains evaluated physical designs, and point is the best observation over the
-    complete run. starting_mean and mean use physical coordinates. Covariance matrices, evolution
-    paths, and step sizes use normalized coordinates selected by free_indices. starting_covariance
-    and starting_step_size generated this population; covariance and step_size define the next
-    distribution. selected_indices and positive recombination_weights describe the update inputs.
-    The distribution mean need not be an evaluated design.
+    ``population`` holds the evaluated offspring in physical coordinates, and ``point`` is the
+    incumbent of the run. The means are in physical coordinates. The covariances, the evolution
+    paths, and the step sizes are in the normalized coordinates of ``free_indices``.
+
+    Attributes
+    ----------
+    free_indices : IntArray
+        Coordinates that the distribution samples, shape (d,).
+    starting_mean, mean : FloatArray
+        Distribution mean that generated the offspring and the mean after the update, shape
+        (n_variables,). A mean need not be an evaluated design.
+    starting_covariance, covariance : FloatArray
+        Covariance that generated the offspring and the floored covariance after the update, shape
+        (d, d).
+    starting_step_size, step_size : float
+        Sigma that generated the offspring and sigma after the update.
+    covariance_path, step_size_path : FloatArray
+        Evolution paths of the rank-one update and of the step-size adaptation after the update,
+        shape (d,).
+    selected_indices : IntArray
+        Rows of ``population`` recombined into the new mean, best first, shape (n_parents,).
+    recombination_weights : FloatArray
+        Positive weights of the selected rows, summing to one, shape (n_parents,).
     """
 
     free_indices: IntArray
@@ -272,72 +267,40 @@ def covariance_matrix_adaptation(
     *,
     options: CovarianceMatrixAdaptationOptions | None = None,
 ) -> PopulationOptimizationResult:
-    """Minimize over a finite box with covariance matrix adaptation evolution strategy (CMA-ES).
+    """Minimize a scalar objective in a finite box with CMA-ES.
 
-    The function uses positive parent weights and repeatedly mirrored Gaussian offspring. It
-    excludes fixed coordinates and accepts optional linear and nonlinear constraints. It returns
-    the best evaluated design and read-only distribution/population records. The initial population
-    contains only the evaluated initial mean. The final population is the last offspring batch or
-    that initial row when no generation ran. Covariance and step-size adaptation model promising
-    search directions from selected population displacements.
-
-    Covariance describes directional spread and correlation in the sampled designs.
-    Evolution paths accumulate successive mean changes to guide covariance and step-size updates.
-    Mirroring reflects an outside coordinate back through a box face.
-
-    Constraints act on the ranking through ``options.constraint_selection``: feasible first by
-    default, or the merit terms of ``options.evaluation`` under ``"scalar-merit"``. The incumbent
-    keeps the constraint values observed with its accepted objective value (its constraint
-    witness). The accounting boundary classifies the returned design with that witness, not with
-    another observation of equal coordinates. ``max_evaluations`` caps the objective rows plus the
-    nonlinear constraint callback rows, the final feasibility check included. The solver therefore
-    runs on a copy of ``problem`` whose ``evaluation_budget`` holds the smaller of
-    ``max_evaluations`` and the problem budget
-    (:func:`~designoptpy.point._accounting.with_row_cap`);
-    the result returns the caller's ``problem``.
+    The module docstring explains the method and its limits.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        One continuous initial mean in a finite box, with optional ``constraints`` and
-        ``linear_constraints``.
+        One continuous initial design, the first mean, in a box with finite bounds. Constraints are
+        optional.
     options : CovarianceMatrixAdaptationOptions | None
-        Population, step-size, evaluation, and history controls.
+        None uses ``CovarianceMatrixAdaptationOptions()``.
 
     Returns
     -------
     PopulationOptimizationResult
-        Best evaluated design (including the initial mean), actual evaluation
-        counts, and read-only distribution/population history. The initial
-        population is the single evaluated initial mean; the final population
-        is the last evaluated offspring batch, or that same initial mean when
-        no generation was evaluated. ``final_constraints`` holds the constraint
-        witness of the returned design, one row (zero columns without constraints).
-        When ``max_evaluations`` admits no complete design, or the problem
-        ``evaluation_budget`` denies the initial evaluation, the result holds the
-        initial design, NaN objective values, ``final_constraints=None``, and
-        MAX_EVALUATIONS. A denied generation returns the best evaluated design
-        with MAX_EVALUATIONS; the final population stays the last evaluated
-        batch. ``feasible`` is the final verdict of the accounting boundary; a
-        converged infeasible design reports INFEASIBLE.
+        The incumbent, the counts, and the generation records. The initial population is the
+        evaluated initial mean. The final population is the last evaluated offspring, or the initial
+        mean when no generation ran. ``final_constraints`` holds the constraint witness of the
+        incumbent, one row (zero columns without constraints). ``problem`` is the caller's problem.
+        :class:`~designoptpy.point.OptimizationStatus` defines each status. Differences:
 
-        ``status`` names only the reason why the run stopped:
+        - CONVERGED is the only success. It also stops a fixed domain, where every coordinate is
+          fixed. The final check replaces it with INFEASIBLE for an infeasible incumbent.
+        - NO_FINITE_CANDIDATE: every coordinate is fixed, and the only design has no finite merit,
+          for example because a barrier rejects it.
+        - MAX_EVALUATIONS: ``max_evaluations`` or the problem budget ended the run, with the best
+          evaluated design. If no complete design fits, or the budget denies the initial design, the
+          result holds the initial design with NaN objective values and ``final_constraints=None``.
+        - NUMERICAL_ERROR: the sampled offspring or the step size left the float64 range.
 
-        - CONVERGED, the only success: the two-part spread test passed in a population
-          without an infeasible member (or every coordinate is fixed), and the returned
-          design is feasible.
-        - NO_FINITE_CANDIDATE: every coordinate is fixed, and the only design has no finite
-          merit, for example because a barrier of ``options.evaluation`` rejects it. The
-          population methods use the same fixed-domain rule. ``success`` is False.
-        - INFEASIBLE: the test passed, but the final check found the design infeasible.
-        - MAX_ITERATIONS: ``max_iterations`` ended the run. An infeasible design keeps this
-          status, with ``feasible`` False.
-        - MAX_EVALUATIONS: ``max_evaluations`` or the problem budget ended the run.
-        - STOPPED: ``stop_callback`` returned true, before the spread test of that generation.
-        - NUMERICAL_ERROR: the sampled offspring or the step size left the floating-point
-          range.
-
-        A small sampling spread proves neither a global minimum nor first-order stationarity.
+    Raises
+    ------
+    ValueError
+        The problem has integer variables, not exactly one initial design, or a nonfinite bound.
     """
     options = CovarianceMatrixAdaptationOptions() if options is None else options
     capped = with_row_cap(problem, options.max_evaluations)
@@ -352,15 +315,15 @@ def _bounded_covariance_matrix_adaptation(
 ) -> PopulationOptimizationResult:
     """Run the bounded CMA-ES search inside the accounting boundary.
 
-    :func:`covariance_matrix_adaptation` documents the method. This function holds its steps;
-    the accounting boundary counts its callback rows and qualifies its returned design.
+    :func:`covariance_matrix_adaptation` documents the method. The accounting boundary counts the
+    callback rows and qualifies the returned design.
 
     Parameters
     ----------
     problem : OptimizationProblem
         Problem whose ``evaluation_budget`` already includes ``options.max_evaluations``.
     options : CovarianceMatrixAdaptationOptions
-        Population, step-size, evaluation, and history controls.
+        Search controls.
 
     Returns
     -------
@@ -384,41 +347,14 @@ def _bounded_covariance_matrix_adaptation(
     rows_per_design = 1 + (0 if problem.constraints is None else problem.constraints.callback_count)
 
     def remaining_designs() -> int:
-        """Return how many more designs fit in ``max_evaluations``.
-
-        No explicit inputs. It reads the enclosing evaluation counters, total row limit, and rows
-        required per design.
-
-        Returns
-        -------
-        int
-            ``floor((max_evaluations - used_rows) / rows_per_design)``, nonnegative, with the
-            objective and constraint rows used so far.
-        """
+        """Return how many more designs fit in ``max_evaluations``."""
         used = evaluator.objective_evaluations + evaluator.constraint_evaluations
         return (options.max_evaluations - used) // rows_per_design
 
     def evaluate(
         designs: FloatArray,
     ) -> tuple[FloatArray, ConstraintValues, EvaluationRecords | None]:
-        """Return the merits, the constraint values, and the optional records of a batch.
-
-        With ``skip_infeasible_objectives`` the evaluator calls the constraints first and the
-        objective only at the feasible rows; an infeasible row has the unavailable merit
-        positive infinity. With ``retain_evaluations`` the same batches also give one
-        decomposition record per row.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design rows, shape (n_rows, n_variables).
-
-        Returns
-        -------
-        tuple[FloatArray, ConstraintValues, EvaluationRecords | None]
-            Merits, shape (n_rows,), the constraint values of the same rows, and their records
-            (None at a skipped objective), or None without ``retain_evaluations``.
-        """
+        """Evaluate a batch with the options of the run; see :func:`_evaluate_batch`."""
         return _evaluate_batch(
             evaluator,
             designs,

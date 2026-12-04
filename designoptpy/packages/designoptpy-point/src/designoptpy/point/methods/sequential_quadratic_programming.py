@@ -1,84 +1,70 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Solve constrained problems with sequential quadratic programming (SQP) and a merit search.
+"""Sequential quadratic programming (SQP) with an l1 merit line search.
 
-The method accepts one continuous initial point, finite or outward infinite bounds, configured
-constraints, and optional derivative and solver callbacks. It returns accepted designs, evaluator
-objectives, actual residuals, counts, and iteration records. The method uses the Python
-feasible-start quadratic programming (QP) solver unless quadratic_solver replaces it. It searches
-the weighted absolute-residual merit and evaluates accepted endpoints with the original objective
-and constraints. Final feasibility and default stationarity verification qualify
-objective-stagnation convergence. The stationarity check searches linearized feasible directions
-for significant first-order objective decrease.
+Each iteration solves a quadratic program (QP), the step model, with linearized constraints. It
+then searches along the step with an l1 merit function and accepts the endpoint. The method
+follows Nocedal and Wright, Numerical Optimization, and Boggs and Tolle (1995).
 
-The step model minimizes g.T*s + 0.5*s.T*B*s with linearized constraints and displacement bounds.
-Here, g is the objective gradient and B models objective or Lagrangian curvature. The Lagrangian
-combines objective and constraint terms through their multipliers. The method uses explicit
-Hessians or Powell-damped Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates for B
-(:func:`damped_bfgs_hessian_update`). When it updates Lagrangian curvature, it uses the newest
-multipliers at both secant endpoints. Secant endpoints are the designs whose displacement and
-gradient change define the curvature update.
+Step model
+----------
+The QP minimizes ``g @ s + 0.5 * s @ B @ s`` over the step s, subject to ``c + Jc @ s <= 0``,
+``h + Jh @ s = 0``, and the bounds shifted to the current design. Here g is the objective
+gradient, Jc and Jh are the constraint Jacobians, and B models the curvature of the objective or
+of the Lagrangian ``L = f + lambda @ c + mu @ h``. The multipliers lambda and mu come from the QP
+of the previous iteration. B is an explicit Hessian or a Powell-damped
+Broyden-Fletcher-Goldfarb-Shanno (BFGS) secant update (:func:`damped_bfgs_hessian_update`). A
+secant update fits B to the gradient change over the last displacement. For Lagrangian
+curvature, both gradients of that pair use the newest multipliers, so the pair compares one
+function at two designs. An outward
+infinite bound gives a free step coordinate.
 
-Curvature policy. The QP subsolver needs positive semidefinite curvature. With the default
-``curvature_policy="diagonal-shift"``, the method symmetrizes B and raises its smallest
-eigenvalue to ``max(minimum_subproblem_curvature, 100 * spacing(max|B|))`` with a multiple of the
-identity matrix. A positive definite step model has a unique step and unique multipliers. The
-shift adds ``shift * norm(step)**2 / 2`` to the model: it penalizes long steps and changes the
-direction and the multipliers on nonconvex problems. Zero or weak curvature is also lifted to the
-floor, so a zero Hessian gives a strongly regularized, bound-limited step instead of a
-linear-program vertex step.
-``curvature_policy="strict"`` passes B unchanged, so indefinite curvature raises ValueError in
-:class:`QuadraticProgram`. The result reports every shift and the summary counts.
+Curvature policy. The QP solver needs positive semidefinite curvature. The diagonal shift
+symmetrizes B and adds the multiple of the identity matrix that raises its smallest eigenvalue to
+a positive floor. The step model is then positive definite, with a unique step and unique
+multipliers. The shift adds ``shift * norm(s)**2 / 2`` to the model: it penalizes long steps and
+changes the direction and the multipliers on a nonconvex problem. Zero or weak curvature is also
+lifted to the floor, so a zero Hessian gives a strongly regularized, bound-limited step instead
+of a linear-program vertex step. The shift changes only the step model, not the BFGS matrix of
+the next update.
 
-Merit function. The line search minimizes the l1 merit ``f + w @ max(c, 0) + v @ abs(h)`` with
-weights from the QP multipliers lambda. The first weights are
-``w = abs(lambda) + max(1, abs(lambda))``. Later weights are
-``w = max(w_new, 0.5 * (w_old + w_new))``. An exact penalty needs weights strictly above the
-multipliers. The margin ``max(1, abs(lambda))`` also penalizes a violated constraint whose current
-multiplier is zero, so a constraint-restoring direction decreases the merit. The stored
-objective_value remains the evaluator scalar rather than the merit. Local models and derivative
-accuracy limit the convergence conclusions. The algorithm follows Nocedal and Wright, Numerical
-Optimization, and Boggs and Tolle (1995).
+Merit search
+------------
+The line search minimizes the l1 merit ``f + w @ max(c, 0) + v @ abs(h)``. An exact penalty
+needs weights strictly above the absolute multipliers. The first weights are
+``abs(lambda) + max(1, abs(lambda))``, and later weights are ``max(w_new, 0.5 * (w_old + w_new))``.
+The margin ``max(1, abs(lambda))`` also penalizes a violated constraint whose current multiplier
+is zero, so a constraint-restoring direction decreases the merit. The records keep the evaluator
+scalar, not the merit.
 
-The merit search receives the design bounds and the known merit of the current design. The known
-merit saves one objective row and one row per constraint callback in each search. The bounds keep
-every trial inside the callback domain: rounding of ``x + t * d`` cannot leave the box. The
-golden-section search evaluates its returned step last, so the accepted endpoint reuses the
-objective value and residuals of that trial. The numerical Hessian stencil also starts from the
-known objective, or the known Lagrangian, of the current design. Each reuse saves one objective row
-and one row per constraint callback. The reuse assumes a deterministic model;
-``SqpOptions.reuse_observations=False`` evaluates both designs again for a model that can change
-between calls. A QP step
-that passes a bound by the QP tolerance is first clipped to that bound. Otherwise its rounding-level
+The search receives the known merit of the current design and the design bounds. The bounds keep
+every trial inside the callback domain, also under the rounding of ``x + t * d``. A QP step that
+passes a bound by the QP tolerance is first clipped to that bound; otherwise its rounding-level
 outward component would limit the line to step zero and reject a useful step.
 
-A rejected merit search keeps the current design and stops with NO_FEASIBLE_STEP. A move that does
-not decrease the merit is no longer a descent step of the method. Only a rejected zero step whose
-stopping rule passes can converge.
+A rejected merit search keeps the current design and stops the run with NO_FEASIBLE_STEP. Only a
+rejected search whose last rejected trial is the zero step can still converge, when the stopping
+rule passes at the unchanged feasible design.
 
-A QP step below the subproblem accuracy is a zero step. For such a step, every coordinate lies
-within its rounding scale (:func:`is_negligible_step`) or within ``10 * tolerance * width``. The
-tolerance is ``quadratic_program_options.tolerance``, and the width is the finite bound width of
-the coordinate. The stopping rule then decides at the unchanged design, and a zero step that does
-not converge stops the run. This removes roundoff from the stop decision: two algebraically equal
-constraint formulations give the same status. The tradeoff is that a true step below the
-subproblem accuracy is not taken.
+Zero steps and failures
+-----------------------
+A QP step below the subproblem accuracy is a zero step: every coordinate lies within its
+rounding scale (:func:`is_negligible_step`) or within ``10 * tolerance * width``, with the QP
+tolerance and the finite bound width of the coordinate (1 for an infinite width). The stopping
+rule then decides at the unchanged design, and a zero step that does not converge stops the run.
+This removes roundoff from the stop decision: two algebraically equal constraint formulations
+give the same status. The tradeoff is that a true step below the subproblem accuracy is not
+taken.
 
-A failed step subproblem stops the run at the last accepted design. An INFEASIBLE QP gives
-NO_FEASIBLE_STEP: the linearization has no feasible step, which does not prove nonlinear
-infeasibility. Every other QP status gives NUMERICAL_ERROR. The QP status is not passed through,
-because a QP iteration limit or an unbounded QP model is not an SQP budget stop or an unbounded
-objective. ``SqpResult.subproblem_failure`` keeps the failed QP result.
+A failed QP stops the run at the last accepted design. An INFEASIBLE QP gives NO_FEASIBLE_STEP:
+the linearization has no feasible step, which does not prove that the nonlinear problem is
+infeasible. Every other QP status gives NUMERICAL_ERROR, because a QP iteration limit or an
+unbounded QP model is not an SQP budget stop or an unbounded objective.
 
-Infinite bounds. An outward infinite bound gives a free step coordinate in the QP. The QP and the
-zero-step test scale such a coordinate by one instead of its width.
-
-When the evaluation budget denies a callback batch, the run stops with MAX_EVALUATIONS at the last
-accepted design. A denied initial objective batch returns the initial design with a NaN objective
-and no residuals. A denied initial constraint batch keeps the observed start objective with no
-residuals and ``feasible=None`` (the budget-stop contract in
-:mod:`designoptpy.point.methods.constrained`).
+When the stopping rule passes at a feasible design, the final stationarity check of
+:mod:`designoptpy.point.methods.constrained` verifies the claim. Local models and derivative
+accuracy limit the convergence conclusions.
 
 Examples
 --------
@@ -96,8 +82,6 @@ True
 >>> bool(result.final_constraints.feasible(1e-4)[0])
 True
 >>> first_step_residuals = result.history[0].constraints
-
-Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -175,143 +159,99 @@ from designoptpy.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SqpOptions(ImmutableArrayRecord):
-    """Configure sequential quadratic programming (SQP) curvature, search, and final verification.
-
-    The defaults are 100 iterations and objective tolerance=1e-6. The method uses Lagrangian
-    curvature with explicit numerical Hessians by default. If use_bfgs is true, it applies
-    Powell-damped Broyden-Fletcher-Goldfarb-Shanno (BFGS) secant updates instead.
-    ``curvature_policy="diagonal-shift"`` shifts weak or indefinite curvature to the floor
-    ``minimum_subproblem_curvature=1e-8``; normalize_direction defaults to false. Omitted
-    constraint multipliers start at zero. The defaults use the Python active-set quadratic
-    programming solver and golden-section merit search. StationarityOptions separately verifies
-    feasible local descent before accepting stagnation convergence.
-
-    A secant update relates design displacement to gradient change.
-    Lagrangian curvature includes constraint second derivatives weighted by multipliers.
-    Active-set optimization holds selected constraints at equality while solving each quadratic
-    step.
+    """Options of :func:`sequential_quadratic_programming`.
 
     Attributes
     ----------
-    derivative_policy : DerivativePolicy
-        Finite-difference steps, step mode, stencils, and row cap of the numerical gradients,
-        Jacobians, and Hessians inside bounds; see :class:`~designoptpy.point.DerivativePolicy`.
-        The final verification keeps the nominal three-point stencil. Supplied analytic
-        providers also serve final verification.
-    stationarity : StationarityOptions
-        Controls for final verification, active inequalities, and feasible-descent
-        linear programs. Verification is enabled by default.
-    retain_derivative_records : bool
-        False (default) keeps no finite-difference record. True stores in each iteration record
-        the :class:`~designoptpy.core.numdiff.DerivativeResult` of the objective gradient
-        (``gradient_record``), of the stacked constraint Jacobian
-        (``constraint_jacobian_record``), and of the numerical Hessian (``hessian_record``)
-        that the iteration computed by finite differences. A record holds the evaluated probe
-        designs, their values, the stencil offsets, the requested steps, and the row count. It
-        is None for an analytic callback and, for the Hessian, with ``use_bfgs=True``. The
-        switch is independent of history thinning and of the final stationarity check, which
-        keeps no record. Tradeoff: a gradient or Jacobian record holds about ``2 n`` rows and a
-        Hessian record about ``2 n**2`` rows of ``n`` coordinates per iteration; iterates,
-        counts, and statuses do not change.
-    history_stride : int
-        The history retains the first and latest completed iterations, and every history_stride
-        iterations. A positive integer.
-    history_limit : int | None
-        None or a nonnegative cap on retained records; ``0`` keeps no record. The history keeps
-        the latest selected records. Retention does not change counts or completed iterations,
-        and ``stop_callback`` still sees every completed record.
-    retain_evaluations : bool
-        True (default) stores in each record's ``evaluation`` the :class:`ObjectiveEvaluation`
-        of its point. It comes from the objective call that produced ``objective_value``: the
-        start, the accepted line-search endpoint, or the stored observation of the last merit
-        trial (``reuse_observations``). A zero step or a rejected search keeps the evaluation of
-        the unchanged design. It costs no extra row. False stores None.
-    retain_derivatives : bool
-        True (default) stores in each record's ``linearization`` the objective gradient and the
-        constraint Jacobians of the iteration, taken at the design before the iteration, and in
-        ``curvature_matrix`` the curvature matrix of the step model before the diagonal shift.
-        One record then keeps about ``n + n * (m + p) + n * n`` more numbers for n variables,
-        m inequality residuals, and p equality residuals. False stores None in both fields.
-        The finite-difference records follow the separate switch ``retain_derivative_records``.
-    max_iterations : int
-        Maximum number of algorithm iterations. A nonnegative integer.
-    tolerance : float
-        Absolute objective-change convergence tolerance.
-    objective_relative_tolerance : float
-        Finite nonnegative relative partner of ``tolerance``, default 0. The default rule stops
-        when the objective change is at most
-        ``tolerance + objective_relative_tolerance * max(|f_previous|, |f_current|)``
-        (:func:`~designoptpy.point.objective_change_within_tolerance`). Zero keeps the
-        absolute rule bit for bit. A custom ``convergence_function`` receives only ``tolerance``.
-    use_lagrangian_quadratic_formulation : bool
-        Whether the quadratic subproblem's Hessian approximates the
-        Lagrangian (including constraint curvature) rather than the
-        objective alone.
-    use_bfgs : bool
-        Whether the Hessian approximation is updated via BFGS between
-        iterations instead of being recomputed from scratch. The update starts from the identity
-        matrix and applies :func:`damped_bfgs_hessian_update` once per iteration.
-    curvature_policy : {'diagonal-shift', 'strict'}
-        Treatment of weak or indefinite subproblem curvature, default ``'diagonal-shift'``.
-        ``'diagonal-shift'`` adds the reported multiple of the identity matrix that raises the
-        smallest eigenvalue of the symmetrized matrix to the curvature floor. ``'strict'`` passes
-        the matrix unchanged, so indefinite curvature raises ValueError in
-        :class:`QuadraticProgram`. The ``'strict'`` policy makes indefinite curvature an error
+    derivative_policy : DerivativePolicy, default=DerivativePolicy()
+        Steps, step mode, stencils, and row cap of the finite-difference gradients, Jacobians, and
+        Hessians. The final stationarity check always uses the nominal three-point stencil.
+    stationarity : StationarityOptions, default=StationarityOptions()
+        Options of the final stationarity check.
+    retain_derivative_records : bool, default=False
+        True stores in each record the finite-difference records of the objective gradient
+        (``gradient_record``), of the stacked constraint Jacobian (``constraint_jacobian_record``),
+        and of the Hessian (``hessian_record``). Tradeoff: a gradient or Jacobian record holds
+        about ``2 n`` rows and a Hessian record about ``2 n**2`` rows of n coordinates per
+        iteration; the iterates, counts, and statuses do not change.
+    history_stride : int, default=1
+        Keep the first, the latest, and every ``history_stride``-th record, at least 1.
+    history_limit : int | None, default=None
+        Keep only this many of the most recent records, at least 0; 0 keeps none. None keeps all.
+        ``n_iterations`` and the counts include every iteration, and ``stop_callback`` receives
+        every record.
+    retain_evaluations : bool, default=True
+        True stores in each record's ``evaluation`` the :class:`ObjectiveEvaluation` of its point,
+        from the objective call that gave ``objective_value``, at no extra row cost. False stores
+        None.
+    retain_derivatives : bool, default=True
+        True stores in each record's ``linearization`` the objective gradient and the constraint
+        Jacobians of the iteration, and in ``curvature_matrix`` the matrix B before the shift:
+        about ``n + n * (m + p) + n * n`` numbers for n variables, m inequality residuals, and p
+        equality residuals. False stores None in both fields.
+    max_iterations : int, default=100
+        Largest number of iterations, at least 0.
+    tolerance : float, default=1e-6
+        Absolute objective-change tolerance of the default stopping rule, finite and at least 0.
+    objective_relative_tolerance : float, default=0.0
+        Relative partner of ``tolerance``, finite and at least 0; see
+        :func:`~designoptpy.point.objective_change_within_tolerance`. A custom
+        ``convergence_function`` receives only ``tolerance``.
+    use_lagrangian_quadratic_formulation : bool, default=True
+        True models the curvature of the Lagrangian, with the constraint curvature; False models
+        the curvature of the objective alone.
+    use_bfgs : bool, default=False
+        True updates B with :func:`damped_bfgs_hessian_update` once per iteration, starting from
+        the identity matrix. False computes a new Hessian in every iteration (finite differences or
+        ``hessian_function``).
+    curvature_policy : {'diagonal-shift', 'strict'}, default="diagonal-shift"
+        ``'diagonal-shift'`` applies the diagonal shift of the module docstring. ``'strict'``
+        passes B unchanged, so indefinite curvature raises ValueError in :class:`QuadraticProgram`
         instead of a silent model change.
-    minimum_subproblem_curvature : float
-        Positive finite curvature floor of the diagonal shift, in Hessian units, default 1e-8.
-        The floor is ``max(minimum_subproblem_curvature, 100 * spacing(max|B|))``, so it also
-        allows for rounding at the matrix scale.
-    normalize_direction : bool
-        Whether the search direction is rescaled to unit norm before the line search.
-    initial_inequality_multipliers : FloatArray | None
-        Starting Lagrange multipliers for the inequality constraints, or
-        ``None`` to initialize them at zero.
-    initial_equality_multipliers : FloatArray | None
-        Starting Lagrange multipliers for the equality constraints, or
-        ``None`` to initialize them at zero.
-    reuse_final_derivatives : bool
-        True (default) lets the final stationarity check reuse the objective gradient and the
-        constraint Jacobians of the last iteration when the run ends at exactly that design,
-        for example after a zero step. The check then makes no derivative rows; the verdict is
-        the same for a deterministic model, because the function, the design, the steps, and
-        the base values are the same. Under an evaluation budget, a check that a new estimate
-        would exceed can then complete. The reuse assumes a deterministic model: set False for
-        a model that can change between calls, so the check always estimates new derivatives.
-        The reuse applies only with the three-point ``first_derivative_stencil`` and without
-        ``gradient_relative_points`` and ``jacobian_relative_points`` (both None), the nominal
-        stencils of the check.
-    line_search_options : GoldenSectionOptions | BacktrackingOptions
-        Merit line search along the step direction; its type selects the search. The default
-        :class:`GoldenSectionOptions` brackets and sections the line, about nine or more merit
-        samples per iteration. :class:`BacktrackingOptions` selects Armijo backtracking from the
-        unit step: it accepts the first trial t with ``merit(x + t d) <= merit(x) + c t D``,
-        often after one to three samples. D is the one-sided directional derivative of the L1
-        merit at x, formed from the gradient, the Jacobians, and the residuals that the
-        iteration already holds, so it costs no model row. Tradeoff: Armijo accepts the first
-        sufficient decrease and does not minimize along the line, so steps, iteration counts,
-        and statuses can differ from the golden-section default.
-    quadratic_program_options : ActiveSetOptions
-        Controls for the active-set solver used on each quadratic subproblem, including its
-        start-repair budget ``feasibility_max_iterations``. A failed subproblem stops the run.
-        INFEASIBLE becomes NO_FEASIBLE_STEP. Every other status becomes NUMERICAL_ERROR, for
-        example MAX_ITERATIONS from an exhausted start repair. The run message holds the
-        subproblem status and message, and ``SqpResult.subproblem_failure`` holds the QP result.
-        Its ``tolerance`` (default 1e-10) also sets the zero-step accuracy
+    minimum_subproblem_curvature : float, default=1e-8
+        Curvature floor of the diagonal shift, finite and positive, in Hessian units. The floor is
+        ``max(minimum_subproblem_curvature, 100 * spacing(max|B|))``, so it also allows for
+        rounding at the matrix scale.
+    normalize_direction : bool, default=False
+        True scales the search direction to unit norm before the line search.
+    initial_inequality_multipliers, initial_equality_multipliers : FloatArray | None, default=None
+        Starting multipliers: a finite scalar for every residual, or one value per residual. None
+        starts at zero. They weight the Lagrangian Hessian of the first iteration only, so they
+        have no effect with ``use_bfgs=True`` or without the Lagrangian formulation.
+    reuse_final_derivatives : bool, default=True
+        True lets the final stationarity check reuse the derivatives of the last iteration when the
+        run ends at exactly that design, for example after a zero step. The check then costs no
+        derivative rows, so under an evaluation budget it can complete where a new estimate would
+        not. The reuse applies only with ``first_derivative_stencil="three-point"`` and without
+        ``gradient_relative_points`` and ``jacobian_relative_points``, the stencils of the check.
+        It assumes a deterministic model; set False for a model that can change between calls.
+    line_search_options : GoldenSectionOptions | BacktrackingOptions, default=GoldenSectionOptions()
+        Merit line search; the type selects it. Golden-section search brackets and sections the
+        line, with about nine or more merit samples per iteration. Backtracking is an Armijo
+        search from the unit step: it accepts the first trial t with
+        ``merit(x + t * d) <= merit(x) + c * t * D``, often after one to three samples. D is the
+        one-sided directional derivative of the merit, computed from values that the iteration
+        already holds, so it costs no model row. Tradeoff: Armijo accepts the first sufficient
+        decrease and does not minimize along the line, so the steps, iteration counts, and statuses
+        can differ from golden-section search.
+    quadratic_program_options : ActiveSetOptions, default=ActiveSetOptions()
+        Options of the default QP solver. Its ``tolerance`` also sets the zero-step accuracy
         ``10 * tolerance * width``.
-    reuse_observations : bool
-        Whether the method answers two requests from observations that it already holds at
-        exactly the same design, default True. First, the accepted line-search endpoint reuses
-        the objective value and residuals of the last merit trial when that trial is the
-        endpoint; golden-section search evaluates its returned step last. Second, the numerical
-        Hessian stencil uses the known objective, or the Lagrangian formed from the known
-        objective and residuals, as its center value. Each reuse saves one objective row and one
-        row per nonlinear constraint callback. The reuse assumes a deterministic model: the
-        same design gives the same values. Set False for a model that can change between calls;
-        the method then evaluates both designs again. The gradient and Jacobian stencils always
-        use the held values at the current design as their base value.
-    stop_callback : StopCallback | None
-        Optional callback called after each iteration. A true return value requests termination.
+    reuse_observations : bool, default=True
+        True answers two requests from observations at exactly the same design. The accepted
+        line-search endpoint reuses the objective value and residuals of the last merit trial when
+        that trial is the endpoint; golden-section search evaluates its returned step last. The
+        numerical Hessian stencil starts from the known objective, or from the Lagrangian of the
+        known objective and residuals. Each reuse saves up to one objective row and one row per
+        nonlinear constraint callback. The reuse assumes a deterministic model; set False for a
+        model that can change between calls.
+    stop_callback : StopCallback | None, default=None
+        Called after each iteration. A True return stops the run with STOPPED.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type or a value outside its domain.
     """
 
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
@@ -340,28 +280,7 @@ class SqpOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
-        """Validate curvature controls, multiplier seeds, and the supplied solver policies.
-
-        The method requires finite multiplier scalars or vectors and the documented policy types.
-        Multipliers weight constraint curvature.
-        The curvature policy and floor control the convexified step model.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`SqpOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this SqpOptions instance in place. It returns no
-            value.
-
-        Raises
-        ------
-        TypeError
-            If counts, policy objects, Boolean switches, or stop_callback have invalid types.
-        ValueError
-            If counts, tolerances, or multiplier values violate their declared limits.
-        """
+        """Validate and normalize the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         if not isinstance(self.derivative_policy, DerivativePolicy):
             raise TypeError("derivative_policy must be DerivativePolicy")
@@ -422,53 +341,50 @@ class SqpOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SqpIteration(ConstrainedIteration):
-    """Record one sequential quadratic programming (SQP) iteration.
+    """One SQP iteration.
 
     ``point``, ``objective_value``, and ``constraints`` describe the design after the iteration:
     the accepted line-search endpoint, or the unchanged design after a zero step or a rejected
-    search. The record also keeps the curvature shift, the BFGS update, the Lagrange multipliers,
-    the merit weights, the step size, the search direction, and the line search.
+    search.
 
     Attributes
     ----------
     starting_point : FloatArray
         Design before the iteration, shape (n_variables,).
     search_direction : FloatArray
-        QP step direction, shape (n_variables,); zero for a zero step.
+        Search direction from the QP step, shape (n_variables,); zero for a zero step.
     step_size : float
-        Applied multiple of ``search_direction``; zero after a zero step or a rejected search.
+        Applied multiple of ``search_direction``; 0 after a zero step or a rejected search.
     line_search : LineSearchResult | None
         Merit search along the direction; None for a zero step.
     curvature_shift : float
-        Diagonal shift added to the curvature matrix; zero with ``curvature_policy='strict'``.
+        Diagonal shift added to B; 0 with ``curvature_policy='strict'``.
     bfgs_update : BfgsUpdateRecord | None
-        Damped BFGS update of this iteration; None without BFGS and at the first iteration.
+        Damped BFGS update of this iteration; None without BFGS and in the first iteration.
     inequality_multipliers, equality_multipliers : FloatArray
-        QP multipliers of the explicit inequality and equality residuals.
+        QP multipliers of the inequality and equality residuals.
     inequality_weights, equality_weights : FloatArray
         Merit weights of the line search, strictly above the absolute multipliers.
     gradient_record : DerivativeResult | None
-        Finite-difference record of the objective gradient at the start of the iteration, kept
-        with ``retain_derivative_records=True``; None (default) otherwise and for
-        ``gradient_function``. Its ``values[0, 0]`` is the gradient.
+        Finite-difference record of the objective gradient at ``starting_point``, with
+        ``retain_derivative_records``; None otherwise and for ``gradient_function``. Its
+        ``values[0, 0]`` is the gradient.
     constraint_jacobian_record : DerivativeResult | None
-        Finite-difference record of the stacked constraint Jacobian at the start of the
-        iteration, kept with ``retain_derivative_records=True``; None (default) otherwise, for
-        ``jacobian_function``, and without constraint residuals. Its ``values[0]`` holds the
-        inequality rows followed by the equality rows, and ``function_values`` holds the
-        inequality residuals followed by the equality residuals of each evaluated design.
+        Finite-difference record of the stacked constraint Jacobian at ``starting_point``, with
+        ``retain_derivative_records``; None otherwise, for ``jacobian_function``, and without
+        residuals. Its ``values[0]`` holds the inequality rows followed by the equality rows, and
+        ``function_values`` the inequality residuals followed by the equality residuals of each
+        evaluated design.
     hessian_record : DerivativeResult | None
-        Finite-difference record of the numerical objective or Lagrangian Hessian of this
-        iteration, kept with ``retain_derivative_records=True``; None (default) otherwise, with
-        ``use_bfgs=True``, and for ``hessian_function``. Its ``values[0, 0]`` is the Hessian.
+        Finite-difference record of the objective or Lagrangian Hessian, with
+        ``retain_derivative_records``; None otherwise, with ``use_bfgs=True``, and for
+        ``hessian_function``. Its ``values[0, 0]`` is the Hessian.
     linearization : ConstraintLinearization | None
-        Objective gradient and constraint Jacobians of this iteration, taken at
-        ``starting_point``. None when ``SqpOptions.retain_derivatives`` is False.
+        Objective gradient and constraint Jacobians at ``starting_point``. None when
+        ``SqpOptions.retain_derivatives`` is False.
     curvature_matrix : FloatArray | None
-        Curvature matrix of the step model before the diagonal shift, shape
-        (n_variables, n_variables): the finite-difference or supplied Hessian of the objective or
-        the Lagrangian, or the damped BFGS matrix. None when ``SqpOptions.retain_derivatives``
-        is False.
+        The matrix B before the shift, shape (n_variables, n_variables). None when
+        ``SqpOptions.retain_derivatives`` is False.
     """
 
     starting_point: FloatArray
@@ -490,18 +406,18 @@ class SqpIteration(ConstrainedIteration):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SqpResult(ConstrainedOptimizationResult):
-    """Constrained result with the curvature-shift summary and subproblem-failure evidence of SQP.
+    """Result of :func:`sequential_quadratic_programming`.
 
     Attributes
     ----------
     curvature_modification_count : int
-        Number of iterations whose curvature matrix received a positive diagonal shift.
+        Number of iterations whose matrix B received a positive diagonal shift.
     maximum_curvature_shift : float
-        Largest diagonal shift of the run, zero when no shift occurred.
+        Largest diagonal shift of the run; 0 when no shift occurred.
     subproblem_failure : QuadraticProgrammingResult | None
-        Result of the step subproblem that failed and stopped the run, with its status, message,
-        and active-set evidence; None when no subproblem failed. The run status is then
-        NO_FEASIBLE_STEP (an INFEASIBLE QP) or NUMERICAL_ERROR (every other QP status).
+        Result of the QP that failed and stopped the run, with its status, message, and active-set
+        evidence; None when no QP failed. The run status is then NO_FEASIBLE_STEP for an
+        INFEASIBLE QP and NUMERICAL_ERROR for every other QP status.
     """
 
     curvature_modification_count: int = 0
@@ -525,102 +441,67 @@ def sequential_quadratic_programming(
     line_search_function: LineSearch | None = None,
     convergence_function: ConvergenceFunction | None = None,
 ) -> SqpResult:
-    """Solve a constrained objective with sequential quadratic programming (SQP) and merit search.
+    """Minimize a constrained objective with SQP and an l1 merit line search.
 
-    The method needs one continuous initial point, finite or outward infinite bounds, and analytic
-    or bounded numerical derivatives. It solves a convexified quadratic step model with linearized
-    constraints. It updates merit weights from the multipliers of that model and searches within
-    the bounded step segment. It returns actual objective and residual endpoints, counts,
-    termination evidence, the curvature-shift summary, and retained :class:`SqpIteration`
-    records. The quadratic and merit models guide local movement; final feasibility and
-    stationarity checks qualify convergence. The stationarity check looks for significant
-    first-order objective decrease along linearized feasible directions.
-
-    Convexification (``curvature_policy="diagonal-shift"``) raises the smallest eigenvalue of the
-    curvature matrix to a positive floor, so the step model is positive definite. Lagrange
-    multipliers weight constraint effects. The merit function combines the objective and
-    constraint violation to compare trial steps; its weights stay strictly above the absolute
-    multipliers. A rejected merit search keeps the current design and stops with
-    NO_FEASIBLE_STEP, unless the search rejected a zero step and the stopping rule passes at the
-    unchanged feasible design.
+    The module docstring explains the step model, the curvature policy, the merit search, and the
+    zero-step and failure rules.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem containing the objective, constraints, bounds, and initial design.
+        One continuous initial design, finite or outward infinite bounds, and at least one
+        constraint source.
     options : SqpOptions | None
-        Hessian model, initial multipliers, line search, subproblem budget,
-        convergence, and outer iterations. If omitted, the method uses :class:`SqpOptions`
-        defaults.
+        None uses ``SqpOptions()``.
     gradient_function : GradientFunction | None
-        Optional ``(scalar, copied_point) -> gradient`` callback for the
-        supplied scalar objective. The callback returns one finite real component per variable;
-        the method flattens the result to shape ``(n_variables,)``.
-        If omitted, the method uses bound-aware finite differences under derivative_policy.
+        Analytic ``(scalar, point) -> gradient`` callback, one finite real component per variable.
+        None uses finite differences.
     hessian_function : Callable[[Callable[[FloatArray], float], FloatArray], FloatArray] | None
-        Optional ``(scalar, copied_point) -> Hessian`` callback, used when
-        use_bfgs is false. The supplied scalar is the objective or Lagrangian,
-        according to use_lagrangian_quadratic_formulation. The callback returns a finite real
-        symmetric matrix with shape ``(n_variables, n_variables)``. The method accepts an
-        asymmetry ``max|H - H.T|`` up to ``1e-8 * max|H|``, the rounding of mixed second
-        derivatives. It uses the symmetric part ``0.5 * H + 0.5 * H.T`` and applies the
-        curvature policy for the quadratic subproblem. A larger asymmetry raises ValueError, as
-        in :func:`modified_newton`.
+        Analytic ``(scalar, point) -> Hessian`` callback, used when ``use_bfgs`` is False. The
+        scalar is the objective or the Lagrangian, as ``use_lagrangian_quadratic_formulation``
+        selects. It returns a finite matrix of shape (n_variables, n_variables), symmetric within
+        ``max|H - H.T| <= 1e-8 * max|H|``, the rounding of mixed second derivatives. The method uses
+        the symmetric part, as :func:`modified_newton` does. None uses finite differences.
     jacobian_function : JacobianFunction | None
-        Optional ``(problem, copied_point) -> (inequality, equality)`` callback.
-        The callback returns finite real Jacobian matrices with one residual per row and
-        one variable per column. An absent family has shape ``(0, n_variables)``.
-        If omitted, the method uses bound-aware finite differences under derivative_policy.
+        Analytic ``(problem, point) -> (inequality, equality)`` callback, one residual per row; an
+        absent family has shape (0, n_variables). None uses finite differences.
     quadratic_solver : QuadraticSubproblemSolver | None
-        Optional ``(quadratic_program, initial_step) -> QuadraticProgrammingResult``
-        callback. The program uses displacement coordinates; initial_step is zero.
-        The result holds the displacement in point and the constraint multiplier estimates.
-        If omitted, the method uses the package active-set quadratic-program solver.
+        QP solver ``(quadratic_program, initial_step) -> QuadraticProgrammingResult``. The program
+        is in step coordinates and ``initial_step`` is zero. The result holds the step in
+        ``point`` and the multiplier estimates. None uses :func:`solve_quadratic_program`.
     line_search_function : LineSearch | None
-        Optional ``(merit_scalar, point, direction, maximum_step, *, starting_value,
-        directional_derivative)`` callback. The method passes the merit at the current design
-        and the one-sided directional derivative of the merit along the direction (see
-        ``SqpOptions.line_search_options``), so the callback needs no evaluation for them.
-        The callback returns a LineSearchResult and must treat design vectors as read-only.
-        The returned step_size is finite and lies within ``[0, maximum_step]``.
-        ``converged=True`` accepts the
-        step. ``converged=False`` rejects it: the method keeps the current design whatever
-        ``step_size`` holds and stops with NO_FEASIBLE_STEP, unless the last rejected trial has
-        step zero and the stopping rule passes at the unchanged feasible design.
+        Custom merit search ``(merit, point, direction, maximum_step, *, starting_value,
+        directional_derivative) -> LineSearchResult``. It receives the merit at the current design
+        and its one-sided directional derivative, so it needs no evaluation for them. It must
+        treat the designs as read-only and return a finite ``step_size`` in
+        ``[0, maximum_step]``. ``converged=True`` accepts the step; ``converged=False`` rejects it,
+        whatever ``step_size`` holds.
     convergence_function : ConvergenceFunction | None
-        Optional ``(state) -> bool`` stop rule that replaces the objective-change rule.
-        ``state`` is a :class:`~designoptpy.point.ConvergenceState` with the iteration (from
-        one), the accepted design ``point`` and the design ``starting_point`` before the
-        iteration (equal after a zero step), their evaluator scalars, ``tolerance`` of the
-        options, and the one-row residuals at ``point`` in ``constraints``. A true decision at a
-        feasible design triggers final verification.
+        Stop rule ``(state) -> bool`` that replaces the objective-change rule. The
+        :class:`~designoptpy.point.ConvergenceState` holds the iteration (from 1), the design after
+        the iteration in ``point`` and before it in ``starting_point`` (equal after a zero step),
+        their evaluator scalars, ``options.tolerance``, and the residuals at ``point``.
 
     Returns
     -------
     SqpResult
-        Final design, objective, constraint residuals, status, evaluation counts, the
-        curvature-shift summary, the failed subproblem result (``subproblem_failure``), and
-        retained :class:`SqpIteration` records. The status is CONVERGED when the stopping rule
-        and feasibility hold and the final stationarity check passes. It is STALLED when that
-        check fails. NO_FEASIBLE_STEP means a rejected merit search, an infeasible QP
-        subproblem, or a zero step whose stopping rule fails. INFEASIBLE means a zero step whose
-        stopping rule passed at an infeasible design. NUMERICAL_ERROR means that a QP subproblem
-        failed with another status, for example its iteration limit. The other statuses are
-        STOPPED and MAX_ITERATIONS. MAX_EVALUATIONS means that the evaluation budget denied a
-        batch, also one of the stationarity check. A budget stop keeps the last accepted
-        design. A denied initial objective batch
-        gives the initial design, a NaN objective, and ``final_constraints=None``; a denied
-        initial constraint batch keeps the observed start objective with
-        ``final_constraints=None`` and ``feasible=None``.
+        Final design with its objective and residuals, the :class:`SqpIteration` records, the
+        counts, and the curvature-shift summary. The status is CONVERGED when the stopping rule
+        and feasibility hold and the stationarity check passes, and STALLED when only the check
+        fails. NO_FEASIBLE_STEP means a rejected merit search, an infeasible QP, or a zero step
+        whose stopping rule fails. INFEASIBLE means a zero step whose stopping rule passed at an
+        infeasible design. NUMERICAL_ERROR means that a QP failed with another status. The other
+        statuses are STOPPED, MAX_ITERATIONS, and MAX_EVALUATIONS; budget stops follow
+        :mod:`designoptpy.point.methods.constrained`.
 
     Raises
     ------
     ValueError
-        A Hessian or Jacobian callback returns an invalid matrix (a Hessian also when it is not
-        symmetric within rounding), the diagonal shift needs a nonfinite matrix or value, or
+        A Hessian or Jacobian is not a finite matrix of the right shape, a ``hessian_function``
+        result is not symmetric within rounding, the diagonal shift is not finite, or
         ``curvature_policy='strict'`` meets indefinite curvature.
     FloatingPointError
-        A damped BFGS update produces a nonfinite matrix.
+        A damped BFGS update gives a nonfinite matrix.
     """
 
     options = SqpOptions() if options is None else options
@@ -1108,27 +989,24 @@ def sequential_quadratic_programming(
 
 
 def _shift_curvature(matrix: FloatArray, minimum_curvature: float) -> tuple[FloatArray, float]:
-    """Raise the smallest eigenvalue of a symmetrized curvature matrix to a positive floor.
+    """Shift the symmetrized matrix so that its smallest eigenvalue reaches the floor.
 
-    The function symmetrizes B as ``0.5 * B + 0.5 * B.T``. It computes the smallest eigenvalue on
-    the matrix scaled by ``max|B|``, which keeps the eigenvalue computation in a well-scaled
-    range. It adds ``shift = max(0, floor - lambda_min)`` times the identity matrix, with
-    ``floor = max(minimum_curvature, 100 * spacing(max|B|))``. The second term allows for
-    floating-point rounding of the eigenvalue at the matrix scale. Zero, weak, and negative
-    curvature all receive the shift, so the step model is positive definite and has a unique
-    step and unique multipliers.
+    The shift is ``max(0, floor - lambda_min)`` with
+    ``floor = max(minimum_curvature, 100 * spacing(max|B|))``; the second term allows for the
+    rounding of the eigenvalue at the matrix scale. The eigenvalue is computed on the matrix scaled
+    by ``max|B|``, which keeps the computation in a well-scaled range.
 
     Parameters
     ----------
     matrix : FloatArray
         Square curvature matrix B, shape (n_variables, n_variables).
     minimum_curvature : float
-        Positive finite floor in Hessian units.
+        Floor, finite and positive, in Hessian units.
 
     Returns
     -------
     tuple[FloatArray, float]
-        The shifted symmetric matrix and the nonnegative shift.
+        The shifted symmetric matrix and the shift, at least 0.
 
     Raises
     ------
@@ -1151,30 +1029,24 @@ def _shift_curvature(matrix: FloatArray, minimum_curvature: float) -> tuple[Floa
 
 
 class _MeritTrials:
-    """Evaluate merit line-search trials and keep the observation of the last trial.
+    """Merit scalar of one line search that keeps the observation of its last trial.
 
-    The merit search calls an instance as its scalar. Each call evaluates the objective and then
-    the residuals at the trial design, and returns the L1 merit ``f + w @ max(c, 0) + v @ abs(h)``
-    with the weights of the iteration. L1 denotes a sum of absolute magnitudes: satisfied
-    inequalities contribute zero and equality residuals contribute their absolute values. The
-    result stores the ordinary objective value, not the merit.
-
-    The instance keeps the last trial design with its objective value and residuals, and with
-    its objective decomposition when ``retain_evaluation`` is True. Golden-section search
-    evaluates its returned step last, so the accepted SQP endpoint is usually that trial.
-    :meth:`observation_at` then returns the kept values, and the endpoint needs no new callback
-    rows. The reuse of an exactly equal design keeps deterministic results unchanged.
+    Each call evaluates the objective and then the residuals at the trial design and returns the l1
+    merit with the weights of the iteration. Golden-section search evaluates its returned step
+    last, so :meth:`observation_at` can usually give the accepted endpoint without new callback
+    rows.
 
     Parameters
     ----------
     evaluator : ObjectiveEvaluator
-        Evaluator of the scalar objective f.
+        Counted evaluator of the objective f.
     constraints : ConstraintEvaluator
-        Evaluator of the inequality residuals c and equality residuals h.
+        Counted evaluator of the residuals c and h.
     inequality_weights, equality_weights : FloatArray
-        Nonnegative merit weights w and v, one per residual.
+        Merit weights w and v, at least 0, one per residual.
     retain_evaluation : bool
-        Whether the last trial also keeps its :class:`ObjectiveEvaluation`.
+        True also keeps the :class:`ObjectiveEvaluation` of the last trial, from the same
+        objective call.
     """
 
     __slots__ = (
@@ -1194,25 +1066,7 @@ class _MeritTrials:
         equality_weights: FloatArray,
         retain_evaluation: bool = False,
     ) -> None:
-        """Initialize the merit scalar of one search without evaluating a design.
-
-        Parameters
-        ----------
-        evaluator : ObjectiveEvaluator
-            Evaluator of the scalar objective f; it counts the callback rows.
-        constraints : ConstraintEvaluator
-            Evaluator of the residuals c and h; it counts the callback rows.
-        inequality_weights, equality_weights : FloatArray
-            Nonnegative merit weights w and v, one per residual.
-        retain_evaluation : bool
-            Whether each trial keeps its objective decomposition, default False. It makes the
-            same objective call either way.
-
-        Returns
-        -------
-        None
-            The constructor stores the evaluators and weights and an empty last trial.
-        """
+        """Store the evaluators and the weights; no design is evaluated."""
         self._evaluator = evaluator
         self._constraints = constraints
         self._inequality_weights = inequality_weights
@@ -1223,18 +1077,7 @@ class _MeritTrials:
         ) = None
 
     def __call__(self, point: FloatArray) -> float:
-        """Evaluate one trial design, keep its observation, and return its L1 merit.
-
-        Parameters
-        ----------
-        point : FloatArray
-            Trial design vector, shape (n_variables,).
-
-        Returns
-        -------
-        float
-            L1 merit value; it is at least f when the weights are nonnegative.
-        """
+        """Evaluate one trial design, keep its observation, and return its merit."""
         design = np.array(point, dtype=np.float64, copy=True).reshape(-1)
         value, evaluation = _objective_observation(self._evaluator, design, self._retain_evaluation)
         residuals = self._constraints(design)
@@ -1246,19 +1089,13 @@ class _MeritTrials:
     def observation_at(
         self, point: FloatArray
     ) -> tuple[float, ConstraintValues, ObjectiveEvaluation | None] | None:
-        """Return the observation of the last trial when it equals ``point``.
-
-        Parameters
-        ----------
-        point : FloatArray
-            Accepted design vector, shape (n_variables,).
+        """Return the observation of the last trial when it equals ``point`` exactly, else None.
 
         Returns
         -------
         tuple[float, ConstraintValues, ObjectiveEvaluation | None] | None
-            The kept objective value, the one-row residuals, and the objective decomposition
-            (None when not retained), or None when no trial was evaluated or the last trial is
-            another design.
+            Objective value, one-row residuals, and the objective decomposition (None when not
+            retained), or None when no trial was evaluated or the last trial is another design.
         """
         if self._last is not None and np.array_equal(self._last[0], point):
             return self._last[1], self._last[2], self._last[3]
@@ -1274,34 +1111,32 @@ def _merit_slope(
     equality_weights: FloatArray,
     direction: FloatArray,
 ) -> float:
-    """Return the one-sided directional derivative of the L1 merit along ``direction``.
+    """Return the one-sided directional derivative D of the l1 merit along ``direction``.
 
-    The merit is ``f + w @ max(c, 0) + v @ abs(h)``. Its slope at step zero is
-    ``g @ d + sum_i w_i s_i + sum_j v_j t_j``. A violated inequality (``c_i > 0``) gives
-    ``s_i = J_i @ d``, an active one (``c_i == 0``) gives ``max(J_i @ d, 0)``, and a satisfied
-    one (``c_i < 0``) gives zero. A nonzero equality gives ``t_j = sign(h_j) * (E_j @ d)`` and a
-    zero equality ``abs(E_j @ d)``. The positive part and the absolute value have one-sided
-    derivatives at zero, so this slope is exact for the linearized model. A step that restores
-    feasibility while the objective rises has a negative merit slope, which the objective slope
+    The slope at step zero is ``g @ d + sum_i w_i s_i + sum_j v_j t_j``. A violated inequality
+    (``c_i > 0``) gives ``s_i = J_i @ d``, an active one (``c_i == 0``) ``max(J_i @ d, 0)``, and a
+    satisfied one 0. A nonzero equality gives ``t_j = sign(h_j) * (E_j @ d)`` and a zero one
+    ``abs(E_j @ d)``. The slope is exact for the linearized model and costs no evaluation. A step
+    that restores feasibility while the objective rises has a negative merit slope, which
     ``g @ d`` alone would miss.
 
     Parameters
     ----------
     gradient : FloatArray
-        Objective gradient g at the current design, shape (n_variables,).
+        Objective gradient g, shape (n_variables,).
     inequality_jacobian, equality_jacobian : FloatArray
-        Jacobians J and E at the current design, one row per residual.
+        Jacobians J and E, one row per residual.
     residuals : ConstraintValues
         One-row residuals c and h at the current design.
     inequality_weights, equality_weights : FloatArray
-        Nonnegative merit weights w and v of the search.
+        Merit weights w and v, at least 0.
     direction : FloatArray
         Search direction d, shape (n_variables,).
 
     Returns
     -------
     float
-        Directional derivative D of the merit; it needs no model evaluation.
+        Directional derivative D.
     """
     slope = float(gradient @ direction)
     inequality = residuals.inequality.reshape(-1)
@@ -1325,24 +1160,7 @@ def _merit_from_values(
     inequality_weights: FloatArray,
     equality_weights: FloatArray,
 ) -> float:
-    """Return the L1 merit ``f + w @ max(c, 0) + v @ abs(h)`` from values already observed.
-
-    This form needs no callback, so a line search can start from the known merit of a design.
-
-    Parameters
-    ----------
-    value : float
-        Evaluator scalar f of the design.
-    residuals : ConstraintValues
-        One-row inequality residuals c and equality residuals h of the design.
-    inequality_weights, equality_weights : FloatArray
-        Nonnegative merit weights w and v, one per residual.
-
-    Returns
-    -------
-    float
-        L1 merit value; it is at least f when the weights are nonnegative.
-    """
+    """Return the l1 merit ``f + w @ max(c, 0) + v @ abs(h)`` from values already observed."""
 
     inequality = np.maximum(residuals.inequality.reshape(-1), 0.0)
     equality = np.abs(residuals.equality.reshape(-1))
@@ -1359,29 +1177,7 @@ def _lagrangian_value(
     inequality_multipliers: FloatArray,
     equality_multipliers: FloatArray,
 ) -> float:
-    """Return the current sequential quadratic programming (SQP) Lagrangian scalar.
-
-    The function adds each inequality and equality residual multiplied by its supplied
-    multiplier to the evaluator scalar.
-    This scalar gives numerical or analytic Hessian providers the selected
-    constraint-curvature model. The value is ``f + lambda @ c + mu @ h``.
-
-    Parameters
-    ----------
-    point : FloatArray
-        Design vector, shape (n_variables,).
-    evaluator : ObjectiveEvaluator
-        Evaluator of the scalar objective f.
-    constraints : ConstraintEvaluator
-        Evaluator of the inequality residuals c and equality residuals h.
-    inequality_multipliers, equality_multipliers : FloatArray
-        Multipliers lambda and mu, one per residual.
-
-    Returns
-    -------
-    float
-        Lagrangian value at ``point``.
-    """
+    """Evaluate the Lagrangian ``f + lambda @ c + mu @ h`` at one design, for a Hessian."""
 
     residuals = constraints(point)
     return _lagrangian_from_values(
@@ -1395,25 +1191,7 @@ def _lagrangian_from_values(
     inequality_multipliers: FloatArray,
     equality_multipliers: FloatArray,
 ) -> float:
-    """Return the Lagrangian ``f + lambda @ c + mu @ h`` from values already observed.
-
-    This form needs no callback, so the Hessian stencil can start from the known value of the
-    current design. :func:`_lagrangian_value` uses the same expression after its evaluation.
-
-    Parameters
-    ----------
-    value : float
-        Evaluator scalar f of the design.
-    residuals : ConstraintValues
-        One-row inequality residuals c and equality residuals h of the design.
-    inequality_multipliers, equality_multipliers : FloatArray
-        Multipliers lambda and mu, one per residual.
-
-    Returns
-    -------
-    float
-        Lagrangian value of the design.
-    """
+    """Return the Lagrangian ``f + lambda @ c + mu @ h`` from values already observed."""
 
     return float(
         value
@@ -1430,27 +1208,11 @@ def _lagrangian_values(
     inequality_multipliers: FloatArray,
     equality_multipliers: FloatArray,
 ) -> FloatArray:
-    """Return the SQP Lagrangian of each design row, for a batched Hessian sweep.
+    """Return the Lagrangian of each design row, for a batched Hessian sweep.
 
-    Each row gets ``f + lambda @ c + mu @ h`` with the arithmetic of :func:`_lagrangian_value`,
-    so a row-independent model gives the same value as one call per design. The constraint
-    sources and the objective each receive all rows in one call.
-
-    Parameters
-    ----------
-    points : FloatArray
-        Design rows, shape (n_rows, n_variables).
-    evaluator : ObjectiveEvaluator
-        Evaluator of the scalar objective f.
-    constraints : ConstraintEvaluator
-        Evaluator of the inequality residuals c and equality residuals h.
-    inequality_multipliers, equality_multipliers : FloatArray
-        Multipliers lambda and mu, one per residual.
-
-    Returns
-    -------
-    FloatArray
-        Lagrangian value of each row, shape (n_rows,).
+    The objective and the constraints each receive all rows in one call. The arithmetic per row is
+    that of :func:`_lagrangian_value`, so a row-independent model gives the same values as one call
+    per design.
     """
 
     residuals = constraints(points)
@@ -1468,25 +1230,23 @@ def _lagrangian_values(
 
 
 def _initial_multipliers(value: FloatArray | None, size: int, name: str) -> FloatArray:
-    """Return one initial multiplier per corresponding constraint.
+    """Return a copy of the initial multipliers, one per residual.
 
-    If value is None, the function returns zeros of length size.
-    It expands a scalar to every row; otherwise it requires exactly size flattened values.
-    It returns a copy, so later solver updates do not modify the caller's array.
+    None gives zeros, and a scalar is repeated for every residual.
 
     Parameters
     ----------
     value : FloatArray | None
         Scalar or vector of initial multipliers, or None.
     size : int
-        Number of constraints of this kind.
+        Number of residuals of this kind.
     name : str
-        Option name used in the error message.
+        Option name for the error message.
 
     Returns
     -------
     FloatArray
-        Multiplier copy, shape (size,). Values are not range-checked here.
+        Multipliers, shape (size,).
 
     Raises
     ------

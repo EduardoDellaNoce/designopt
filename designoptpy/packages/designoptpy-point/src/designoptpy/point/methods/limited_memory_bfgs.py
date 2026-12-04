@@ -1,49 +1,35 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Minimize bounded objectives with limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) steps.
+"""Bounded limited-memory BFGS (L-BFGS) minimization of a scalar objective.
 
-The solver accepts one continuous starting point, finite or outward infinite bounds, and an
-optional analytic gradient. It returns the retained design, evaluator scalar, termination
-evidence, counts, and curvature/search history.
+Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) is a quasi-Newton method that stores no
+matrix. It keeps at most m recent secant pairs: a displacement ``s = x_new - x`` and its gradient
+change ``y = g_new - g``. The two-loop recursion applies the inverse-Hessian approximation of
+these pairs to the gradient. The backward loop computes ``alpha_i = rho_i * s_i.T q`` with
+``rho_i = 1 / (s_i.T y_i)``. The middle step scales the result by
+``gamma = s.T y / (y.T y)`` of the newest pair. The forward loop rebuilds the product. Memory and
+work are ``O(m * n)`` for n variables, so the method suits problems with many variables.
 
-The solver stores at most m displacement pairs s = x_new - x and y = g_new - g. The backward loop
-uses alpha_i = rho_i s_i.T q, where rho_i = 1/(s_i.T y_i). The solver scales its residual by
-gamma = s.T y/(y.T y), then reconstructs the inverse-Hessian product in a forward loop. These two
-loops are the two-loop recursion. The working storage and calculation cost O(m*n), where n is the
-variable count, without a dense inverse Hessian. The solver stores a new pair only when its
-relative curvature passes the guard. Armijo sufficient decrease alone does not ensure positive
-curvature. Each stored pair keeps its curvature s.T y and its squared norm y.T y, which the guard
-computed, so the recursion does not form them again.
+Armijo backtracking selects the step: it shortens a trial until the actual decrease is at least
+a fraction of the decrease that the directional derivative predicts. The search starts at the
+unit step, the natural step of a quasi-Newton direction, or at the box limit when that is
+shorter. The Armijo condition does not ensure positive curvature ``s.T y``, which the update
+needs. So a curvature guard decides which pairs enter the memory.
 
-The retained history is separate from the working memory. By default each iteration record keeps
-a copy of the stored pairs, so the history grows with iterations times m times n. The options
-``retain_derivatives``, ``retain_line_search``, and ``retain_evaluations`` drop these parts of the
-records; the records still keep the designs, so the history grows with iterations times n.
+Bounds and failures change the memory:
 
-The bounds use the shared rules of the line-search methods. Outward direction components at active
-bounds are removed. If the projected direction is not a descent direction, the solver clears its
-curvature memory and uses the projected negative gradient (the descent fallback).
+- The bound handling and the descent fallback are those of the other gradient methods
+  (:mod:`designoptpy.point.methods._gradient`). The descent fallback also clears the memory,
+  because the stored pairs gave no usable direction. A two-loop direction that is not finite
+  clears it too.
+- When a search with stored pairs fails, the solver clears the memory and retries once with the
+  projected negative gradient.
 
-Armijo backtracking (``backtracking_search``) starts at the unit step, or at the box limit when it
-is shorter. If a memory-based search fails, the solver clears the memory and retries once with the
-projected negative gradient. After a positive step, a coordinate that lands within rounding of the
-bound ahead of it is placed on that bound.
-
-After every gradient evaluation, the solver reports CONVERGED when the infinity norm of the
-projected gradient, the gradient with blocked components zero, is at most
-``gradient_tolerance * max(1, ||pg_0||_inf)``. A budget denial returns MAX_EVALUATIONS at the last
-accepted design. Final configured constraint feasibility is checked separately.
-
-This projected method has no generalized Cauchy-point or bound-constrained
-subspace minimization used by L-BFGS-B.
-Analytic gradients must differentiate the complete evaluator scalar, including
-configured constraint terms.
-
-A secant pair relates a design displacement to its gradient change.
-O(m*n) means storage and work grow proportionally to stored pairs times variables.
-L-BFGS-B is the bounded limited-memory BFGS method with additional bound-specific minimization
-steps.
+This is a projected method. It has no generalized Cauchy point and no subspace minimization, the
+bound-specific steps of L-BFGS-B. After each accepted step, one gradient at the new design forms
+the secant pair, the stationarity test, and the next direction. The method has no objective-change
+stop rule: only the stationarity test gives CONVERGED.
 
 Examples
 --------
@@ -58,8 +44,6 @@ Examples
 True
 >>> result.history[0].update_applied
 True
-
-Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -110,121 +94,86 @@ from designoptpy.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
-    """Configure projected limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) optimization.
+    """Options of :func:`limited_memory_bfgs`.
 
-    The defaults are memory_size=10, max_iterations=200, and gradient_tolerance=1e-6.
-    curvature_tolerance=1e-10 guards positive displacement/gradient-change curvature. The default
-    Armijo fraction=1e-4 and contraction factor=0.5 are the textbook values. The solver permits
-    40 trials per search and one projected-gradient retry after a memory-based failure.
-    Retention and callbacks remain independent of curvature memory.
-
-    A secant pair stores one design displacement and its gradient change. Two loops apply the
-    inverse-curvature estimate from those pairs. The projected-gradient infinity norm measures the
-    largest remaining bound-feasible first-order component. Armijo backtracking shortens a trial
-    until the actual decrease meets a fraction of the decrease that the directional derivative
-    predicts.
+    The numerical-gradient fields have the meaning of the same fields of
+    :class:`designoptpy.point.LocalOptions`, which also states their tradeoffs.
 
     Attributes
     ----------
-    memory_size : int
-        Maximum retained displacement/gradient-change pairs, at least one.
-    max_iterations : int
-        Maximum attempted optimization steps. A nonnegative integer.
-    gradient_tolerance : float
-        Finite nonnegative relative tolerance of the stationarity test; default ``1e-6``.
-        The test passes when the infinity norm of the projected
-        gradient, with blocked components zero, is at most
-        ``gradient_tolerance * max(1, ||pg_0||_inf)``, with ``pg_0`` at the initial design. This
-        is the rule of the other local methods; below an initial norm of one it is absolute.
-    gradient_step : float | FloatArray
-        Positive finite relative step for bound-aware numerical gradients, one scalar or one value
-        per design variable. The default is ``cbrt(eps)``, about ``6.1e-6``. This value balances the
-        truncation error ``O(h**2)`` of the three-point formulas against their rounding error
-        ``O(eps / h)``. Coordinate i uses ``gradient_step[i] * max(|x_i|, typical_x[i])``.
-    typical_x : float | FloatArray
-        Positive finite typical magnitude of the design coordinates, one scalar or one value per
-        design variable; default ``1.0``. It sets the finite-difference
-        step scale where ``|x_i|`` is smaller. Only relative steps use it.
-    use_relative_step_size : bool
-        True (default) scales each finite-difference step by ``max(|x_i|, typical_x[i])``. False
-        uses the steps as absolute steps at every design, for every finite-difference derivative
-        of the solver. Tradeoff: an absolute step can round away at a large coordinate; the
-        stencil check then raises ValueError.
-    first_derivative_stencil : {"three-point", "two-point"}
-        Stencil of the finite-difference gradient; default ``"three-point"``.
-        ``"two-point"`` uses one one-sided probe per free coordinate instead of two, so a
-        numerical first derivative costs about half the rows. Tradeoff: the truncation error
-        grows from ``O(h**2)`` to ``O(h)``. Set the step to
-        :data:`~designoptpy.point.differentiation.TWO_POINT_GRADIENT_STEP` (``sqrt(eps)``) for a
-        relative error near ``1e-8``; the default step gives about ``6e-6``. The stationarity
-        test then uses the less accurate derivative, so iterates, counts, and statuses near a
-        tolerance can change.
-    gradient_relative_points : tuple[int, ...] | None
-        None (default) keeps the nominal stencil of ``first_derivative_stencil``. A tuple of at
-        least two distinct integers selects a general stencil of
-        :func:`designoptpy.core.numdiff.gradient` with ``gradient_step``,
-        ``use_relative_step_size``, ``typical_x``, ``evaluation_batch_size``, the problem bounds,
-        and the current objective value. It raises ValueError with
-        ``first_derivative_stencil="two-point"``. Tradeoff: more rows per gradient; set the step
-        to match the stencil (see :class:`designoptpy.point.LocalOptions`).
-    evaluation_batch_size : int | None
-        Largest number of finite-difference probe rows in one objective call; default ``1``,
-        one design row per call. None sends all probe designs of one sweep to the objective in
-        one call; an integer ``k >= 2`` cuts each sweep into consecutive calls of at most ``k``
-        rows. The derivative is the same for an objective that treats its rows independently.
-        :class:`designoptpy.point.LocalOptions` states the tradeoffs: a large call is admitted
-        or denied as a whole by an evaluation budget, the batch counts fall, and an objective
-        that accepts only one design per call needs ``1``.
-    curvature_tolerance : float
-        The solver stores a pair only if ``s.T y > tolerance * ||s|| * ||y||``. The value lies in
-        ``[0, 1)``, because the ratio is the cosine of the angle between s and y.
-    sufficient_decrease_fraction : float
-        Armijo fraction c in (0, 1): a trial step t is accepted when
-        ``f(x + t d) <= f(x) + c * t * (g @ d)``. Equality is accepted.
-    step_contraction_factor : float
-        Step reduction factor in (0, 1) after a rejected trial.
-    max_line_search_iterations : int
-        Maximum trials per Armijo search, at least one. A failed search with
-        stored curvature pairs permits one restarted steepest-descent search.
-    adaptive_initial_step : bool
-        False (default) starts every Armijo search at the unit step. True starts a search with
-        an empty curvature memory (the first step, and each step after a memory reset) at
-        ``min(1, 1 / ||d||_2)`` for the projected negative gradient d, so the first trial moves
-        at most one design unit. The scaled directions of a filled memory keep the unit start.
-        Tradeoff: the sampled steps change, so the path, the counts, and possibly the status
-        change; a start that is shorter than the accepted step makes the step shorter, because
-        backtracking only contracts.
-    retain_derivatives : bool
-        Whether each iteration record keeps the gradient, the search direction, the discarded
-        direction of a retry, and a copy of the stored curvature pairs; default True. False
-        stores empty arrays (shape ``(0,)`` or ``(0, 0)``) and skips the copy of the pairs, so
-        the history no longer grows with ``memory_size * n_variables`` per iteration. A retry
-        then keeps ``discarded_search_direction`` as an empty array, not None.
-    retain_derivative_records : bool
-        False (default) keeps no finite-difference record. True stores in each iteration record
-        the :class:`~designoptpy.core.numdiff.DerivativeResult` of its starting ``gradient``
-        (``gradient_record``): the evaluated probe designs, their objective values, the stencil
-        offsets, the requested steps, and the row count. It is None for ``gradient_function``.
-        The switch is independent of ``retain_derivatives`` and of history thinning. Tradeoff:
-        a record holds about ``2 n`` rows of ``n`` coordinates per iteration; iterates, counts,
-        and statuses do not change.
-    retain_line_search : bool
-        Whether each iteration record keeps the Armijo search records, including a discarded
-        search; default True. False stores None.
-    retain_evaluations : bool
-        Whether the records keep the objective decomposition of each accepted design; default
-        True. False stores None and skips the record construction, so the penalty and barrier
-        policies run only when the merit needs them (a positive ``penalty_constant``).
-    history_stride : int
-        The solver retains the first, latest, and each stride-th iteration. A positive integer.
-    history_limit : int | None
-        Maximum retained iteration records after stride thinning. None keeps every selected
-        record; a positive cap keeps the most recent records. Counts and ``n_iterations`` still
-        include every iteration.
-    evaluation : EvaluationOptions
-        Scalarization and optional constraint terms.
-    stop_callback : StopCallback | None
-        Invoked after each completed step, including unsuccessful searches.
+    memory_size : int, default=10
+        Largest number of stored secant pairs, at least 1.
+    max_iterations : int, default=200
+        Largest number of steps, at least 0. A step with a failed search and its retry counts
+        once.
+    gradient_tolerance : float, default=1e-6
+        Relative tolerance of the stationarity test, finite and at least 0 (see
+        :mod:`designoptpy.point.methods._gradient`).
+    gradient_step : float | FloatArray, default=cbrt(eps)
+        Finite-difference step of the gradient, positive and finite, one scalar or one value per
+        design variable. The default, about ``6.1e-6``, balances the truncation
+        and rounding errors of the three-point stencil.
+    typical_x : float | FloatArray, default=1.0
+        Typical coordinate magnitude of the relative step scale ``max(|x_i|, typical_x[i])``,
+        positive and finite, one scalar or one value per design variable.
+    use_relative_step_size : bool, default=True
+        True scales each step by ``max(|x_i|, typical_x[i])``; False uses the steps as absolute
+        steps.
+    first_derivative_stencil : {"three-point", "two-point"}, default="three-point"
+        Finite-difference stencil. ``"two-point"`` costs about half the rows, with truncation
+        error ``O(h)`` instead of ``O(h**2)``.
+    gradient_relative_points : tuple[int, ...] | None, default=None
+        None keeps the nominal stencil. A tuple of at least two distinct integers selects a
+        general stencil of :func:`designoptpy.core.numdiff.gradient`. It raises ValueError with
+        ``first_derivative_stencil="two-point"``.
+    evaluation_batch_size : int | None, default=1
+        Largest number of finite-difference probe rows in one objective call: ``1`` (one row
+        per call), an integer ``k >= 2``, or None (the whole sweep in one call).
+    curvature_tolerance : float, default=1e-10
+        A pair is stored only when ``s.T y > curvature_tolerance * ||s|| * ||y||``, in [0, 1),
+        because the ratio is the cosine of the angle between s and y.
+    sufficient_decrease_fraction : float, default=1e-4
+        Armijo fraction c in (0, 1). A trial step t is accepted when
+        ``f(x + t d) <= f(x) + c * t * (g @ d)``; equality is accepted.
+    step_contraction_factor : float, default=0.5
+        Factor of the step after a rejected trial, in (0, 1).
+    max_line_search_iterations : int, default=40
+        Largest number of trials per Armijo search, at least 1.
+    adaptive_initial_step : bool, default=False
+        False starts every search at the unit step. True starts a search with an empty memory
+        (the first step, and each step after a memory reset) at ``min(1, 1 / ||d||_2)`` for the
+        projected negative gradient d, so the first trial moves at most one design unit.
+        Tradeoff: the path, the counts, and possibly the status change. A start shorter than
+        the accepted step gives a shorter step, because backtracking only contracts.
+    retain_derivatives : bool, default=True
+        True keeps the gradient, the direction, a discarded direction, and a copy of the stored
+        pairs in each record. False stores empty arrays and skips the copy, so the history no
+        longer grows with ``memory_size * n_variables`` per iteration.
+    retain_derivative_records : bool, default=False
+        True keeps the finite-difference record of the starting gradient in each record
+        (``gradient_record``); None for ``gradient_function``. Tradeoff: about ``2 n`` rows of
+        ``n`` coordinates per iteration. Iterates, counts, and statuses do not change.
+    retain_line_search : bool, default=True
+        True keeps the Armijo search records, a discarded search included. False stores None.
+    retain_evaluations : bool, default=True
+        True keeps the objective decomposition of each accepted design. False stores None and
+        skips the record construction, so the penalty and barrier policies run only when the
+        merit needs them (a positive ``penalty_constant``).
+    history_stride : int, default=1
+        Keep the first, the latest, and every ``history_stride``-th record, at least 1.
+    history_limit : int | None, default=None
+        Keep only this many of the most recent records, at least 1. None keeps all. Counts and
+        ``n_iterations`` include every iteration.
+    evaluation : EvaluationOptions, default=EvaluationOptions()
+        Scalarization and constraint merit terms.
+    stop_callback : StopCallback | None, default=None
+        Called after each completed step, a failed search included. A True return stops the run
+        with STOPPED.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type or a value outside its domain.
     """
 
     memory_size: int = 10
@@ -251,30 +200,7 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
-        """Validate memory, backtracking, and projected-gradient controls.
-
-        The method requires positive memory and search limits, valid decrease factors, and
-        finite derivative steps. Positive curvature guards make stored secant pairs usable by the
-        two-loop recursion. The per-coordinate controls hold one scalar or one value per variable;
-        the derivative functions check their length against the problem dimension.
-
-        No explicit inputs. The initialized fields are documented on
-        :class:`LimitedMemoryBFGSOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this LimitedMemoryBFGSOptions instance in place. It
-            returns no value.
-
-        Raises
-        ------
-        TypeError
-            If integer controls, evaluation settings, a boolean switch, or stop_callback have
-            incompatible types.
-        ValueError
-            If counts, tolerances, derivative steps, or search factors violate their limits.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         for name in ("memory_size", "max_line_search_iterations", "history_stride"):
             validate_integer(getattr(self, name), name, minimum=1)
@@ -333,21 +259,34 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LimitedMemoryBFGSIteration(GradientIteration):
-    """Record the curvature memory and searches used by one limited-memory step.
+    """One limited-memory step with the curvature memory and the searches that it used.
 
-    memory_steps and memory_gradient_changes contain direction pairs in oldest-first order, shape
-    (stored_pairs, n_variables), or shape (0, 0) when ``retain_derivatives`` is False.
-    initial_inverse_scale is gamma in the two-loop recursion.
-    memory_reset reports a cleared memory: a nonfinite two-loop direction, the descent fallback
-    (``descent_fallback``, the projected direction was not a descent direction), or a restart after
-    search failure. discarded_search_direction and discarded_line_search retain a failed
-    memory-based attempt when a projected-gradient retry was required. Both discarded fields are
-    None otherwise. The regular direction and line-search fields describe the final attempt; memory
-    fields describe the pairs used for it. curvature stores the accepted
-    displacement/gradient-change inner product, or None when no step was accepted or the budget
-    denied the gradient at the accepted design. update_applied records the curvature-guard
-    decision, and next_memory_size includes oldest-pair removal. All arrays and search records are
-    read-only copies of the recorded state.
+    The regular direction and line-search fields describe the final attempt. All arrays and
+    search records are read-only copies.
+
+    Attributes
+    ----------
+    memory_steps, memory_gradient_changes : FloatArray
+        Stored pairs s and y used for the direction, oldest first, shape
+        (stored_pairs, n_variables). Shape (0, 0) when ``retain_derivatives`` is False.
+    initial_inverse_scale : float
+        Scale gamma of the two-loop recursion; 1 for an empty memory.
+    memory_reset : bool
+        True when the step cleared the memory: a two-loop direction that is not finite, the
+        descent fallback, or a retry after a failed search.
+    curvature : float | None
+        ``s.T y`` of the accepted step. None when the design did not move, or when the budget
+        denied the gradient at the accepted design.
+    update_applied : bool
+        True when the curvature guard stored the new pair.
+    next_memory_size : int
+        Number of stored pairs after this step, after removal of the oldest pair.
+    discarded_search_direction : FloatArray | None
+        Direction of a failed search with stored pairs, which a retry replaced; otherwise None.
+        With ``retain_derivatives=False``, a retry stores an empty array instead.
+    discarded_line_search : LineSearchResult | None
+        Search record of that failed attempt; otherwise None, also when ``retain_line_search``
+        is False.
     """
 
     memory_steps: FloatArray
@@ -368,49 +307,29 @@ def limited_memory_bfgs(
     options: LimitedMemoryBFGSOptions | None = None,
     gradient_function: GradientFunction | None = None,
 ) -> GradientOptimizationResult:
-    """Minimize a bounded scalar with limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS).
+    """Minimize a bounded problem with projected limited-memory BFGS.
 
-    The function uses the configured analytic gradient or bound-aware finite differences. It
-    stores only the selected recent displacement/gradient pairs and applies them through a
-    two-loop recursion. It projects directions at active bounds with the shared descent
-    fallback, and accepts steps by Armijo backtracking inside the box. After every gradient
-    evaluation, it reports CONVERGED when the projected-gradient infinity norm is at most
-    ``options.gradient_tolerance * max(1, ||pg_0||_inf)``. A rejected search after the retry gives
-    NO_FEASIBLE_STEP. An accepted step that cannot change the stored coordinates gives
-    NO_REPRESENTABLE_PROGRESS. A budget denial gives MAX_EVALUATIONS at the last accepted design.
-    The function returns the retained candidate, evaluator value, counts, and curvature/search
-    history; final configured constraint feasibility is checked after the run.
-
-    A secant pair stores one design displacement and its gradient change. Two loops apply the
-    inverse-curvature estimate from those pairs. The projected-gradient infinity norm measures the
-    largest remaining bound-feasible first-order component; it is zero exactly at a first-order
-    stationary point of the box problem. Armijo backtracking shortens a trial until the actual
-    decrease meets a fraction of the decrease that the directional derivative predicts. It does not
-    enforce the Wolfe curvature condition, so the curvature guard decides which pairs are stored.
-    After an accepted step, one gradient at the new design forms the secant pair, the stationarity
-    test, and the next direction.
+    The module docstring explains the method and its limits. Status meanings are on
+    :class:`~designoptpy.point.OptimizationStatus`. A failed search after the retry gives
+    NO_FEASIBLE_STEP.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Continuous problem with one initial design; bounds can be finite or outward infinite.
+        Continuous problem with one initial design. Bounds can be finite or outward infinite.
     options : LimitedMemoryBFGSOptions | None
-        Memory, Armijo search, evaluation, stationarity, and history controls.
+        Solver controls; None uses the defaults.
     gradient_function : GradientFunction | None
-        Optional ``(scalar, copied_point) -> gradient`` callback.
-        The callback must differentiate the complete evaluator scalar, including configured
-        scalarization and constraint terms. It returns one finite real component per
-        variable; the result is flattened to shape ``(n_variables,)``.
-        If omitted, the solver uses bound-aware finite differences.
+        Optional gradient callback (:data:`GradientFunction`). None uses bound-aware finite
+        differences.
 
     Returns
     -------
     GradientOptimizationResult
-        Retained design and evaluator scalar, termination status, evaluation
-        accounting, and read-only two-loop/curvature/search history. ``counts.gradient`` counts
-        the gradient at the initial design and one per accepted step. When the budget denies the
-        initial evaluation, the result holds the initial design with a NaN objective and
-        MAX_EVALUATIONS.
+        Final design, status, counts, and the retained :class:`LimitedMemoryBFGSIteration`
+        records. ``counts.gradient`` counts the gradient at the initial design and one per
+        accepted step. When the budget denies the initial evaluation, the result holds the
+        initial design with a NaN objective.
     """
     options = LimitedMemoryBFGSOptions() if options is None else options
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
@@ -425,32 +344,14 @@ def limited_memory_bfgs(
     change_norms: list[float] = []
 
     def forget_pairs() -> None:
-        """Clear the curvature memory, so the next direction is the scaled negative gradient.
-
-        Returns
-        -------
-        None
-            The four memory lists are empty afterwards.
-        """
+        """Clear the curvature memory, so the next direction is the negative gradient."""
         steps.clear()
         gradient_changes.clear()
         curvatures.clear()
         change_norms.clear()
 
     def first_trial(direction: FloatArray) -> BacktrackingOptions:
-        """Return the Armijo options, with a shorter first trial for an empty memory on request.
-
-        Parameters
-        ----------
-        direction : FloatArray
-            Search direction of the next search.
-
-        Returns
-        -------
-        BacktrackingOptions
-            ``search_options``, or a copy with ``initial_step = min(1, 1 / ||d||_2)`` when
-            ``adaptive_initial_step`` is on and the memory is empty.
-        """
+        """Return the Armijo options; see ``adaptive_initial_step`` for the first trial."""
         if not options.adaptive_initial_step or steps:
             return search_options
         norm = float(np.linalg.norm(direction))
@@ -758,22 +659,21 @@ def _armijo_search(
 ) -> tuple[_TrialRecorder, LineSearchResult]:
     """Run bounded Armijo backtracking along one projected direction.
 
-    The function limits the ray by the box and passes the known start value and directional
-    derivative, so the search makes no callback at ``point``. The trial recorder keeps the last
-    trial, so the solver can reuse its evaluation at the accepted design.
+    The known start value and directional derivative spare a callback at ``point``. The trial
+    recorder keeps the last trial for reuse at the accepted design.
 
     Parameters
     ----------
     evaluator : ObjectiveEvaluator
         Evaluator of the solver scalar.
     point : FloatArray
-        Current design inside the bounds, shape ``(n_variables,)``.
+        Current design inside the bounds, shape (n_variables,).
     value : float
         Evaluator scalar at ``point``.
     gradient : FloatArray
         Gradient at ``point``.
     direction : FloatArray
-        Bound-projected descent direction.
+        Bound-projected search direction.
     problem : OptimizationProblem
         Problem whose bounds limit and clip the trials.
     options : BacktrackingOptions
@@ -784,7 +684,7 @@ def _armijo_search(
     Returns
     -------
     tuple[_TrialRecorder, LineSearchResult]
-        The trial recorder and the search result; ``converged`` is the acceptance flag.
+        The trial recorder and the search result.
     """
     trials = _TrialRecorder(evaluator, retain_record)
     maximum_step = float(problem.bounds.maximum_step(point, direction)[0])
@@ -802,20 +702,7 @@ def _armijo_search(
 
 
 def _stationarity_message(stationarity: float, threshold: float) -> str:
-    """Describe a passed stationarity test.
-
-    Parameters
-    ----------
-    stationarity : float
-        Infinity norm of the projected gradient.
-    threshold : float
-        ``gradient_tolerance * max(1, ||pg_0||_inf)``.
-
-    Returns
-    -------
-    str
-        Termination message.
-    """
+    """Return the CONVERGED message for a projected-gradient norm and its threshold."""
     return (
         f"Projected gradient norm {stationarity:.3g} is within "
         f"gradient_tolerance * max(1, initial norm) = {threshold:.3g}."

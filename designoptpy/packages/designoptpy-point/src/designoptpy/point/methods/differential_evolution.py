@@ -1,60 +1,38 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Minimize a bounded scalar objective with population difference directions.
+"""Differential evolution: population steps built from differences of members.
 
-The solver fills the initial population, generates one trial design per population row, and keeps
-strict improvements. It returns the best design, initial and final populations, status,
-counts, and retained generations. The default convergence test compares the largest and smallest
-current population objectives; the population has at least four members, so this range is
-meaningful. A population with an infeasible member does not converge. A fixed box stops after the
-initial evaluation, with success and zero generations.
+Differential evolution (DE) builds each new trial design from differences of population members.
+The shared population rules (comparison of designs, convergence, objective skip, and
+exact-design reuse) are in :mod:`designoptpy.point.methods.population`, and the result signals
+in :class:`~designoptpy.point.PopulationOptimizationResult`. Each generation applies the
+canonical DE/rand/1/bin scheme of Storn and Price to every population row i, the target x_i:
 
-Selection compares designs by the default ``constraint_selection="feasible-first"`` rule of
-:mod:`designoptpy.point.methods.population`, or by the scalar merit under ``"scalar-merit"``.
+1. Mutation: the method chooses three distinct rows r1, r2, r3, all different from i, and forms
+   the donor v_i = x_r1 + F*(x_r2 - x_r3) with the mutation factor F. It projects the donor to the
+   domain: it clips each coordinate to its bounds and rounds each integer coordinate inside its
+   bounds.
+2. Binomial recombination: the method builds the trial u_i coordinate by coordinate. It takes
+   u_ij = v_ij when a uniform draw in [0, 1) is below the crossover constant CR, or when j is the
+   forced coordinate j_rand of row i. Otherwise it keeps u_ij = x_ij.
+3. Evaluation: the method evaluates each trial that differs from its target. A trial equal to
+   its target takes the known value of the target.
+4. Selection: the trial replaces its target only when it ranks strictly before the target.
 
-Each generation applies the canonical DE/rand/1/bin scheme of Storn and Price to every population
-row i, called the target row x_i:
+The difference x_r2 - x_r3 scales with the population spread, so the step size adapts as the
+population contracts. Excluding the target from r1, r2, r3 keeps every donor independent of its
+own target. The forced coordinate makes every trial take at least one donor coordinate. The strict
+test draw < CR makes each other coordinate come from the donor with probability exactly CR.
 
-1. Mutation: the solver chooses three distinct rows r1, r2, r3, all different from i, and forms
-   the donor vector v_i = x_r1 + F*(x_r2 - x_r3) with the mutation factor F. It projects the
-   donor onto the design domain: it clips each coordinate that leaves the box to its nearest
-   bound, and rounds each integer coordinate to an integer inside its bounds.
-2. Binomial recombination: the solver builds the trial vector u_i coordinate by coordinate. It
-   takes u_ij = v_ij when a uniform draw in [0, 1) is below the crossover constant CR, or when j
-   is the one forced coordinate j_rand drawn for row i. Otherwise it keeps u_ij = x_ij.
-3. Evaluation: the solver evaluates each trial that differs from its target. A trial equal to
-   its target reuses the known target value. With ``reuse_evaluated_designs=True`` a trial that
-   the run evaluated before also takes its first observation (see
-   :mod:`designoptpy.point.methods.population`).
-4. Selection: the solver replaces the target only when its trial ranks strictly before it. A
-   feasible trial ranks before an infeasible target. Feasible pairs compare the objective.
-   Infeasible pairs compare the largest constraint excess, then the objective.
-
-Theory. The difference x_r2 - x_r3 scales with the population spread, so the step size adapts as
-the population contracts. Excluding the target row from r1, r2, r3 keeps every donor independent
-of its own target, as the canonical scheme requires.
-
-Binomial crossover mixes target and donor per coordinate. The forced coordinate j_rand guarantees
-that every trial takes at least one coordinate from its donor. The strict test draw < CR makes
-each coordinate come from the donor with probability exactly CR, so CR=0 varies only the forced
-coordinate and CR=1 copies the whole donor.
-
-Per-coordinate clipping is the Euclidean projection onto the box: a row on one bound keeps moving
-in its other coordinates. Rounding is the Euclidean projection onto the integers inside the
-bounds. The donor is projected before crossover and every target already lies in the domain, so
-every trial lies in the domain. A trial can still equal its target, for example when clipping
-returns a donor coordinate to the bound that the target already holds. Reusing the known value
-then saves a callback row and changes no deterministic result. Strict improvement makes the rank
-of each row nonincreasing, and among feasible rows its objective nonincreasing. Population
-differences do not prove a global minimum.
-
-Each retained DifferentialEvolutionIteration stores the source population, donor indices and
-vectors, the uniform recombination draws, the coordinate recombination mask with its forced
-coordinates, trial vectors, and the selection mask. Its properties ``base_vectors`` and
-``difference_vectors`` give the base vectors x_r1 and the unclipped differences x_r2 - x_r3, so
-the record explains every mutation and recombination decision. Its population contains the
-designs after accepted replacements.
+Clipping each coordinate separately is the Euclidean projection onto the box, so a row on one
+bound keeps moving in its other coordinates. The donor is projected before recombination, and
+every target lies in the domain, so every trial lies in the domain. A trial can still equal its
+target, for example when clipping returns a donor coordinate to the bound that the target holds.
+Reusing the known value then saves a callback row and changes no deterministic result. Strict
+improvement makes the rank of each row nonincreasing, and among feasible rows its objective
+nonincreasing. Population agreement does not prove a
+global minimum.
 
 Reference: R. Storn and K. Price, Differential evolution - a simple and efficient heuristic for
 global optimization over continuous spaces, Journal of Global Optimization 11 (1997) 341-359.
@@ -76,8 +54,6 @@ True
 >>> first_generation = result.history[0]
 >>> bool(np.all(problem.bounds.contains(first_generation.population)))
 True
-
-Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -120,50 +96,27 @@ from designoptpy.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class DifferentialEvolutionOptions(PopulationOptions):
-    """Differential evolution controls.
+    """Options of :func:`differential_evolution`.
 
-    These controls set the donor displacement and the per-coordinate crossover constant. Each
-    target needs three other distinct rows, so the population must contain at least four designs.
-    The inherited ``population_size`` defaults to 40.
+    The class inherits the fields of :class:`~designoptpy.point.PopulationOptions`. Each target
+    needs three other distinct rows, so ``population_size`` must be at least 4.
 
     Attributes
     ----------
-    mutation_factor : float
-        Mutation factor F in (0, 2], default 0.8. It scales the difference x_r2 - x_r3 that
-        forms the donor vector v = x_r1 + F*(x_r2 - x_r3). Values above one give steps longer
-        than the population differences.
-    crossover_probability : float
-        Crossover constant CR in [0, 1], default 0.5: the probability that one trial coordinate
-        comes from the donor vector. The forced coordinate j_rand comes from the donor in every
-        case, so CR=0 takes exactly one coordinate from the donor and CR=1 copies the whole
-        donor. A trial replaces its target only when it ranks strictly before the target.
+    mutation_factor : float, default=0.8
+        Mutation factor F in (0, 2]. It scales the difference x_r2 - x_r3 of the donor.
+        Values above one give steps longer than the population differences.
+    crossover_probability : float, default=0.5
+        Crossover constant CR in [0, 1]: the probability that a trial coordinate other
+        than the forced coordinate comes from the donor. CR=0 takes only the forced coordinate from
+        the donor, and CR=1 copies the whole donor.
     """
 
     mutation_factor: float = 0.8
     crossover_probability: float = 0.5
 
     def __post_init__(self) -> None:
-        """Validate population controls and binomial-crossover parameters.
-
-        The method requires at least four members, so each target has three other distinct donor
-        sources. It bounds the mutation factor to (0, 2] and the crossover constant to [0, 1], the
-        domains of the canonical scheme. It freezes the inherited evaluation and retention
-        configuration.
-
-        No explicit inputs. The initialized fields are documented on
-        :class:`DifferentialEvolutionOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this DifferentialEvolutionOptions instance in
-            place. It returns no value.
-
-        Raises
-        ------
-        TypeError, ValueError
-            A population or variation control has an unsupported type or value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         PopulationOptions.__post_init__(self)
         if self.population_size < 4:
@@ -180,65 +133,49 @@ class DifferentialEvolutionOptions(PopulationOptions):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class DifferentialEvolutionIteration(PopulationIteration):
-    """Differential-evolution mutation, recombination, and selection trace.
+    """One generation of differential evolution: donors, recombination, and selection.
 
-    The record describes one generation before and after selection. Source indices refer to
-    starting_population. The recombination draws and mask record random per-coordinate
-    decisions that cannot be inferred from equal donor and target coordinates.
+    Source indices refer to ``starting_population``, written ``x`` below. These identities hold bit
+    for bit:
 
-    The record explains every decision of the generation with these identities:
-
-    - ``base_vectors == starting_population[donor_indices[:, 0]]`` (the base vectors x_r1);
-    - ``difference_vectors == starting_population[donor_indices[:, 1]] -
-      starting_population[donor_indices[:, 2]]`` (the differences x_r2 - x_r3, before scaling
-      and clipping);
+    - ``base_vectors == x[donor_indices[:, 0]]``;
+    - ``difference_vectors == x[donor_indices[:, 1]] - x[donor_indices[:, 2]]``;
     - ``donor_vectors == problem.project(base_vectors + F * difference_vectors)``;
-    - ``recombination_mask == (recombination_factors < CR)``, except at the forced coordinate
-      ``forced_coordinates[i]`` of each row i, where the mask is True whatever the draw.
-
-    The two vector properties compute the arrays from ``starting_population`` and
-    ``donor_indices`` with the same float operations as the generation, so they cost no memory
-    and agree with the generation bit for bit.
+    - ``recombination_mask == (recombination_factors < CR)``, except at ``forced_coordinates[i]`` of
+      each row i, where the mask is True.
 
     Attributes
     ----------
     donor_indices : IntArray
-        Rows [r1, r2, r3] of each target, all different from the target row, shape
-        (n_population, 3).
+        Rows [r1, r2, r3] of each target, all different from the target row, shape (n_population,
+        3).
     donor_vectors : FloatArray
-        Projected donor designs x_r1 + F*(x_r2 - x_r3) before crossover, shape
-        (n_population, n_variables).
+        Projected donors before recombination, shape (n_population, n_variables).
     trial_vectors : FloatArray
-        Binomial-crossover trials before selection, shape (n_population, n_variables).
+        Trials before selection, shape (n_population, n_variables).
     recombination_factors : FloatArray
-        Uniform draws in [0, 1) that binomial crossover compared with the crossover constant
-        CR, shape (n_population, n_variables). The forced coordinate also has a draw, but its
-        mask entry is True regardless.
+        Uniform draws in [0, 1) compared with CR, shape (n_population, n_variables). The forced
+        coordinate also has a draw.
     recombination_mask : BoolArray
-        Coordinate mask, shape (n_population, n_variables): ``True`` where the trial coordinate
-        comes from the donor and ``False`` where it keeps the target coordinate. Equal donor and
-        target coordinates cannot reveal this decision, so the record stores it.
+        True where the trial coordinate comes from the donor, shape (n_population, n_variables).
+        Equal donor and target coordinates cannot reveal this decision, so the record stores it.
     forced_coordinates : IntArray
-        Zero-based forced coordinate j_rand of each target, shape (n_population,). The mask is
-        ``True`` at this coordinate in every row.
+        Zero-based forced coordinate j_rand of each target, shape (n_population,).
     accepted : BoolArray
-        Per-target mask of strict rank improvements accepted into the population.
+        Targets replaced by their trial, shape (n_population,).
     evaluation_is_reused : BoolArray | None
-        With ``reuse_evaluated_designs=True``: per-target mask of trials that differ from their
-        target and that the exact-design store served from an earlier observation instead of a
-        new evaluation. None when the run kept no store (the default).
+        With ``reuse_evaluated_designs=True``: trials that differ from their target and that the
+        exact-design store served from an earlier observation. None without the store.
     evaluation_origin : IntArray | None
-        With ``reuse_evaluated_designs=True``: generation and row of the observation of each
-        trial, shape (n_population, 2). Generation 0 is the initial population; in a later
-        generation the row indexes ``trial_vectors``. A trial evaluated in this generation names
-        this generation and its own row. A trial equal to its target requests no observation and
-        holds (-1, -1). None when the run kept no store.
+        With ``reuse_evaluated_designs=True``: generation and row of the observation of each trial,
+        shape (n_population, 2). Generation 0 is the initial population; in a later generation the
+        row indexes ``trial_vectors``. A trial evaluated in this generation names this generation
+        and its own row. A trial equal to its target holds (-1, -1). None without the store.
     trial_evaluations : tuple[ObjectiveEvaluation | None, ...] | None
-        With ``retain_evaluations=True``: one decomposition record per row of ``trial_vectors``,
-        the record of the observation behind the trial value. A trial equal to its target takes
-        its target's record, and a trial served by the exact-design store takes the stored
-        record. A ``None`` entry marks an objective that ``skip_infeasible_objectives`` skipped.
-        None when not retained (the default).
+        With ``retain_evaluations=True``: the decomposition record behind each trial value. A trial
+        equal to its target takes the record of its target, and a trial served by the
+        exact-design store takes the stored record. A None entry marks an objective that
+        ``skip_infeasible_objectives`` skipped. None when not retained.
     """
 
     donor_indices: IntArray
@@ -254,14 +191,9 @@ class DifferentialEvolutionIteration(PopulationIteration):
 
     @property
     def base_vectors(self) -> FloatArray:
-        """Base vectors x_r1 of the donors of this generation.
+        """Base vectors x_r1 of the donors, ``starting_population[donor_indices[:, 0]]``.
 
-        No explicit inputs. The property reads ``starting_population`` and ``donor_indices``.
-
-        Returns
-        -------
-        FloatArray
-            ``starting_population[donor_indices[:, 0]]``, shape (n_population, n_variables).
+        The property is computed on demand, so it costs no memory.
 
         Raises
         ------
@@ -274,17 +206,9 @@ class DifferentialEvolutionIteration(PopulationIteration):
 
     @property
     def difference_vectors(self) -> FloatArray:
-        """Unclipped, unscaled difference vectors x_r2 - x_r3 of the donors of this generation.
+        """Differences x_r2 - x_r3 of the donors, before scaling by F and before projection.
 
-        No explicit inputs. The property reads ``starting_population`` and ``donor_indices``.
-
-        Returns
-        -------
-        FloatArray
-            ``starting_population[donor_indices[:, 1]] - starting_population[donor_indices[:,
-            2]]``, shape (n_population, n_variables). The values are bit-identical to the
-            differences of the generation, which used the same subtraction before the scaling
-            by the mutation factor and before the projection.
+        The property repeats the subtraction of the generation, so the values are bit-identical.
 
         Raises
         ------
@@ -309,73 +233,55 @@ def differential_evolution(
     convergence_function: PopulationConvergence | None = None,
     convergence_options: Mapping[str, object] | None = None,
 ) -> PopulationOptimizationResult:
-    """Minimize a bounded problem with differential evolution (DE/rand/1/bin).
+    """Minimize a bounded scalar objective with differential evolution (DE/rand/1/bin).
 
-    The function uses finite bounds and fills missing initial rows with the selected sampler.
-    Three distinct rows other than the target define each donor. Binomial crossover with one forced
-    coordinate builds each trial, and only trials that differ from their target are evaluated.
-    Strict improvement makes each target rank nonincreasing across accepted generations. The
-    module docstring lists the four steps of a generation and their theory.
+    The module docstring explains the steps of a generation and their limits.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
+        Objective, optional constraints, finite bounds, and at most ``population_size`` initial
+        designs.
     options : DifferentialEvolutionOptions | None
-        Population/generation budgets, fitness tolerance, mutation factor,
-        crossover probability, evaluation policy, and random generator ``rng``;
-        :class:`DifferentialEvolutionOptions` defaults are used when omitted.
+        None uses ``DifferentialEvolutionOptions()``.
     sampling_function : PopulationSampler | None
-        Optional ``(problem, missing_count, rng, sampling_options) -> samples``
-        callback. The solver keeps supplied initial rows and requests only missing rows.
-        The callback returns finite real samples with shape ``(missing_count, n_variables)``.
-        The method projects all initial designs to box and integer restrictions.
-        If no rows are missing, the sampler is not called.
+        ``sampling_function(problem, n_missing, rng, sampling_options)`` returns finite rows for the
+        missing initial designs, shape (n_missing, n_variables). None draws uniform rows inside the
+        bounds. It is not called when no row is missing.
     sampling_options : Mapping[str, object] | None
-        Dictionary-like option names and values passed as one argument to the sampling callback.
+        Fourth argument of ``sampling_function``. None passes an empty mapping.
     convergence_function : PopulationConvergence | None
-        Optional criterion called after each generation as
-        ``convergence_function(state, **convergence_options) -> bool``. ``state`` is a
-        read-only :class:`PopulationState` with the generation index, the current and
-        previous best designs and scalars, and the current and previous populations and
-        their scalars. The criterion returns true to request convergence. Under
-        ``constraint_selection="feasible-first"``, a true value counts only when every member is
-        feasible. A convergence decision remains subject to final feasibility. If omitted, the
-        solver compares the objective range of the current population with
-        ``options.population_tolerance``.
-        With ``options.skip_infeasible_objectives``, only the default criterion,
-        :func:`population_objective_range`, and :func:`best_objective_change` are accepted;
-        another criterion raises ValueError before any evaluation.
+        ``convergence_function(state, **convergence_options)`` returns True to request convergence
+        after a generation; ``state`` is a :class:`PopulationState`. None uses the default criterion
+        of :mod:`designoptpy.point.methods.population`. With ``options.skip_infeasible_objectives``,
+        only the default, :func:`population_objective_range`, and :func:`best_objective_change` are
+        accepted.
     convergence_options : Mapping[str, object] | None
-        Dictionary-like keyword arguments for ``convergence_function``. Omission passes no
-        keywords. The criterion does not receive the method's option record. Without
-        ``convergence_function``, the default criterion receives them. Its only
-        option, ``tolerance``, replaces ``population_tolerance``, and another name raises
-        TypeError.
+        Keyword arguments of the criterion. The default criterion accepts only ``tolerance``, which
+        replaces ``population_tolerance``.
 
     Returns
     -------
     PopulationOptimizationResult
-        Best design/objective, initial and final populations/objectives,
-        termination status, evaluation counts, and differential-evolution
-        generation history. ``status`` follows the result signals of
-        :mod:`designoptpy.point.methods.population`: CONVERGED requires the convergence test
-        and a feasible returned design; OBJECTIVE_THRESHOLD (``objective_threshold``) gives
-        success with a feasible returned design. When ``problem.evaluation_budget``
-        denies a trial batch, the run
-        stops with status MAX_EVALUATIONS and keeps the last evaluated population; the denied
-        generation has no record. A denied initial population returns the first planned row
-        with a NaN objective.
+        The best member, the initial and final populations, the counts, and the generation records.
+        :class:`~designoptpy.point.PopulationOptimizationResult` states the result signals. A
+        denied generation has no record, and the final population is the last evaluated one.
+
+    Raises
+    ------
+    TypeError
+        The default criterion receives another option than ``tolerance``.
+    ValueError
+        A bound is infinite, the initial designs exceed ``population_size``, an option combination
+        is not supported, or the sampler returns another shape or a non-finite value.
 
     Notes
     -----
-    This function has the attribute ``supports_infinite_objective = True``.
-    :func:`penalty_barrier` reads it to accept this solver in barrier mode.
-    A barrier subproblem gives positive infinity for a design outside the feasible region.
-    A barrier subproblem has no constraints, so selection only compares a trial value with its
-    target value, and an infinite trial never replaces a finite target. The default objective
-    range is not finite while a member has an infinite value, so such a population does not
-    report convergence.
+    The attribute ``supports_infinite_objective = True`` lets :func:`penalty_barrier` use this
+    solver in barrier mode. A barrier subproblem has no constraints, so selection compares a trial
+    value with its target value, and an infinite trial never replaces a finite target. The objective
+    range is not finite while a member has an infinite value, so such a population does not converge
+    by the default criterion.
     """
 
     options = DifferentialEvolutionOptions() if options is None else options

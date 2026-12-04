@@ -1,18 +1,56 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Define figure and artist options and the drawing steps that several point plots share.
+"""Figure options, objective landscapes, and the drawing steps that the point plots share.
 
-``PlotOptions`` controls figure styling and saving. ``ProgressStyleOptions`` holds Matplotlib
-keyword mappings for each kind of plotted evidence. ``PlotResult`` returns a figure and its axes.
-``objective_landscape`` evaluates a background once as a ``LandscapeGrid`` that several views can
-draw. The helpers evaluate objective and constraint backgrounds, derive finite display limits, and
-draw recorded histories. Display limits never change the optimization bounds.
+:class:`PlotOptions` styles and saves a finished figure. :class:`ProgressStyleOptions` holds the
+Matplotlib keyword mappings of each kind of plotted evidence. :class:`PlotResult` returns a
+figure and its axes. A Matplotlib artist is a drawable object, such as a line, a marker
+collection, or a text label. Display limits change the figure only, never the optimization
+bounds.
 
-A Matplotlib artist is a drawable object, such as a line, marker collection, or text label.
-Axes define a plot's coordinate system inside a figure.
+Objective landscapes
+--------------------
+A landscape is a scalar field on a two-dimensional slice of the design space. Two design
+coordinates vary on a grid, and every other coordinate stays at the initial design. The plotted
+scalar is the merit of the saved evaluation policy
+(:meth:`~designoptpy.point.results.OptimizationResult.merit_function`) when the result has
+``evaluation_options``, and the problem objective otherwise. :func:`objective_landscape`
+evaluates a landscape once as a :class:`LandscapeGrid`, which several views can draw.
 
-Here, feasible means that the configured optimization constraints are satisfied.
+- Cost: each grid point is one design row, so ``r`` nodes per coordinate (``contour_resolution`` in
+  most views) cost ``r**2`` callback rows. A cap on the grid points rejects a large grid before the
+  first call, and a batch size limits the rows of one call.
+- Masking: ``+inf`` marks an unavailable value, for example a design that the model rejects.
+  The views leave such points out of the levels, the field, and the colorbar, and hatch their
+  grid cells in grey, with the legend entry "objective unavailable". White is the low end of
+  the field colors, so an unmasked blank area would read as low values. NaN is malformed data,
+  and ``-inf`` has no meaning as the value of a design, so both raise ``ValueError``, as does a
+  landscape without a finite value.
+- Slice: a landscape describes one slice. A recorded path is a projection of full designs, so
+  the recorded value of a design can differ from the background value under it when the other
+  coordinates change.
+
+Constraint boundaries
+---------------------
+A residual is the signed value of a constraint. An inequality holds where ``c <= 0``, and an
+equality where ``ceq = 0``. A boundary is the zero level set of a residual. Matplotlib
+interpolates it between sampled grid points, so a coarse grid can miss a small region or a
+crossing between points of the same sign. An equality that touches zero without a sign
+change, such as ``(x - y)**2``, need not give a drawn boundary. The drawn boundaries and
+regions ignore nonzero solver tolerances and describe only the sampled slice.
+
+Cost: each constraint callback runs once per grid row. With a merit background, the merit batch
+already observes the constraints, so the boundaries reuse those values and call no constraint
+callback again.
+
+Plot evaluations
+----------------
+A view that evaluates designs runs the callbacks of ``result.problem`` again, for example for a
+landscape, a constraint boundary, a reference gradient, or a constraint check of the start design.
+For a result of a point solver or of ``solve``, these are the caller's callbacks, so the calls stay
+outside the counts and the evaluation budget of the finished run.
+:meth:`~designoptpy.point.results.OptimizationResult.merit_function` names the exception.
 """
 
 from __future__ import annotations
@@ -91,132 +129,104 @@ type PopulationStage = Literal[
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ProgressStyleOptions(ImmutableArrayRecord):
-    """Algorithm-specific Matplotlib artist option mappings.
+    """Matplotlib keyword mappings for the artists of the point plots.
 
-    Function arguments, not these mappings, control plot behavior.
-    These mappings contain Matplotlib keyword options for artist styles.
-
-    A mapping is a dictionary-like collection of option names and values.
-    An artist is a drawable Matplotlib object, such as a line, marker collection, or text label.
+    Each field replaces the default keywords of one kind of artist; None keeps the defaults.
+    Function arguments, not these mappings, control plot behavior. Ordinary containers are copied
+    into read-only storage; Matplotlib objects inside them stay shared.
 
     Attributes
     ----------
-    contour : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the objective contour lines
-        drawn on the design-space axes. A ``corner_mask`` other than False raises
-        ``ValueError`` when the lines are drawn, because the background masks whole grid
+    contour : Mapping[str, object] | None, default=None
+        Objective contour lines on the design-space axes. A ``corner_mask`` other than False
+        raises ``ValueError`` when the lines are drawn, because the background masks whole grid
         cells around unavailable values.
-    surface : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the objective surface in
-        three-dimensional plots.
-    surface_scatter : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for scattered sample points
-        overlaid on the objective surface.
-    current_population : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the population at the current
-        iteration.
-    next_population : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the population produced for the next
-        iteration.
-    final_population : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the population at the final iteration.
-    optimum_candidate : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the best candidate found so far.
-    path : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the line connecting successive
-        iterates.
-    objective_line : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the objective-value history line.
-    direction_arrow : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the arrow depicting the step
-        direction at each iteration.
-    initial_point : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the marker at the optimization's
-        starting point.
-    intermediate_point : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for markers at intermediate iterates.
-    final_point : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the marker at the final iterate.
-    gradient_arrow : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the arrow depicting the
-        objective gradient at a point.
-    search_direction_arrow : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the arrow depicting the local
-        search direction used by the line search.
-    violation_history : Mapping[str, object] | None
-        Dictionary-like setting names and values. Style for the largest constraint-violation
-        history.
-    inequality_constraint : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the inequality-constraint boundary
-        contours.
-    equality_constraint : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the equality-constraint boundary
-        contours.
-    line_search_curve : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the objective-versus-step
-        curve drawn for a line search.
-    bracketing_point : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for points evaluated during the
-        line search's bracketing phase.
-    sectioning_point : Mapping[str, object] | None
-        Dictionary-like settings for sectioning trials and other saved line-search phases.
-    backtracking_point : Mapping[str, object] | None
-        Dictionary-like settings for sufficient-decrease backtracking trials, including Armijo
-        records. If omitted, the plot uses sectioning_point overrides while keeping the distinct
-        backtracking category.
-    accepted_point : Mapping[str, object] | None
-        Dictionary-like settings for the selected design-update step, including a zero no-motion
-        fallback. The plot distinguishes criterion satisfaction from the selected fallback.
-    stage_scatter : Mapping[str, object] | None
-        Dictionary-like setting names and values. Shared marker options for every
-        algorithm-stage scatter, applied before the stage-specific defaults.
-    stage_line : Mapping[str, object] | None
-        Dictionary-like setting names and values. Shared options for the stage connector lines.
-    donor_vector : Mapping[str, object] | None
-        Dictionary-like setting names and values. Differential-evolution donor vectors.
-    selected_donor : Mapping[str, object] | None
-        Dictionary-like setting names and values. Population members drawn as mutation donors.
-    trial_vector : Mapping[str, object] | None
-        Dictionary-like setting names and values. Differential-evolution trial vectors in the
-        recombination and selection panels; falls back to :attr:`donor_vector` when omitted.
-    target_vector : Mapping[str, object] | None
-        Dictionary-like setting names and values. Target rows in the differential-evolution
-        recombination panel; falls back to
-        :attr:`current_population`.
-    recombination_donor : Mapping[str, object] | None
-        Dictionary-like setting names and values. Donor vectors in the differential-evolution
-        recombination panel, gray by default.
-    population_not_maintained : Mapping[str, object] | None
-        Dictionary-like setting names and values. Population members replaced by a trial vector.
-    trial_vector_not_maintained : Mapping[str, object] | None
-        Dictionary-like setting names and values. Rejected trial vectors.
-    selection_parents : Mapping[str, object] | None
-        Dictionary-like setting names and values. Selected genetic-algorithm parents.
-    crossover_offspring : Mapping[str, object] | None
-        Dictionary-like setting names and values. Crossover offspring.
-    mutation_population_not_contributing : Mapping[str, object] | None
-        Dictionary-like setting names and values. Population members replaced before mutation.
-    mutation_population_mutated : Mapping[str, object] | None
-        Dictionary-like setting names and values. Mutated population.
-    selection_population_not_maintained : Mapping[str, object] | None
-        Dictionary-like setting names and values. Population members discarded by survivor
-        selection.
-    selection_mutated_not_maintained : Mapping[str, object] | None
-        Dictionary-like setting names and values. Mutated candidates discarded by survivor
-        selection.
-    individual_best_position : Mapping[str, object] | None
-        Dictionary-like setting names and values. Particle-swarm personal-best positions.
-    global_best_position : Mapping[str, object] | None
-        Dictionary-like setting names and values. Particle-swarm global-best position.
-    velocities : Mapping[str, object] | None
-        Dictionary-like setting names and values. Particle-swarm velocity arrows.
+    surface : Mapping[str, object] | None, default=None
+        Objective surface of three-dimensional plots.
+    surface_scatter : Mapping[str, object] | None, default=None
+        Sample points over the objective surface.
+    current_population : Mapping[str, object] | None, default=None
+        Population at the current iteration.
+    next_population : Mapping[str, object] | None, default=None
+        Population produced for the next iteration.
+    final_population : Mapping[str, object] | None, default=None
+        Population at the final iteration.
+    optimum_candidate : Mapping[str, object] | None, default=None
+        Best candidate found so far.
+    path : Mapping[str, object] | None, default=None
+        Line through successive designs.
+    objective_line : Mapping[str, object] | None, default=None
+        Objective-value history line.
+    direction_arrow : Mapping[str, object] | None, default=None
+        Arrow of the step direction at each iteration.
+    initial_point : Mapping[str, object] | None, default=None
+        Marker at the initial design.
+    intermediate_point : Mapping[str, object] | None, default=None
+        Markers at intermediate designs.
+    final_point : Mapping[str, object] | None, default=None
+        Marker at the final design.
+    gradient_arrow : Mapping[str, object] | None, default=None
+        Arrow of the objective gradient.
+    search_direction_arrow : Mapping[str, object] | None, default=None
+        Arrow of the search direction of a line search.
+    violation_history : Mapping[str, object] | None, default=None
+        History of the largest constraint violation.
+    inequality_constraint, equality_constraint : Mapping[str, object] | None, default=None
+        Inequality and equality boundary contours.
+    line_search_curve : Mapping[str, object] | None, default=None
+        Objective curve along the search direction of a line search.
+    bracketing_point : Mapping[str, object] | None, default=None
+        Line-search trials of the bracketing phase.
+    sectioning_point : Mapping[str, object] | None, default=None
+        Line-search trials of the sectioning phase and of every other saved phase.
+    backtracking_point : Mapping[str, object] | None, default=None
+        Line-search trials of sufficient-decrease backtracking, including Armijo records. None
+        uses ``sectioning_point``; the trials keep their own backtracking category.
+    accepted_point : Mapping[str, object] | None, default=None
+        Selected design-update step of a line search, including a zero no-motion fallback.
+    stage_scatter : Mapping[str, object] | None, default=None
+        Marker options of every algorithm-stage scatter, applied before the stage defaults.
+    stage_line : Mapping[str, object] | None, default=None
+        Stage connector lines.
+    donor_vector : Mapping[str, object] | None, default=None
+        Differential-evolution donor vectors.
+    selected_donor : Mapping[str, object] | None, default=None
+        Population members drawn as mutation donors. None uses ``donor_vector``.
+    trial_vector : Mapping[str, object] | None, default=None
+        Differential-evolution trial vectors in the recombination and selection panels.
+    target_vector : Mapping[str, object] | None, default=None
+        Target rows in the differential-evolution recombination panel, applied over the
+        ``current_population`` style.
+    recombination_donor : Mapping[str, object] | None, default=None
+        Donor vectors in the differential-evolution recombination panel, applied over the
+        ``donor_vector`` style at 45 % opacity.
+    population_not_maintained : Mapping[str, object] | None, default=None
+        Population members replaced by a trial vector.
+    trial_vector_not_maintained : Mapping[str, object] | None, default=None
+        Rejected trial vectors.
+    selection_parents : Mapping[str, object] | None, default=None
+        Selected genetic-algorithm parents.
+    crossover_offspring : Mapping[str, object] | None, default=None
+        Crossover offspring.
+    mutation_population_not_contributing : Mapping[str, object] | None, default=None
+        Population members replaced before mutation.
+    mutation_population_mutated : Mapping[str, object] | None, default=None
+        Mutated population.
+    selection_population_not_maintained : Mapping[str, object] | None, default=None
+        Population members discarded by survivor selection.
+    selection_mutated_not_maintained : Mapping[str, object] | None, default=None
+        Mutated candidates discarded by survivor selection.
+    individual_best_position : Mapping[str, object] | None, default=None
+        Particle-swarm personal-best positions.
+    global_best_position : Mapping[str, object] | None, default=None
+        Particle-swarm global-best position.
+    velocities : Mapping[str, object] | None, default=None
+        Particle-swarm velocity arrows.
 
-    Notes
-    -----
-    Each mapping passes Matplotlib keyword options to its corresponding artist.
-    Behavioral choices use separate function arguments.
-    Ordinary containers are copied into read-only storage; supplied Matplotlib objects remain
-    shared.
+    Raises
+    ------
+    TypeError
+        A field is neither a mapping nor None.
     """
 
     contour: Mapping[str, object] | None = None
@@ -262,20 +272,7 @@ class ProgressStyleOptions(ImmutableArrayRecord):
     backtracking_point: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
-        """Require style mappings and retain independent read-only option containers.
-
-        The method validates each optional mapping before drawing uses its Matplotlib keywords.
-        It copies ordinary containers while preserving supplied Matplotlib objects and their
-        state.
-
-        No explicit inputs. The initialized fields are documented on :class:`ProgressStyleOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this ProgressStyleOptions instance in place. It
-            returns no value.
-        """
+        """Validate the fields and store read-only copies; the class docstring states the rules."""
         for field_name in self.__dataclass_fields__:
             value = getattr(self, field_name)
             if value is not None and not isinstance(value, Mapping):
@@ -285,19 +282,16 @@ class ProgressStyleOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True)
 class PlotResult:
-    """A created Matplotlib figure and its axes.
+    """Figure and axes that a plot function returns.
+
+    The Matplotlib objects stay mutable, so the caller can adjust, save, or close the plot.
 
     Attributes
     ----------
     figure : Figure
-        Matplotlib figure containing the rendered axes.
+        Figure that holds the axes.
     axes : tuple[Axes, ...]
-        Axes populated by the plotting routine.
-
-    Notes
-    -----
-    The record groups the figure with its data axes.
-    Matplotlib objects can still be modified so callers can adjust or close the returned plot.
+        Data axes that the plot function drew.
     """
 
     figure: Figure
@@ -306,63 +300,51 @@ class PlotResult:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PlotOptions(ImmutableArrayRecord):
-    """Reusable high-level figure styling and export policy.
+    """Styling and export of a finished figure.
 
-    Separate Matplotlib keyword mappings control figures, lines, axes, legends, and saving.
-    A suffix-less ``save_path`` is treated as a folder and receives the plotting
-    function's descriptive default filename.
-
-    Each mapping pairs Matplotlib option names with values, as a dictionary does.
-    Artists are drawable objects, such as lines and text labels.
-    These settings change only the returned figure and axes.
+    The options apply to the returned figure and its data axes only. Each ``*_options`` field is a
+    mapping of Matplotlib keyword options.
 
     Attributes
     ----------
-    save_path : str | Path | None
-        Destination for the saved figure; a suffix-less path is treated as a
-        folder receiving the plotting function's default filename. Not
-        saved when ``None``. An existing file at the destination is replaced. A failed export keeps
-        the previous file bytes.
-    close_after_saving : bool
-        Whether the figure is closed immediately after being saved.
-    figure_options : Mapping[str, Any] | None
-        Dictionary-like named options applied to the ``Figure`` via ``Figure.set``.
-    save_options : Mapping[str, Any] | None
-        Dictionary-like named options forwarded to ``Figure.savefig``. Raster images have
-        200 dots per inch unless ``"dpi"`` is given, and the saved image is the whole figure
-        unless ``"bbox_inches"`` is given. The entry ``"pickle_file"`` is not forwarded:
-        False leaves out the editable figure file (see Notes).
-    line_options : Mapping[str, Any] | None
-        Dictionary-like named options applied to every line artist on each axes.
-    axes_options : Mapping[str, Any] | None
-        Dictionary-like named options applied to each ``Axes`` via ``Axes.set``.
-    legend_options : Mapping[str, Any] | None
-        Dictionary-like named options used to rebuild each axes' legend, when one exists.
-    title_options : Mapping[str, Any] | None
-        Dictionary-like named options applied to each axes' title text.
-    xlabel_options : Mapping[str, Any] | None
-        Dictionary-like named options applied to each axes' x-axis label text.
-    ylabel_options : Mapping[str, Any] | None
-        Dictionary-like named options applied to each axes' y-axis label text.
-    zlabel_options : Mapping[str, Any] | None
-        Dictionary-like named options applied to each three-dimensional axes' z-axis label text.
-    show_grid : bool | str
-        True shows the axes grid and False hides it. ``"minor"`` also enables minor gridlines.
-    axis_font_size : float
-        Font size, in points, applied to axis tick labels and axis labels. Finite and positive.
-    title_font_size : float
-        Font size, in points, applied to the axes title. Finite and positive.
+    save_path : str | Path | None, default=None
+        Destination of the saved figure. A path without a suffix is a folder that receives the
+        default file name of the plot function. None does not save. Missing folders are created.
+        An existing file is replaced; a failed export keeps the previous file.
+    close_after_saving : bool, default=False
+        True closes the figure after it is saved.
+    figure_options : Mapping[str, Any] | None, default=None
+        Options for ``Figure.set``.
+    save_options : Mapping[str, Any] | None, default=None
+        Options for ``Figure.savefig``. Raster images have 200 dots per inch unless ``"dpi"`` is
+        given; a ``"dpi"`` other than ``"figure"`` must be finite and positive. The saved image is
+        the whole figure unless ``"bbox_inches"`` is given. The export also writes the editable
+        figure file ``<name>.pickle.gz`` beside the image, which
+        :func:`designoptpy.core.plotting.load_figure` opens again as a live figure. The entry
+        ``"pickle_file"`` is not forwarded: False leaves out the editable figure file.
+    line_options : Mapping[str, Any] | None, default=None
+        Options for every line artist of each axes.
+    axes_options : Mapping[str, Any] | None, default=None
+        Options for ``Axes.set`` of each axes.
+    legend_options : Mapping[str, Any] | None, default=None
+        Options for rebuilding the legend of each axes that has one.
+    title_options, xlabel_options, ylabel_options : Mapping[str, Any] | None, default=None
+        Options for the title, the x-axis label, and the y-axis label of each axes.
+    zlabel_options : Mapping[str, Any] | None, default=None
+        Options for the z-axis label of each three-dimensional axes.
+    show_grid : bool | str, default=True
+        True shows the major grid and False hides it. ``"minor"`` also shows minor gridlines.
+    axis_font_size : float, default=12.0
+        Font size of tick labels and axis labels, in points, finite and positive.
+    title_font_size : float, default=14.0
+        Font size of the axes titles, in points, finite and positive.
 
-    Notes
-    -----
-    Options apply to the returned figure and its axes.
-    A save path without a suffix receives the plot function's default filename.
-    The export renders into a temporary file beside the destination and then replaces the
-    destination (:func:`designoptpy.core.io.outputs.staged_output_files`). This staged replacement
-    keeps the previous bytes when rendering or replacement fails. The export goes through
-    :func:`designoptpy.core.plotting.figures.save_figure`, so it also writes the editable
-    figure file ``<name>.pickle.gz`` beside the image;
-    :func:`designoptpy.core.plotting.load_figure` opens it again as a live figure.
+    Raises
+    ------
+    TypeError
+        A field has an unsupported type.
+    ValueError
+        ``show_grid`` is text other than ``"minor"``, or a font size is not finite and positive.
     """
 
     save_path: str | Path | None = None
@@ -381,20 +363,7 @@ class PlotOptions(ImmutableArrayRecord):
     title_font_size: float = 14.0
 
     def __post_init__(self) -> None:
-        """Validate local styling and output controls.
-
-        The method requires option mappings, supported grid modes, and positive finite font
-        sizes. It protects copied containers so later caller edits do not alter this plotting
-        policy.
-
-        No explicit inputs. The initialized fields are documented on :class:`PlotOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this PlotOptions instance in place. It returns no
-            value.
-        """
+        """Validate the fields and store read-only copies; the class docstring states the rules."""
         if not isinstance(self.close_after_saving, bool):
             raise TypeError("close_after_saving must be a boolean.")
         if not isinstance(self.show_grid, (bool, str)):
@@ -427,24 +396,9 @@ class PlotOptions(ImmutableArrayRecord):
 def _savefig_keywords(options: Mapping[str, Any] | None) -> dict[str, Any]:
     """Copy stored save options into plain dictionaries for ``Figure.savefig``.
 
-    Parameters
-    ----------
-    options : Mapping[str, Any] | None
-        Save options of an option record, or None for no options. Nested mappings can be
-        read-only mappings.
-
-    Returns
-    -------
-    dict[str, Any]
-        New dictionary of the options. Each nested mapping, at any depth, becomes a new
-        ``dict``. Other values are the same objects.
-
-    Notes
-    -----
-    Option records store nested mappings as read-only snapshots, so later caller edits cannot
-    change them. Matplotlib needs plain dictionaries for some nested options: for example, the
-    PNG writer calls ``pil_kwargs.copy()``. A new dictionary per call satisfies Matplotlib and
-    keeps the stored snapshot unchanged.
+    Option records store nested mappings as read-only snapshots. Some Matplotlib writers need plain
+    dictionaries (the PNG writer calls ``pil_kwargs.copy()``), so each nested mapping, at any depth,
+    becomes a new ``dict``. Other values stay the same objects. None gives an empty dictionary.
     """
     if options is None:
         return {}
@@ -457,31 +411,28 @@ def _savefig_keywords(options: Mapping[str, Any] | None) -> dict[str, Any]:
 def _save_point_figure(
     figure: Figure, target: Path, save_options: Mapping[str, Any] | None
 ) -> tuple[Path, ...]:
-    """Save one figure of this package as an image and an editable figure file.
+    """Save a figure as an image and an editable figure file; the figure stays open.
 
     Parameters
     ----------
     figure : Figure
-        Figure to save; it stays open.
+        Figure to save.
     target : Path
-        Image destination; its suffix (for example ``.png``) names the format.
+        Image destination; its suffix, such as ``.png``, names the format.
     save_options : Mapping[str, Any] | None
-        Keywords for ``Figure.savefig``, plus the optional entry ``"pickle_file"`` (default
-        True), which is not forwarded.
+        Keywords for ``Figure.savefig``, plus the optional entry ``"pickle_file"`` (default True),
+        which is not forwarded.
 
     Returns
     -------
-    tuple of Path
-        The image and, unless ``"pickle_file"`` is False or the figure cannot be pickled,
-        the editable figure file ``<name>.pickle.gz``.
+    tuple[Path, ...]
+        The image and, unless ``"pickle_file"`` is False or the figure cannot be pickled, the
+        editable figure file ``<name>.pickle.gz``.
 
     Notes
     -----
-    :func:`designoptpy.core.plotting.figures.save_figure` renders every file into a temporary
-    sibling first, so a failed export keeps the previous bytes. Raster images get its default
-    resolution, 200 dots per inch. The saved image is the whole figure, as
-    ``Figure.savefig`` saves it, unless the options give ``"bbox_inches"``: frames of one
-    sequence then keep the same size and the same axes position.
+    The saved image is the whole figure (``bbox_inches=None``) unless the options give
+    ``"bbox_inches"``, so the frames of one sequence keep the same size and axes position.
     """
     keywords = _savefig_keywords(save_options)
     pickle_file = bool(keywords.pop("pickle_file", True))
@@ -495,40 +446,15 @@ def _save_point_figure(
 
 
 def _close_new_figures_on_error[**P, T](function: Callable[P, T]) -> Callable[P, T]:
-    """Release only figures allocated by a failed plotting operation.
+    """Decorate a plot function so that a failed call closes the figures it created.
 
-    The decorator compares figure identifiers before and after the wrapped operation.
-    If the operation raises, it closes the figures it created and re-raises the exception.
-
-    Parameters
-    ----------
-    function : Callable[P, T]
-        Plotting callable with parameter specification P and return type T.
-
-    Returns
-    -------
-    Callable[P, T]
-        Callable with the same interface. It preserves existing figures and closes newly
-        allocated figures if the call raises.
+    The decorator compares the open figure numbers before and after the call. Figures that existed
+    before the call stay open, and the exception propagates.
     """
 
     @wraps(function)
     def guarded(*args: P.args, **kwargs: P.kwargs) -> T:
-        """Run a plotting call with cleanup of new figures if drawing fails.
-
-        Parameters
-        ----------
-        args : P.args
-            Positional arguments forwarded unchanged to the wrapped plotting callable.
-        kwargs : P.kwargs
-            Keyword arguments forwarded unchanged to the wrapped plotting callable.
-
-        Returns
-        -------
-        T
-            Wrapped return value. The function re-raises failures after closing figures created
-            during the call.
-        """
+        """Call the plot function and close its new figures if it raises."""
         previous = set(plt.get_fignums())
         try:
             return function(*args, **kwargs)
@@ -541,19 +467,9 @@ def _close_new_figures_on_error[**P, T](function: Callable[P, T]) -> Callable[P,
 
 
 def _target_axes(ax: Axes | None) -> tuple[Figure, Axes]:
-    """Return the caller's axes and its figure, or a new figure with one axes.
+    """Return the caller axes and their figure, or a new figure with one axes.
 
-    Single-view plots draw into ``ax`` when supplied. They keep artists already on it.
-
-    Parameters
-    ----------
-    ax : Axes | None
-        Existing axes, or None to allocate a figure with one axes.
-
-    Returns
-    -------
-    tuple[Figure, Axes]
-        Owning figure and target axes. Reusing axes preserves existing artists.
+    Caller axes keep the artists already on them.
     """
     if ax is None:
         figure, axis = plt.subplots()
@@ -565,23 +481,9 @@ def _artist_options(
     defaults: Mapping[str, object],
     overrides: Mapping[str, object] | None,
 ) -> dict[str, Any]:
-    """Merge artist-specific keyword options with unchanged defaults.
+    """Return a new dictionary of the defaults, updated with the overrides.
 
-    The function copies the defaults, then replaces matching keys with caller overrides.
-    The original mappings are not modified.
-
-    Parameters
-    ----------
-    defaults : Mapping[str, object]
-        Default Matplotlib artist keyword values.
-    overrides : Mapping[str, object] | None
-        Replacement keyword values, or None to keep every default.
-
-    Returns
-    -------
-    dict[str, Any]
-        New merged dictionary. Its values retain Matplotlib-defined heterogeneous types and remain
-        shared.
+    Neither mapping changes, and the values stay shared. None keeps every default.
     """
     options = dict(defaults)
     if overrides is not None:
@@ -590,24 +492,24 @@ def _artist_options(
 
 
 def _variable_names(dimension: int, names: Sequence[str] | None) -> tuple[str, ...]:
-    """Resolve user labels or generate one-based (first index is 1) design-variable names.
-
-    The function uses the supplied labels or generates ``$x_{1}$``, ``$x_{2}$``, and later
-    names, which Matplotlib renders as math text with subscripts.
-    It requires one text label for each design coordinate.
+    """Return one label per design coordinate: the given names, or ``$x_{1}$``, ``$x_{2}$``, ....
 
     Parameters
     ----------
     dimension : int
-        Nonnegative number of design coordinates.
+        Number of design coordinates, nonnegative.
     names : Sequence[str] | None
-        One text label per coordinate, or None to generate ``$x_{1}$``, ``$x_{2}$``, and
-        later labels.
+        One text label per coordinate, or None for one-based math-text names.
 
     Returns
     -------
     tuple[str, ...]
-        Exactly dimension labels in coordinate order.
+        ``dimension`` labels in coordinate order.
+
+    Raises
+    ------
+    ValueError
+        ``names`` has another length than ``dimension`` or holds a value that is not text.
     """
     resolved = (
         tuple(names)
@@ -620,23 +522,20 @@ def _variable_names(dimension: int, names: Sequence[str] | None) -> tuple[str, .
 
 
 def _set_grid(axis: Axes, show_grid: bool | str) -> None:
-    """Toggle and style an axes grid from the supplied plotting options.
-
-    Boolean values directly enable or disable the grid.
-    The text value ``minor`` enables minor ticks and the grid at both tick scales.
+    """Show or hide the grid of an axes, in place.
 
     Parameters
     ----------
     axis : Axes
-        Axes whose grid and optional minor ticks are changed.
+        Axes to change.
     show_grid : bool | str
-        True enables the major grid; false disables it. ``"minor"`` (choice-name rule of
-        :mod:`designoptpy.core.choices`) enables both tick grids.
+        True shows the major grid and False hides it. ``"minor"`` (matched under the choice-name
+        rule of :mod:`designoptpy.core.choices`) turns on minor ticks and shows both grids.
 
-    Returns
-    -------
-    None
-        The function changes the supplied axes in place. Other text values raise ValueError.
+    Raises
+    ------
+    ValueError
+        ``show_grid`` is other text.
     """
     if isinstance(show_grid, bool):
         axis.grid(show_grid)
@@ -647,20 +546,10 @@ def _set_grid(axis: Axes, show_grid: bool | str) -> None:
 
 
 def _finite_limits(lower: float, upper: float) -> tuple[float, float]:
-    """Return finite padded limits, using a fallback span for constant data.
+    """Return limits with ``lower < upper``, widening equal limits.
 
-    The function keeps unequal limits unchanged.
-    For equal limits, it adds a half-width of five percent of ``max(1, abs(lower))``.
-
-    Parameters
-    ----------
-    lower, upper : float
-        Finite display limits with ``lower <= upper``.
-
-    Returns
-    -------
-    tuple[float, float]
-        Display limits with ``lower < upper``.
+    Unequal finite limits stay unchanged. Equal limits widen by ``0.05 * max(1, |lower|)`` on each
+    side.
     """
     if lower != upper:
         return lower, upper
@@ -674,27 +563,25 @@ def _design_limits(
     *,
     use_design_space_limits: bool = True,
 ) -> tuple[float, float]:
-    """Return finite display limits from problem bounds and recorded designs.
+    """Return finite display limits of one design coordinate.
 
-    Two finite bounds are the display interval. An infinite bound is replaced by the history extreme
-    on that side, padded by five percent of the history range. Equal limits, from a fixed bound or a
-    constant history, widen by the ``_finite_limits`` span. If ``use_design_space_limits`` is false,
-    the function uses the history range with the same widening. Grid callers clip sample points to
-    the actual domain. These limits affect the figure only.
+    With ``use_design_space_limits``, two finite bounds are the limits. An infinite bound takes the
+    history extreme on its side, padded by five percent of the history range. Without it, the
+    limits are the history range. Equal limits widen as in :func:`_finite_limits`.
 
     Parameters
     ----------
     result : OptimizationResult
-        Result whose ``point_history`` (initial design, then retained designs) is finite.
+        Result with a finite ``point_history`` (the initial design, then the retained designs).
     coordinate : int
-        Design coordinate index.
+        Zero-based design coordinate.
     use_design_space_limits : bool
         True prefers the problem bounds; False uses only the recorded history.
 
     Returns
     -------
     tuple[float, float]
-        Finite display limits with ``lower < upper``.
+        Finite limits with ``lower < upper``.
     """
     lower = float(result.problem.bounds.lower[coordinate])
     upper = float(result.problem.bounds.upper[coordinate])
@@ -719,33 +606,27 @@ def _design_limits(
 def _set_design_axis_limits(
     axis: Axes, result: OptimizationResult, first: int, second: int
 ) -> None:
-    """Set the finite display limits of two design coordinates on the x and y axes.
+    """Set the display limits of two design coordinates on the x and y axes, in place.
+
+    The limits are those of :func:`_design_limits`, widened by :data:`DESIGN_MARGIN` of each span,
+    so designs on a bound stay clear of the spines. With four finite bounds, a thin grey outline
+    marks the true bounds. When the two spans differ by at most a factor of
+    :data:`EQUAL_SCALE_SPAN_RATIO`, the axes get equal scaling and one shared tick step.
 
     Parameters
     ----------
     axis : Axes
-        Axes that receive the x and y limits.
+        Axes to change.
     result : OptimizationResult
-        Result providing declared bounds and retained design evidence for unbounded coordinates.
+        Result that supplies the bounds and, for an infinite bound, the recorded designs.
     first, second : int
-        Zero-based design-column indices for x and y, each below the design dimension.
-
-    Returns
-    -------
-    None
-        The function applies finite display limits in place: the bounds widened by
-        :data:`DESIGN_MARGIN` of each span, so designs on a bound stay clear of the spines, and a
-        thin grey outline at the finite bounds. Display limits describe the plotted
-        view, not additional optimization constraints. When the two spans differ by at most a
-        factor of :data:`EQUAL_SCALE_SPAN_RATIO`, the axes also get equal scaling (one data unit
-        has the same length on both axes).
+        Zero-based design coordinates along x and y.
 
     Notes
     -----
-    Equal scaling shows true distances and angles in the design space: a circle stays a circle
-    and a step keeps its direction. Coordinates with very different spans usually have
-    different units, and equal scaling would squeeze one axis into a sliver, so they keep
-    independent scales.
+    Equal scaling shows true distances and angles: a circle stays a circle, and a step keeps its
+    direction. Spans that differ more usually have different units, and equal scaling would squeeze
+    one axis into a sliver.
     """
     x_limits = _design_limits(result, first)
     y_limits = _design_limits(result, second)
@@ -802,24 +683,19 @@ EQUAL_SCALE_SPAN_RATIO = 4.0
 
 
 def _plot_objective(result: OptimizationResult) -> Callable[[np.ndarray], object]:
-    """Select the merit of the saved evaluation policy or the configured objective.
+    """Return the plotted scalar of a result: the saved merit, or else the problem objective.
 
-    If the result records ``evaluation_options``, the function returns its ``merit_function``
-    method, which rebuilds the merit from that policy and the problem. Otherwise it returns the
-    problem objective. A merit value combines objectives into one scalar and applies the saved
-    constraint penalty policy. Later landscape evaluations can call user callbacks again without
-    changing completed solver counts. Recorded scalar histories follow the method's evaluation
-    policy at their full designs.
+    The module docstring defines the plotted scalar of a landscape.
 
     Parameters
     ----------
     result : OptimizationResult
-        Result whose background landscape is plotted.
+        Result whose background is drawn.
 
     Returns
     -------
     Callable[[np.ndarray], object]
-        Function of a sample-major design matrix that returns one value per row.
+        Function of a design matrix, one design per row, that returns one value per row.
     """
     if result.evaluation_options is not None:
         return result.merit_function
@@ -827,40 +703,24 @@ def _plot_objective(result: OptimizationResult) -> Callable[[np.ndarray], object
 
 
 DEFAULT_MAX_LANDSCAPE_EVALUATIONS = 1_000_000
-"""Default largest number of landscape grid points of one view, summed over its grids.
-
-The cap equals the default node limit of the DesignOptRs fields (``FieldLimits::max_nodes``).
-"""
+"""Default largest number of landscape grid points of one view, summed over its grids."""
 
 LANDSCAPE_UNAVAILABLE_GID = "objective-unavailable"
 """Identifier of the hatched area over grid points whose objective value is unavailable."""
 
 
 def _check_landscape_values(values: np.ndarray) -> None:
-    """Apply the value rules of an objective landscape.
+    """Check the value rules of a landscape (see the module docstring).
 
     Parameters
     ----------
     values : np.ndarray
-        Real landscape values of any shape, with at least one value.
-
-    Returns
-    -------
-    None
-        The function returns when every value is finite or ``+inf`` and at least one value is
-        finite.
+        Real landscape values of any shape.
 
     Raises
     ------
     ValueError
         A value is NaN or ``-inf``, or no value is finite.
-
-    Notes
-    -----
-    ``+inf`` marks an unavailable value, for example a design that the model rejects
-    (the DesignOptPy convention for responses). A plot masks it. NaN is malformed data, and
-    ``-inf`` has no meaning as an objective value of a design, so both raise. A landscape
-    without a finite value has nothing to draw.
     """
     if np.any(np.isnan(values)) or np.any(np.isneginf(values)):
         raise ValueError(
@@ -873,13 +733,14 @@ def _check_landscape_values(values: np.ndarray) -> None:
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LandscapeGrid(ImmutableArrayRecord):
-    """Prepared scalar landscape on a grid of two design coordinates.
+    """Prepared landscape on a grid of two design coordinates.
 
-    A landscape is the plotted scalar (the saved merit, else the problem objective) on a
-    slice of the design space: two coordinates vary on a grid, and the other coordinates stay
-    at fixed values. :func:`objective_landscape` evaluates one. A view that takes
-    ``landscape_grid=`` draws a prepared grid without any objective call, so several views of
-    one result can share one evaluation (grid reuse, also called caching).
+    The module docstring defines a landscape; :func:`objective_landscape` evaluates one. A view that
+    takes ``landscape_grid=`` draws a prepared grid without an objective call, so several views of
+    one result can share one evaluation. These views draw coordinate 0 across and coordinate 1 up,
+    so they require ``(first, second) == (0, 1)``. A panel with the swapped orientation uses the
+    transposed grid. The record stores read-only float64 copies of its arrays, so a later change of
+    the caller arrays does not change it.
 
     Attributes
     ----------
@@ -888,23 +749,24 @@ class LandscapeGrid(ImmutableArrayRecord):
     second : int
         Zero-based design coordinate along y (the grid rows), nonnegative, not ``first``.
     x : FloatArray
-        Nodes of coordinate ``first``, shape (n_columns,), finite, nondecreasing, at least two
-        nodes. Clipping to a bound can repeat a node.
+        Nodes of coordinate ``first``, shape (n_columns,): finite, nondecreasing, at least two.
+        Clipping to a bound can repeat a node.
     y : FloatArray
         Nodes of coordinate ``second``, shape (n_rows,), with the rules of ``x``.
     values : FloatArray | None
-        Scalar values with shape (n_rows, n_columns): ``values[row, column]`` is the value at
-        ``(x[column], y[row])``. ``+inf`` marks an unavailable value (masking: the plots leave
-        it out and hatch its area). NaN and ``-inf`` are not allowed, and at least one value
-        must be finite. None (the default) gives a grid of coordinates only, for views that
-        draw constraint boundaries only.
+        Real values, shape (n_rows, n_columns): ``values[row, column]`` is the value at
+        ``(x[column], y[row])``. Each value is finite or ``+inf`` (unavailable), and at least one
+        is finite. None gives a grid of coordinates only, for views that draw only constraint
+        boundaries.
 
-    Notes
-    -----
-    The views that take ``landscape_grid`` draw coordinate 0 across and coordinate 1 up, so
-    they require ``(first, second) == (0, 1)``. A panel with the swapped orientation uses the
-    transposed grid, not a second evaluation. The record copies its arrays into read-only
-    storage, so a later change of the caller arrays does not change the landscape.
+    Raises
+    ------
+    TypeError
+        ``first`` or ``second`` is not an integer (a Boolean is not one).
+    ValueError
+        ``first`` and ``second`` are negative or equal, a node vector breaks its rules, or
+        ``values`` has another shape than ``(y.size, x.size)``, holds complex numbers, or breaks
+        the value rules.
     """
 
     first: int
@@ -914,26 +776,7 @@ class LandscapeGrid(ImmutableArrayRecord):
     values: FloatArray | None = None
 
     def __post_init__(self) -> None:
-        """Validate the coordinates, the nodes, and the values of a prepared landscape.
-
-        No explicit inputs. The initialized fields are documented on :class:`LandscapeGrid`.
-
-        Returns
-        -------
-        None
-            The method stores ``first`` and ``second`` as built-in integers and the arrays as
-            read-only float64 copies, in place.
-
-        Raises
-        ------
-        TypeError
-            ``first`` or ``second`` is not an integer (a Boolean is not one).
-        ValueError
-            ``first`` and ``second`` are negative or equal, a node vector is not
-            one-dimensional, finite, and nondecreasing with at least two nodes, ``values`` has
-            another shape than ``(y.size, x.size)`` or holds complex numbers, or the values
-            break the rules of :func:`_check_landscape_values`.
-        """
+        """Validate the fields and store read-only copies; the class docstring states the rules."""
         for value in (self.first, self.second):
             if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
                 raise TypeError("landscape first and second must be integers.")
@@ -1010,8 +853,8 @@ class _LandscapeSettings:
     Attributes
     ----------
     resolution : int
-        Grid positions per coordinate as given; :func:`_landscape_resolution` checks it when a
-        grid is computed, so a view without a computed grid keeps accepting any value.
+        Grid nodes per coordinate, as given. :func:`_landscape_resolution` checks it only when a
+        grid is computed, so a view without a computed grid accepts any value.
     max_evaluations : int | None
         Largest number of grid points of the call, summed over its grids; None removes the cap.
     batch_size : int | None
@@ -1042,11 +885,11 @@ def _landscape_settings(
     Parameters
     ----------
     resolution : int
-        Grid positions per coordinate; checked later, when a grid is computed.
+        Grid nodes per coordinate; checked later, when a grid is computed.
     max_evaluations : int | None
-        Nonnegative cap on the summed grid points, or None for no cap.
+        Cap on the summed grid points, nonnegative, or None for no cap.
     batch_size : int | None
-        Positive number of rows per callback call, or None for one call per grid.
+        Rows per callback call, positive, or None for one call per grid.
     grid : LandscapeGrid | None
         Prepared landscape of coordinates ``(0, 1)``, or None.
     keywords : _LandscapeKeywords
@@ -1060,8 +903,8 @@ def _landscape_settings(
     Raises
     ------
     TypeError
-        The cap or the batch size is not an integer or None (a Boolean is not an integer), or
-        ``grid`` is not a :class:`LandscapeGrid`.
+        The cap or the batch size is neither an integer nor None (a Boolean is not an integer),
+        or ``grid`` is not a :class:`LandscapeGrid`.
     ValueError
         The cap is negative, the batch size is below one, or the grid does not describe
         coordinates ``(0, 1)``.
@@ -1088,17 +931,7 @@ def _landscape_settings(
 
 
 def _landscape_resolution(settings: _LandscapeSettings) -> int:
-    """Check and return the resolution of a computed landscape grid.
-
-    Parameters
-    ----------
-    settings : _LandscapeSettings
-        Controls of the call.
-
-    Returns
-    -------
-    int
-        Grid positions per coordinate, at least two.
+    """Return the checked resolution of a computed grid, at least two.
 
     Raises
     ------
@@ -1124,23 +957,23 @@ def _check_landscape_budget(settings: _LandscapeSettings, grid_count: int) -> in
     settings : _LandscapeSettings
         Controls of the call.
     grid_count : int
-        Number of distinct grids that the call computes, nonnegative. A prepared grid replaces
-        all of them and counts once.
+        Number of distinct grids that the call computes, nonnegative. A prepared grid replaces all
+        of them and counts once.
 
     Returns
     -------
     int
-        Needed grid points: ``grid_count * resolution**2`` for computed grids,
-        ``x.size * y.size`` for a prepared grid, and 0 without a grid.
+        Needed grid points: ``grid_count * resolution**2`` for computed grids, ``x.size * y.size``
+        for a prepared grid, and 0 without a grid.
 
     Raises
     ------
     TypeError, ValueError
         The resolution of a computed grid is invalid (:func:`_landscape_resolution`).
     ValueError
-        The needed points exceed ``max_evaluations``. The message names the keywords that
-        make the grid smaller: the resolution, fewer pairs when the call computes several
-        grids, a smaller prepared grid, or a higher cap.
+        The needed points exceed the cap. The message names the keywords that make the grid
+        smaller: the resolution, fewer pairs when the call computes several grids, a smaller
+        prepared grid, or a higher cap.
 
     Notes
     -----
@@ -1173,20 +1006,10 @@ def _check_landscape_budget(settings: _LandscapeSettings, grid_count: int) -> in
 
 
 def _landscape_batches(row_count: int, batch_size: int | None) -> list[slice]:
-    """Split the rows of a landscape grid into consecutive callback batches.
+    """Split ``row_count`` grid rows into consecutive batches of at most ``batch_size`` rows.
 
-    Parameters
-    ----------
-    row_count : int
-        Number of grid rows (designs), nonnegative.
-    batch_size : int | None
-        Largest number of rows per batch, positive, or None for one batch.
-
-    Returns
-    -------
-    list[slice]
-        Consecutive row ranges in row order: ``[0, b)``, ``[b, 2b)``, and so on; the last one
-        can be shorter. Concatenated batch values equal the values of one call.
+    The batches are ``[0, b)``, ``[b, 2b)``, and so on, in row order; the last one can be shorter.
+    None gives one batch. The concatenated batch values equal the values of one call.
     """
     if batch_size is None or batch_size >= row_count:
         return [slice(0, row_count)]
@@ -1197,19 +1020,19 @@ def _landscape_batches(row_count: int, batch_size: int | None) -> list[slice]:
 
 
 def _batch_values(raw: object, row_count: int) -> np.ndarray:
-    """Convert the scalar values that one callback call returns for a batch of grid rows.
+    """Convert the callback output of one batch of grid rows to float64 values.
 
     Parameters
     ----------
     raw : object
-        Callback output, real numbers of any shape with one value per row.
+        Callback output: real numbers of any shape, one value per row.
     row_count : int
         Rows of the batch.
 
     Returns
     -------
     np.ndarray
-        Float64 values, shape (row_count,); NaN and infinity pass through.
+        Values, shape (row_count,); NaN and infinity pass through.
 
     Raises
     ------
@@ -1223,18 +1046,10 @@ def _batch_values(raw: object, row_count: int) -> np.ndarray:
 
 
 def _stack_constraint_values(parts: Sequence[ConstraintValues]) -> ConstraintValues:
-    """Join the constraint values of consecutive grid batches into one record.
+    """Join the constraint values of consecutive grid batches of one problem, in row order.
 
-    Parameters
-    ----------
-    parts : Sequence[ConstraintValues]
-        Nonempty constraint values of consecutive batches, in row order, from one problem.
-
-    Returns
-    -------
-    ConstraintValues
-        The only part unchanged, or the stacked rows with the per-column tolerances of the
-        first part (every batch has the tolerances of the same constraint sources).
+    A single part is returned unchanged. Stacked rows keep the tolerances of the first part, because
+    every batch has the tolerances of the same constraint sources.
     """
     if len(parts) == 1:
         return parts[0]
@@ -1259,8 +1074,8 @@ def _oriented_grid(grid: LandscapeGrid, first: int, second: int) -> LandscapeGri
     Returns
     -------
     LandscapeGrid
-        ``grid`` itself, or its transpose (``x`` and ``y`` swapped, ``values.T``) for the
-        swapped orientation, without any evaluation.
+        ``grid`` itself, or its transpose (``x`` and ``y`` swapped, ``values.T``) for the swapped
+        orientation, without an evaluation.
 
     Raises
     ------
@@ -1290,32 +1105,14 @@ def _objective_grid(
     evaluate_objective: bool = True,
     include_constraints: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, ConstraintValues | None]:
-    """Evaluate a scalar landscape, and optionally the constraints, on a two-dimensional grid.
+    """Evaluate a landscape, and optionally the constraints, on a grid of two coordinates.
 
-    The function varies the two selected coordinates and holds all others at the initial design.
-    A computed grid uses ``landscape.resolution`` positions per coordinate; at least two are
-    required. It clips grid coordinates to the actual bounds, even when display limits include
-    padding. A prepared ``landscape.grid`` replaces the nodes and the values, so the function
-    calls no objective; a swapped orientation uses its transpose. If objective evaluation is
-    disabled, it returns a zero-valued grid. It prefers the saved merit callback; otherwise it
-    evaluates the problem objective. Merit values combine objectives into one scalar and apply
-    the saved constraint penalty policy. These later callback evaluations do not alter
-    completed solver counts.
-
-    Every callback runs on consecutive row batches of at most ``landscape.batch_size`` rows,
-    in row order; the values do not depend on the batch size. The caller checks the grid
-    budget first (:func:`_check_landscape_budget`).
-
-    With ``include_constraints``, the function also returns the constraint values of the grid
-    rows, for constraint boundaries. The merit already evaluates every constraint source of the
-    problem on the grid, so the function returns the values of that same batch. The constraint
-    callbacks then run once per grid row instead of twice. Without a merit (no saved
-    ``evaluation_options``, ``evaluate_objective`` False, or a prepared grid), the function
-    evaluates the constraints once on the grid after the objective.
-
-    The grid is a fixed coordinate slice. A projected path instead represents full recorded designs.
-    When omitted coordinates change, a path point's recorded scalar can differ from its background
-    value. The result's ``evaluation_options`` documents the saved scalarization and penalty policy.
+    A computed grid spans the display limits of :func:`_design_limits` with
+    ``landscape.resolution`` nodes per coordinate, clipped to the bounds. A prepared
+    ``landscape.grid`` replaces the nodes and the values, in either orientation, and calls no
+    objective. Each callback runs on consecutive row batches of at most ``landscape.batch_size``
+    rows; the values do not depend on the batch size. The caller checks the grid budget first
+    (:func:`_check_landscape_budget`).
 
     Parameters
     ----------
@@ -1341,7 +1138,7 @@ def _objective_grid(
         Raw scalar values on the grid, shape (n_rows, n_columns): finite, or ``+inf`` for an
         unavailable value.
     constraints : ConstraintValues | None
-        Constraint values with one row per grid point in NumPy row order of ``x_grid``, or None
+        Constraint values with one row per grid point, in NumPy row order of ``x_grid``, or None
         when ``include_constraints`` is False.
 
     Raises
@@ -1350,8 +1147,16 @@ def _objective_grid(
         The resolution of a computed grid is not an integer.
     ValueError
         The resolution is below two, a callback returns another number of values than its batch
-        rows, the values break the landscape value rules (NaN, ``-inf``, or no finite value),
-        or the objective is needed but the prepared grid has no values.
+        rows, the values break the landscape value rules, or the objective is needed but the
+        prepared grid has no values.
+
+    Notes
+    -----
+    With a saved merit and ``include_constraints``, the merit batch already evaluates every
+    constraint source, so the function returns the constraint values of that same batch. The
+    constraint callbacks then run once per grid row instead of twice. Without a merit (no saved
+    ``evaluation_options``, ``evaluate_objective`` False, or a prepared grid), the function
+    evaluates the constraints once on the grid after the objective.
     """
     prepared = None if landscape.grid is None else _oriented_grid(landscape.grid, first, second)
     if prepared is not None:
@@ -1422,43 +1227,37 @@ def objective_landscape(
 ) -> LandscapeGrid:
     """Evaluate the plotted scalar of a result on a grid of two design coordinates.
 
-    The function varies coordinates ``first`` (across) and ``second`` (up) on a grid of
-    ``resolution`` nodes each and holds every other coordinate at ``result.initial_point``.
-    It returns the nodes and the raw values as a :class:`LandscapeGrid`, which the views take
-    as ``landscape_grid=`` to draw the same landscape without any further objective call.
+    The module docstring defines the landscape, its cost, and its masking. The views take the
+    returned :class:`LandscapeGrid` as ``landscape_grid=`` and draw the same landscape without a new
+    objective call.
 
     Parameters
     ----------
     result : OptimizationResult
-        Result that supplies the problem, the initial design, and the plotted scalar: the
-        saved merit (``result.merit_function``) when ``result.evaluation_options`` exists,
-        else the problem objective.
+        Result that supplies the problem, the initial design, and the plotted scalar.
     first, second : int
-        Distinct zero-based design coordinates below the problem dimension, along x and y.
-        The views that take a prepared grid require ``(0, 1)``, the defaults.
+        Distinct zero-based design coordinates below the problem dimension, along x and y. The
+        views that take a prepared grid require ``(0, 1)``.
     resolution : int
-        Grid nodes per coordinate, at least two. Default 100.
+        Grid nodes per coordinate, at least two.
     use_design_space_limits : bool
-        True (the default) spans the nodes over the finite bounds (an infinite bound takes the
-        recorded history extreme on its side, padded by five percent of the history range);
-        False spans the recorded history. A constant span widens by
-        ``0.05 * max(1, |value|)`` on each side. The nodes are then clipped to the bounds, so a
-        clipped node can repeat.
+        True spans the nodes over the finite bounds; an infinite bound takes the recorded history
+        extreme on its side, padded by five percent of the history range. False spans the recorded
+        history. A constant span widens by ``0.05 * max(1, |value|)`` on each side. The nodes are
+        then clipped to the bounds, so a clipped node can repeat.
     max_evaluations : int | None
-        Largest number of grid points, ``resolution**2``, nonnegative; checked before any
-        objective call. Default 1,000,000 (``DEFAULT_MAX_LANDSCAPE_EVALUATIONS``). None removes
-        the cap.
+        Largest number of grid points, ``resolution**2``, nonnegative, checked before any
+        objective call. None removes the cap.
     batch_size : int | None
-        Largest number of design rows per objective call, positive. Rows are evaluated in
-        consecutive blocks in row order; the values do not depend on the batch size.
-        None (the default) evaluates the grid in one call.
+        Largest number of design rows per objective call, positive. A limit bounds the memory of
+        one call, for example for a simulation that takes few designs at a time. None evaluates
+        the grid in one call. The values do not depend on the batch size.
 
     Returns
     -------
     LandscapeGrid
-        ``x`` with the nodes of ``first``, ``y`` with the nodes of ``second``, and
-        ``values[row, column]`` at ``(x[column], y[row])``. ``+inf`` values stay in the raw
-        values; the plots mask them.
+        ``x`` with the nodes of ``first``, ``y`` with the nodes of ``second``, and the raw values,
+        ``+inf`` included.
 
     Raises
     ------
@@ -1467,21 +1266,9 @@ def objective_landscape(
         wrong type (a Boolean is not an integer).
     ValueError
         The coordinates are equal or outside the dimension, ``resolution`` is below two,
-        ``max_evaluations`` is negative or below ``resolution**2``, ``batch_size`` is below
-        one, the objective returns another number of values than rows, a value is NaN or
-        ``-inf``, or no value is finite.
-
-    Notes
-    -----
-    Each grid point is one design row, so the cost is ``resolution**2`` objective
-    evaluations. They call the user callbacks again outside the completed solver counts and
-    the evaluation budget. A callback batch limit bounds the memory of one call, for example
-    for a simulation that takes few designs at a time.
-
-    Masking: ``+inf`` marks an unavailable value, for example a design that the model rejects.
-    The views leave such points out of the levels, the field, and the colorbar, and hatch
-    their area in grey with the legend entry "objective unavailable". White is the low end of
-    the field colors, so an unmasked blank area would read as low values.
+        ``max_evaluations`` is negative or below ``resolution**2``, ``batch_size`` is below one,
+        the objective returns another number of values than rows, a value is NaN or ``-inf``, or
+        no value is finite.
 
     Examples
     --------
@@ -1522,23 +1309,11 @@ def _plot_contour(
     values: np.ndarray,
     **options: object,
 ) -> QuadContourSet:
-    """Draw contour lines while retaining their caller-supplied artist identifier.
+    """Draw contour lines and give the returned set the caller ``gid``.
 
-    Parameters
-    ----------
-    axis : Axes
-        Axes receiving the contour collection.
-    x_grid, y_grid, values : numpy.ndarray
-        Coordinate grids and the corresponding scalar values.
-    **options : object
-        Matplotlib contour options, including an optional ``gid``. The
-        identifier is applied to the returned collection because Matplotlib
-        3.8 does not consume it as a contour keyword.
-
-    Returns
-    -------
-    QuadContourSet
-        Contour collection with its geometry, styles, and identifier retained.
+    Matplotlib 3.8 does not apply a ``gid`` contour keyword, so the function sets it on the
+    returned :class:`~matplotlib.contour.QuadContourSet`. The other ``options`` are Matplotlib
+    contour keywords.
     """
     identifier = cast(str | None, options.pop("gid", None))
     contour = axis.contour(x_grid, y_grid, values, **cast(dict[str, Any], options))
@@ -1575,28 +1350,26 @@ def _figure_context(
     Parameters
     ----------
     owns_figure : bool
-        True when the plot creates the figure; False when it draws into axes of the caller.
+        True when the plot creates the figure; False when it draws into caller axes, which keep
+        the font and sizes of the caller.
     column : {"full", "single"}
-        Print width of an owned figure: ``"full"`` (6.4 inches, 12-point text) or
-        ``"single"`` (one column of a two-column paper, 3.4 inches, 9-point text).
+        Print width of an owned figure (see :func:`designoptpy.core.plotting.style.figure_style`).
 
     Returns
     -------
     AbstractContextManager[object]
-        ``matplotlib.pyplot.rc_context(figure_style(column=column))`` for an owned figure,
-        which sets the Computer Modern font, the text sizes of the print width, the item color
-        cycle, and constrained layout. A context that changes nothing for caller axes, which
-        keep the font and sizes of the caller.
+        ``matplotlib.pyplot.rc_context(figure_style(column=column))`` for an owned figure, and a
+        context that changes nothing otherwise.
 
     Raises
     ------
     ValueError
-        If ``column`` is neither ``"full"`` nor ``"single"``.
+        ``column`` is neither ``"full"`` nor ``"single"``.
 
     Notes
     -----
-    Matplotlib copies most settings into a figure, axes, or text when it creates them. A plot
-    therefore creates its figure, axes, and texts inside this context.
+    Matplotlib copies most settings into a figure, axes, or text when it creates them, so a plot
+    creates its figure, axes, and texts inside this context.
     """
     if owns_figure:
         return plt.rc_context(cast(Any, figure_style(column=column)))
@@ -1604,25 +1377,10 @@ def _figure_context(
 
 
 def _finish_owned_figure(figure: Figure) -> None:
-    """Fix the tick font of an owned figure and keep every legend inside the figure.
+    """Set the tick font of an owned figure and keep every legend inside the figure.
 
-    Parameters
-    ----------
-    figure : Figure
-        Figure created inside :func:`_figure_context`, with all of its panels.
-
-    Returns
-    -------
-    None
-        The function gives every tick label the Computer Modern font, so tick labels that
-        Matplotlib creates later, outside the style context, keep it. It then removes legend
-        columns until each legend ends inside the figure.
-
-    Notes
-    -----
-    A legend chooses its columns before the layout places the panels, and the constrained
-    layout does not move a legend that runs past the figure. One layout pass after all panels
-    exist shows where each legend ends; a legend with fewer columns is narrower.
+    Every tick label gets the Computer Modern font (``cmr10``), so tick labels that Matplotlib
+    creates later, outside the style context, keep it. Then :func:`_fit_legends` runs.
     """
     for axis in figure.axes:
         axis.tick_params(labelfontfamily="cmr10")
@@ -1630,18 +1388,16 @@ def _finish_owned_figure(figure: Figure) -> None:
 
 
 def _fit_legends(figure: Figure) -> None:
-    """Remove legend columns until every legend of a figure ends inside the figure.
+    """Remove legend columns until every legend ends inside the figure.
 
-    Parameters
-    ----------
-    figure : Figure
-        Figure with a constrained layout and all of its panels and legends.
+    A figure without a layout engine stays unchanged.
 
-    Returns
-    -------
-    None
-        The function changes the column count of overflowing legends in place. A figure
-        without a layout engine is left unchanged.
+    Notes
+    -----
+    A legend chooses its columns before the layout places the panels, and the constrained layout
+    does not move a legend that runs past the figure. Such a legend can also collapse the layout,
+    so the legends are first narrowed without a layout pass. One layout pass afterward shows where
+    each legend ends.
     """
     if figure.get_layout_engine() is None:
         return
@@ -1673,42 +1429,24 @@ _PERSISTENT_REFERENCES: WeakSet[Artist] = WeakSet()
 def _mark_persistent(artist: Artist) -> None:
     """Mark a reference artist of an end result that every animation frame draws.
 
-    Parameters
-    ----------
-    artist : Artist
-        Reference line, such as the final value or the selected step of a line search.
-
-    Returns
-    -------
-    None
-        :func:`_mark_end_of_run_entries` writes "(end result)" for its legend entry, not
-        "(at end)": the line is visible from the first frame.
+    :func:`_mark_end_of_run_entries` then ends its legend entry in "(end result)", not "(at end)",
+    because the artist is visible from the first frame.
     """
     _PERSISTENT_REFERENCES.add(artist)
 
 
 def _mark_end_of_run_entries(figure: Figure) -> None:
-    """Mark legend entries of an animation that name a result shown only at the end.
+    """Mark the legend entries of an animation that describe the end of the run, in place.
 
-    Parameters
-    ----------
-    figure : Figure
-        Animated figure whose legends are complete.
-
-    Returns
-    -------
-    None
-        The function appends a mark to each legend entry that starts with one of
-        :data:`END_OF_RUN_ENTRIES`, in place: ``" (end result)"`` for a reference artist that
-        every frame draws (marked with :func:`_mark_persistent`: the final value, the selected
-        or accepted step), ``" (at end)"`` for a mark that appears only at the end (the final
-        design).
+    An entry that starts with one of :data:`END_OF_RUN_ENTRIES`, ``"accepted ("``, or
+    ``"no-motion"``, or that equals ``"accepted"``, gets ``" (end result)"`` for an artist of
+    :func:`_mark_persistent` and ``" (at end)"`` otherwise. Then :func:`_fit_legends` runs.
 
     Notes
     -----
-    A legend lists every series once, also in early frames that do not show the final design
-    or the accepted step yet. The mark tells the reader that such an entry describes the end
-    of the run, not the current frame.
+    A legend lists every series once, also in early frames that do not show the final design or
+    the accepted step yet. The mark tells the reader that the entry describes the end of the run,
+    not the current frame.
     """
     for axis in figure.axes:
         legend = axis.get_legend()
@@ -1745,18 +1483,18 @@ def _contour_levels(values: np.ndarray, levels: int | Sequence[float]) -> int | 
     Returns
     -------
     int | list[float]
-        Explicit levels unchanged. For a count, about that many levels at evenly spaced
-        quantiles of the finite samples, rounded to three significant digits and strictly
-        inside the sampled range. The count itself when the field is constant or the rounding
-        leaves fewer than two levels; Matplotlib then chooses the levels.
+        Explicit levels unchanged. For a count, about that many levels at evenly spaced quantiles
+        of the finite samples, rounded to three significant digits and strictly inside the sampled
+        range. The count itself when the field is constant or the rounding leaves fewer than two
+        levels; Matplotlib then chooses the levels.
 
     Notes
     -----
-    Evenly spaced values put most levels where the field is steep and few where it is flat,
-    for example none inside the curved valley of a Rosenbrock function. Quantile levels give
-    each band between two levels about the same area of the plotted slice, so the shape of
-    the field stays visible everywhere. The bands therefore do not have equal value steps;
-    the colorbar and the level labels state the values.
+    Evenly spaced values put most levels where the field is steep and few where it is flat, for
+    example none inside the curved valley of a Rosenbrock function. Quantile levels give each band
+    about the same area of the plotted slice, so the shape of the field stays visible everywhere.
+    The bands therefore do not have equal value steps; the colorbar and the level labels state the
+    values.
     """
     if isinstance(levels, (bool, np.bool_)) or not isinstance(levels, (int, np.integer)):
         return list(np.asarray(levels, dtype=np.float64).reshape(-1))
@@ -1786,20 +1524,20 @@ def _plot_objective_contour(
     Parameters
     ----------
     axis : Axes
-        Two-dimensional axes receiving the background.
+        Two-dimensional axes that receive the background.
     x_grid, y_grid, values : np.ndarray
-        Coordinate grids and field values of equal shape. Values are finite or ``+inf``
-        (unavailable), with at least one finite value (:func:`_check_landscape_values`).
+        Coordinate grids and field values of equal shape. The values follow the landscape value
+        rules (:func:`_check_landscape_values`).
     levels : int | Sequence[float]
-        Number of levels, resolved at value quantiles by :func:`_contour_levels`, or explicit
+        Number of levels, placed at value quantiles by :func:`_contour_levels`, or explicit
         increasing level values.
     options : Mapping[str, object] | None
-        Caller contour-line options, which replace the defaults. A ``cmap`` option replaces
-        the default single line color, and a ``levels`` option replaces ``levels``. A
-        ``corner_mask`` option must be absent or False (see Notes).
+        Caller contour-line options, which replace the defaults. A ``cmap`` option replaces the
+        single default line color, and a ``levels`` option replaces ``levels``. A
+        ``corner_mask`` option must be absent or False.
     light : bool
-        True draws the field at half opacity and the lines thinner and fainter, for panels
-        whose many small markers must stand out (population and stage panels).
+        True draws the field at half opacity and the lines thinner and fainter, for panels whose
+        many small markers must stand out (population and stage panels).
 
     Returns
     -------
@@ -1811,28 +1549,22 @@ def _plot_objective_contour(
     Raises
     ------
     ValueError
-        ``options`` sets ``corner_mask`` to a value other than False. The check does not
-        depend on the values, so one option mapping is valid for every landscape.
+        ``options`` sets ``corner_mask`` to a value other than False. The check does not depend on
+        the values, so one option mapping is valid for every landscape.
 
     Notes
     -----
-    The field uses a light single-hue map (white is low, slate grey is high), so the
-    item colors and the green and red of feasibility stay readable on top. The fill adds
-    the lowest and highest sample to the levels, so every grid cell is filled. Each band
-    between two levels takes the next shade, independent of the value step, so quantile
-    levels give an even shading from the lowest to the highest band.
+    The field uses :data:`FIELD_COLORMAP`, a light single-hue map, so the item colors and the green
+    and red of feasibility stay readable on top. The fill adds the lowest and the highest sample to
+    the levels, so every grid cell is filled. Each band takes the next shade, independent of its
+    value step, so quantile levels give an even shading.
 
-    Unavailable values (``+inf``) are masked: the levels, the band limits, and the colorbar use
-    the finite values only, and the field and the lines leave out every grid cell with an
-    unavailable corner. Both use whole-cell masking (``corner_mask=False``). The default corner
-    masking of the contour generator would still draw the triangle of a cell opposite a single
-    masked corner, under the hatch. A caller ``corner_mask`` other than False would restore
-    that corner masking for the lines, so it raises ``ValueError`` instead of being ignored.
-    The option has no other effect, because the values have no other masked points. A light
-    grey cross hatch (identifier :data:`LANDSCAPE_UNAVAILABLE_GID`, label
-    ``"objective unavailable"``) covers exactly these cells, so no blank gap remains between
-    the field and the hatch. White is the low end of the field, so an unmasked blank area would
-    read as low values. :func:`_unavailable_symbols` gives the legend symbol of the hatch.
+    Masking (see the module docstring) uses whole cells: the field and the lines leave out every
+    grid cell with an unavailable corner (``corner_mask=False``), and the hatch
+    (:data:`LANDSCAPE_UNAVAILABLE_GID`) covers exactly these cells. The band limits use the finite
+    values only. The default corner masking would still draw the triangle of a cell opposite
+    a single masked corner, under the hatch. A caller ``corner_mask`` other than False therefore
+    raises instead of being ignored; no other point is masked, so the option has no other use here.
     """
     overrides = {} if options is None else dict(options)
     if overrides.get("corner_mask", False) is not False:
@@ -1925,19 +1657,19 @@ UNAVAILABLE_HATCH_ALPHA = 0.5
 
 
 def _unavailable_symbols(axes: Iterable[Axes]) -> list[Artist]:
-    """Return the legend symbol of unavailable objective values when any axes shows them.
+    """Return the legend symbol of unavailable objective values when a panel shows them.
 
     Parameters
     ----------
     axes : Iterable[Axes]
-        Panels of one view; their objective backgrounds are drawn already.
+        Panels of one view, with their objective backgrounds drawn.
 
     Returns
     -------
     list[Artist]
-        One proxy patch with the grey cross hatch and the label ``"objective unavailable"``
-        when a panel has a hatch of :data:`LANDSCAPE_UNAVAILABLE_GID`; an empty list otherwise.
-        A view adds it to the legend that names its background, once for all panels.
+        One proxy patch with the grey cross hatch and the label ``"objective unavailable"`` when
+        a panel has a hatch of :data:`LANDSCAPE_UNAVAILABLE_GID`, and an empty list otherwise. A
+        view adds it once, to the legend that names its background.
     """
     if not any(
         collection.get_gid() == LANDSCAPE_UNAVAILABLE_GID
@@ -1963,14 +1695,18 @@ def _field_colorbar(
     *,
     quantile_levels: bool = False,
 ) -> None:
-    """Add a colorbar for an objective background, with its contour lines marked.
+    """Add a colorbar inset right of the axes box, with the contour lines marked.
+
+    The inset follows the box of an equal-aspect panel. The bands have equal height. The ticks name
+    every band limit, or every second one above nine limits, always with the lowest and the highest
+    sampled value, in the number form of :func:`_tick_number`.
 
     Parameters
     ----------
     figure : Figure
         Figure that owns ``axis``.
     axis : Axes
-        Axes of the background; the colorbar takes room from it.
+        Axes of the background.
     filled : QuadContourSet | None
         Filled bands, or None for a constant field.
     lines : QuadContourSet
@@ -1978,15 +1714,8 @@ def _field_colorbar(
     label : str
         Name of the plotted scalar.
     quantile_levels : bool
-        True adds "levels at quantiles" to the label, because the bands then have unequal
-        value steps.
-
-    Returns
-    -------
-    None
-        The function adds the colorbar as an inset just right of the axes box, so it follows
-        the box of an equal-aspect panel. Bands have equal height; the ticks name every band
-        limit, including the lowest and highest sampled value, with three significant digits.
+        True adds "levels at quantiles" to the label, because the bands then have unequal value
+        steps.
     """
     # The colorbar is an inset of the axes box itself, so it stays next to an equal-aspect
     # slice that is narrower than its layout cell; the layout reserves room for the inset.
@@ -2013,18 +1742,10 @@ def _field_colorbar(
 
 
 def _scalar_name(result: OptimizationResult) -> str:
-    """Name the scalar that a background of a result shows.
+    """Return the name of the plotted scalar: ``"merit"`` or ``"objective"``.
 
-    Parameters
-    ----------
-    result : OptimizationResult
-        Result whose background is drawn.
-
-    Returns
-    -------
-    str
-        ``"merit"`` when the saved evaluation policy adds constraint penalties to the
-        objective, otherwise ``"objective"``.
+    The name is ``"merit"`` when the result has ``evaluation_options`` and the problem has
+    constraints.
     """
     if result.evaluation_options is not None and result.problem.has_constraints:
         return "merit"
@@ -2052,15 +1773,15 @@ def _legend_above(
     labels : Sequence[str] | None
         Entry texts; None uses the labels of ``handles``.
     title : str | None
-        Optional left-aligned legend title.
+        Left-aligned legend title, or None.
     max_columns : int
         Largest number of columns.
     heading : bool
-        True sets the title in the panel-title size, as the name of the panel; False sets it
-        in the legend size, as a note about the panel.
+        True sets the title in the panel-title size, as the name of the panel; False in the
+        legend size, as a note about the panel.
     width_factor : float
-        Largest legend width as a multiple of the axes width; a panel with a colorbar beside it
-        can take a wider legend.
+        Largest width of the entries, as a multiple of the axes width. A panel with a colorbar
+        beside it can take a wider legend.
 
     Returns
     -------
@@ -2069,15 +1790,12 @@ def _legend_above(
 
     Notes
     -----
-    The function tries the most columns first and keeps the first legend whose measured
-    entries are at most ``width_factor`` times the axes width (the title is not counted), so the
-    entries do not run far past the axes and the legend takes few rows. Scatter symbols in the
-    legend keep their plotted size between 24 and 70 square points, so the small markers of a
-    large population stay readable there, and every symbol is visible, also for a marker set
-    that waits hidden for its first frame.
-    A legend above the axes never covers data. The constrained layout reserves its height.
-    :func:`_finish_owned_figure` removes columns of a legend that the finished layout pushes
-    past the right edge of the figure.
+    The function tries the largest column count first, skips counts that give unbalanced rows, and
+    keeps the first legend whose entries, without the title, fit ``width_factor`` times the axes
+    width and end inside the figure. The entries then do not run far past the axes, and the legend
+    takes few rows. A legend above the axes never covers data, and the constrained layout
+    reserves its height. :func:`_finish_owned_figure` removes columns of a legend that the finished
+    layout pushes past the figure.
     """
     if handles is None:
         found_handles, found_labels = axis.get_legend_handles_labels()
@@ -2114,31 +1832,24 @@ _LEGEND_COLUMN_STARTS: WeakKeyDictionary[Axes, float] = WeakKeyDictionary()
 
 
 def _place_legend_in_column(axis: Axes, start: float) -> None:
-    """Start the legends above an axes at the left edge of its grid column.
+    """Start the present and later legends above an axes at the left edge of its grid column.
 
     Parameters
     ----------
     axis : Axes
-        Axes whose present and later legends of :func:`_build_legend` are placed.
+        Axes whose legends of :func:`_build_legend` are placed.
     start : float
         Figure x position of the left edge of the grid column of the axes, in ``[0, 1)``.
 
-    Returns
-    -------
-    None
-        The start is kept for the axes, so a rebuilt legend keeps it. Each legend built for
-        the axes is then a column legend: it starts at ``start``, it is outside the layout,
-        and a blank axes title reserves its height (see Notes).
-
     Notes
     -----
-    A legend above a narrow panel can be wider than the panel. The constrained layout counts
-    the overflow as a margin of the panel; a narrower panel has a larger overflow, so the
-    panels shrink with every layout pass until they collapse. The layout ignores the width
-    of an axes title, so a blank title with a padding of the legend height reserves the
-    height above the panel without a width. The legend itself stays outside the layout and
-    uses the width of its grid column, also over the y-axis labels of its panel. Keep the
-    legend narrower than its grid column, for example with line breaks in long entries.
+    A legend above a narrow panel can be wider than the panel. The constrained layout counts the
+    overflow as a margin of the panel; a narrower panel has a larger overflow, so the panels shrink
+    with every layout pass until they collapse. The layout ignores the width of an axes title, so a
+    blank title with a padding of the legend height reserves the height above the panel without a
+    width (:func:`_reserve_legend_height`). The legend itself stays outside the layout and uses the
+    width of its grid column, also over the y-axis labels of its panel. Keep the legend narrower
+    than its grid column, for example with line breaks in long entries.
     """
     _LEGEND_COLUMN_STARTS[axis] = start
 
@@ -2146,19 +1857,9 @@ def _place_legend_in_column(axis: Axes, start: float) -> None:
 def _reserve_legend_height(axis: Axes, legend: Legend) -> None:
     """Take a column legend out of the layout and reserve its height above its axes.
 
-    Parameters
-    ----------
-    axis : Axes
-        Axes of the legend.
-    legend : Legend
-        Legend placed above the axes by :func:`_build_legend`.
-
-    Returns
-    -------
-    None
-        The legend leaves the layout. The axes title becomes a blank one-point text whose
-        padding is the legend height plus 4 points, so the constrained layout keeps that
-        height free above the axes, and nothing else. The axes must have no other title.
+    The axes title becomes a blank one-point text whose padding is the legend height plus 4
+    points, so the constrained layout keeps that height free above the axes. The axes must have
+    no other title.
     """
     legend.set_in_layout(False)
     root = axis.get_figure(root=True)
@@ -2178,16 +1879,21 @@ def _build_legend(
 ) -> Legend:
     """Build the legend above one axes with a given number of columns.
 
+    Matplotlib lays out the columns of a legend once, when it is built, so a legend with another
+    column count is a new legend. The legend replaces an earlier legend of the axes. It starts at
+    the left edge of the axes, or of its grid column for a column legend
+    (:func:`_place_legend_in_column`).
+
     Parameters
     ----------
     axis : Axes
-        Axes whose legend is built; an earlier legend of the axes is replaced.
+        Axes whose legend is built.
     handles : Sequence[Artist]
         Plotted artists that the legend lists.
     labels : Sequence[str]
         Entry texts.
     columns : int
-        Positive number of columns.
+        Number of columns, positive.
     title : str | None
         Left-aligned title, or None.
     heading : bool
@@ -2199,10 +1905,7 @@ def _build_legend(
     Returns
     -------
     Legend
-        The new legend. Matplotlib lays out the columns of a legend once, when it is built,
-        so a legend with another column count is a new legend. It starts at the left edge of
-        the axes, or at the left edge of the grid column of the axes for a column legend
-        (:func:`_place_legend_in_column`).
+        The new legend.
     """
     entry_font, title_font = fonts if fonts is not None else (None, None)
     # A column legend (_place_legend_in_column) starts at a figure x position, just above the
@@ -2251,18 +1954,9 @@ LEGEND_PADDING_GID = "legend-padding"
 
 
 def _current_ring(axis: Axes) -> PathCollection:
-    """Create the empty ring that marks the current design of an animation frame.
+    """Create the hidden ring that marks the current design of an animation frame.
 
-    Parameters
-    ----------
-    axis : Axes
-        Panel that shows a path or a history.
-
-    Returns
-    -------
-    PathCollection
-        Hidden open dark ring labeled "current design", above the data; frames move it with
-        :func:`_set_marker_offsets`.
+    The ring is labeled "current design", and frames move it with :func:`_set_marker_offsets`.
     """
     ring = axis.scatter(
         [],
@@ -2281,21 +1975,10 @@ def _current_ring(axis: Axes) -> PathCollection:
 
 
 def _add_legend_entry(axis: Axes, artist: Artist, label: str) -> None:
-    """Append one entry to the legend that this module built above an axes.
+    """Append one entry to the legend that :func:`_build_legend` built above an axes.
 
-    Parameters
-    ----------
-    axis : Axes
-        Axes with a legend from :func:`_build_legend`; without one nothing changes.
-    artist : Artist
-        Plotted artist that the new entry lists.
-    label : str
-        Entry text.
-
-    Returns
-    -------
-    None
-        The legend is rebuilt with the same columns, title, and fonts, plus the new entry.
+    The legend is rebuilt with the same columns, title, and fonts, plus the new entry. An axes
+    without such a legend stays unchanged.
     """
     legend = axis.get_legend()
     source = None if legend is None else _LEGEND_SOURCES.get(legend)
@@ -2324,18 +2007,10 @@ _COUNTED_ENTRIES: WeakSet[Artist] = WeakSet()
 
 
 def _mark_counted(artist: Artist) -> None:
-    """Mark an artist whose legend entry states a count of its designs.
+    """Mark an artist whose legend entry states a count, such as ``"target kept: 0"``.
 
-    Parameters
-    ----------
-    artist : Artist
-        Artist whose legend text carries a count, such as ``"target kept: 0"``.
-
-    Returns
-    -------
-    None
-        The legend sync shows the entry in every frame: a zero count is information, not an
-        absent feature.
+    The legend sync then shows the entry in every frame, because a zero count is information, not
+    an absent feature.
     """
     _COUNTED_ENTRIES.add(artist)
 
@@ -2351,11 +2026,10 @@ def _artist_has_data(artist: Artist) -> bool:
     Returns
     -------
     bool
-        False for a padding row (gid :data:`LEGEND_PADDING_GID`), an artist of an axes that
-        is hidden, a marker set without a finite position, or a line without a finite segment
-        (a marker line without a finite point). True otherwise,
-        also for a proxy symbol outside any axes and for an entry that states a count
-        (:func:`_mark_counted`).
+        False for a padding row (:data:`LEGEND_PADDING_GID`), a hidden artist, a marker set
+        without a finite position, or a line without a finite segment (a marker line without a
+        finite point). True otherwise, also for a proxy symbol outside any axes and for an entry
+        that states a count (:func:`_mark_counted`).
     """
     if artist.get_gid() == LEGEND_PADDING_GID:
         return False
@@ -2386,28 +2060,26 @@ ABSENT_ENTRY_ALPHA = 0.3
 
 
 def _sync_legend_entries(figure: Figure, *, keep_slots: bool) -> int:
-    """Show only the legend entries of artists that show something.
+    """Rebuild the legends of a figure so that only shown artists have visible entries.
+
+    An entry without data in the shown frame is, for example, an empty marker set or a final design
+    that is not reached yet. Padding rows are always transparent. Each legend keeps its height, so
+    the panels do not move. Proxy symbols, such as arrow keys, always count as shown.
 
     Parameters
     ----------
     figure : Figure
-        Figure whose legends were built by :func:`_build_legend`.
+        Figure whose legends :func:`_build_legend` built.
     keep_slots : bool
-        True (animations) keeps every entry in its built slot, so no entry moves between
-        frames; an absent entry stays readable but faded (:data:`ABSENT_ENTRY_ALPHA`), so the
-        reader sees that its feature appears in a later frame and the legend has no blank row.
-        False (a static figure) lists the shown entries in their built order and moves the
-        absent entries to the end as transparent rows, so the list has no gap.
+        True (animations) keeps every entry in its built slot, so no entry moves between frames. An
+        absent entry stays readable but faded (:data:`ABSENT_ENTRY_ALPHA`), so the reader sees that
+        its feature appears in a later frame. False (static figures) lists the shown entries in
+        their built order and moves the absent entries to the end as transparent rows.
 
     Returns
     -------
     int
-        Number of faded entries (animations only; static figures return 0). Each legend is
-        rebuilt; entries without data in the shown frame (an empty marker set,
-        a final design that is not reached yet, a survivor decision with no design) are faded
-        or transparent as described above, and padding rows are always transparent. The legend
-        keeps its height, so the panels do not move. Proxy symbols, such as arrow keys, always
-        count as shown.
+        Number of faded entries; 0 for a static figure.
     """
     faded = 0
     for legend in list(figure.findobj(Legend)):
@@ -2462,20 +2134,12 @@ def _sync_legend_entries(figure: Figure, *, keep_slots: bool) -> int:
 
 
 def _show_legend_symbols(legend: Legend) -> None:
-    """Make every symbol of a legend visible and give scatter symbols a readable size.
+    """Make every symbol of a new legend visible and give scatter symbols a readable size.
 
-    Parameters
-    ----------
-    legend : Legend
-        New legend whose symbols are adjusted in place.
-
-    Returns
-    -------
-    None
-        A legend symbol copies the visibility of its artist, and an empty marker set waits
-        hidden for its first frame; the symbol itself is made visible. Scatter symbols take
-        their plotted size between 24 and 70 square points, so the small markers of a large
-        population still show and large markers stay compact.
+    A legend symbol copies the visibility of its artist, and an empty marker set waits hidden for
+    its first frame, so the function makes each symbol visible. Scatter symbols take their plotted
+    size, clipped to 24 to 70 square points, so the small markers of a large population still show
+    and large markers stay compact.
     """
     for symbol in legend.legend_handles:
         if symbol is None:
@@ -2496,13 +2160,16 @@ def _figure_legend_above(
 ) -> Legend:
     """Place one legend for all panels above them, centered, in the most columns that fit.
 
+    A figure of many equal panels shares one set of symbols. One legend across the top then takes
+    one or two rows instead of a tall column above the first, narrow panel.
+
     Parameters
     ----------
     figure : Figure | SubFigure
         Figure with a constrained layout, or a subfigure of one; the layout reserves the legend
         height. A subfigure below the figure title keeps the legend under the title.
     handles : Sequence[Artist]
-        Nonempty plotted artists that the legend lists.
+        Plotted artists that the legend lists, at least one.
     labels : Sequence[str]
         Entry texts, one per handle.
     max_columns : int
@@ -2511,13 +2178,8 @@ def _figure_legend_above(
     Returns
     -------
     Legend
-        Figure legend at ``"outside upper center"``, below the figure title, whose width is
-        at most 96 percent of the figure width (one column when nothing narrower fits).
-
-    Notes
-    -----
-    A figure of many equal panels shares one set of symbols. One legend across the top then
-    takes one or two rows instead of a tall column above the first, narrow panel.
+        Figure legend at ``"outside upper center"``, at most 96 % of the figure width wide (one
+        column when nothing narrower fits).
     """
     width = figure.bbox.width
     legend: Legend | None = None
@@ -2545,17 +2207,10 @@ def _figure_legend_above(
 
 
 def _narrower_legend(legend: Legend) -> Legend | None:
-    """Rebuild a legend of this module with one column fewer.
+    """Rebuild a legend of :func:`_build_legend` with one column fewer.
 
-    Parameters
-    ----------
-    legend : Legend
-        Legend built by :func:`_build_legend`; its current entry texts and title are kept.
-
-    Returns
-    -------
-    Legend | None
-        The narrower legend, or None for a one-column legend or a legend of another origin.
+    The current entry texts and title stay. The result is None for a one-column legend or a legend
+    of another origin.
     """
     source = _LEGEND_SOURCES.get(legend)
     axis = legend.axes
@@ -2580,27 +2235,26 @@ def _history_ticks(iterations: ArrayLike, maximum: int) -> FloatArray:
     Parameters
     ----------
     iterations : ArrayLike
-        Retained iteration coordinates of a history, any shape and order; a repeated value
-        counts once.
+        Retained iteration coordinates of a history, any shape and order; a repeated value counts
+        once.
     maximum : int
         Largest number of ticks, at least two.
 
     Returns
     -------
     FloatArray
-        The sorted unique coordinates ``u`` when there are at most ``maximum`` of them.
-        Otherwise ``u[floor(k * (u.size - 1) / (maximum - 1) + 0.5)]`` for
-        ``k = 0, ..., maximum - 1``: positions spread evenly over the sorted list, which always
-        keep the first and the last coordinate.
+        The sorted unique coordinates ``u`` when there are at most ``maximum`` of them. Otherwise
+        ``u[floor(k * (u.size - 1) / (maximum - 1) + 0.5)]`` for ``k = 0, ..., maximum - 1``:
+        positions spread evenly over the sorted list, which always keep the first and the last
+        coordinate.
 
     Notes
     -----
-    The index rounds halves up. ``numpy.round`` rounds halves to even and would select
-    another coordinate in the half-way case, for example the second of three ticks of
-    ``0, ..., 5`` (index 2.5). The integer form ``(2 k (n - 1) + m - 1) // (2 (m - 1))``, with
-    ``n = u.size`` and ``m = maximum``, equals ``floor(k (n - 1) / (m - 1) + 0.5)`` exactly.
-    Each tick is a retained coordinate, so a sparse history gets no label for an omitted
-    iteration.
+    The index rounds halves up. ``numpy.round`` rounds halves to even and would select another
+    coordinate in the half-way case, for example the second of three ticks of ``0, ..., 5`` (index
+    2.5). The integer form ``(2 k (n - 1) + m - 1) // (2 (m - 1))``, with ``n = u.size`` and
+    ``m = maximum``, equals ``floor(k (n - 1) / (m - 1) + 0.5)`` exactly. Each tick is a retained
+    coordinate, so a sparse history gets no label for an omitted iteration.
     """
     unique = np.unique(np.asarray(iterations, dtype=np.float64))
     if unique.size <= maximum:
@@ -2620,22 +2274,16 @@ def _iteration_axis(
     axis : Axes
         Axes whose x axis counts iterations.
     maximum_ticks : int | None
-        None (default) keeps at most six automatic whole-number ticks. An integer of at least
-        two places the ticks at :func:`_history_ticks` of ``iterations`` with that cap.
+        None keeps at most six automatic whole-number ticks. An integer of at least two places the
+        ticks at :func:`_history_ticks` of ``iterations``, labeled as integers.
     iterations : ArrayLike | None
-        Retained iteration coordinates of the plotted history; required with ``maximum_ticks``
-        and None without it.
-
-    Returns
-    -------
-    None
-        The function sets the label and the tick locator in place. Explicit ticks are labeled
-        with their integer coordinates.
+        Retained iteration coordinates of the plotted history; required with ``maximum_ticks`` and
+        None without it.
 
     Raises
     ------
     ValueError
-        If only one of ``maximum_ticks`` and ``iterations`` is supplied.
+        Only one of ``maximum_ticks`` and ``iterations`` is given.
     """
     if (maximum_ticks is None) != (iterations is None):
         raise ValueError("maximum_ticks and iterations must be supplied together.")
@@ -2655,7 +2303,7 @@ def _log_if_wide(axis: Axes, values: ArrayLike, *, which: Literal["x", "y"] = "y
     Parameters
     ----------
     axis : Axes
-        Axes whose scale may change.
+        Axes whose scale can change.
     values : ArrayLike
         Plotted values of that axis; nonfinite entries are ignored.
     which : {"x", "y"}
@@ -2664,8 +2312,8 @@ def _log_if_wide(axis: Axes, values: ArrayLike, *, which: Literal["x", "y"] = "y
     Returns
     -------
     bool
-        True when the axis became logarithmic. Values that are not all positive, or that span
-        two decades or less, keep the linear axis.
+        True when the axis became logarithmic. Fewer than two finite values, a value that is not
+        positive, or a span of two decades or less keep the linear axis.
     """
     finite = np.asarray(values, dtype=np.float64).reshape(-1)
     finite = finite[np.isfinite(finite)]
@@ -2709,9 +2357,8 @@ def _draw_design_path(
 
     Notes
     -----
-    A short path shows each recorded design as a marker. A path with more than
-    :data:`DENSE_POINTS` designs becomes a thin line without markers, so overlapping markers do
-    not hide the route; the start and end markers still locate its two ends.
+    A path with more than :data:`DENSE_POINTS` designs becomes a thin line without markers, so
+    overlapping markers do not hide the route. The start and end markers still locate its ends.
     """
     dense = points.shape[0] > DENSE_POINTS
     color = item_color(0)
@@ -2761,26 +2408,16 @@ def _draw_design_path(
 
 
 def _set_marker_offsets(collection: PathCollection, offsets: ArrayLike) -> PathCollection:
-    """Set the positions of a marker collection, and hide it while it has none.
+    """Set the marker positions of a collection, and hide it while it has none.
 
-    Parameters
-    ----------
-    collection : PathCollection
-        Scatter markers, which can be drawn without clipping.
-    offsets : ArrayLike
-        Marker positions, shape (n_markers, 2); zero rows are allowed.
-
-    Returns
-    -------
-    PathCollection
-        The same collection.
+    ``offsets`` has shape (n_markers, 2), and zero rows are allowed. The function returns the same
+    collection.
 
     Notes
     -----
-    Matplotlib draws the marker shape of an empty collection once at the display origin. The
-    axes clip that marker away, but markers drawn without clipping, so that a design on a bound
-    stays whole, would show it in the lower-left corner of the figure. Hiding an empty
-    collection avoids that stray marker.
+    Matplotlib draws the marker shape of an empty collection once at the display origin. The axes
+    clip that marker away, but a collection drawn without clipping, so that a design on a bound
+    stays whole, would show it in the lower-left corner of the figure.
     """
     points = np.asarray(offsets, dtype=np.float64).reshape(-1, 2)
     collection.set_offsets(points)
@@ -2789,18 +2426,7 @@ def _set_marker_offsets(collection: PathCollection, offsets: ArrayLike) -> PathC
 
 
 def _order_norm(count: int) -> Normalize:
-    """Return the color scale of a recorded order, from the first to the last index.
-
-    Parameters
-    ----------
-    count : int
-        Number of ordered items, at least one.
-
-    Returns
-    -------
-    Normalize
-        Linear map of ``[0, count - 1]`` onto :data:`ORDER_COLORMAP`.
-    """
+    """Return the linear map of ``[0, count - 1]`` onto :data:`ORDER_COLORMAP`; ``count >= 1``."""
     return Normalize(0.0, float(max(count - 1, 1)))
 
 
@@ -2825,14 +2451,13 @@ def _infeasible_region(
     Returns
     -------
     Artist | None
-        Hatched red region, labeled ``"infeasible region"``; None without inequality
-        columns or without a violated grid point.
+        Hatched red region labeled ``"infeasible region"``, or None without an inequality column
+        or without a violated grid point.
 
     Notes
     -----
-    Red marks infeasible designs, and the hatching keeps the region visible in grayscale.
-    Equality constraints hold only on their boundary curves, so the shading omits them.
-    The region is sampled on the grid, like the boundaries, and ignores solver tolerances.
+    Red marks infeasible designs, and the hatching keeps the region visible in grayscale. Equality
+    constraints hold only on their boundary curves, so the shading omits them.
     """
     if inequality.size == 0:
         return None
@@ -2861,28 +2486,28 @@ def _constraint_grids(
     points: np.ndarray,
     constraints: Callable[[np.ndarray], object],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Evaluate an explicit constraint callback on a contour grid.
+    """Evaluate an explicit constraint callback on the designs of a contour grid.
 
-    The function normalizes inequalities and equalities into separate matrices with one row per
-    sample. It represents an absent constraint kind with zero columns. The constraint sources of
-    the problem come from :func:`_objective_grid` with ``include_constraints`` instead.
+    The constraint sources of the problem come from :func:`_objective_grid` with
+    ``include_constraints`` instead.
 
     Parameters
     ----------
     points : np.ndarray
         Grid designs, shape (n_points, n_variables).
     constraints : Callable[[np.ndarray], object]
-        Callback returning inequalities or an ``(inequality, equality)`` pair.
+        Callback that returns inequalities, or an ``(inequality, equality)`` pair.
 
     Returns
     -------
     tuple[np.ndarray, np.ndarray]
-        Finite inequality and equality residuals, each with n_points rows.
+        Finite inequality and equality residuals, each with ``n_points`` rows; an absent kind has
+        zero columns.
 
     Raises
     ------
     ValueError
-        The callback returns a tuple of another length or a residual group that cannot align
+        The callback returns a tuple of another length, or a residual group that does not align
         with the grid rows.
     """
     raw = constraints(points)
@@ -2933,54 +2558,44 @@ def plot_constraint_boundaries_2d(
 ) -> tuple[tuple[QuadContourSet, ...], tuple[QuadContourSet, ...]]:
     """Add sampled constraint boundaries to existing two-dimensional axes.
 
-    The function returns one zero-contour handle per constraint, with separate inequality and
-    equality tuples.
-    Existing axes content remains. Default inequality boundaries are solid dark grey lines;
-    equality boundaries are dashed purple lines. Red is kept for infeasible designs, and a
-    boundary is not a design. Each boundary has a numbered label, starting at one.
+    The module docstring defines residuals and boundaries and states their sampling limits. The
+    existing content of the axes stays. By default, inequality boundaries are dark grey lines and
+    equality boundaries are dashed purple lines. Red is kept for infeasible designs, and a boundary
+    is not a design.
 
     Parameters
     ----------
     ax : matplotlib.axes.Axes
-        Caller-owned axes receiving the boundaries. This function creates no figure.
+        Caller axes that receive the boundaries. The function creates no figure.
     x_grid, y_grid : array_like, shape (n_rows, n_columns)
-        Matching finite real coordinate grids, each with at least two rows and columns.
-        A typical input comes from ``numpy.meshgrid``.
+        Matching finite real coordinate grids, each with at least two rows and two columns, for
+        example from ``numpy.meshgrid``.
     inequality_values, equality_values : array_like or None, optional
-        Finite real constraint residuals with shape ``(x_grid.size, n_constraints)``.
-        Row k corresponds to ``[x_grid.ravel()[k], y_grid.ravel()[k]]`` in NumPy row order.
-        A vector holds one constraint. A scalar applies at every grid point.
-        None or an empty array means that the corresponding constraint kind is absent.
+        Finite real residuals, shape ``(x_grid.size, n_constraints)``. Row k belongs to
+        ``[x_grid.ravel()[k], y_grid.ravel()[k]]`` in NumPy row order. A vector holds one
+        constraint, and a scalar applies at every grid point. None or an empty array means that
+        the constraint kind is absent.
     inequality_options, equality_options : Mapping[str, object] or None, optional
-        Matplotlib contour styles, including colors, linewidths, linestyles, gid, and label.
-        Defaults use width 1.6 and identifiers ``OptimizationInequalityConstraintBoundary``
-        and ``OptimizationEqualityConstraintBoundary``. Without a caller ``linestyles``,
+        Matplotlib contour styles, such as colors, linewidths, linestyles, gid, and label. The
+        defaults use width 1.6 and the identifiers ``OptimizationInequalityConstraintBoundary``
+        and ``OptimizationEqualityConstraintBoundary``. Without a caller ``linestyles``, the
         boundaries of one kind take different line styles in order (inequalities: solid,
-        dash-dot, dotted, dash-dot-dot; equalities: dashed, long dashes, dash pairs), so
-        each boundary has its own legend key. Contour levels are fixed at zero.
+        dash-dot, dotted, dash-dot-dot; equalities: dashed, long dashes, dash pairs), so each
+        boundary has its own legend key. The contour level is fixed at zero.
 
     Returns
     -------
     inequality_handles, equality_handles : tuple of matplotlib.contour.QuadContourSet
-        Handles in constraint-column order. An absent constraint kind returns an empty tuple.
-        Default labels are ``inequality boundary <k>`` and ``equality boundary <k>``.
-        A handle can contain empty paths when the grid does not cross its zero level.
-        Each handle's ``legend_elements()`` method supplies Matplotlib legend symbols.
+        Handles in constraint-column order; an absent kind gives an empty tuple. The default
+        labels are ``inequality boundary <k>`` and ``equality boundary <k>``, numbered from one. A
+        handle can hold empty paths when the grid does not cross its zero level. The
+        ``legend_elements()`` method of a handle gives Matplotlib legend symbols.
 
     Raises
     ------
     ValueError
-        Grids are mismatched, too small, complex, or nonfinite; residuals do not align or are
-        nonfinite; or style options try to change the zero contour level.
-
-    Notes
-    -----
-    A residual is a constraint's signed value: ``c <= 0`` for inequalities and ``ceq = 0``
-    for equalities. A boundary is the set of points where that value is zero, its zero level set.
-    Matplotlib interpolates between sampled grid points. A coarse grid can miss a small region
-    or a crossing between points of the same sign. An equality that touches zero without a sign
-    change, such as ``(x - y)**2``, need not produce a drawn boundary.
-    These contours omit nonzero solver acceptance tolerances and describe only the supplied slice.
+        The grids are mismatched, too small, complex, or nonfinite; the residuals do not align or
+        are nonfinite; or the style options set ``levels``.
     """
 
     x_values = as_float_array(x_grid, name="x_grid", ndim=2)
@@ -3054,31 +2669,11 @@ def plot_constraint_boundaries_2d(
 
 
 def _history_renderer(renderer: str) -> HistoryRenderer:
-    """Validate and normalize a history-drawing routine name.
+    """Return the canonical history renderer name for ``renderer``.
 
-    The function matches the drawing routine name under the choice-name rule of
-    :mod:`designoptpy.core.choices`.
-    It rejects names outside the supported line, step, stem, and logarithmic drawing routines.
-
-    A renderer is the drawing routine used for a data series.
-    Line, step, and stem routines connect or mark samples differently; logarithmic routines
-    change axis scales.
-
-    Parameters
-    ----------
-    renderer : str
-        ``"line"``, ``"stairs"``, ``"stem"``, ``"semilogx"``, ``"semilogy"``, or ``"loglog"``,
-        matched under the choice-name rule of :mod:`designoptpy.core.choices`.
-
-    Returns
-    -------
-    HistoryRenderer
-        Canonical renderer name.
-
-    Raises
-    ------
-    ValueError
-        The name is not supported.
+    The names are ``"line"``, ``"stairs"``, ``"stem"``, ``"semilogx"``, ``"semilogy"``, and
+    ``"loglog"``, matched under the choice-name rule of :mod:`designoptpy.core.choices`. Another
+    name raises ``ValueError``.
     """
     supported: tuple[HistoryRenderer, ...] = (
         "line",
@@ -3099,23 +2694,20 @@ def _plot_history(
     line_type: HistoryRenderer = "line",
     options: Mapping[str, object] | None = None,
 ) -> tuple[Artist, ...]:
-    """Render each configured history on its matching axes.
-
-    The function treats each value column as a separate history with one row per x coordinate.
-    It dispatches to the selected Matplotlib line, step, stem, or logarithmic plotting function.
+    """Draw each column of ``y_values`` as one history against ``x_values``.
 
     Parameters
     ----------
     axis : Axes
         Target axes.
     x_values : np.ndarray
-        Iteration identifiers or other x coordinates, shape (n_points,).
+        Iteration numbers or other x coordinates, shape (n_points,).
     y_values : np.ndarray
         One history, shape (n_points,), or several, shape (n_points, n_series).
     line_type : HistoryRenderer
-        Normalized renderer name. ``"stairs"`` draws post steps.
+        Canonical renderer name. ``"stairs"`` draws post steps.
     options : Mapping[str, object] | None
-        Matplotlib artist options for every series.
+        Matplotlib artist options of every series.
 
     Returns
     -------
@@ -3157,27 +2749,11 @@ def _plot_history(
 
 
 def _style_stem(container: StemContainer, options: Mapping[str, object]) -> None:
-    """Apply consistent colors and markers to a Matplotlib stem container.
+    """Style the markers and the stems of a Matplotlib stem container, in place.
 
-    The function applies marker selection to the marker artist.
-    It applies the remaining line options to markers and vertical stems.
-
-    A stem plot draws each sample as a marker connected vertically to a baseline.
-    Its container groups those drawable parts.
-
-    Parameters
-    ----------
-    container : StemContainer
-        Existing Matplotlib stem artists to modify.
-    options : Mapping[str, object]
-        Artist properties. The ``marker`` properties (``marker``, ``markersize``, and the other
-        ``marker...`` names) apply only to markers. Other properties apply to markers and
-        vertical stems.
-
-    Returns
-    -------
-    None
-        The function styles the existing artists in place and leaves the baseline unchanged.
+    The ``marker`` options (``marker``, ``markersize``, and the other ``marker...`` names) and
+    ``drawstyle`` apply only to the markers. The other options apply to the markers and the stems.
+    The baseline stays unchanged.
     """
     line_options = dict(options)
     marker = line_options.pop("marker", None)
@@ -3195,33 +2771,17 @@ def _style_stem(container: StemContainer, options: Mapping[str, object]) -> None
 
 
 def _population_iterations(result: PopulationOptimizationResult) -> tuple[PopulationIteration, ...]:
-    """Return retained population iteration records in history order.
-
-    The function filters the retained history by ``PopulationIteration`` type and preserves
-    record order.
-
-    Parameters
-    ----------
-    result : PopulationOptimizationResult
-        Result with retained history, which can contain other iteration-record types.
-
-    Returns
-    -------
-    tuple[PopulationIteration, ...]
-        Matching retained records in history order. Empty history returns an empty tuple.
-    """
+    """Return the ``PopulationIteration`` records of the retained history, in history order."""
     return tuple(item for item in result.history if isinstance(item, PopulationIteration))
 
 
 def _population_start(
     result: PopulationOptimizationResult, frames: Sequence[PopulationIteration], frame: int
 ) -> np.ndarray:
-    """Resolve an actual pre-step population, rejecting unavailable sparse transitions.
+    """Return the population before one retained generation.
 
-    The function prefers the record's starting population.
-    Otherwise it uses the initial population for iteration one or the preceding consecutive
-    generation. It rejects sparse transitions when their starting population cannot be
-    reconstructed.
+    The function prefers the starting population of the record. Otherwise it uses the initial
+    population for iteration one, or the population of the preceding consecutive generation.
 
     Parameters
     ----------
@@ -3261,27 +2821,24 @@ def _finalize_plot(
     *,
     legend_handles: Mapping[Axes, Sequence[Artist]] | None = None,
 ) -> PlotResult:
-    """Apply local Matplotlib options and optionally save and close a figure.
+    """Apply plot options to a finished plot, then save it and close it when the options say so.
 
-    The function applies styles to this figure, its data axes, and existing line artists.
-    It uses explicit legend symbols for selected axes when automatic discovery cannot represent
-    them. It requires a supplied save resolution to be ``"figure"`` or finite and positive.
-    If a save path is supplied, it creates the directory and exports the figure. The export
-    replaces an existing file through a staged temporary file, so a failed export keeps the
-    previous bytes. The function closes the figure only when saving occurred and the close option
-    is enabled.
+    The options style the figure, its data axes, and their line artists. ``legend_options``
+    rebuilds each legend; the rebuilt legend keeps the shown entries, the title, the fonts, and the
+    opacity of faded entries. A caller figure without a layout engine is tightened. The figure
+    closes only when it was saved and ``close_after_saving`` is True.
 
     Parameters
     ----------
     result : PlotResult
         Figure and axes of a finished plot.
     options : PlotOptions | None
-        Styles and save settings, or None to return ``result`` unchanged.
+        Styling and export, or None to return ``result`` unchanged.
     default_filename : str
         File name used when ``save_path`` has no suffix and therefore names a folder.
     legend_handles : Mapping[Axes, Sequence[Artist]] | None, optional
-        Explicit legend symbols for selected axes. Other axes use automatic artist discovery.
-        References to plotted lines keep legend colors consistent with later line styling.
+        Legend symbols of selected axes, for symbols that the automatic discovery cannot find.
+        Other axes use the artists of their legend.
 
     Returns
     -------
@@ -3291,7 +2848,7 @@ def _finalize_plot(
     Raises
     ------
     ValueError
-        The save resolution ``dpi`` is not ``"figure"`` and not finite and positive.
+        The save option ``"dpi"`` is neither ``"figure"`` nor finite and positive.
     """
 
     if options is None:
@@ -3403,18 +2960,17 @@ def _number(value: float, *, trailing_zeros: bool = True) -> str:
     value : float
         Real number.
     trailing_zeros : bool
-        True keeps the zeros that make three significant digits (``"1.40"``); False drops
-        them, as tick labels do (``"1.4"``, ``"0"``).
+        True keeps the zeros that make three significant digits (``"1.40"``); False drops them,
+        as tick labels do (``"1.4"``, ``"0"``).
 
     Returns
     -------
     str
         For example ``"0.0412"``, ``"1.40"``, ``"$-1.50$"``, or ``"$2.37 \\times 10^{-5}$"``.
-        Magnitudes below 0.001 or from 100000 on use a power of ten, and magnitudes from 1000
-        to 100000 are rounded integers (``"2510"``), so the numbers of one figure share one
-        form.
+        Magnitudes below 0.001 or from 100000 on use a power of ten, and magnitudes from 1000 to
+        100000 are rounded integers (``"2510"``), so the numbers of one figure share one form.
         Negative values and powers of ten use math text, which has the minus sign that the
-        Computer Modern text font lacks. NaN gives ``"unavailable"``; infinities give the
+        Computer Modern text font lacks. NaN gives ``"unavailable"``; an infinity gives the
         math-text infinity sign.
     """
     if np.isnan(value):
@@ -3444,43 +3000,20 @@ def _number(value: float, *, trailing_zeros: bool = True) -> str:
 def _tick_number(value: float, _position: int | None) -> str:
     """Return a tick label in the number form of the figures, without trailing zeros.
 
-    Parameters
-    ----------
-    value : float
-        Tick value.
-    _position : int or None
-        Tick index from Matplotlib; not needed.
-
-    Returns
-    -------
-    str
-        ``_number(value, trailing_zeros=False)``.
+    The result is ``_number(value, trailing_zeros=False)``; Matplotlib passes the unused tick
+    index ``_position``.
 
     Notes
     -----
-    A module-level function, unlike a ``lambda``, has an import name, so a figure that uses
-    it as a tick formatter can be pickled into an editable figure file.
+    A module-level function, unlike a ``lambda``, has an import name, so a figure that uses it as
+    a tick formatter can be pickled into an editable figure file.
     """
     return _number(value, trailing_zeros=False)
 
 
 def _whole_number_tick(value: float, _position: int | None) -> str:
-    """Return a tick label rounded to a whole number, such as an iteration number.
+    """Return a tick label rounded to a whole number, such as ``"12"``.
 
-    Parameters
-    ----------
-    value : float
-        Tick value.
-    _position : int or None
-        Tick index from Matplotlib; not needed.
-
-    Returns
-    -------
-    str
-        The value with no decimals, for example ``"12"``.
-
-    Notes
-    -----
     A module-level function keeps the figure picklable (see :func:`_tick_number`).
     """
     return f"{value:.0f}"
@@ -3498,6 +3031,9 @@ def _plot_variable_histories(
 ) -> None:
     """Draw one history per design variable, each with its own color, marker, and line style.
 
+    The histories are drawn in column order, so line ``k`` of the axes is column ``k`` for the line
+    renderers.
+
     Parameters
     ----------
     axis : Axes
@@ -3513,23 +3049,17 @@ def _plot_variable_histories(
     options : Mapping[str, object] | None
         Caller line options that replace the defaults of every history.
     variables : Sequence[int] | None
-        Zero-based variable index of each column, which selects its color, marker, and line
-        style; None numbers the columns from zero. A panel of one variable passes that
-        variable's index, so it keeps the look of the combined panel.
-
-    Returns
-    -------
-    None
-        The function draws the histories in column order, so line ``k`` of the axes is
-        column ``k`` for the line renderers.
+        Zero-based variable index of each column, which selects its color, marker, and line style;
+        None numbers the columns from zero. A panel of one variable passes the index of that
+        variable, so it keeps the look of the combined panel.
 
     Notes
     -----
-    Variables take the four item colors in turn; later variables repeat them with another
-    line style, so no two of the first sixteen variables look alike. Each variable also has
-    its own marker shape, of equal area. Above :data:`DENSE_POINTS` iterations the markers
-    are dropped, the lines are thinner, and neighboring variables take different line styles,
-    so the curves stay readable without color.
+    Variables take the four item colors in turn; later variables repeat them with another line
+    style, so no two of the first sixteen variables look alike. Each variable also has its own
+    marker shape, of equal area. Above :data:`DENSE_POINTS` iterations, the markers are dropped,
+    the lines are thinner, and neighboring variables take different line styles, so the curves
+    stay readable without color.
     """
     dense = values.shape[0] > DENSE_POINTS
     identities = list(range(values.shape[1])) if variables is None else list(variables)
@@ -3563,7 +3093,15 @@ def _plot_variable_histories(
 
 
 def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathCollection | None:
-    """Mark the objective values of infeasible recorded designs with red crosses.
+    """Mark the recorded designs on an objective history as feasible or infeasible.
+
+    Each ``ConstrainedIteration`` record is judged with its own constraint values and source
+    tolerances (``ConstraintValues.feasible``). Feasible records get green circles labeled
+    "feasible design", as in the constraint-progress views; infeasible records get red crosses
+    labeled "infeasible design". When the first record is not iteration 0 and the problem has
+    constraints, the initial design is evaluated once with ``evaluate_constraints`` and gets a
+    cross when it is infeasible. This call runs the constraint callbacks again (see Plot
+    evaluations in the module docstring).
 
     Parameters
     ----------
@@ -3575,18 +3113,12 @@ def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathColl
     Returns
     -------
     PathCollection | None
-        Red crosses at ``(iteration, objective)`` of each record that is infeasible under its
-        source tolerances (``ConstraintValues.feasible``), labeled "infeasible design", or None
-        when no record is infeasible. The start design (iteration 0), which no record holds, is
-        evaluated once with the constraint sources (``evaluate_constraints``) and marked too
-        when it is infeasible. Feasible records get green circles (labeled "feasible design"),
-        as in the constraint-progress views.
+        The red crosses, or None when no design is infeasible.
 
     Notes
     -----
-    An infeasible design can have an objective below the final value only because it violates
-    a constraint; the cross keeps the reader from reading that dip as progress. The start
-    evaluation can run the constraint callbacks once more; it does not change solver counts.
+    An infeasible design can have an objective below the final value only because it violates a
+    constraint. The cross keeps the reader from reading that dip as progress.
     """
     records = [item for item in result.history if isinstance(item, ConstrainedIteration)]
     bad = [
@@ -3646,6 +3178,11 @@ def _plot_objective_history(
 ) -> None:
     """Draw an objective history with a dotted reference line at its final value.
 
+    The history is drawn first, so it is the first line of the axes. A positive history that spans
+    more than two decades, drawn as a line or as steps, uses a logarithmic axis, so late progress
+    stays visible. The vertical distance from a point to the dotted line is the remaining change to
+    the final value.
+
     Parameters
     ----------
     axis : Axes
@@ -3660,17 +3197,6 @@ def _plot_objective_history(
         Line, step, stem, or logarithmic renderer.
     options : Mapping[str, object] | None
         Caller line options that replace the defaults.
-
-    Returns
-    -------
-    None
-        The function draws the history first, so it is the first line of the axes.
-
-    Notes
-    -----
-    The vertical distance from a point to the dotted line is the remaining change to the
-    final value. A positive history that spans more than two decades, drawn as a line or as
-    steps, uses a logarithmic axis, so the late progress stays visible.
     """
     dense = values.size > DENSE_POINTS
     defaults: dict[str, object] = {
@@ -3730,9 +3256,9 @@ def _draw_constraint_slice(
     Returns
     -------
     list[Artist]
-        Legend symbols: the shaded region, when present, then one symbol per boundary, with
-        its own line style. More than :data:`MAX_BOUNDARY_ENTRIES` boundaries of one kind, or a
-        caller label, give one entry for that kind, with the count.
+        Legend symbols: the shaded region, when present, then one symbol per boundary with its own
+        line style. More than :data:`MAX_BOUNDARY_ENTRIES` boundaries of one kind, or a caller
+        label, give one entry for that kind, with the count.
     """
     symbols: list[Artist] = []
     region = _infeasible_region(axis, x_grid, y_grid, inequality)

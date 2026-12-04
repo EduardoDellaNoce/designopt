@@ -1,57 +1,46 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Minimize bounded residuals with adaptive Levenberg-Marquardt damping.
+"""Bounded Levenberg-Marquardt minimization of a residual sum of squares.
 
-The method accepts one initial point and a residual model with optional analytic Jacobian,
-optional design bounds, and an optional residual row budget. It returns the accepted design,
-residual vector, half-squared cost, counts, and model-agreement records. It accepts a trial only
-when its true cost decreases and its agreement ratio exceeds the configured threshold. If a trial
-is rejected, the method retains the current point and its residual linearization. Before every
-trial, it tests ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)``. Here ``pg`` is the
-projected gradient (``J.T @ r`` with each component zero whose descent an active bound blocks)
-and ``pg0`` its value at the initial design. A small trial step requests one more pass, which
-tests the resulting design: ``CONVERGED`` when the test passes, ``STALLED`` otherwise. A trial
-rejected at ``maximum_damping`` reports ``NO_FEASIBLE_STEP``.
+The cost is ``F(x) = 0.5 * ||r(x)||**2`` with the residual vector r and its Jacobian J.
+Levenberg-Marquardt adds a damping term to the Gauss-Newton model: the step solves
+``(J.T J + damping I) p = -J.T r``. The damping penalizes the squared step length, a form of
+regularization. Large damping gives short steps close to gradient descent; small damping
+approaches Gauss-Newton. The damping is isotropic: it adds the same curvature in every
+coordinate, so choose variable units of similar scale.
 
-The model ``r(x+p) ≈ r + Jp`` gives ``(J.T@J + damping*I)p = -J.T@r``. The method solves the
-equivalent augmented least-squares model ``[J; sqrt(damping)*I] p ≈ [-r; 0]``. This calculation
-avoids forming the normal equations and supports rank-deficient Jacobians. Large damping gives
-shorter steps close to gradient descent; small damping approaches Gauss-Newton. The method
-compares the actual cost reduction with the reduction predicted by the undamped residual model.
-Poor agreement increases damping, and good agreement decreases it. Isotropic damping applies one
-scale to all coordinates, so callers must choose suitable variable units.
+The solver solves the equivalent augmented least-squares model
+``[J; sqrt(damping) I] p ≈ [-r; 0]``. This avoids the normal equations, whose product
+``J.T J`` squares the condition number, and it supports a rank-deficient Jacobian.
 
-With ``spectral_steps`` the method factors the free Jacobian once per linearization,
-``J_F = U diag(s) V.T``, and forms each damped step in closed form,
-``p_F = V diag(s / (s**2 + damping)) U.T (-r)``. This is the minimizer of the same augmented
-model, because ``[J_F; sqrt(damping) I]`` has the right singular vectors V and the singular
-values ``sqrt(s**2 + damping)``. The factors ``s / (s**2 + damping)`` are filter factors: they
-show the limits toward Gauss-Newton (``1 / s`` for small damping) and gradient descent
-(``s / damping`` for large damping). A trial after a rejection then needs only matrix-vector
-products, not a new decomposition.
+Each trial compares the actual cost reduction with the reduction predicted by the undamped
+linear model. The agreement ratio decides two things. A trial is accepted only when the cost
+decreases and the ratio exceeds a threshold. Poor agreement increases the damping, and good
+agreement decreases it. A rejected trial keeps the design and its linearization, so the next
+trial needs no new Jacobian.
 
-Rank deficiency means fewer independent rows or columns than the smaller matrix dimension.
-Normal equations multiply by J.T and can worsen numerical conditioning. Ill-conditioning means
-small input errors can cause large solution changes.
-Isotropic damping uses the same added curvature in every coordinate.
+Spectral steps. The singular value decomposition ``J_F = U diag(s) V.T`` of the free Jacobian
+gives each damped step in closed form, ``p_F = V diag(s / (s**2 + damping)) U.T (-r)``. This is
+the minimizer of the same augmented model, because ``[J_F; sqrt(damping) I]`` has the right
+singular vectors V and the singular values ``sqrt(s**2 + damping)``. The filter factors
+``s / (s**2 + damping)`` show the two limits: ``1 / s`` (Gauss-Newton) for small damping and
+``s / damping`` (gradient descent) for large damping. One decomposition then serves every trial
+of a linearization.
 
-Bounds: coordinates whose descent an active bound blocks keep ``p_i = 0``, and the damped model is
-solved on the free columns ``J_F``. The trial then removes outward components at active bounds and
-shortens the step along its ray to the first bound that it reaches, ``min(1, maximum_step)``.
-Coordinates that reach a bound within rounding are placed on it. The predicted reduction uses the
-step of the trial design that was actually evaluated, ``trial_point - x``. The undamped model
-decreases from ``t = 0`` to ``t = 1`` along the damped step, so the prediction stays positive along
-the shortened ray. Removing an outward component cannot remove descent: each removed term
-``g_i * p_i`` is nonnegative.
+Bounds. A coordinate whose descent an active bound blocks keeps ``p_i = 0``, and the damped
+model is solved on the free columns ``J_F``. The trial removes outward components at active
+bounds and shortens the step along its ray to the first bound. Coordinates that reach a bound
+within rounding are placed on it. Removing an outward component cannot remove descent, because
+each removed term ``g_i * p_i`` is at least 0. The predicted reduction uses the evaluated step
+``trial_point - x``. The undamped model decreases from ``t = 0`` to ``t = 1`` along the damped
+step, so the prediction stays positive along the shortened ray.
 
-``LeastSquaresProblem.evaluation_budget`` caps the residual callback rows, including the
-finite-difference probes; analytic Jacobian calls cost no row. A row that does not fit ends the
-run with ``MAX_EVALUATIONS`` at the last accepted design; a denied initial evaluation returns the
-initial design, objective NaN, and ``final_residuals=None``. No accounting boundary wraps the
-solver: its own evaluator counts the residual and Jacobian work and enforces the cap.
-``max_iterations`` limits the attempts. The result's ``elapsed_seconds`` is the wall-clock time of
-this solver loop.
+The stationarity test is that of the other gradient methods
+(:mod:`designoptpy.point.methods._gradient`), applied to ``g = J.T @ r``;
+:class:`~designoptpy.point.least_squares.LeastSquaresOptions` states it and the step-size stop
+rule. The solver has its own residual evaluator, which counts the work and enforces
+``LeastSquaresProblem.evaluation_budget``.
 
 Examples
 --------
@@ -100,30 +89,42 @@ from designoptpy.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LevenbergMarquardtOptions(LeastSquaresOptions):
-    """Configure Levenberg-Marquardt damping and inherited least-squares controls.
+    """Options of :func:`levenberg_marquardt`: the damping and the inherited least-squares fields.
 
-    The default initial_damping=1e-3 lies between minimum_damping=1e-15 and
-    maximum_damping=1e15. All three damping values must be positive and finite. If the agreement
-    ratio is below 0.25, the method multiplies damping by damping_increase, default 4. If the
-    ratio is above 0.75, it multiplies damping by damping_decrease, default 0.5. It clamps
-    damping to the configured limits. acceptance_threshold defaults to 1e-4 and must lie in
-    [0, 0.25). Rejected attempts at maximum damping stop without success. LeastSquaresOptions
-    supplies iteration, gradient, step, numerical Jacobian, and retention controls.
+    :class:`~designoptpy.point.least_squares.LeastSquaresOptions` documents the inherited
+    fields.
 
-    Damping penalizes squared step length in the residual linearization.
-    Larger damping restricts movement when the local model predicts the true cost poorly.
+    Attributes
+    ----------
+    initial_damping : float, default=1e-3
+        Damping of the first trial, positive and finite, with
+        ``minimum_damping <= initial_damping <= maximum_damping``.
+    minimum_damping : float, default=1e-15
+        Lower limit of the damping, positive and finite.
+    maximum_damping : float, default=1e15
+        Upper limit of the damping, positive and finite. A trial rejected at this damping stops
+        the run with NO_FEASIBLE_STEP.
+    damping_increase : float, default=4.0
+        Factor of the damping after an agreement ratio below 0.25, finite and above 1. The
+        result is limited to ``maximum_damping``.
+    damping_decrease : float, default=0.5
+        Factor of the damping after an agreement ratio above 0.75, in (0, 1). The result is
+        limited to ``minimum_damping``.
+    acceptance_threshold : float, default=1e-4
+        A trial with a cost decrease is accepted when its agreement ratio exceeds this value,
+        in [0, 0.25).
+    spectral_steps : bool, default=False
+        False solves the augmented model with ``lstsq`` for every trial. True decomposes the
+        free Jacobian once per linearization and forms each step with the filter factors (see
+        the module docstring), so a trial after a rejection costs only matrix-vector products.
+        Tradeoff: the step is the same in exact arithmetic, but its rounding differs. A
+        borderline acceptance or damping update can change, and at extreme scales or with
+        nearly dependent columns the results can differ beyond rounding.
 
-    ``spectral_steps`` (default False) selects how a damped step is solved. False solves the
-    augmented least-squares model ``[J_F; sqrt(damping) I] p ≈ [-r; 0]`` with ``lstsq`` for every
-    trial. True decomposes the free Jacobian once per linearization and forms each trial step
-    with the filter factors ``s / (s**2 + damping)``, so a trial after a rejection costs
-    matrix-vector products instead of a new decomposition. The filters use
-    ``(s / t) / t`` with ``t = hypot(s, sqrt(damping))``, so no square of a singular value is
-    formed. A component is zero when ``t <= eps * (n_residuals + n_free) * max(t)``, the rank
-    rule of ``lstsq`` on the augmented matrix. Tradeoff: the step is the same in exact
-    arithmetic, but its rounding differs, so a borderline acceptance or damping update can
-    change; at extreme scales or nearly dependent columns the results can differ beyond
-    rounding.
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type or a value outside its domain.
     """
 
     initial_damping: float = 1e-3
@@ -135,29 +136,7 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
     spectral_steps: bool = False
 
     def __post_init__(self) -> None:
-        """Validate inherited residual controls and the adaptive damping settings.
-
-        The method requires ordered positive damping limits and growth above one.
-        It requires contraction between zero and one.
-        These ranges let rejected trials increase stabilization and well-predicted trials reduce
-        it.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`LevenbergMarquardtOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this LevenbergMarquardtOptions instance in
-            place. It returns no value.
-
-        Raises
-        ------
-        TypeError
-            If inherited integer controls or policy objects have incompatible types.
-        ValueError
-            If inherited controls, damping, or agreement settings violate their declared limits.
-        """
+        """Validate the fields; the class docstrings state their domains."""
         _normalize_real_fields(self)
         LeastSquaresOptions.__post_init__(self)
         for name in ("initial_damping", "minimum_damping", "maximum_damping"):
@@ -179,19 +158,39 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LevenbergMarquardtIteration(GradientIteration):
-    """Record one damped residual trial and its cost-model agreement.
+    """One damped residual trial, its cost-model agreement, and the retained design.
 
-    residuals, jacobian, and gradient belong to starting_point. search_direction is the evaluated
-    trial step ``trial_point - starting_point``, after the bound projection and the shortening to
-    the box; point stores the accepted endpoint. step_size is one on acceptance and zero on
-    rejection; a rejected point equals its start. damping generated the trial, and next_damping
-    is the updated control. predicted_reduction uses the undamped residual model along the
-    evaluated trial step. actual_reduction and agreement_ratio use the true trial cost, including
-    rejected trials. jacobian_record is the finite-difference record of a Jacobian that this
-    iteration computed, with ``retain_derivative_records=True`` (its ``values[0]`` equals
-    jacobian); it is None otherwise, for an analytic Jacobian, and after a rejected trial, which
-    reuses the Jacobian of its unchanged design. The inherited gradient_record stays None,
-    because the gradient is ``J.T @ r``.
+    ``residuals``, ``jacobian``, and ``gradient`` belong to ``starting_point``.
+    ``search_direction`` is the evaluated trial step ``trial_point - starting_point``, after the
+    bound projection and the shortening to the box. ``step_size`` is 1 on acceptance and 0 on
+    rejection; a rejected ``point`` equals its start. The inherited ``gradient_record`` stays
+    None, because the gradient is ``J.T @ r``.
+
+    Attributes
+    ----------
+    residuals : FloatArray
+        Residual vector at ``starting_point``, shape (n_residuals,).
+    jacobian : FloatArray
+        Jacobian at ``starting_point``, shape (n_residuals, n_variables). Shape (0, 0) when
+        ``retain_derivatives`` is False.
+    trial_point, trial_objective : FloatArray, float
+        Evaluated trial design and its cost, also after a rejection.
+    damping, next_damping : float
+        Damping of this trial, and the damping after the agreement test.
+    predicted_reduction : float
+        Cost reduction of the undamped linear model along the evaluated trial step.
+    actual_reduction : float
+        Cost reduction at ``trial_point``.
+    agreement_ratio : float
+        ``actual_reduction / predicted_reduction``; ``-inf`` when the model predicts no positive
+        reduction.
+    step_accepted : bool
+        True when the trial became the retained design.
+    jacobian_record : DerivativeResult | None
+        Finite-difference record of a Jacobian that this trial computed, with
+        ``retain_derivative_records=True``; its ``values[0]`` equals ``jacobian``. None
+        otherwise, for an analytic Jacobian, and in a trial that follows a rejected one, which
+        reuses the Jacobian of the unchanged design.
     """
 
     residuals: FloatArray
@@ -217,13 +216,8 @@ class LevenbergMarquardtResult(LeastSquaresResult):
         Damping of the next trial: ``initial_damping`` when no trial completed, else
         ``next_damping`` of the last completed trial, also after STOPPED. A trial rejected at
         ``maximum_damping`` has ``next_damping == maximum_damping``. A budget denial or a
-        numerical stop inside a trial keeps the current damping, which is the ``next_damping``
-        of the previous trial. Independent of history retention.
-
-    Notes
-    -----
-    A separate result type keeps the damping off :class:`LeastSquaresResult`, where it would be a
-    constant field for Gauss-Newton.
+        numerical stop inside a trial keeps the damping of that trial. Independent of history
+        retention.
     """
 
     final_damping: float
@@ -234,44 +228,28 @@ def levenberg_marquardt(
 ) -> LevenbergMarquardtResult:
     """Minimize half the squared residual norm with adaptive Levenberg-Marquardt damping.
 
-    The method uses the supplied options or their defaults and the problem's analytic or
-    numerical residual Jacobian. It solves an augmented least-squares model on the free
-    coordinates to penalize long steps without forming normal equations, and keeps the trial
-    inside the box. It accepts only a decreasing trial with sufficient actual-to-predicted
-    agreement. It returns the retained endpoint, residuals, counts, and accepted and rejected
-    model records. Convergence requires a sufficiently small projected residual gradient.
-
-    Each pass tests ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)`` before its trial,
-    with ``pg`` the projected gradient of ``J.T @ r``. Only an accepted trial needs a new
-    Jacobian. A small trial step (``step_tolerance``) requests one more pass, also after the last
-    permitted trial, so the test runs at the resulting design; a failed test reports ``STALLED``.
-    A trial rejected at ``maximum_damping`` reports ``NO_FEASIBLE_STEP``. Without these stops the
-    run ends with ``MAX_ITERATIONS`` after the last permitted trial and evaluates no further
-    Jacobian.
-
-    Damping adds a penalty on squared step length to the linear residual model. This stabilization
-    by an added penalty is regularization.
-    The added identity rows produce that penalty without multiplying J.T by J.
-    Larger damping therefore restricts movement more strongly.
+    The module docstring explains the method and its limits. Status meanings are on
+    :class:`~designoptpy.point.OptimizationStatus`. Without a stop, the run ends with
+    MAX_ITERATIONS after the last permitted trial and evaluates no further Jacobian; a small
+    last step still gets its stationarity pass.
 
     Parameters
     ----------
     problem : LeastSquaresProblem
-        Explicit residual model, optional analytic Jacobian, optional ``bounds`` (outward
-        infinite limits allowed), and optional ``evaluation_budget`` on the residual rows.
+        Residual model with one initial design, optional analytic Jacobian, optional bounds
+        (outward infinite limits allowed), and optional residual row budget.
     options : LevenbergMarquardtOptions | None
-        Residual-gradient convergence, numerical differentiation, damping, and history controls.
+        Solver controls; None uses the defaults.
 
     Returns
     -------
     LevenbergMarquardtResult
-        Residual vector and half-squared cost, callback counts, elapsed time, and read-only
-        model-agreement records for all retained accepted or rejected attempts. Status
-        ``CONVERGED`` (the only success), ``STALLED``, ``NO_FEASIBLE_STEP``, ``MAX_ITERATIONS``,
-        ``MAX_EVALUATIONS`` (a denied residual row; the last accepted design and its residuals
-        stay, and a denied initial evaluation gives objective NaN and ``final_residuals=None``),
-        ``STOPPED``, or ``NUMERICAL_ERROR``. ``final_damping`` is the damping of the next trial,
-        and ``gradient_norm`` the stationarity measure at ``point`` or None.
+        Final design and residuals, cost, status, counts, wall-clock ``elapsed_seconds`` of the
+        solver loop, ``final_damping``, and the retained :class:`LevenbergMarquardtIteration`
+        records, accepted and rejected. The status is CONVERGED (the only success), STALLED,
+        NO_FEASIBLE_STEP (a trial rejected at ``maximum_damping``), MAX_ITERATIONS,
+        MAX_EVALUATIONS, STOPPED, or NUMERICAL_ERROR (an overflowed gradient or a step that is
+        not finite).
 
     Raises
     ------
@@ -475,15 +453,13 @@ def _spectral_step(
     damping: float,
     row_count: int,
 ) -> FloatArray:
-    """Return the damped least-squares step from the singular-value decomposition of J_F.
+    """Return the spectral damped step on the free coordinates (see the module docstring).
 
-    The step ``p = V diag(s / (s**2 + damping)) U.T (-r)`` minimizes
-    ``||J_F p + r||**2 + damping ||p||**2``. The singular values of the augmented matrix
-    ``[J_F; sqrt(damping) I]`` are ``t = hypot(s, sqrt(damping))``, so each filter factor is
-    ``(s / t) / t``: two divisions with quotients at most one in size, without a square that
-    can overflow or underflow. A component whose ``t`` is at most
-    ``eps * (row_count + n_free) * max(t)`` is set to zero, as ``numpy.linalg.lstsq`` with
-    ``rcond=None`` does for the augmented matrix.
+    The singular values of the augmented matrix ``[J_F; sqrt(damping) I]`` are
+    ``t = hypot(s, sqrt(damping))``, so each filter factor is ``(s / t) / t``: two divisions
+    with quotients at most one in size, without a square that can overflow or underflow. A
+    component whose ``t`` is at most ``eps * (row_count + n_free) * max(t)`` is set to zero, as
+    ``numpy.linalg.lstsq`` with ``rcond=None`` does for the augmented matrix.
 
     Parameters
     ----------

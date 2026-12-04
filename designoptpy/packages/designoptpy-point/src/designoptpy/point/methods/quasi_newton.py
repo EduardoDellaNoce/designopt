@@ -1,48 +1,33 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Minimize a bounded scalar objective with an inverse-Hessian approximation.
+"""Bounded quasi-Newton (BFGS) minimization of a scalar objective.
 
-The solver starts from one continuous design and returns the final design, status, counts, and
-retained transitions. It uses the Broyden-Fletcher-Goldfarb-Shanno (BFGS) update to estimate inverse
-curvature from successive gradients and displacements. If a curvature or finiteness check fails, it
-keeps the preceding matrix. Bounds can be infinite.
+A Newton step uses the Hessian, the matrix of second derivatives. A quasi-Newton method instead
+builds an approximation H of the inverse Hessian from gradient changes, so it needs only first
+derivatives. The Broyden-Fletcher-Goldfarb-Shanno (BFGS) update makes H satisfy the inverse
+secant relation ``H @ y = s`` for the last displacement ``s = x_k - x_(k-1)`` and gradient change
+``y = g_k - g_(k-1)``:
 
-The method starts with H_0 = I. At later iterates it forms s = x_k - x_(k-1) and
-y = g_k - g_(k-1). The shared bfgs_inverse_update computes
-H_k = (I-rho*s*y.T) H_(k-1) (I-rho*y*s.T) + rho*s*s.T,
-where rho = 1/(y.T s), only when the curvature and finiteness guards pass.
-The update approximates the inverse secant relation without calculating a Hessian at every
-iteration.
+``H_k = (I - rho s y.T) H_(k-1) (I - rho y s.T) + rho s s.T``, with ``rho = 1 / (y.T s)``.
+
+The method starts with ``H_0 = I``. The update keeps H positive definite only when the curvature
+``s.T y`` is positive, so :func:`~designoptpy.point.differentiation.bfgs_inverse_update` skips
+it when a curvature or finiteness guard fails and keeps the previous matrix. Near a minimum with
+a positive definite Hessian, the convergence is typically superlinear. The dense matrix costs
+``O(n**2)`` memory for n variables; limited-memory BFGS avoids it.
 
 At active bounds the step solves the curvature system on the free coordinates only. The free set
-F holds the coordinates that are not blocked (at a bound with the negative gradient pointing out)
-and not fixed; A holds the others. The direction is d_F = -S @ g_F and d_A = 0, with the Schur
-complement S = H_FF - H_FA @ inv(H_AA) @ H_AF of the inverse approximation H. S equals
-inv(B_FF) for the Hessian approximation B = inv(H), so d_F minimizes the quadratic model with the
-active coordinates fixed: the projected-Newton step of Bertsekas. A full product -H @ g would
-carry the blocked gradient into the free coordinates through the off-diagonal curvature. Without
-an active bound, d = -H @ g. If the projected direction is not a descent direction, the shared
-safeguard uses the projected negative gradient and keeps H.
+F holds the coordinates that are neither blocked nor fixed; the active set A holds the others.
+The direction is ``d_F = -S @ g_F`` and ``d_A = 0``, with the Schur complement
+``S = H_FF - H_FA @ inv(H_AA) @ H_AF``. S equals ``inv(B_FF)`` for the Hessian approximation
+``B = inv(H)``, so ``d_F`` minimizes the quadratic model with the active coordinates fixed: the
+projected-Newton step of Bertsekas. The full product ``-H @ g`` would instead carry the blocked
+gradient into the free coordinates through the off-diagonal curvature.
 
-The solver optionally normalizes the direction and applies bounded golden-section search.
-Normalization preserves finite nonzero directions independently of objective scale. After every
-gradient evaluation, before the line search, the solver reports CONVERGED when the projected
-gradient norm is at most gradient_tolerance * max(1, ||pg_0||_inf). Absolute objective change is
-the default stopping test. It measures progress, not stationarity. When it fires, the next pass
-decides the status by the stationarity test: CONVERGED, otherwise STALLED, which is not a
-success.
-
-A rejected line search keeps the current design and reports NO_FEASIBLE_STEP. An accepted step
-that cannot change stored coordinates reports NO_REPRESENTABLE_PROGRESS, without claiming
-convergence. A budget denial reports MAX_EVALUATIONS at the last accepted design. Gradients
-differentiate the ObjectiveEvaluator scalar, including configured constraint terms. Each retained
-record describes the transition from starting_point to point. inverse_hessian is the matrix used
-to form the direction. update_applied is None when no update was attempted, False when rejected,
-and True when applied.
-
-The inverse secant relation is H @ y = s.
-It matches observed gradient change y to the corresponding displacement s.
+The bound handling, the stationarity test, the stop rule, and the descent fallback are shared
+with the other gradient methods; :mod:`designoptpy.point.methods._gradient` explains them. The
+descent fallback keeps H unchanged.
 
 Examples
 --------
@@ -61,8 +46,6 @@ True
 True
 >>> np.allclose(first.gradient, [-2.0], atol=1e-5)
 True
-
-Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -110,22 +93,17 @@ from designoptpy.point.results import (
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class QuasiNewtonIteration(GradientIteration):
-    """Gradient iteration carrying an inverse-Hessian approximation.
-
-    The record describes one transition and the inverse-curvature matrix used for its
-    direction. Broyden-Fletcher-Goldfarb-Shanno (BFGS) update acceptance and the shared descent
-    fallback (``descent_fallback``) are recorded independently.
+    """Gradient iteration with the inverse-Hessian approximation of its direction.
 
     Attributes
     ----------
     inverse_hessian : FloatArray
-        Approximation used to form this step's direction, shape (n_variables,
-        n_variables), after any update. The reduced step uses its free-coordinate Schur
-        complement.
+        Approximation after this iteration's update, shape (n_variables, n_variables); the
+        direction uses its free-coordinate Schur complement. Shape (0, 0) when
+        ``LocalOptions.retain_derivatives`` is False.
     update_applied : bool | None
-        ``None`` on the first step, ``True`` when the preceding displacement
-        passed the BFGS curvature and finiteness guards, or ``False`` when the update was
-        skipped.
+        None on the first step, which has no update. True when the previous displacement passed
+        the BFGS curvature and finiteness guards; False when the update was skipped.
     """
 
     inverse_hessian: FloatArray
@@ -133,13 +111,7 @@ class QuasiNewtonIteration(GradientIteration):
 
 
 def _reduced_inverse(inverse_hessian: FloatArray, free: BoolArray) -> FloatArray:
-    """Return the free-coordinate inverse curvature with the active coordinates fixed.
-
-    The function returns the Schur complement ``H_FF - H_FA @ inv(H_AA) @ H_AF`` of the inverse
-    approximation H, where F holds the free and A the active coordinates. For the Hessian
-    approximation ``B = inv(H)``, block inversion gives ``inv(B_FF)`` equal to this complement.
-    The product with ``-g_F`` therefore minimizes the quadratic model over the free
-    coordinates.
+    """Return the Schur complement ``H_FF - H_FA @ inv(H_AA) @ H_AF`` (see the module docstring).
 
     Parameters
     ----------
@@ -173,64 +145,36 @@ def quasi_newton(
     gradient_function: GradientFunction | None = None,
     convergence_function: ConvergenceFunction | None = None,
 ) -> GradientOptimizationResult:
-    """Minimize a bounded problem using a guarded inverse-BFGS method.
+    """Minimize a bounded problem with the guarded inverse BFGS method.
 
-    The method uses one initial continuous design; bounds can be finite or outward infinite.
-    After each gradient evaluation the solver tests stationarity first: CONVERGED when the projected
-    gradient norm is at most ``options.gradient_tolerance * max(1, ||pg_0||_inf)``. Otherwise the
-    Broyden-Fletcher-Goldfarb-Shanno (BFGS) update estimates inverse curvature from gradient
-    differences, and the direction solves the reduced curvature system on the free coordinates.
-    The shared descent safeguard keeps a usable direction before the bounded line search. When
-    the stop rule fires, the next pass decides the status by the stationarity test: CONVERGED,
-    otherwise STALLED. A rejected line search keeps the current design and gives
-    NO_FEASIBLE_STEP. A budget denial gives MAX_EVALUATIONS at the last accepted design.
-
-    The inverse secant relation matches gradient change to design displacement. The reduced step
-    fixes the active coordinates and minimizes the quadratic model over the free ones, so the
-    unit step stays meaningful at active bounds. The projected gradient, with blocked components
-    zero, measures the first-order descent that the bounds still permit; its infinity norm is
-    zero at a first-order stationary point.
+    The module docstring explains the method and its limits. Status meanings are on
+    :class:`~designoptpy.point.OptimizationStatus`.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
+        Continuous problem with one initial design. Bounds can be finite or outward infinite.
     options : LocalOptions | None
-        Evaluation, line-search, stop-rule, stationarity, finite-difference, curvature, and
-        iteration controls; :class:`LocalOptions` defaults are used when omitted.
+        Solver controls; None uses the :class:`LocalOptions` defaults.
     line_search : LineSearch | None
-        Optional ``(scalar, point, direction, maximum_step, *, starting_value,
-        directional_derivative) -> LineSearchResult`` callback (:class:`LineSearch`). The solver
-        passes the current scalar as ``starting_value`` and ``gradient @ direction`` as
-        ``directional_derivative``, so an Armijo search such as
-        ``functools.partial(backtracking_search, bounds=problem.bounds)`` evaluates only its
-        trials. The callback must treat point and direction as read-only design vectors.
-        It returns a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite
-        on an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
-        the solver keeps the current design and stops with NO_FEASIBLE_STEP.
+        Optional search callback (:class:`LineSearch`). None uses golden-section search with
+        ``options.line_search``.
     gradient_function : GradientFunction | None
-        Optional ``(scalar, copied_point) -> gradient`` callback.
-        The callback differentiates the complete evaluator scalar, including configured
-        scalarization and constraint terms. It returns one finite real component
-        per design variable; the method flattens the result to shape ``(n_variables,)``.
-        If omitted, the method uses bound-aware finite differences.
+        Optional gradient callback (:data:`GradientFunction`). None uses bound-aware finite
+        differences.
     convergence_function : ConvergenceFunction | None
-        Optional ``(state) -> bool`` stop rule that replaces the objective-change rule.
-        ``state`` is a :class:`~designoptpy.point.ConvergenceState` with the iteration (from
-        one), the accepted design ``point`` and the design ``starting_point`` before the
-        iteration, their evaluator scalars, ``tolerance=options.objective_tolerance``, and
-        ``constraints=None``. The rule runs only after a changed endpoint. A true return value
-        requests a stop. The stationarity test of the next pass then decides between CONVERGED
-        and STALLED. The final feasibility check can override that decision.
+        Optional ``(state) -> bool`` rule that replaces the objective-change stop rule. It
+        receives a :class:`~designoptpy.point.ConvergenceState` with
+        ``tolerance=options.objective_tolerance`` and ``constraints=None``, only after a step
+        that moved the design. A True return requests the stationarity pass.
 
     Returns
     -------
     GradientOptimizationResult
-        Final design/objective, termination status, evaluation counts, and
-        inverse-Hessian update history. ``counts.gradient`` includes the stationarity
-        gradient of the pass after the stop rule fires. ``success`` is true only for
-        CONVERGED at a feasible design. When the budget denies the initial evaluation, the
-        result holds the initial design with a NaN objective and MAX_EVALUATIONS.
+        Final design, status, counts, and the retained :class:`QuasiNewtonIteration` records.
+        ``counts.gradient`` includes the gradient of the stationarity pass. When the budget
+        denies the initial evaluation, the result holds the initial design with a NaN
+        objective.
     """
 
     options = LocalOptions() if options is None else options

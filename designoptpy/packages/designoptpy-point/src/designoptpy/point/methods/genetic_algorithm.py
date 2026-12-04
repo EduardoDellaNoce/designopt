@@ -1,68 +1,44 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Minimize a bounded scalar with genetic selection, crossover, mutation, and survivor selection.
+"""Genetic algorithm: fitness-weighted selection, crossover, mutation, and survivor selection.
 
-The function preserves valid initial population rows and samples missing rows. An initial matrix
-with shape (0, n_variables) requests a fully generated population. It returns the best observed
-design, initial and final populations, counts, stopping evidence, and generation history. The
-default operators are normalized_fitness, roulette_wheel_selection, heuristic_crossover, and
-uniform_mutation. The function projects crossover offspring and mutated candidates to the design
-domain. It clips each coordinate to the box (the Euclidean projection onto the box) and rounds
-integer coordinates to integers inside their bounds. The mutation callback receives only the
-selected rows. A generation without selected rows does not call it.
+A genetic algorithm changes a population of designs by operators that imitate inheritance. The
+shared population rules (comparison of designs, convergence, objective skip, and exact-design
+reuse) are in :mod:`designoptpy.point.methods.population`, and the result signals in
+:class:`~designoptpy.point.PopulationOptimizationResult`. Each generation runs these steps:
 
-Fitness converts minimization objectives into selection weights. Selection produces parent pairs,
-crossover combines parents, and mutation changes selected coordinates. Rows produced by crossover
-or mutation are new proposals. A new proposal that exactly repeats a current population row, for
-example the unmutated copy of its better parent after heuristic crossover, reuses that row's known
-objective value; only the other new proposals are evaluated. This default rule compares with the
-current population only: equal proposals of one generation and designs of earlier generations are
-evaluated again. ``reuse_evaluated_designs=True`` widens the rule to every design of the run: an
-exact-design store evaluates only the new distinct proposals of a generation and serves the others
-from their first observation (see :mod:`designoptpy.point.methods.population`). A proposal
-replaces its corresponding member if it ranks before the member or the member age exceeds
-maximum_population_age. The function tracks the best design separately, so an age replacement
-cannot lose the reported incumbent (best candidate so far). The default criterion compares the
-current population's objective range (one member: the change of the best objective). Small
-population spread can occur before the relevant region is explored and does not certify global
-optimality. A population with an infeasible member does not converge. A fixed box stops after the
-initial evaluation, with zero generations.
-
-Selection compares designs by the default ``constraint_selection="feasible-first"`` rule of
-:mod:`designoptpy.point.methods.population`, or by the scalar merit under ``"scalar-merit"``. A
-feasible design ranks before an infeasible one. Feasible pairs compare the objective. Infeasible
-pairs compare the largest constraint excess, then the objective. While a member is infeasible,
-the default fitness uses rank weights: the best of n members weighs n and the worst weighs 1.
-These weights need no penalty factor, which would mix constraint and objective units. Age
-replacement cannot turn a feasible member into an infeasible one.
+1. Fitness: ``fitness_function`` converts the objectives into nonnegative selection weights.
+   While a member is infeasible, the default fitness is replaced by rank weights: the best of n
+   members weighs n and the worst weighs 1. Rank weights need no penalty factor, which would mix
+   constraint and objective units.
+2. Selection: ``selection_function`` draws parent couples from the weights.
+3. Crossover: each couple produces two children with probability ``crossover_rate``. Couple k
+   writes its children into population rows 2k and 2k + 1. A row without a child keeps its
+   member.
+4. Mutation: each row mutates with probability ``mutation_rate``. Crossover and mutation results
+   are projected to the domain: clipped to the box and rounded at integer coordinates.
+5. Survivor selection: the row after crossover and mutation (the proposal) replaces the member
+   of its row when it ranks strictly before that member, or when the member is older than
+   ``maximum_population_age``.
 
 Age rule. Every member age grows by one in each generation. A replacement by a new proposal resets
-the age to one; a replacement by an unchanged row keeps the grown age. Thus an expired member that
-received no new proposal stays expired and accepts its next new proposal, whatever its objective.
-The age limit is therefore the maximum number of generations a member survives unchanged.
+the age to one; a replacement by an unchanged row keeps the grown age. An expired member therefore
+stays expired and accepts its next new proposal, whatever its objective. Age alone cannot replace
+a feasible member with an infeasible proposal. The age limit lets a worse proposal replace a
+member that stayed unchanged for too long, so the population keeps changing. The incumbent (best
+design so far) is tracked separately, so an age replacement cannot lose it.
 
-Assumptions and limits. Reusing a known value assumes a deterministic objective: the same design
-always returns the same value. The reuse changes no design, value, or random draw of a
-deterministic run and lowers the objective row count. A noisy objective gets no fresh sample for an
-exact copy. The default fitness gives zero selection weight to a positive-infinity objective, the
-mark of a barrier-rejected design, and normalizes the finite values only. If no member has a finite
-objective, no selection weight exists and the run stops before the next generation with status
-NO_FINITE_CANDIDATE (success False). This status names the stop reason only. An age replacement can
-make every member infinite after a finite incumbent was found. The run then returns that finite
-incumbent with this status. The iteration limit did not end such a run, so MAX_ITERATIONS would be
-false. The status is also NO_FINITE_CANDIDATE whenever the incumbent has no finite objective, for
-example with max_iterations=0. With ``skip_infeasible_objectives=True`` an infeasible member has
-no evaluated objective. The stop test then reads only the evaluated (feasible) members, so a
-population without a feasible member continues and ranks by excess. An infeasible incumbent keeps
-the unavailable value positive infinity and the stop reason of the loop.
+Value reuse. A new proposal (a crossover or mutation row) that exactly repeats a current member
+takes the known value of that member. An example is the unmutated copy of the better parent after
+heuristic crossover. This assumes a deterministic objective. It then changes no design, value,
+or random draw and lowers the objective row count. A noisy objective gets no new sample for an
+exact copy. Equal proposals of one
+generation and designs of earlier generations are evaluated again, unless
+``reuse_evaluated_designs`` is set.
 
-GeneticIteration separates parent fitness and indices, crossover offspring,
-mutated candidates, reused objective values, and final survivors.
-Design matrices have shape (population_size, n_variables).
-Masks select individuals, and parent_indices contains one row per couple.
-These fields describe successive stages rather than one simultaneous population
-state.
+Positive infinity marks a design that a barrier rejected. The default fitness gives it zero weight
+and normalizes only the finite values, so a rejected value cannot distort the other weights.
 
 Examples
 --------
@@ -81,8 +57,6 @@ True
 >>> first_generation = result.history[0]
 >>> bool(np.all(problem.bounds.contains(first_generation.population)))
 True
-
-Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -134,28 +108,20 @@ from designoptpy.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class GeneticAlgorithmOptions(PopulationOptions):
-    """Configure genetic variation and population replacement age.
+    """Options of :func:`genetic_algorithm`.
 
-    The default crossover_rate=1 applies crossover to every selected pair, and mutation_rate=0.5
-    selects individual rows for mutation. maximum_population_age=10 allows forced replacement after
-    the member age exceeds ten. Inherited PopulationOptions supplies 40 members, 100 generations,
-    population_tolerance=1e-5, evaluation policy, random generator ``rng``, and retention controls.
-    Rates choose attempted variation; rank and age comparisons decide which candidates survive.
+    The class inherits the fields of :class:`~designoptpy.point.PopulationOptions`. The rates set
+    how often a variation is attempted; rank and age comparisons decide which rows survive.
 
     Attributes
     ----------
-    crossover_rate : float
-        Probability that a pair of parents produces offspring by crossover
-        rather than being copied through unchanged.
-    mutation_rate : float
-        Per-individual probability of random mutation applied to offspring.
-    maximum_population_age : int
-        Maximum number of generations a member may survive unchanged, default 10. A nonnegative
-        integer. Each generation adds one to every age. A member whose age exceeds this limit
-        accepts the proposal of its row whatever its objective, unless the member is feasible and
-        the proposal is not. Acceptance of a new crossover or
-        mutation row resets the age to one; acceptance of an unchanged row keeps the grown age,
-        so the member stays expired until a new proposal replaces it.
+    crossover_rate : float, default=1.0
+        Probability in [0, 1] that a selected couple produces two crossover children.
+    mutation_rate : float, default=0.5
+        Probability in [0, 1] that a row is mutated after crossover.
+    maximum_population_age : int, default=10
+        Largest number of generations that a member survives unchanged, at least 0.
+        The module docstring states the age rule.
     """
 
     crossover_rate: float = 1.0
@@ -163,26 +129,7 @@ class GeneticAlgorithmOptions(PopulationOptions):
     maximum_population_age: int = 10
 
     def __post_init__(self) -> None:
-        """Validate variation probabilities and the integer replacement-age limit.
-
-        The method checks inherited population controls and freezes the configuration.
-        Probability bounds define valid variation decisions.
-        The age limit controls forced replacement.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`GeneticAlgorithmOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this GeneticAlgorithmOptions instance in place.
-            It returns no value.
-
-        Raises
-        ------
-        TypeError, ValueError
-            A population or genetic control has an unsupported type or value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         PopulationOptions.__post_init__(self)
         if not 0.0 <= self.crossover_rate <= 1.0:
@@ -195,49 +142,44 @@ class GeneticAlgorithmOptions(PopulationOptions):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class GeneticIteration(PopulationIteration):
-    """Record the genetic operators and replacement decisions for one generation.
+    """One generation of the genetic algorithm, stage by stage.
 
-    Fitness and parent indices describe the starting population.
-    offspring and mutated contain projected intermediate designs.
-    survivor_is_new selects replacements, including age-driven replacements that
-    need not improve the objective.
-    population and population_age describe the survivors.
-    point remains the best design observed across the full run.
+    The fields follow the stages of a generation, so they do not describe one population state.
+    ``fitness`` and ``parent_indices`` refer to ``starting_population``. ``population`` and
+    ``population_age`` hold the survivors. ``point`` is the best design of the whole run.
 
     Attributes
     ----------
     fitness : FloatArray
-        Parent-population fitness before selection, shape (n_population,).
+        Fitness of the starting population, shape (n_population,).
     parent_indices : IntArray
-        Indices into the parent population, shape (n_couples, 2).
+        Rows of the starting population, one couple per row, shape (n_couples, 2).
     crossover_factors : FloatArray
-        Random crossover decision values, one per selected couple.
+        Uniform draws compared with ``crossover_rate``, one per couple.
     crossover_is_offspring : BoolArray
-        Per-individual mask identifying rows produced by crossover.
+        Rows produced by crossover, shape (n_population,).
     offspring : FloatArray
         Projected designs after crossover and before mutation, shape (n_population, n_variables).
     mutation_factors : FloatArray
-        Random mutation decision values, one per individual.
+        Uniform draws compared with ``mutation_rate``, one per row.
     mutation_is_mutated : BoolArray
-        Per-individual mask selecting offspring for mutation.
+        Rows selected for mutation, shape (n_population,).
     mutated : FloatArray
-        Projected candidate designs after mutation, before survivor selection.
+        Projected proposals after mutation, before survivor selection.
     evaluation_is_reused : BoolArray
-        Per-individual mask of new crossover or mutation rows that reuse a known objective value
-        instead of a new evaluation. By default such a row exactly repeats a current population
-        row. With ``reuse_evaluated_designs=True`` it exactly repeats a design that the run
-        evaluated before, also an earlier row of the same generation.
+        New crossover or mutation rows that took a known value instead of a new evaluation. By
+        default such a row exactly repeats a current member. With ``reuse_evaluated_designs=True``
+        it repeats any design that the run evaluated before, also an earlier row of this generation.
     survivor_is_new : BoolArray
-        Per-individual mask of accepted replacements, including age replacements.
+        Rows whose proposal replaced the member, age replacements included.
     population_age : IntArray
-        Survivor ages after selection. A member replaced by a new crossover or mutation row has
-        age one; every other member keeps its age grown by one.
+        Survivor ages. A member replaced by a new crossover or mutation row has age one; every other
+        member keeps its age grown by one.
     evaluation_origin : IntArray | None
-        With ``reuse_evaluated_designs=True``: generation and row of the observation of each
-        new crossover or mutation row, shape (n_population, 2). Generation 0 is the initial
-        population; in a later generation the row indexes ``mutated``. A row evaluated in this
-        generation names this generation and its own row. An unchanged row requests no
-        observation and holds (-1, -1). None when the run kept no store (the default).
+        With ``reuse_evaluated_designs=True``: generation and row of the observation of each new
+        crossover or mutation row, shape (n_population, 2). Generation 0 is the initial population;
+        in a later generation the row indexes ``mutated``. A row evaluated in this generation names
+        this generation and its own row. An unchanged row holds (-1, -1). None without the store.
     """
 
     fitness: FloatArray
@@ -267,42 +209,38 @@ MutationFunction = Callable[..., FloatArray]
 
 
 def normalized_fitness(objectives: ArrayLike, *, exponent: float = 1.0) -> FloatArray:
-    """Convert minimization objectives to nonnegative normalized selection weights.
+    """Convert minimization objectives to selection weights in [0, 1].
 
-    The function flattens the objective values. It gives zero fitness to positive infinity, the
-    mark of a barrier-rejected design. It normalizes the finite values only: it divides them by
-    their largest magnitude, then uses ``(1 - (f - f_min) / (f_max - f_min)) ** exponent``. The
-    best finite
-    objective maps to one and the worst to zero; equal finite values all map to one. Larger
-    exponents favor lower objectives more strongly; exponent zero gives every finite value the
-    same weight (uniform selection).
-
-    Dividing by the largest magnitude first keeps ``f_max - f_min`` inside the float64 range. The
-    weights use the current population range, so adding candidates can change the fitness of
-    existing candidates. Finite-only normalization keeps rejected values from corrupting the
-    weights of the searchable candidates.
+    The function divides the finite values by their largest magnitude, then returns
+    ``(1 - (f - f_min) / (f_max - f_min)) ** exponent``. The best finite objective maps to one and
+    the worst to zero; equal finite values all map to one. Positive infinity, the mark of a
+    barrier-rejected design, maps to zero.
 
     Parameters
     ----------
     objectives : array_like
-        Objective values, flattened to one value per individual: finite values or positive
-        infinity. At least one value must be finite.
+        Objective values, flattened to one value per individual: finite or positive infinity. At
+        least one value must be finite.
     exponent : float
-        Finite nonnegative power applied to the normalized fitness values, default 1. Values
-        above one increase selection pressure toward lower objectives, values between zero and
-        one flatten nonzero fitness differences, and zero gives equal weights.
+        Power of the normalized fitness, finite and at least 0, default 1. Values above one increase
+        the selection pressure toward lower objectives, values between zero and one flatten it, and
+        zero gives equal weights to the finite values.
 
     Returns
     -------
     FloatArray
-        Fitness vector in [0, 1] with shape ``(n_individuals,)``. The best finite objective maps
-        to one, the worst finite objective to zero, and positive infinity to zero.
+        Fitness in [0, 1], shape (n_individuals,).
 
     Raises
     ------
     ValueError
-        A value is NaN or negative infinity, no value is finite, or the exponent is negative or
-        not finite.
+        A value is NaN or negative infinity, no value is finite, or ``exponent`` is negative or not
+        finite.
+
+    Notes
+    -----
+    The first division keeps ``f_max - f_min`` inside the float64 range. The weights depend on the
+    current population range, so a new candidate can change the fitness of the others.
     """
 
     values = as_float_array(objectives, name="objectives").reshape(-1)
@@ -333,34 +271,35 @@ def roulette_wheel_selection(
     *,
     number_of_couples: int | float | None = None,
 ) -> IndexArray:
-    """Draw fitness-weighted parent pairs with distinct members within each pair.
+    """Draw fitness-weighted parent couples with two distinct members in each couple.
 
-    The function requires finite nonnegative vector weights with a positive sum and a NumPy random
-    Generator. It uses half the population size, rounded down, when number_of_couples is omitted.
-    Otherwise, it rounds the finite nonnegative scalar down to an integer count. It draws the first
-    member from all weights, then excludes it from the second draw. If remaining weights sum to
-    zero, it samples the other members uniformly. Different pairs can repeat the same members. The
-    function rescales by the largest weight before normalization to prevent sum overflow. Common
-    positive weight scaling therefore preserves selection probabilities.
+    The first member of a couple is drawn with probability proportional to its weight. The second is
+    drawn the same way from the other members, or uniformly when their weights sum to zero.
+    Different couples can repeat members. The weights are divided by their largest value first, so
+    the sum cannot overflow and a common positive scaling keeps the probabilities.
 
     Parameters
     ----------
     fitness : FloatArray
-        One-dimensional, finite, nonnegative selection weights, one per
-        individual. At least one weight must be positive.
+        Selection weights, one per individual: a finite real vector, at least 0, with at least one
+        positive weight.
     rng : Generator
-        NumPy Generator of the run, supplying parent-selection draws. An integer seed is not
-        accepted here: the algorithm calls the operator once per generation, and a seed would
-        repeat the same draws in every generation.
+        Random generator of the run. A seed is not accepted: the algorithm calls the operator once
+        per generation, and a seed would repeat the same draws in every generation.
     number_of_couples : int | float | None
-        Finite nonnegative count rounded down to complete parent pairs.
-        If omitted, the function uses half the population size rounded down.
+        Number of couples, finite and at least 0, rounded down. None uses half the population size,
+        rounded down.
 
     Returns
     -------
     IndexArray
-        Zero-based (first index is 0) parent indices with shape ``(number_of_couples, 2)``.
-        Parents are distinct within each row; rows are sampled independently.
+        Zero-based parent indices, shape (number_of_couples, 2).
+
+    Raises
+    ------
+    ValueError
+        ``fitness`` is not a finite real vector at least 0 with a positive weight,
+        ``number_of_couples`` is invalid, or a couple is requested from fewer than two individuals.
     """
 
     raw_values = np.asarray(fitness)
@@ -422,29 +361,30 @@ def heuristic_crossover(
 ) -> tuple[FloatArray, FloatArray]:
     """Copy the fitter parent and extrapolate a second child away from the worse parent.
 
-    The function requires equal finite paired parent matrices and one finite fitness value per
-    parent row. On equal fitness, it selects parent_two as the better parent. It draws one uniform
-    extrapolation factor per pair. The extrapolated child can leave the parental box; the
-    optimizer separately projects its candidate designs.
+    The second child is ``better + r * (better - worse)`` with one uniform factor r in [0, 1) per
+    couple. On equal fitness, ``parent_two`` is the better parent. The extrapolated child can leave
+    the box; the optimizer projects it.
 
     Parameters
     ----------
-    parent_one : FloatArray
-        First parent matrix, shape ``(n_pairs, n_variables)``.
-    parent_two : FloatArray
-        Second parent matrix with the same shape and pair ordering.
+    parent_one, parent_two : FloatArray
+        Parent matrices of equal shape (n_pairs, n_variables), finite; row i of each forms couple i.
     rng : Generator
-        NumPy Generator of the run, supplying extrapolation factors.
-    fitness_one : FloatArray
-        Fitness vector for the first parents, shape ``(n_pairs,)``.
-    fitness_two : FloatArray
-        Fitness vector for the second parents, shape ``(n_pairs,)``.
+        Random generator of the extrapolation factors.
+    fitness_one, fitness_two : FloatArray
+        Finite fitness of each parent, shape (n_pairs,).
 
     Returns
     -------
     tuple[FloatArray, FloatArray]
-        Fitter-parent copies and extrapolated children, respectively, each
-        with the same shape and pair ordering as the parent matrices.
+        Copies of the fitter parents and the extrapolated children, each of shape (n_pairs,
+        n_variables), in couple order.
+
+    Raises
+    ------
+    ValueError
+        The parent matrices differ in shape or hold a non-finite value, or a fitness vector has
+        another shape or a non-finite value.
     """
 
     parent_one, parent_two = _paired_parents(parent_one, parent_two)
@@ -471,29 +411,22 @@ def heuristic_crossover(
 def uniform_mutation(
     parents: FloatArray, lower: FloatArray, upper: FloatArray, rng: Generator
 ) -> FloatArray:
-    """Replace one selected coordinate per parent row with a uniform bounded value.
-
-    The function copies the parent matrix and uses the supplied NumPy Generator for coordinate and
-    value draws. It returns the same shape and row order, and an empty parent matrix unchanged.
-    Uniform resampling explores a coordinate without using objective derivatives.
+    """Replace one random coordinate of each row with a uniform value inside its bounds.
 
     Parameters
     ----------
     parents : FloatArray
-        Parent matrix with one design per row with shape ``(n_parents, n_variables)``.
-    lower : FloatArray
-        Per-variable lower bounds.
-    upper : FloatArray
-        Per-variable upper bounds.
+        Rows to mutate, shape (n_parents, n_variables). The input is not changed.
+    lower, upper : FloatArray
+        Bounds of each variable, shape (n_variables,).
     rng : Generator
-        NumPy Generator of the run, supplying coordinate and bounded-value draws.
+        Random generator of the coordinate and value draws.
 
     Returns
     -------
     FloatArray
-        Mutated copy with the same shape and row order as ``parents``. Exactly
-        one randomly selected variable per nonempty row is resampled uniformly
-        between its corresponding bounds.
+        Mutated copy with the shape and row order of ``parents``. An empty matrix is returned
+        unchanged.
     """
 
     children = as_float_array(parents, name="parents").copy()
@@ -525,113 +458,85 @@ def genetic_algorithm(
     convergence_function: PopulationConvergence | None = None,
     convergence_options: Mapping[str, object] | None = None,
 ) -> PopulationOptimizationResult:
-    """Minimize a bounded scalar with configurable genetic operators and global-best evidence.
+    """Minimize a bounded scalar objective with a genetic algorithm.
 
-    The function uses valid initial rows, samples only missing population rows, and projects
-    designs to the problem domain. Each generation runs fitness, parent selection, crossover,
-    mutation, and age and rank survivor comparisons. The function calls mutation_function
-    only when at least one row is selected for mutation, as it calls crossover_function only for
-    selected pairs. The default operators draw no random values for an empty selection, so this
-    guard leaves their random stream unchanged. The function returns the best observed design,
-    initial and final populations, counts, status, and generation history. Population-spread
-    convergence measures agreement among current observations rather than global optimality.
+    The module docstring explains the generation steps and their limits.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem containing the objective, constraints, bounds, and initial design.
+        Objective, optional constraints, finite bounds, and at most ``population_size`` initial
+        designs. An initial matrix of shape (0, n_variables) requests a fully sampled population.
     options : GeneticAlgorithmOptions | None
-        Population and generation budgets, convergence tolerance, operator rates,
-        age limit, evaluation policy, and random generator ``rng``. If omitted, the function uses
-        :class:`GeneticAlgorithmOptions` defaults.
+        None uses ``GeneticAlgorithmOptions()``.
     fitness_function : FitnessFunction
-        Callback that converts the current objective vector into one fitness
-        value per individual. It receives ``fitness_options`` as keywords. The default
-        :func:`normalized_fitness` applies while every member is feasible; rank weights replace
-        it, and its ``fitness_options``, while a member is infeasible. A supplied function always
-        applies and receives only the objectives.
-        ``options.skip_infeasible_objectives`` requires the default function, because a
-        supplied function would receive unavailable values; another function raises
-        ValueError.
+        ``fitness_function(objectives, **fitness_options)`` returns one finite weight per member.
+        The default :func:`normalized_fitness` gives way to rank weights, and ignores
+        ``fitness_options``, while a member is infeasible. A supplied function always applies.
+        ``options.skip_infeasible_objectives`` requires the default, because a supplied function
+        would receive unavailable values.
     selection_function : SelectionFunction
-        Callback that receives the fitness vector, the run's random generator ``rng``, and
-        ``selection_options`` and returns zero-based (first index is 0) parent-index pairs.
+        ``selection_function(fitness, rng, **selection_options)`` returns zero-based parent couples,
+        shape (n_couples, 2).
     crossover_function : CrossoverFunction
-        Callback called as ``crossover_function(parent_one, parent_two, rng,
-        fitness_one=..., fitness_two=..., **crossover_options)``. It returns two child
-        matrices. ``fitness_one`` and ``fitness_two`` hold one parent fitness value per
-        pair. A callback that ignores them must still accept them.
+        ``crossover_function(parent_one, parent_two, rng, **keywords)`` returns two child matrices
+        of the parent shape. The keywords are ``fitness_one`` and ``fitness_two``, the fitness of
+        the parents, and ``crossover_options``. The function must accept the two fitness vectors,
+        also when it ignores them. It is called only when at least one couple is selected.
     mutation_function : MutationFunction
-        Callback that receives selected offspring, the variable bounds, the
-        run's random generator ``rng``, and ``mutation_options`` and returns mutated designs.
-        It receives at least one row; a generation without selected rows does not call it.
-    fitness_options : Mapping[str, object] | None
-        Dictionary-like named arguments forwarded to ``fitness_function``; omitted means no
-        extra arguments.
-    selection_options : Mapping[str, object] | None
-        Dictionary-like named arguments forwarded to ``selection_function``; omitted means
-        no extra arguments.
-    crossover_options : Mapping[str, object] | None
-        Dictionary-like named arguments forwarded to ``crossover_function``; omitted means
-        no extra arguments. The names ``fitness_one`` and ``fitness_two`` are reserved.
-    mutation_options : Mapping[str, object] | None
-        Dictionary-like named arguments forwarded to ``mutation_function``; omitted means no
-        extra arguments.
+        ``mutation_function(rows, lower, upper, rng, **mutation_options)`` returns the mutated rows.
+        It is called only when at least one row is selected for mutation.
+    fitness_options, selection_options : Mapping[str, object] | None
+        Keyword arguments of ``fitness_function`` and ``selection_function``, with string keys. None
+        passes none.
+    crossover_options, mutation_options : Mapping[str, object] | None
+        Keyword arguments of ``crossover_function`` and ``mutation_function``, with string keys.
+        None passes none. The names ``fitness_one`` and ``fitness_two`` are reserved in
+        ``crossover_options``.
     sampling_function : PopulationSampler | None
-        Optional ``(problem, missing_count, rng, sampling_options) -> samples``
-        callback. The function keeps supplied initial rows and requests only missing rows.
-        The callback returns finite real samples with shape ``(missing_count, n_variables)``.
-        The method projects all initial designs to box and integer restrictions.
-        If no rows are missing, the sampler is not called.
+        ``sampling_function(problem, n_missing, rng, sampling_options)`` returns finite rows for the
+        missing initial designs, shape (n_missing, n_variables). None draws uniform rows inside the
+        bounds. It is not called when no row is missing.
     sampling_options : Mapping[str, object] | None
-        Dictionary-like option names and values passed as the sampling callback's fourth positional
-        argument.
+        Fourth argument of ``sampling_function``. None passes an empty mapping.
     convergence_function : PopulationConvergence | None
-        Optional criterion called after each generation as
-        ``convergence_function(state, **convergence_options) -> bool``. ``state`` is a
-        read-only :class:`PopulationState` with the generation index, the current and
-        previous best designs and scalars, and the current and previous populations and
-        their scalars. A true return value requests convergence. Under
-        ``constraint_selection="feasible-first"``, a true value counts only when every member is
-        feasible. A convergence decision remains subject to final feasibility. If omitted, the
-        function compares the objective range of
-        the current population with ``options.population_tolerance``. A one-member population
-        has no range, so the default then compares successive best objectives with tolerance
-        1e-6 (the rule of :func:`best_objective_change`).
-        With ``options.skip_infeasible_objectives``, only the default criterion,
-        :func:`population_objective_range`, and :func:`best_objective_change` are accepted;
-        another criterion raises ValueError before any evaluation.
+        ``convergence_function(state, **convergence_options)`` returns True to request convergence
+        after a generation; ``state`` is a :class:`PopulationState`. None uses the default criterion
+        of :mod:`designoptpy.point.methods.population`. With ``options.skip_infeasible_objectives``,
+        only the default, :func:`population_objective_range`, and :func:`best_objective_change` are
+        accepted.
     convergence_options : Mapping[str, object] | None
-        Dictionary-like keyword arguments for ``convergence_function``. Omission passes no
-        keywords. The criterion does not receive the method's option record. Without
-        ``convergence_function``, the default criterion receives them. Its only option,
-        ``tolerance``, replaces ``population_tolerance`` or the 1e-6 change tolerance of one
-        member, and another name raises TypeError.
+        Keyword arguments of the criterion. The default criterion accepts only ``tolerance``, which
+        replaces ``population_tolerance`` (and the best-objective-change tolerance of one member).
 
     Returns
     -------
     PopulationOptimizationResult
-        Best design and objective, initial and final populations, and their objectives.
-        The result includes termination status, evaluation counts, and retained generation
-        records. ``status`` follows the result signals of
-        :mod:`designoptpy.point.methods.population`: CONVERGED requires the convergence test
-        and a feasible returned design; OBJECTIVE_THRESHOLD (``objective_threshold``) gives
-        success with a feasible returned design. When no member has a finite objective,
-        the run stops with status
-        NO_FINITE_CANDIDATE. The result keeps the incumbent, which is finite when an earlier
-        generation found a finite value. When
-        ``problem.evaluation_budget`` denies a proposal batch, the run stops with status
-        MAX_EVALUATIONS and keeps the last evaluated population; the denied generation has no
-        record. A denied initial population returns the first planned row with a NaN objective.
+        The incumbent, the initial and final populations, the counts, and the generation records.
+        :class:`~designoptpy.point.PopulationOptimizationResult` states the result signals.
+        NO_FINITE_CANDIDATE names a stop reason only: no evaluated member had a finite objective, so
+        no selection weight existed. An age replacement can make every member infinite after a
+        finite incumbent was found; the result then keeps that finite incumbent. The status is also
+        NO_FINITE_CANDIDATE whenever the incumbent has no finite objective, for example with
+        ``max_iterations=0``, unless ``skip_infeasible_objectives`` skipped its objective. A denied
+        generation has no record, and the final population is the last evaluated one.
+
+    Raises
+    ------
+    TypeError
+        An operator options argument is not a mapping with string keys, or the default criterion
+        receives another option than ``tolerance``.
+    ValueError
+        A bound is infinite, the initial designs exceed ``population_size``, an option combination
+        is not supported, an operator or the sampler returns another shape or a non-finite value,
+        or ``selection_function`` returns indices outside the population.
 
     Notes
     -----
-    This function has the attribute ``supports_infinite_objective = True``.
-    :func:`penalty_barrier` reads it to accept this solver in barrier mode. The default fitness
-    gives a positive-infinity member zero selection weight. A barrier subproblem has no
-    constraints, so survivor selection compares a proposal value with its member value, and an
-    infinite proposal never replaces a finite member by objective. A custom ``fitness_function``
-    must accept positive infinity to keep this
+    The attribute ``supports_infinite_objective = True`` lets :func:`penalty_barrier` use this
+    solver in barrier mode. A barrier subproblem has no constraints, so survivor selection compares
+    a proposal value with its member value, and an infinite proposal never replaces a finite member
+    by objective. A custom ``fitness_function`` must accept positive infinity to keep this
     capability.
     """
 
@@ -959,16 +864,12 @@ genetic_algorithm.supports_infinite_objective = True  # type: ignore[attr-define
 
 
 def inverse_fitness(objectives: ArrayLike) -> FloatArray:
-    """Return reciprocal fitness scaled by the smallest objective, ``min(f) / f``.
+    """Return the reciprocal fitness ``min(f) / f`` of strictly positive objectives.
 
-    Smaller objectives receive larger fitness, and the best objective receives fitness one. Fitness
-    is a nonnegative selection weight. An empty input returns an empty vector.
-
-    Roulette selection probabilities depend only on the ratios of the weights. Scaling every
-    reciprocal ``1 / f`` by the same positive factor ``min(f)`` therefore keeps the reciprocal
-    selection probabilities, and the values stay in (0, 1] instead of overflowing for very small
-    objectives. Zero and negative objectives have no meaningful reciprocal weight; they require
-    another fitness transform, for example :func:`normalized_fitness`.
+    The best objective gets fitness one. Roulette selection depends only on the ratios of the
+    weights, so the common factor ``min(f)`` keeps the probabilities of ``1 / f`` while it keeps the
+    values in (0, 1] instead of overflowing for small objectives. Zero and negative objectives have
+    no meaningful reciprocal weight; use :func:`normalized_fitness` for them.
 
     Parameters
     ----------
@@ -978,7 +879,7 @@ def inverse_fitness(objectives: ArrayLike) -> FloatArray:
     Returns
     -------
     FloatArray
-        Fitness vector in (0, 1] with shape ``(n_individuals,)``.
+        Fitness in (0, 1], shape (n_individuals,). An empty input gives an empty vector.
 
     Raises
     ------
@@ -1002,35 +903,30 @@ def arithmetic_crossover(
     fitness_one: FloatArray | None = None,
     fitness_two: FloatArray | None = None,
 ) -> tuple[FloatArray, FloatArray]:
-    """Return two complementary convex parent averages per pair.
+    """Return two complementary convex averages of each parent couple.
 
-    The function requires matching finite paired parent matrices and draws one uniform factor per
-    pair. It ignores the optional fitness arrays. Each offspring stays in the coordinate box
-    containing its two parents because its weights sum to one.
-
-    A convex average uses nonnegative weights that sum to one.
-    This keeps each coordinate between the corresponding parental values. Each factor has one
-    column, a singleton dimension. NumPy broadcasting reuses that factor across every coordinate
-    in the paired row.
+    With one uniform factor r in [0, 1) per couple, the children are ``r * a + (1 - r) * b`` and
+    ``r * b + (1 - r) * a``. The weights are nonnegative and sum to one, so each child coordinate
+    lies between the parent coordinates, and the child stays in the box of its parents.
 
     Parameters
     ----------
-    parent_one : FloatArray
-        First parent matrix, shape ``(n_pairs, n_variables)``.
-    parent_two : FloatArray
-        Second parent matrix with the same shape and pair ordering.
+    parent_one, parent_two : FloatArray
+        Parent matrices of equal shape (n_pairs, n_variables), finite.
     rng : Generator
-        NumPy Generator supplying one convex weight per pair.
-    fitness_one : FloatArray | None
-        Unused first-parent fitness array, accepted for the crossover interface.
-    fitness_two : FloatArray | None
-        Unused second-parent fitness array, accepted for the crossover interface.
+        Random generator of the factors.
+    fitness_one, fitness_two : FloatArray | None
+        Ignored.
 
     Returns
     -------
     tuple[FloatArray, FloatArray]
-        Two child matrices with the same shape and row ordering as the parent
-        matrices. Each paired row uses complementary convex weights.
+        Two child matrices of the parent shape, in couple order.
+
+    Raises
+    ------
+    ValueError
+        The parent matrices differ in shape or hold a non-finite value.
     """
 
     del fitness_one, fitness_two
@@ -1050,32 +946,29 @@ def variable_exchange_crossover(
     fitness_one: FloatArray | None = None,
     fitness_two: FloatArray | None = None,
 ) -> tuple[FloatArray, FloatArray]:
-    """Return paired children by randomly exchanging parent coordinates.
+    """Return two children that exchange random coordinates of each parent couple.
 
-    The function requires matching finite parent matrices and ignores optional fitness arrays.
-    It chooses each coordinate source with probability one-half and gives the other
-    child the opposite parent's value.
-    Every offspring coordinate therefore preserves one of the corresponding parent
-    values.
+    Each coordinate comes from either parent with probability one half, and the other child takes
+    the other parent's value. Every child coordinate therefore keeps a parent value.
 
     Parameters
     ----------
-    parent_one : FloatArray
-        First parent matrix, shape ``(n_pairs, n_variables)``.
-    parent_two : FloatArray
-        Second parent matrix with the same shape and pair ordering.
+    parent_one, parent_two : FloatArray
+        Parent matrices of equal shape (n_pairs, n_variables), finite.
     rng : Generator
-        NumPy Generator supplying coordinate-source decisions.
-    fitness_one : FloatArray | None
-        Unused first-parent fitness array, accepted for the crossover interface.
-    fitness_two : FloatArray | None
-        Unused second-parent fitness array, accepted for the crossover interface.
+        Random generator of the coordinate decisions.
+    fitness_one, fitness_two : FloatArray | None
+        Ignored.
 
     Returns
     -------
     tuple[FloatArray, FloatArray]
-        Two child matrices with the parent shape. At every element, one child
-        receives parent one's value and the other receives parent two's value.
+        Two child matrices of the parent shape, in couple order.
+
+    Raises
+    ------
+    ValueError
+        The parent matrices differ in shape or hold a non-finite value.
     """
 
     del fitness_one, fitness_two
@@ -1087,29 +980,22 @@ def variable_exchange_crossover(
 def boundary_mutation(
     parents: FloatArray, lower: FloatArray, upper: FloatArray, rng: Generator
 ) -> FloatArray:
-    """Move one random coordinate per parent row to its lower or upper bound.
-
-    The function copies the parent matrix and uses equal probability for the two endpoints.
-    It returns an empty parent matrix unchanged.
-    Endpoint mutation explores boundary values without derivative information.
+    """Move one random coordinate of each row to its lower or upper bound, with equal probability.
 
     Parameters
     ----------
     parents : FloatArray
-        Parent matrix with one design per row with shape ``(n_parents, n_variables)``.
-    lower : FloatArray
-        Per-variable lower bounds.
-    upper : FloatArray
-        Per-variable upper bounds.
+        Rows to mutate, shape (n_parents, n_variables). The input is not changed.
+    lower, upper : FloatArray
+        Bounds of each variable, shape (n_variables,).
     rng : Generator
-        NumPy Generator supplying coordinate and endpoint decisions.
+        Random generator of the coordinate and bound draws.
 
     Returns
     -------
     FloatArray
-        Mutated copy with the same shape and row order as ``parents``. Exactly
-        one randomly selected variable per nonempty row is set to either its
-        lower or upper bound.
+        Mutated copy with the shape and row order of ``parents``. An empty matrix is returned
+        unchanged.
     """
 
     children = parents.copy()
@@ -1123,25 +1009,12 @@ def boundary_mutation(
 
 
 def _number_of_couples(value: int | float) -> int:
-    """Return a nonnegative integer mating-pair count by rounding down.
-
-    The function requires a finite real scalar, rejects boolean values, and allows zero.
-    Fractional counts specify no partial pair.
-
-    Parameters
-    ----------
-    value : int | float
-        Requested number of couples, a finite nonnegative real scalar.
-
-    Returns
-    -------
-    int
-        ``floor(value)``, a nonnegative integer.
+    """Return ``floor(value)`` of a finite real count at least 0; no partial couple exists.
 
     Raises
     ------
     ValueError
-        The value is boolean, complex, nonnumeric, not finite, or negative.
+        The value is boolean, complex, not numeric, not finite, or negative.
     """
     if (
         isinstance(value, bool)
@@ -1155,20 +1028,9 @@ def _number_of_couples(value: int | float) -> int:
 
 
 def _paired_parents(parent_one: ArrayLike, parent_two: ArrayLike) -> tuple[FloatArray, FloatArray]:
-    """Return validated matching finite parent-row matrices.
+    """Return two finite parent matrices of equal two-dimensional shape.
 
-    The function requires two-dimensional parent_one and the same shape for parent_two.
-    It rejects implicit broadcasting, so every row identifies exactly one paired couple.
-
-    Parameters
-    ----------
-    parent_one, parent_two : ArrayLike
-        Parent design rows, shape (n_couples, n_variables); row i of each forms couple i.
-
-    Returns
-    -------
-    tuple[FloatArray, FloatArray]
-        The two finite parent matrices, shape (n_couples, n_variables).
+    Broadcasting is rejected, so row i of each matrix is couple i.
 
     Raises
     ------
@@ -1188,24 +1050,14 @@ def _paired_parents(parent_one: ArrayLike, parent_two: ArrayLike) -> tuple[Float
 
 
 def _callback_arguments(value: Mapping[str, object] | None, name: str) -> dict[str, object]:
-    """Copy callback keyword options into a dictionary.
+    """Return a shallow copy of operator keyword options as a dictionary; None gives ``{}``.
 
-    If value is None, the function returns an empty dictionary.
-    Otherwise, it requires a mapping with string keys.
-    Adding or replacing dictionary entries leaves the caller's mapping unchanged. Nested option
-    objects remain shared. Copying entries while sharing nested objects is a shallow copy.
+    The copy protects the caller's mapping; nested values stay shared.
 
-    Parameters
-    ----------
-    value : Mapping[str, object] | None
-        Callback keyword options, or None for no options. Values can have callback-defined types.
-    name : str
-        Option-field name used in validation errors.
-
-    Returns
-    -------
-    dict[str, object]
-        New dictionary with string keys. Nested option values remain shared.
+    Raises
+    ------
+    TypeError
+        The value is not a mapping, or a key is not a string.
     """
     if value is None:
         return {}

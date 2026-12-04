@@ -3,11 +3,46 @@
 
 """Draw the recorded stages of population optimization algorithms.
 
-Differential evolution panels show donors, trials, and survivors.
-Genetic algorithm panels show parents, offspring, mutation, and survivor selection.
-Particle swarm panels show positions, personal and global best positions, and velocities.
-The shared layout projects retained algorithm evidence onto pairs of design coordinates.
-``plot_population_progress`` selects these panels with its ``stage`` option.
+:func:`~designoptpy.point.plotting.plot_population_progress` selects these views with its
+``stage`` option. Each view projects the recorded evidence of one generation onto pairs of
+design coordinates. It draws saved decisions, so it never reruns a random operator.
+
+Differential evolution. Mutation builds a donor vector for each target member from a few other
+members, the donor members. Binomial crossover then takes each coordinate of the trial vector
+from the donor or from the target. A projected trial therefore shares with the donor the
+displayed coordinates that came from it, and the others with the target. Survivor selection
+keeps either the target or its trial. The four panels show donor selection, donor vectors,
+recombination, and survivor selection.
+
+Genetic algorithm. Selection picks couples of parents. A couple that crosses over makes two
+children, which take the rows of two members in the candidate set; the other members stay
+candidates. Mutation then changes some candidates. In survivor selection, each candidate
+competes with the population member of its row. The four panels show parent selection,
+crossover, mutation, and survivor selection.
+
+Particle swarm. The velocity of a particle combines its previous motion with pulls toward its
+personal best position and the global best position. One panel per pair shows the current and
+next swarm, both best positions at the start of the generation, and the velocity arrows in
+design units. The panels have equal scaling, so the arrows keep their true directions.
+
+Markers. Shape gives the role, so a figure stays readable in grayscale: an open circle for a
+population member or target, a purple plus for a selected donor member, parent, or personal
+best position, a yellow star for a donor vector, offspring, or the global best position, and
+a blue triangle for a trial vector or mutated candidate. In a survivor panel, green filled
+markers enter the next population and red open markers are discarded; the legend counts each
+decision.
+
+Highlighted decision. Dark rings, squares, and links trace one decision through the stages:
+the first target whose trial was accepted, the first couple that crossed over, or the particle
+with the largest velocity. Each ring has a name and a role style, so a reader can follow one
+design through the generation.
+
+Connectors and stacks. A connector line joins the designs of one decision. Hundreds of
+crossing connectors hide the markers and each other, so a large population draws the
+connectors of an evenly spaced sample of decisions only; the markers still show every design,
+and the title states the sample. A converged population sits on one point, so its markers
+draw as one dot. A stack note then counts the designs, and their decisions, at the most
+crowded point. A footnote of the figure defines the stack once.
 """
 
 from __future__ import annotations
@@ -112,18 +147,7 @@ the ring names. ``selected_pairs`` chooses other or more pairs; each pair then a
 
 
 def _is_full_width(layout: ColumnLayout) -> bool:
-    """Return whether a layout is the full-width layout.
-
-    Parameters
-    ----------
-    layout : ColumnLayout
-        Entry of :data:`~designoptpy.core.plotting.style.COLUMN_LAYOUTS`.
-
-    Returns
-    -------
-    bool
-        True for the full-width layout, whose figures this module draws unchanged.
-    """
+    """Return whether a layout is the full-width layout, which this module draws unchanged."""
     return layout == COLUMN_LAYOUTS["full"]
 
 
@@ -147,9 +171,9 @@ def _wrap_to_width(text: str, width: float, font_size: float) -> str:
 
     Notes
     -----
-    Half the font size estimates the mean character width of Computer Modern text. The
-    estimate needs no renderer, so the text gets its line breaks before the layout runs and
-    the constrained layout reserves the height of the broken text.
+    Half the font size estimates the mean character width of Computer Modern text. The estimate
+    needs no renderer, so the text gets its line breaks before the layout runs, and the
+    constrained layout reserves the height of the broken text.
     """
     characters = max(10, int(width / (0.5 * font_size)))
     return "\n".join(
@@ -182,7 +206,7 @@ _UNTITLED_HEIGHTS: WeakKeyDictionary[Figure, float] = WeakKeyDictionary()
 
 
 def _title_height(lines: int, size: float) -> float:
-    """Return the height that a figure title takes, in inches.
+    """Return the height of a figure title in inches: 1.25 line heights per line, plus 0.15 inches.
 
     Parameters
     ----------
@@ -194,7 +218,7 @@ def _title_height(lines: int, size: float) -> float:
     Returns
     -------
     float
-        1.25 line heights of ``size`` points per line, plus 0.15 inches of padding.
+        Title height in inches.
     """
     return lines * 1.25 * size / 72.0 + 0.15
 
@@ -209,6 +233,9 @@ def _set_stage_title(
 ) -> None:
     """Write the figure title of a stage figure, broken into lines that fit its width.
 
+    At the full width, the text is written unchanged. At one column, each line breaks at spaces to
+    fit the figure width, and the font size is set explicitly, so every frame keeps it.
+
     Parameters
     ----------
     figure : Figure
@@ -216,22 +243,15 @@ def _set_stage_title(
     text : str
         Title text with zero or more line breaks.
     layout : ColumnLayout
-        Print width of the figure. The full width writes ``text`` unchanged.
+        Print width of the figure.
     size : float | None
-        Title font size in points; None reads ``figure.titlesize`` of the current style.
-        An animation writes its titles after the style context has ended, so its frame
-        callback passes the size that it read when the figure was built.
+        Title font size in points; None reads ``figure.titlesize`` of the current style. An
+        animation writes its titles after the style context has ended, so its frame callback
+        passes the size that it read when the figure was built.
     fit_height : bool
         True sets the height of a one-column figure to its height without the title plus the
-        height of this title, so a long title does not shrink the panels. Only a static
-        figure fits its height, once its title is final: the frames of an animation keep one
-        figure size.
-
-    Returns
-    -------
-    None
-        The title is set in place. At one column, each line breaks at spaces to fit the figure
-        width, and the font size is set explicitly, so every frame keeps it.
+        height of this title, so a long title does not shrink the panels. Only a static figure
+        fits its height, once its title is final: the frames of an animation keep one size.
     """
     if _is_full_width(layout):
         figure.suptitle(text)
@@ -253,6 +273,8 @@ def _entry_labels(
 ) -> list[str]:
     """Break long legend entries of a one-column figure into lines.
 
+    Call it inside the style context of the figure, because it reads the legend font size there.
+
     Parameters
     ----------
     labels : Sequence[str]
@@ -268,12 +290,8 @@ def _entry_labels(
     Returns
     -------
     list[str]
-        Entry texts. At one column, each text breaks at spaces to fit its share of the
-        figure width, less 36 points for the legend symbol and the borders.
-
-    Notes
-    -----
-    Call it inside the style context of the figure: it reads the legend font size there.
+        Entry texts. At one column, each text breaks at spaces to fit its share of the figure
+        width, less 36 points for the legend symbol and the borders.
     """
     if _is_full_width(layout):
         return list(labels)
@@ -300,20 +318,17 @@ def _note_placement(
     Returns
     -------
     tuple[tuple[float, ...], tuple[float, ...], bool]
-        Distances in points from a ring to its name, distances from a stack to its count
-        note, nearest first, and whether a stack note also tries three lines and the panel
-        corners (the ``narrow`` option of :func:`_place_note`). The full width tries
-        (10, 18, 28) and (12, 20, 28), not narrow. One column tries the same distances at 0.75
-        of the size, the scale of its text, farther distances (30 points for a name; 30, 40,
-        and 55 points for a stack note), and narrow placement.
+        Distances in points from a ring to its name and from a stack to its count note, nearest
+        first, and the ``narrow`` option of :func:`_place_note`. One column tries the full-width
+        distances at its text scale, then farther ones, and narrow placement.
 
     Notes
     -----
     :func:`_place_note` tries each distance and keeps the position of the lowest cost. A small
-    panel holds its rings, names, and stacks close together, so the free room is often
-    farther away than the nearest distances reach. The farther distances let a note use it.
-    A count note such as ``"1 kept, 2 discarded here"`` is about as wide as a one-column panel
-    on two lines; on three lines, or in a free corner of the panel, it fits.
+    panel holds its rings, names, and stacks close together, so the free room is often farther
+    away than the nearest distances reach. A count note such as ``"1 kept, 2 discarded here"`` is
+    about as wide as a one-column panel on two lines; on three lines, or in a free corner of the
+    panel, it fits.
     """
     if _is_full_width(layout):
         return (10.0, 18.0, 28.0), (12.0, 20.0, 28.0), False
@@ -341,13 +356,6 @@ def _connector_sample(count: int) -> np.ndarray:
     np.ndarray
         Every index when ``count`` is at most :data:`MAX_CONNECTED_GROUPS`; otherwise that many
         indices, evenly spaced over ``0 .. count - 1`` (first and last included), in order.
-
-    Notes
-    -----
-    A connector joins the designs of one decision, for example the members that build one
-    donor. Hundreds of crossing connectors hide the markers and each other. A fixed, evenly
-    spaced sample keeps a few decisions readable; the markers still show every design, and the
-    figure title states how many connector groups are drawn.
     """
     if count <= MAX_CONNECTED_GROUPS:
         return np.arange(count)
@@ -364,13 +372,13 @@ def _connector_note(drawn: int, count: int, name: str, what: str = "lines") -> s
     name : str
         Plural name of one group, such as ``"targets"`` or ``"couples"``.
     what : str
-        Plural name of the drawn connectors, ``"lines"`` by default.
+        Plural name of the drawn connectors.
 
     Returns
     -------
     str
-        For example ``"\nlines drawn for 12 of 100 targets (evenly spaced by index)"``, or
-        ``""`` when every group is drawn.
+        A line break and a line such as ``"lines drawn for 12 of 100 targets (evenly spaced by
+        index)"``, or ``""`` when every group is drawn.
     """
     if drawn == count:
         return ""
@@ -388,8 +396,8 @@ def _connector_symbol(options: Mapping[str, Any]) -> Line2D:
     Returns
     -------
     Line2D
-        Empty line with the connector color and line style; its width is at least 1 point, so
-        the key stays readable.
+        Empty line with the connector color and line style, at least 1 point wide, so the key
+        stays readable.
     """
     return Line2D(
         [],
@@ -405,7 +413,9 @@ HIGHLIGHT_COLOR = "#1A1A1A"
 
 
 def _place_inward(note: Annotation, xy: tuple[float, float], *, flip: bool = False) -> None:
-    """Point a note at a design and place its text toward the middle of the panel.
+    """Point a note at a design and place its text 7 points away, toward the panel center.
+
+    The text side toward the center keeps a note at the right or top edge inside the axes.
 
     Parameters
     ----------
@@ -415,13 +425,7 @@ def _place_inward(note: Annotation, xy: tuple[float, float], *, flip: bool = Fal
         Design position in data coordinates.
     flip : bool
         True puts the text on the other vertical side, so the notes of neighboring rings
-        alternate above and below and do not run into each other.
-
-    Returns
-    -------
-    None
-        The note points at ``xy``; its text sits 7 points away on the side of the panel center,
-        so a note at the right or top edge does not run past the axes.
+        alternate above and below.
     """
     axis = note.axes
     assert axis is not None
@@ -435,7 +439,7 @@ def _place_inward(note: Annotation, xy: tuple[float, float], *, flip: bool = Fal
 
 
 def _panel_note(axis: Axes, *, boxed: bool) -> Annotation:
-    """Create one hidden dark note of a stage panel.
+    """Create one hidden dark note of a stage panel, with a white outline and a thin leader.
 
     Parameters
     ----------
@@ -447,7 +451,7 @@ def _panel_note(axis: Axes, *, boxed: bool) -> Annotation:
     Returns
     -------
     Annotation
-        Hidden note with a white outline, placed later by :func:`_place_inward`.
+        Hidden note, placed later by :func:`_place_inward`.
     """
     note = axis.annotate(
         "",
@@ -482,6 +486,9 @@ _OTHER = {"left": "right", "right": "left", "top": "bottom", "bottom": "top"}
 def _text_extent(note: Annotation, renderer: RendererBase) -> Bbox:
     """Return the display box of the text of a note, without its leader line.
 
+    ``Annotation.get_window_extent`` also covers the leader, which always reaches the ring of the
+    note, so it cannot measure the text alone.
+
     Parameters
     ----------
     note : Annotation
@@ -492,8 +499,7 @@ def _text_extent(note: Annotation, renderer: RendererBase) -> Bbox:
     Returns
     -------
     Bbox
-        Box of the text alone; ``Annotation.get_window_extent`` also covers the leader, which
-        always reaches the ring of the note.
+        Box of the text alone.
     """
     note.update_positions(renderer)
     return Text.get_window_extent(note, renderer)
@@ -557,9 +563,9 @@ def _role_symbol(axis: Axes, role: str, size: float, line_scale: float = 1.0) ->
     role : str
         Key of :data:`_ROLE_STYLES`.
     size : float
-        Ring area in square points; a square role takes half of it.
+        Ring area in square points; a square role takes half of it, as in the panels.
     line_scale : float
-        Factor on the edge width of 1.3 points, as for the rings in the panels.
+        Factor on the edge width of 1.3 points.
 
     Returns
     -------
@@ -594,15 +600,15 @@ def _highlight_artists(
     size : float
         Marker area of the population in square points; the rings are larger.
     line_scale : float
-        Factor on the widths of the lines (1.4 points), ring edges (1.3 points), and white
-        ring halos (3.5 points).
+        Factor on the widths of the lines (1.4 points), ring edges (1.3 points), and white ring
+        halos (3.5 points).
 
     Returns
     -------
     tuple[LineCollection, PathCollection, PathCollection, tuple[Annotation, ...]]
-        Dark connector lines, dark open circles, smaller dark open squares, and
-        :data:`HIGHLIGHT_NAMES` hidden name notes on white boxes, all empty and drawn above the
-        population. The circles and squares take the role styles of :data:`_ROLE_STYLES`.
+        Dark connector lines, dark open circles, smaller dark open squares inscribed in the
+        circles, and :data:`HIGHLIGHT_NAMES` hidden name notes, all empty and drawn above the
+        population.
     """
     lines = LineCollection(
         [], colors=HIGHLIGHT_COLOR, linewidths=1.4 * line_scale, zorder=4.2, gid=HIGHLIGHT_GID
@@ -657,6 +663,11 @@ def _show_highlight(
 ) -> None:
     """Fill the highlight artists of one panel with design rows.
 
+    Each ring takes the shape and line style of its role (:data:`_ROLE_STYLES`). Rings that
+    coincide in this projection share one note, so names do not overprint. Each name is placed by
+    :func:`_place_note`. A ring on a square (a trial on its target) is drawn larger, so both
+    marks stay visible. An empty ring set and unused names stay hidden.
+
     Parameters
     ----------
     artists : tuple[LineCollection, PathCollection, PathCollection, tuple[Annotation, ...]]
@@ -668,18 +679,11 @@ def _show_highlight(
     first, second : int
         Coordinates of the panel.
     names : Sequence[str]
-        Names of the first rings, in ring order, such as ``"target 1"`` or ``"6"``; each name
-        is written beside its ring with a thin leader, at the position of
-        :func:`_place_note` that best avoids the panel edge, other rings and names, markers,
-        and highlight links; every name is drawn, so every ring of the figure is named.
+        Names of the first rings, in ring order, such as ``"target 1"`` or ``"6"``; unnamed
+        rings are targets.
     distances : tuple[float, ...]
         Candidate distances in points between a ring and its name, nearest first (see
         :func:`_note_placement`).
-
-    Returns
-    -------
-    None
-        The artists are updated in place; an empty ring set and unused names stay hidden.
     """
     lines, rings, squares, notes = artists
     lines.set_segments([segment[:, [first, second]] for segment in segments])
@@ -788,35 +792,21 @@ def _marks_to_avoid(axis: Axes, spacing: float = 4.0) -> np.ndarray:
     axis : Axes
         Stage panel whose marker sets and highlight lines are already set for the frame.
     spacing : float
-        Distance in pixels between the points sampled along a highlight line.
+        Distance in pixels between the points sampled along a line.
 
     Returns
     -------
     np.ndarray
         Shape (n_points, 3): display coordinates and a weight. Weight 1: the centers of the
-        visible markers (rings excluded; they are boxes of their own) and evenly spaced points
-        along the highlight links and the highlighted step arrow. Weight
-        :data:`CONNECTOR_WEIGHT`: points along the grey connector lines, which a note may cross
-        when no clear position exists.
+        visible markers (rings excluded; they are boxes of their own) and points along the
+        highlight links and the highlighted step arrow. Weight :data:`CONNECTOR_WEIGHT`: points
+        along the grey connector lines, which a note may cross when no clear position exists.
     """
     points: list[np.ndarray] = []
     weights: list[np.ndarray] = []
 
     def add(samples: np.ndarray, weight: float) -> None:
-        """Append display points with one weight.
-
-        Parameters
-        ----------
-        samples : np.ndarray
-            Shape (n, 2), display coordinates.
-        weight : float
-            Cost weight of each point.
-
-        Returns
-        -------
-        None
-            The points and their weights are appended in place.
-        """
+        """Append display points, shape (n, 2), with one cost weight."""
         points.append(samples)
         weights.append(np.full(samples.shape[0], weight))
 
@@ -865,7 +855,12 @@ def _place_note(
     distances: tuple[float, ...] = (10.0, 18.0, 28.0),
     narrow: bool = False,
 ) -> np.ndarray:
-    """Place a note beside its point at the position with the lowest cost.
+    """Place a note beside its point at the candidate position with the lowest cost.
+
+    At each distance, the candidates are four diagonal positions, two centered positions (straight
+    above and below), and four positions beside the vertical through the point. A list note
+    (``"a, b"``) is also tried on one line per item, and another note of three or more words on
+    two lines. A narrow note also tries three lines, and six positions at the edge of ``box``.
 
     Parameters
     ----------
@@ -876,40 +871,31 @@ def _place_note(
     box : Bbox
         Display box of the panel; the note should stay inside it.
     placed : list[Bbox]
-        Display boxes to avoid (rings, names placed before); the note's box is appended.
+        Display boxes to avoid (rings, names placed before); the box of the note is appended.
     avoid : np.ndarray
-        Shape (n_points, 3), display points and weights of markers and lines that the note
-        should not cover, from :func:`_marks_to_avoid`.
+        Shape (n_points, 3), display points and weights from :func:`_marks_to_avoid`.
     distances : tuple[float, ...]
-        Offsets in points from the point to the text corner. The default keeps the leader
-        shorter than about three label heights.
+        Offsets in points from the point to the text corner. The default keeps the leader shorter
+        than about three label heights.
     narrow : bool
-        True, for the small panels of a one-column figure, also tries the note on three lines,
-        which is narrower, and with its text in each of the four corners of ``box`` and
-        centered at its top and bottom edges, where a crowded panel often has its only free
+        True, for the small panels of a one-column figure, adds the narrower three-line text and
+        the corners and edge centers of ``box``, where a crowded panel often has its only free
         room.
 
     Returns
     -------
     np.ndarray
-        Shape (n, 3): points along the chosen leader (display coordinates, weight 1), for the
-        caller to add to ``avoid`` of later notes, so a later note does not cover this leader.
-        The note gets the cheapest of the candidate positions. At each distance these are four
-        diagonals, two centered positions (straight above and below), and four positions
-        beside the vertical through the point (text starting 3 points to its side). A list
-        note (``"a, b"``) is also tried on one line per item, and another note of three or
-        more words on two lines; both are narrower. A narrow note adds a three-line text and
-        six positions at the edge of ``box``: its corners and the centers of its top and
-        bottom edges.
+        Shape (n, 3): points along the chosen leader (display coordinates, weight 1), which the
+        caller adds to ``avoid``, so a later note does not cover this leader.
 
     Notes
     -----
     The cost of a position adds, in square pixels:
 
     - a very large cost for each pixel outside ``box``;
-    - a hundred times (a thousand times for a narrow note) the area shared with ``placed``,
-      each box widened by half a character, so two names never touch and read as one phrase;
-      in a small panel, a leader across a name is the lesser defect;
+    - a hundred times (a thousand times for a narrow note) the area shared with ``placed``, each
+      box widened by half a character, so two names never touch and read as one phrase; in a
+      small panel, a leader across a name is the lesser defect;
     - a marker footprint, times its weight, for each point of ``avoid`` under the text, so the
       note does not hide data or lie on a link;
     - a marker footprint for each part of the leader (sampled every 3 pixels, except its first
@@ -984,22 +970,7 @@ def _place_note(
         ]
 
     def apply(text: str, horizontal: str, vertical: str, x_offset: float, y_offset: float) -> None:
-        """Set one candidate text and position of the note.
-
-        Parameters
-        ----------
-        text : str
-            Note text.
-        horizontal, vertical : str
-            Text alignments; ``"center"`` puts the text straight above or below the point.
-        x_offset, y_offset : float
-            Offset of the text corner from the point, in points.
-
-        Returns
-        -------
-        None
-            The note text, alignment, and offset are set in place.
-        """
+        """Set one candidate text, alignment, and offset in points of the note."""
         note.set_text(text)
         note.set_horizontalalignment(cast(Literal["left", "right", "center"], horizontal))
         note.set_verticalalignment(cast(Literal["top", "bottom"], vertical))
@@ -1068,18 +1039,7 @@ def _place_note(
 
 
 def _flatten_artists(values: Iterable[object]) -> list[Artist]:
-    """Return the artists of a panel dictionary, with highlight pairs unpacked.
-
-    Parameters
-    ----------
-    values : Iterable[object]
-        Panel values: artists, or (lines, rings) highlight pairs.
-
-    Returns
-    -------
-    list[Artist]
-        Every artist once, in panel order.
-    """
+    """Return the artists of a panel dictionary once each, in panel order, with tuples unpacked."""
     flat: list[Artist] = []
     for value in values:
         if isinstance(value, tuple):
@@ -1108,16 +1068,13 @@ STACK_NOTE_GID = "stage-stack-note"
 def _fit_stack_footnote(figure: Figure) -> None:
     """Hide the stack-count footnote of a static stage figure that shows no count.
 
+    A hidden footnote leaves the layout, so the panels take its space. Animations keep the
+    footnote, because a later frame can show a count.
+
     Parameters
     ----------
     figure : Figure
         Stage figure after its frame update.
-
-    Returns
-    -------
-    None
-        The footnote is hidden and leaves the layout when no stack note is visible, so the
-        panels take its space. Animations keep the footnote: a later frame can show a count.
     """
     texts = [text for text in figure.findobj(Text) if isinstance(text, Text)]
     shown = any(
@@ -1131,7 +1088,7 @@ def _fit_stack_footnote(figure: Figure) -> None:
 
 
 def _stack_text(axis: Axes) -> Annotation:
-    """Create the empty note that counts designs stacked on one point of a panel.
+    """Create the hidden note that counts designs stacked on one point of a panel.
 
     Parameters
     ----------
@@ -1180,6 +1137,11 @@ def _show_stack(
 ) -> None:
     """Count the designs that stack on the most crowded point of a panel.
 
+    The note states how many designs of each named set lie there, for example ``"74 kept, 26
+    discarded here"``. It sits a short way from the point, first toward the panel corner with the
+    fewest markers, joined to it by a short dotted leader. It stays hidden when no point holds at
+    least 3 designs and 5 percent of all designs.
+
     Parameters
     ----------
     note : Annotation
@@ -1194,29 +1156,16 @@ def _show_stack(
         Candidate distances in points between the stack and its note, nearest first (see
         :func:`_note_placement`).
     narrow : bool
-        True, for the small panels of a one-column figure, lets the note try three lines and
-        the panel corners (see :func:`_place_note`).
-
-    Returns
-    -------
-    None
-        The note shows how many designs of each named set lie at the most crowded point, for
-        example ``"74 kept, 26 discarded here"`` or ``"100 members here"``. It sits a short
-        way from the point, first toward the panel corner with the fewest markers, joined to
-        it by a short dotted leader. It stays hidden when no point holds at least 3 designs
-        and 5 percent of all designs.
+        True, for the small panels of a one-column figure, lets the note try three lines and the
+        panel corners (see :func:`_place_note`).
 
     Notes
     -----
-    A converged population sits on one point, so its markers draw as one dot and hide how
-    many designs and which decisions lie there. The count restores that information.
-
-    "Here" means within :data:`STACK_TOLERANCE` of the bound range of both plotted coordinates
-    from the design with the most such neighbors. The count is for this projection: designs
-    that coincide here can differ in the other coordinates. A count of neighbors
-    within a distance, unlike a count of grid cells, does not split a stack that lies on a
-    cell edge, and it does not depend on the panel layout. The figure states the tolerance
-    once, in :data:`STACK_FOOTNOTE`.
+    "Here" means within :data:`STACK_TOLERANCE` of the bound range, in both plotted coordinates,
+    of the design with the most such neighbors. The count describes this projection: designs that
+    coincide here can differ in the other coordinates. A count of neighbors within a distance,
+    unlike a count of grid cells, does not split a stack that lies on a cell edge, and it does
+    not depend on the panel layout.
     """
     axis = note.axes
     assert axis is not None
@@ -1332,7 +1281,7 @@ def _show_stack(
 
 
 def _highlight_symbol(linestyle: LineStyleType = "solid", linewidth: float = 1.4) -> Line2D:
-    """Return the legend symbol of the highlight connector lines.
+    """Return a dark legend line that copies the highlight connectors.
 
     Parameters
     ----------
@@ -1344,7 +1293,7 @@ def _highlight_symbol(linestyle: LineStyleType = "solid", linewidth: float = 1.4
     Returns
     -------
     Line2D
-        Proxy dark line that copies the highlight connectors.
+        Empty line with the highlight color, style, and width.
     """
     return Line2D([], [], color=HIGHLIGHT_COLOR, linewidth=linewidth, linestyle=linestyle)
 
@@ -1354,7 +1303,10 @@ def _stage_row_legends(
     titles: Sequence[str],
     entries: Sequence[tuple[list[Artist], list[str]]],
 ) -> None:
-    """Place the one-column legends of a row of stage panels with equal heights.
+    """Place the legends of a row of stage panels with equal heights.
+
+    Shorter legends get transparent rows at the end, so the panel tops and the stage names line
+    up.
 
     Parameters
     ----------
@@ -1364,12 +1316,6 @@ def _stage_row_legends(
         Stage names, the legend headings.
     entries : Sequence[tuple[list[Artist], list[str]]]
         Legend symbols and texts of each panel.
-
-    Returns
-    -------
-    None
-        The function adds one legend above each panel. Shorter legends get empty rows at the
-        end, so every legend has the same height: the panel tops and the stage names line up.
     """
     rows = max(len(handles) for handles, _ in entries)
     for axis, title, (handles, labels) in zip(axes, titles, entries, strict=True):
@@ -1392,7 +1338,7 @@ def _stage_row_legends(
 
 
 def _member(size: float, *, color: object = "#8C8C8C", line_scale: float = 1.0) -> dict[str, Any]:
-    """Return the marker of a population member: an open circle.
+    """Return the scatter options of a population member: an open circle.
 
     Parameters
     ----------
@@ -1420,7 +1366,7 @@ def _member(size: float, *, color: object = "#8C8C8C", line_scale: float = 1.0) 
 def _filled(
     marker: str, size: float, color: str, *, edge: object = "white", line_scale: float = 1.0
 ) -> dict[str, Any]:
-    """Return a filled marker of one series.
+    """Return the scatter options of a filled marker of one series.
 
     Parameters
     ----------
@@ -1455,7 +1401,7 @@ def _fate(marker: str, size: float, *, kept: bool, line_scale: float = 1.0) -> d
     Parameters
     ----------
     marker : str
-        Shape of the role, a circle for a population member and a triangle for a candidate.
+        Shape of the role: a circle for a population member and a triangle for a candidate.
     size : float
         Marker area in square points.
     kept : bool
@@ -1466,7 +1412,7 @@ def _fate(marker: str, size: float, *, kept: bool, line_scale: float = 1.0) -> d
     Returns
     -------
     dict[str, object]
-        Scatter options. Fill (filled or open) repeats the decision, so it survives grayscale.
+        Scatter options. The fill repeats the decision, so it survives grayscale.
     """
     if kept:
         # Kept designs lie on top, so discarded neighbors do not hide them.
@@ -1490,10 +1436,7 @@ def _fate(marker: str, size: float, *, kept: bool, line_scale: float = 1.0) -> d
 def _resolve_population_stage(
     stage: PopulationStage, frames: Sequence[PopulationIteration]
 ) -> PopulationStage:
-    """Validate a stage request and resolve ``'auto'`` from the recorded trace.
-
-    The function uses the first retained record to choose an automatic stage drawing routine.
-    An explicit algorithm stage requires the corresponding record type.
+    """Validate a stage request and resolve ``"auto"`` from the first retained record.
 
     Parameters
     ----------
@@ -1514,7 +1457,7 @@ def _resolve_population_stage(
     ValueError
         The stage name is not supported.
     TypeError
-        An explicit stage does not match the record type.
+        An explicit algorithm stage does not match the record type.
     """
     supported: tuple[PopulationStage, ...] = (
         "auto",
@@ -1562,20 +1505,16 @@ def _stage_panels(
 ) -> tuple[Figure, tuple[Axes, ...], FrameUpdate]:
     """Create the algorithm-stage figure of one population optimizer and its frame callback.
 
-    The function uses unordered coordinate pairs.
-    Differential evolution and genetic algorithms give each pair a row of four stage panels,
-    also for two variables. Particle swarm gives each pair one panel.
-    A staged figure shows at most :data:`MAX_STAGE_PAIR_ROWS` pairs and a particle-swarm figure
-    at most :data:`MAX_SWARM_PANELS`; the figure title then names how many pairs it shows.
-    The returned callback fills every panel from one retained generation.
+    Differential evolution and the genetic algorithm give each pair a row of four stage panels,
+    also for two variables; particle swarm gives each pair one panel. Without ``selected_pairs``,
+    a staged figure shows at most :data:`MAX_STAGE_PAIR_ROWS` pairs and a particle-swarm figure at
+    most :data:`MAX_SWARM_PANELS`; the title then names how many pairs it shows.
 
-    The one-column layout (``column="single"``) is 3.4 inches wide and has at most two panels
-    side by side. Each pair of a staged figure takes a two-by-two grid of its four stages,
-    and particle-swarm panels take at most two columns. Without ``selected_pairs``, the figure
-    shows :data:`SINGLE_COLUMN_PANELS` panels at most: the first pair of a staged figure, or
-    the first four pairs of a particle-swarm figure. Text is 9 points, lines are 0.85 and
-    markers 0.7 of their full-width size, and the title, footnote, and long legend entries
-    break into lines that fit the width.
+    The one-column layout has at most two panels side by side. Each pair of a staged figure takes
+    a two-by-two grid of its four stages, and a particle-swarm figure at most two columns. Without
+    ``selected_pairs``, it shows at most :data:`SINGLE_COLUMN_PANELS` panels. Text, lines, and
+    markers take the scales of the layout, and the title, footnote, and long legend
+    entries break into lines that fit the width.
 
     Parameters
     ----------
@@ -1593,9 +1532,9 @@ def _stage_panels(
     show_contour : bool
         True draws objective contours. Contours apply only to two-variable problems.
     landscape : _LandscapeSettings
-        Checked contour resolution, cap, batch size, and prepared grid of the contours.
+        Checked contour resolution, cap, batch size, and prepared grid.
     include_legend : bool
-        True adds a legend.
+        True adds the legends.
     use_design_space_as_axis_limits : bool
         True uses the bounds as axis limits; False uses the observed populations.
     show_grid : bool | str
@@ -1603,15 +1542,11 @@ def _stage_panels(
     number_of_rows, number_of_columns : int | None
         Particle-swarm panel grid; None derives a nearly square grid.
     selected_pairs : Sequence[tuple[int, int]] | None
-        Zero-based coordinate pairs to show, in order, or None for the first pairs. The
-        sequence is nonempty. Each pair holds two different coordinates in
-        ``[0, dimension)``, and each coordinate is an ``int`` or a NumPy integer, not a
-        Boolean. Order, orientation, and repeated pairs are kept. One pair gives the
-        differential-evolution and genetic-algorithm stages a two-by-two grid.
+        Zero-based coordinate pairs to show, or None for the first pairs. The rules are those
+        of :func:`~designoptpy.point.plotting.plot_population_progress`.
     column : {"full", "single"}
-        Print width: ``"full"`` (the default) or ``"single"``, one column of a two-column
-        paper. Call the function inside ``figure_style(column=column)``, so the text sizes
-        match.
+        Print width. Call the function inside ``figure_style(column=column)``, so that the text
+        sizes match.
 
     Returns
     -------
@@ -1621,13 +1556,13 @@ def _stage_panels(
     Raises
     ------
     ValueError
-        A grid size is given for a stage other than particle swarm, the grid is too small,
-        a one-column particle-swarm grid has more than two columns, ``selected_pairs`` is
-        empty or holds a pair that is not two distinct in-range integer coordinates (for
-        example ``(0.7, 1)``, ``(True, 2)``, or ``(0, 1, 2)``), ``column`` is neither
-        ``"full"`` nor ``"single"``, or the contours need more grid points than the
-        landscape cap. The checks of the grid, the pairs, and the column run before the
-        figure is created; the landscape cap is checked before the first model callback.
+        A grid size is given for a stage other than particle swarm, the grid is too small, a
+        one-column particle-swarm grid has more than two columns, ``selected_pairs`` is empty or
+        holds a pair that is not two distinct in-range integer coordinates (for example
+        ``(0.7, 1)``, ``(True, 2)``, or ``(0, 1, 2)``), ``column`` is not a listed name, or the
+        contours need more grid points than the landscape cap. The checks of the grid, the
+        pairs, and the column run before the figure exists; the landscape cap is checked before
+        the first callback.
     """
     layout = column_layout(column)
     full_width = _is_full_width(layout)
@@ -1765,22 +1700,20 @@ def _stage_layout(
 ) -> tuple[int, int]:
     """Resolve the subplot grid for one panel per variable pair.
 
-    The function derives a nearly square grid when both dimensions are omitted.
-    If one dimension is supplied, it calculates the other to hold every pair.
-    It rejects a grid that has too few cells.
+    Without sizes, the grid is nearly square, with ``ceil(sqrt(pair_count))`` columns. With one
+    size, the other one holds every pair.
 
     Parameters
     ----------
     pair_count : int
-        Positive number of panels. Callers pass at least one panel; zero is not supported.
+        Positive number of panels.
     number_of_rows, number_of_columns : int | None
         Positive grid sizes, or None to derive them.
 
     Returns
     -------
     tuple[int, int]
-        Rows and columns with ``rows * columns >= pair_count``. Without sizes, the columns are
-        ``ceil(sqrt(pair_count))``.
+        Rows and columns with ``rows * columns >= pair_count``.
 
     Raises
     ------
@@ -1834,11 +1767,9 @@ def _create_stage_axes(
 ) -> tuple[Figure, tuple[Axes, ...]]:
     """Create, label, and optionally contour every panel of a stage figure.
 
-    The function allocates the requested grid and hides cells that have no coordinate pair.
-    It reuses contour evaluations for repeated pairs in a two-variable problem: one grid per
-    distinct pair, whose summed points it checks against the landscape cap before the first
-    callback. A prepared grid serves every pair, transposed for the swapped pair.
-    It applies coordinate labels and bounds or observed population limits to each active axes.
+    Cells without a coordinate pair are hidden. A two-variable problem evaluates one landscape
+    grid per distinct pair, and the summed points are checked against the landscape cap before
+    the first callback. A prepared grid serves every pair, transposed for the swapped pair.
 
     Parameters
     ----------
@@ -1849,14 +1780,14 @@ def _create_stage_axes(
     names : tuple[str, ...]
         One axis label per design variable.
     panel_titles : Sequence[str]
-        Titles of the first panels; extra panels have no title. With a legend, the legend
-        above the panel carries the title instead.
+        Titles of the first panels; extra panels have no title. With a legend, the legend above
+        the panel carries the title instead.
     number_rows, number_columns : int
         Positive grid size.
     show_contour : bool
         True draws objective contours. Contours apply only to two-variable problems.
     landscape : _LandscapeSettings
-        Checked contour resolution, cap, batch size, and prepared grid of the contours.
+        Checked contour resolution, cap, batch size, and prepared grid.
     show_grid : bool | str
         Grid switch, or ``"minor"`` for major and minor grid lines.
     use_design_space_as_axis_limits : bool
@@ -1866,13 +1797,13 @@ def _create_stage_axes(
     include_legend : bool
         True leaves the panel titles to the legends.
     shared_legend : bool
-        True places the panels in one subfigure below the figure title, so a legend for all
-        panels (``_figure_legend_above`` on that subfigure) sits between the title and the
-        panels. A figure legend of the root figure would overlap the figure title.
+        True places the panels in one subfigure below the figure title, so that a legend for all
+        panels sits between the title and the panels. A figure legend of the root figure would
+        overlap the figure title.
     layout : ColumnLayout
-        Print width. The full width sizes the figure for its panel grid; the one-column
-        layout is 3.4 inches wide, for a grid of at most two columns, and its height leaves
-        room for a title of :data:`TITLE_LINES` lines until :func:`_set_stage_title` fits it.
+        Print width. The full width sizes the figure for its panel grid. The one-column height
+        leaves room for a title of :data:`TITLE_LINES` lines until :func:`_set_stage_title` fits
+        it.
 
     Returns
     -------
@@ -2005,26 +1936,25 @@ def _stage_marker_options(
     defaults: Mapping[str, object],
     override: Mapping[str, object] | None,
 ) -> dict[str, Any]:
-    """Merge shared, stage-default, and user marker options in precedence order.
+    """Merge the shared, stage-default, and caller marker options in precedence order.
 
-    The function applies the base drawing order, shared marker options, stage defaults, then
-    caller overrides.
-    Later mappings replace matching keys from earlier mappings.
+    The order is the base drawing options, ``styles.stage_scatter``, the stage defaults, and the
+    caller overrides; a later mapping replaces matching keys. A caller color replaces the face
+    and edge colors of the defaults.
 
     Parameters
     ----------
     styles : ProgressStyleOptions
         Shared stage scatter styles.
     defaults : Mapping[str, object]
-        Defaults for the specific optimization stage.
+        Defaults of the stage.
     override : Mapping[str, object] | None
-        Optional final caller overrides.
+        Caller overrides.
 
     Returns
     -------
     dict[str, Any]
-        New style dictionary in the documented precedence order. Matplotlib defines the
-        heterogeneous value types.
+        New style dictionary; Matplotlib defines the mixed value types.
     """
     # Designs on a bound stay whole markers instead of half markers cut by the axes. Markers
     # stay out of the layout: an empty collection without clipping has no finite extent.
@@ -2046,22 +1976,22 @@ def _stage_derived_options(
 ) -> dict[str, Any]:
     """Derive one stage marker style from an already resolved style.
 
-    The function copies the resolved style, then applies derived defaults and caller overrides.
-    A derived default color replaces every inherited face and edge color.
+    A derived default color replaces every inherited face and edge color; a caller color replaces
+    the face and edge colors.
 
     Parameters
     ----------
     base : Mapping[str, Any]
-        Resolved style for the related stage.
+        Resolved style of the related stage.
     defaults : Mapping[str, object]
-        Defaults specific to the derived stage.
+        Defaults of the derived stage.
     override : Mapping[str, object] | None
-        Optional final caller overrides.
+        Caller overrides.
 
     Returns
     -------
     dict[str, Any]
-        New merged dictionary. Nested style objects stay shared.
+        New merged dictionary; nested style objects stay shared.
     """
     merged = dict(base)
     if "color" in defaults or "facecolors" in defaults:
@@ -2076,30 +2006,22 @@ def _stage_derived_options(
 
 
 def _count_survivors(axis: Axes, labels: Sequence[str], replaced: np.ndarray) -> None:
-    """Write the number of designs of each survivor decision into the survivor legend.
+    """Append the number of designs of each survivor decision to the survivor legend.
+
+    Each count goes into its legend text, such as ``"target kept: 57"``. A panel without a legend
+    stays unchanged. An entry with a zero count has no marker in this generation, but stays
+    readable, because the survivor artists are marked with :func:`_mark_counted`. Converged
+    designs stack on one point, so the counts state the decisions that markers can hide.
 
     Parameters
     ----------
     axis : Axes
         Survivor-selection panel of the first pair row.
     labels : Sequence[str]
-        Base entry texts in legend order: population member replaced, candidate rejected,
+        Base entry texts in this order: population member replaced, candidate rejected,
         population member kept, candidate accepted.
     replaced : np.ndarray
         Boolean mask, True where the candidate replaces its population member.
-
-    Returns
-    -------
-    None
-        The function appends each count, such as ``"target kept: 57"``, to the legend texts in
-        place. A panel without a legend is left unchanged. An entry with a zero count has no
-        marker in this generation; it stays readable, because the survivor artists are marked
-        with :func:`_mark_counted`.
-
-    Notes
-    -----
-    Converged designs stack on one point, so markers alone can hide a decision. The counts
-    state it for the whole population.
     """
     legend = axis.get_legend()
     if legend is None:
@@ -2120,7 +2042,7 @@ def _count_survivors(axis: Axes, labels: Sequence[str], replaced: np.ndarray) ->
 
 
 def _marker_area(result: PopulationOptimizationResult) -> float:
-    """Return the marker area of a stage figure from the population size.
+    """Return the marker area of a population figure from the population size.
 
     Parameters
     ----------
@@ -2131,7 +2053,7 @@ def _marker_area(result: PopulationOptimizationResult) -> float:
     -------
     float
         30 square points for up to 40 members, then smaller down to 8 for large populations,
-        so dense populations stay readable.
+        so that dense populations stay readable.
     """
     count = result.initial_population.shape[0]
     if count <= 40:
@@ -2140,24 +2062,21 @@ def _marker_area(result: PopulationOptimizationResult) -> float:
 
 
 def _stage_scatter(axis: Axes, label: str, options: Mapping[str, Any]) -> PathCollection:
-    """Create one empty labeled stage scatter updated frame by frame.
-
-    The function creates an empty Matplotlib scatter with the supplied label and style.
-    Frame callbacks fill its coordinate offsets later.
+    """Create one empty, hidden, labeled stage scatter that the frame callback fills.
 
     Parameters
     ----------
     axis : Axes
-        Axes receiving the initially empty scatter.
+        Stage panel.
     label : str
-        Legend label for this optimization stage.
+        Legend label of the stage role.
     options : Mapping[str, Any]
-        Matplotlib scatter properties, excluding the separately supplied label.
+        Matplotlib scatter properties without the label.
 
     Returns
     -------
     PathCollection
-        New scatter whose offsets can be updated by frame callbacks.
+        New scatter.
     """
     scatter = axis.scatter([], [], label=label, **cast(dict[str, Any], dict(options)))
     # An empty collection stays hidden until a frame gives it positions.
@@ -2168,24 +2087,21 @@ def _stage_scatter(axis: Axes, label: str, options: Mapping[str, Any]) -> PathCo
 def _stage_line_collection(
     axis: Axes, styles: ProgressStyleOptions, defaults: Mapping[str, object]
 ) -> LineCollection:
-    """Create one unlabeled connector-line collection for a stage panel.
-
-    The function adds an empty collection to the axes.
-    Shared connector styles override the stage defaults.
+    """Create one empty, unlabeled connector-line collection of a stage panel.
 
     Parameters
     ----------
     axis : Axes
-        Axes receiving the connector collection.
+        Stage panel that receives the collection.
     styles : ProgressStyleOptions
-        Shared connector properties that override defaults.
+        ``stage_line`` overrides the defaults.
     defaults : Mapping[str, object]
         Default connector line properties.
 
     Returns
     -------
     LineCollection
-        Empty collection already added to axis. Frame callbacks later replace its segments.
+        Empty collection, already added to ``axis``; the frame callback sets its segments.
     """
     collection = LineCollection([], **_artist_options(defaults, styles.stage_line))
     axis.add_collection(collection)
@@ -2193,21 +2109,20 @@ def _stage_line_collection(
 
 
 def _stage_markers(axis: Axes) -> list[PathCollection]:
-    """Return the stage marker scatters of one panel in creation order.
+    """Return the labeled stage marker scatters of one panel in creation order.
 
-    Connector lines and contours are not scatters, so the list holds only labeled stage markers.
-    Differential evolution and genetic algorithm panels list these markers in their legends.
+    The legend of a staged panel lists these markers; the unlabeled highlight rings have their
+    own legend symbols.
 
     Parameters
     ----------
     axis : Axes
-        Stage-panel axes containing scatter and connector collections.
+        Stage panel.
 
     Returns
     -------
     list[PathCollection]
-        All labeled PathCollection instances in collection order. The caller builds the legend
-        from this list.
+        Labeled scatters in collection order.
     """
     # Unlabeled sets (the highlight rings) have their own legend symbol.
     return [
@@ -2220,25 +2135,22 @@ def _stage_markers(axis: Axes) -> list[PathCollection]:
 def _set_stage_offsets(
     artist: PathCollection, points: np.ndarray, first: int, second: int
 ) -> PathCollection:
-    """Update one stage scatter with the selected projection of design rows.
-
-    The function selects the two requested coordinate columns from sample rows.
-    Empty input clears the scatter by assigning an empty two-column offset matrix.
+    """Set the offsets of one stage scatter to a projection of design rows.
 
     Parameters
     ----------
     artist : PathCollection
-        Existing scatter collection to update.
+        Scatter to update.
     points : np.ndarray
-        Real design rows with shape (n_samples, n_variables), or an empty array to clear the
+        Real design rows, shape (n_samples, n_variables), or an empty array to clear the
         scatter.
     first, second : int
-        Zero-based coordinate indices, each below n_variables.
+        Zero-based coordinates, each below n_variables.
 
     Returns
     -------
     PathCollection
-        The same artist with two-column projected offsets. Empty input assigns shape (0, 2).
+        The same artist with offsets of shape (n_samples, 2), or (0, 2) for empty input.
     """
     selected = np.asarray(points, dtype=np.float64)
     if selected.size == 0:
@@ -2257,19 +2169,9 @@ def _differential_evolution_stage_update(
     caption: str,
     layout: ColumnLayout = COLUMN_LAYOUTS["full"],
 ) -> FrameUpdate:
-    """Create the mutation, donor, recombination, and selection panel artists.
+    """Create the artists of the differential-evolution stage panels and their frame callback.
 
-    The function builds scatter and connector artists, then returns a callback for recorded
-    generations.
-    The callback uses donor indices, recorded trial vectors, and survivor decisions to fill the
-    stage panels. Binomial crossover mixes target and donor per coordinate, so the recombination
-    panel draws each target, its donor, and its recorded trial vector, joined by a line from target
-    to trial. A projected trial shows which displayed
-    coordinates came from the donor: it shares those coordinates with the donor and the others
-    with the target. Shape gives the role (open circle: population member or target, purple
-    plus: selected donor member, yellow star: donor vector, blue triangle: trial vector), and in
-    the survivor panel green filled markers enter the next population while red open markers
-    are discarded.
+    The module docstring explains the stages and the marker roles.
 
     Parameters
     ----------
@@ -2278,11 +2180,11 @@ def _differential_evolution_stage_update(
     frames : Sequence[DifferentialEvolutionIteration]
         Retained generation records, in history order.
     figure : Figure
-        Stage figure from ``_create_stage_axes``.
+        Stage figure from :func:`_create_stage_axes`.
     axes : Sequence[Axes]
         Panel axes in row order.
     pairs : Sequence[tuple[int, int]]
-        Unordered coordinate pairs of the panels.
+        Coordinate pairs of the panels.
     styles : ProgressStyleOptions
         Marker, line, and arrow styles; caller overrides replace the defaults.
     include_legend : bool
@@ -2290,9 +2192,8 @@ def _differential_evolution_stage_update(
     caption : str
         Figure title before the iteration number.
     layout : ColumnLayout
-        Print width. The one-column layout scales marker areas by the square of its marker
-        scale, line widths by its line scale, and the distances of the names by its text
-        scale, and breaks the title and long legend entries into lines.
+        Print width. Marker areas scale with the square of its marker scale, line widths with its
+        line scale, and the distances of the names with its text scale.
 
     Returns
     -------
@@ -2477,30 +2378,7 @@ def _differential_evolution_stage_update(
         panels.append(panel)
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Update the differential-evolution stage artists for one generation.
-
-        Parameters
-        ----------
-        frame : int
-            Zero-based (first index is 0) animation frame index.
-
-        Returns
-        -------
-        tuple[Artist, ...]
-            Stage artists of every panel after the update.
-
-        Notes
-        -----
-        The callback selects one retained generation and updates this figure's existing stage
-        artists.
-        Donor indices identify source designs. The recorded trial vectors carry the
-        per-coordinate recombination decisions. The acceptance mask separates retained targets
-        from successful trials.
-        The callback builds every connector set once per frame in all ``n`` coordinates. Each
-        panel then selects its two coordinate columns.
-        This callback stays nested because it shares the panel artists and styles created
-        above.
-        """
+        """Fill every panel from the donor indices, trials, and acceptance mask of one record."""
         # Bound range of each variable: the scale of the stack-count tolerance.
         ranges = np.asarray(result.problem.bounds.upper, dtype=np.float64) - np.asarray(
             result.problem.bounds.lower, dtype=np.float64
@@ -2640,14 +2518,9 @@ def _genetic_algorithm_stage_update(
     caption: str,
     layout: ColumnLayout = COLUMN_LAYOUTS["full"],
 ) -> FrameUpdate:
-    """Create the selection, crossover, mutation, and survivor panel artists.
+    """Create the artists of the genetic-algorithm stage panels and their frame callback.
 
-    The function builds scatter and connector artists, then returns a callback for recorded
-    generations.
-    The callback uses saved parent, offspring, mutation, and survivor evidence to fill the stage
-    panels. Shape gives the role (open circle: population member, purple plus: selected parent,
-    yellow star: offspring, blue triangle: mutated candidate), and in the survivor panel green
-    filled markers enter the next population while red open markers are discarded.
+    The module docstring explains the stages and the marker roles.
 
     Parameters
     ----------
@@ -2656,11 +2529,11 @@ def _genetic_algorithm_stage_update(
     frames : Sequence[GeneticIteration]
         Retained generation records, in history order.
     figure : Figure
-        Stage figure from ``_create_stage_axes``.
+        Stage figure from :func:`_create_stage_axes`.
     axes : Sequence[Axes]
         Panel axes in row order.
     pairs : Sequence[tuple[int, int]]
-        Unordered coordinate pairs of the panels.
+        Coordinate pairs of the panels.
     styles : ProgressStyleOptions
         Marker, line, and arrow styles; caller overrides replace the defaults.
     include_legend : bool
@@ -2668,9 +2541,7 @@ def _genetic_algorithm_stage_update(
     caption : str
         Figure title before the iteration number.
     layout : ColumnLayout
-        Print width. The one-column layout scales marker areas by the square of its marker
-        scale, line widths by its line scale, and the distances of the names by its text
-        scale, and breaks the title and long legend entries into lines.
+        Print width, applied as in :func:`_differential_evolution_stage_update`.
 
     Returns
     -------
@@ -2857,29 +2728,7 @@ def _genetic_algorithm_stage_update(
         panels.append(panel)
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Update the genetic-algorithm stage artists for one generation.
-
-        Parameters
-        ----------
-        frame : int
-            Zero-based (first index is 0) animation frame index.
-
-        Returns
-        -------
-        tuple[Artist, ...]
-            Stage artists of every panel after the update.
-
-        Notes
-        -----
-        The callback selects one retained generation and updates this figure's existing stage
-        artists.
-        Parent indices explain crossover. Mutation and survivor masks explain later selections.
-        These saved decisions show how candidates moved without rerunning random operators.
-        The callback builds every connector set once per frame in all ``n`` coordinates. Each
-        panel then selects its two coordinate columns.
-        This callback stays nested because it shares the panel artists and styles created
-        above.
-        """
+        """Fill every panel from the parents and the crossover, mutation, and survivor masks."""
         # Bound range of each variable: the scale of the stack-count tolerance.
         ranges = np.asarray(result.problem.bounds.upper, dtype=np.float64) - np.asarray(
             result.problem.bounds.lower, dtype=np.float64
@@ -3070,14 +2919,10 @@ def _particle_swarm_stage_update(
     caption: str,
     layout: ColumnLayout = COLUMN_LAYOUTS["full"],
 ) -> FrameUpdate:
-    """Create swarm position, personal-best, global-best, and velocity artists.
+    """Create the artists of the particle-swarm panels and their frame callback.
 
-    The function builds position and best-position artists, then returns a callback for recorded
-    generations.
-    The callback updates existing arrow positions and components from the retained velocity field.
-    Coordinate-unit scaling makes each arrow display its recorded displacement. Open grey
-    circles are the current swarm, blue filled circles the next swarm, purple plus signs the
-    personal best positions, and a yellow star the global best position.
+    The module docstring explains the panels and the marker roles. The velocity arrows use
+    design units, so each arrow shows its recorded displacement.
 
     Parameters
     ----------
@@ -3086,11 +2931,11 @@ def _particle_swarm_stage_update(
     frames : Sequence[ParticleSwarmIteration]
         Retained generation records, in history order.
     figure : Figure
-        Stage figure from ``_create_stage_axes``.
+        Stage figure from :func:`_create_stage_axes`.
     axes : Sequence[Axes]
         Panel axes in row order.
     pairs : Sequence[tuple[int, int]]
-        Unordered coordinate pairs of the panels.
+        Coordinate pairs of the panels.
     styles : ProgressStyleOptions
         Marker, line, and arrow styles; caller overrides replace the defaults.
     include_legend : bool
@@ -3098,9 +2943,7 @@ def _particle_swarm_stage_update(
     caption : str
         Figure title before the iteration number.
     layout : ColumnLayout
-        Print width. The one-column layout scales marker areas by the square of its marker
-        scale, line widths by its line scale, and the distances of the names by its text
-        scale, and breaks the title and long legend entries into lines.
+        Print width, applied as in :func:`_differential_evolution_stage_update`.
 
     Returns
     -------
@@ -3260,27 +3103,7 @@ def _particle_swarm_stage_update(
         panels.append(panel)
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Update the particle-swarm stage artists for one generation.
-
-        Parameters
-        ----------
-        frame : int
-            Zero-based (first index is 0) animation frame index.
-
-        Returns
-        -------
-        tuple[Artist, ...]
-            Stage artists of every panel after the update.
-
-        Notes
-        -----
-        The callback selects one retained generation and updates this figure's position and
-        velocity artists.
-        Starting personal and global best positions show the attraction targets for that movement.
-        Arrow components use recorded velocities in design-coordinate units.
-        This callback stays nested because it shares the panel artists and styles created
-        above.
-        """
+        """Fill every panel from the positions, best positions, and velocities of one record."""
         # Bound range of each variable: the scale of the stack-count tolerance.
         ranges = np.asarray(result.problem.bounds.upper, dtype=np.float64) - np.asarray(
             result.problem.bounds.lower, dtype=np.float64

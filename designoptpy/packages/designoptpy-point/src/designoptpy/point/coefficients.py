@@ -1,15 +1,47 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Recover affine (linear terms plus a constant) and quadratic models from callback values.
+"""Recover affine and quadratic coefficient models from callback values.
 
-The extractors use probes in the declared physical design domain and retain optional probe
-evidence. Each recovered model reports its probe geometry (:class:`ProbeGeometry`).
-An optional row cap, ``CoefficientProbeOptions.max_evaluations``, rejects an operation whose
-design rows exceed it before any callback runs.
-Finite probe comparisons check model consistency; they cannot prove a callback polynomial degree.
-The optional symbolic route, :func:`extract_program_coefficients_symbolic`, differentiates
-callbacks that accept SymPy symbols. It proves the degree exactly for such callbacks.
+Linear and quadratic program solvers need explicit coefficients. This module recovers them from
+batched callbacks, so a model can stay written as a function. An affine function is a linear
+function plus a constant.
+
+Probes. The extractors evaluate a callback at probe designs ``x = center + z * scale``. The
+normalized offsets z are 0 (the center) and +1 for each free coordinate. A quadratic model also
+uses -1 for each free coordinate and +1 on both coordinates of each pair. The probe geometry
+(:class:`ProbeGeometry`) holds the center, the half-steps ``scale``, and the declared domain. A
+coordinate with zero scale is fixed: it keeps its center value and gets zero coefficients,
+because the probes cannot identify its effect. Every probe lies inside the declared bounds, so
+the callback is never evaluated outside its domain. The extractor solves the interpolation
+equations in z and maps the model back to the design coordinates x.
+
+Interpolation, not proof. For a callback that is affine (or quadratic) in the free coordinates,
+the probe differences give its exact coefficients, apart from rounding. For any other callback
+they give the model that interpolates the probes. Model validation compares the model with the
+callback at other designs. Agreement there is evidence, not proof: a polynomial of higher degree
+can vanish at every probe and every validation design. For a callback written with arithmetic
+operations, :func:`extract_program_coefficients_symbolic` differentiates with SymPy and proves
+the degree exactly.
+
+Resolution limit. A probe step changes a callback value only when the change exceeds the
+floating-point spacing of the value, ``spacing(|f|)``. A coefficient smaller than
+``spacing(|f|) / scale`` cannot change any probe value, so recovery returns zero for it. To
+resolve such a dependence, increase the probe scale or subtract a known offset from the
+callback.
+
+Output groups. A callback receives design rows, shape (n_samples, n_variables), and returns one
+output row per sample, as :func:`designoptpy.core.arrays.as_output_group` defines. A vector with
+one entry per sample is one output column. A tuple returned by one callback defines separate
+output groups, and each group gets its own model. The callbacks of a sequence contribute
+columns to one group. The groups and their widths must not change between probe batches.
+
+Examples
+--------
+>>> from designoptpy.point.coefficients import extract_affine_coefficients
+>>> model = extract_affine_coefficients(lambda x: 3.0 * x[:, 0] - 2.0 * x[:, 1] + 1.0, 2)
+>>> model.linear.tolist(), model.constant.tolist()
+([[3.0, -2.0]], [1.0])
 """
 
 from __future__ import annotations
@@ -51,41 +83,50 @@ _VALIDATION_ROWS: Final = 4
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CoefficientProbeOptions(ImmutableArrayRecord):
-    """Physical probe domain, batch size, row cap, and retained evidence for coefficient recovery.
+    """Probe domain, batch size, row cap, and probe retention of a coefficient recovery.
 
-    The record sets the physical probe domain, the callback batch size, the optional cap on the
-    design rows of one operation, and the retained probe evidence.
-    Centered and scaled probes keep finite intervals and fixed coordinates within the declared
-    design domain.
+    The module docstring explains the probes. Arrays are stored as read-only copies.
 
-    Parameters
+    Attributes
     ----------
-    bounds : Bounds | None
-        Callback domain. Finite intervals use midpoint and half-width probes;
-        fixed variables remain fixed with zero recovered coefficients.
-    center, scale : FloatArray | None
-        Optional original-coordinate center and per-variable nonnegative probe
-        scale. Every probe ``center +/- scale`` must lie inside the bounds, up to rounding.
-        Without bounds, omission keeps the origin and unit probes. With bounds and a center
-        but no scale, the scale is the largest symmetric step inside the bounds. A center on a
-        bound of a movable coordinate then raises ValueError, so supply the scale.
-    batch_size : int
-        Maximum callback rows per probe batch.
-    retain_probes : bool
-        True retains physical probe coordinates and outputs in coefficient evidence.
-        Each retained probe row stores ``n_variables + n_outputs`` float64 values.
-        Let ``n_free`` count the movable variables. An affine model uses ``n_free + 1`` rows.
-        A quadratic model uses ``(n_free + 1) * (n_free + 2) / 2`` rows.
-    max_evaluations : int | None
-        Largest number of design rows that one operation may evaluate: the probe rows of one
-        recovery, or the four validation designs of one program validation. The operation
-        compares its planned rows with this cap before any callback runs and raises
-        ``ValueError`` when they exceed it. ``None`` (default) sets no cap. Zero rejects every
-        operation with a callback. Rows count once per operation: batching, output columns, and
-        the callbacks of a sequence do not change the count. Fixed coordinates add no probe rows.
-        A partial probe set cannot determine the interpolation equations, so the extractor
-        refuses before it evaluates any row instead of returning an incomplete model. To recover
-        a model with fewer rows, fix coordinates with a zero scale or use the affine model.
+    bounds : Bounds | None, default=None
+        Declared callback domain. Every probe and validation design stays inside it. None sets no
+        domain.
+    center, scale : FloatArray | None, default=None
+        Probe center and nonnegative half-steps, finite vectors of length n_variables. Every probe
+        ``center +/- scale`` must lie inside ``bounds``, up to rounding. None derives them per
+        coordinate: a finite interval uses its midpoint and half width; a single finite bound uses a
+        center one unit inside it and scale 1; no bound uses center 0 and scale 1. An explicit
+        scale always applies. An explicit center with bounds and no scale uses the largest
+        symmetric step inside the bounds, or 1 when both bounds of the coordinate are infinite.
+        A center on a bound of a movable coordinate then raises ValueError; supply the scale.
+        Rounding must not change a probe offset materially, or the recovery raises ValueError;
+        then increase the scale or rescale the coordinates.
+    batch_size : int, default=256
+        Largest number of design rows in one callback call, at least 1.
+    retain_probes : bool, default=True
+        True keeps the probe designs, outputs, and adapter metadata in the ``evaluation`` of each
+        model. Tradeoff: memory. A probe row holds ``n_variables + n_outputs`` floats. An affine
+        model uses ``n_free + 1`` rows and a quadratic model ``(n_free + 1) * (n_free + 2) / 2``
+        rows, where ``n_free`` counts the coordinates with positive scale.
+    max_evaluations : int | None, default=None
+        Largest number of design rows of one operation, at least 0: the probe rows of one recovery,
+        or the four designs of one program validation. None sets no cap, and 0 rejects every
+        operation with a callback. The operation compares its rows with the cap before any callback
+        runs and raises ValueError when they exceed it. Batching, output columns, and the callbacks
+        of a sequence do not change the row count; fixed coordinates add no probe rows. A partial
+        probe set cannot determine the interpolation equations, so the extractor refuses instead of
+        returning an incomplete model. To use fewer rows, fix coordinates with a zero scale or use
+        the affine model.
+
+    Raises
+    ------
+    TypeError
+        ``batch_size`` or ``max_evaluations`` is not an integer (a bool or a float such as ``2.0``
+        is not), ``retain_probes`` is not a bool, or ``bounds`` is not Bounds or None.
+    ValueError
+        ``batch_size`` is below 1, ``max_evaluations`` is negative, ``center`` or ``scale`` is not a
+        finite vector, or ``scale`` has a negative entry.
     """
 
     bounds: Bounds | None = None
@@ -96,33 +137,7 @@ class CoefficientProbeOptions(ImmutableArrayRecord):
     max_evaluations: int | None = None
 
     def __post_init__(self) -> None:
-        """Validate probe controls and protect optional center and scale vectors.
-
-        The method requires a positive batch size, a nonnegative integer row cap or None, and
-        finite vector data before allocating probes. It stores the batch size and the row cap
-        as built-in integers, so a NumPy integer such as ``np.int8(100)`` cannot overflow in
-        the probe slice arithmetic or in the row comparison.
-        A zero scale keeps a fixed coordinate unchanged during coefficient recovery.
-
-        No explicit inputs. The initialized fields are documented on
-        :class:`CoefficientProbeOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this CoefficientProbeOptions instance in place. It
-            returns no value.
-
-        Raises
-        ------
-        TypeError
-            ``batch_size`` or ``max_evaluations`` is not an integer (a Boolean or a float such
-            as ``2.0`` is not a count), ``retain_probes`` is not Boolean, or ``bounds`` is not
-            Bounds or None.
-        ValueError
-            ``batch_size`` is below one, ``max_evaluations`` is negative, ``center`` or
-            ``scale`` is not a finite real vector, or ``scale`` has a negative entry.
-        """
+        """Validate the fields; the class docstring states their domains."""
         object.__setattr__(
             self, "batch_size", validate_integer(self.batch_size, "batch_size", minimum=1)
         )
@@ -150,42 +165,34 @@ class CoefficientProbeOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ProbeGeometry(ImmutableArrayRecord):
-    """The resolved center, steps, and declared domain of one coefficient recovery.
+    """Resolved center, half-steps, and declared domain of one coefficient recovery.
 
-    A probe row is ``center + z * scale``, clipped to ``bounds``, where ``z`` holds the
-    normalized offsets 0, +1, -1, and pairs of +1. Affine recovery uses the offsets 0 and +1.
-    Quadratic recovery also uses -1 and the pairs. A coordinate with zero scale is fixed: it
-    keeps its center value in every probe row and adds no probe rows.
-
-    The record describes the affine map ``x = center + z * scale`` between the normalized probe
-    coordinates ``z`` and the physical design coordinates ``x``. The extractor recovers the model
-    in ``z`` and transforms it back to ``x`` with this map. In a record that an extractor returns,
-    every probe ``center +/- scale`` lies inside ``bounds`` up to rounding, so the callback is
-    never evaluated outside the declared domain. A caller can therefore place independent
-    validation designs in the same domain. A hand-built record is checked only for finite
-    vectors of the bound dimension and a nonnegative scale, not for containment.
-
-    The record reproduces its probes: ``CoefficientProbeOptions(bounds=g.bounds,
-    center=g.center, scale=g.scale)`` gives the same probe rows, because an explicit center and
-    scale take precedence over the defaults derived from the bounds, and infinite bounds clip
-    nothing.
+    The module docstring describes the probes ``x = center + z * scale``. In a record that an
+    extractor returns, every probe ``center +/- scale`` lies inside ``bounds`` up to rounding, so a
+    caller can place further validation designs in the same domain. A hand-built record is checked
+    only for shapes, finite values, and a nonnegative scale, not for containment.
+    ``CoefficientProbeOptions(bounds=g.bounds, center=g.center, scale=g.scale)`` reproduces the
+    probes of a geometry ``g``, because an explicit center and scale take precedence over the
+    derived ones and infinite bounds clip nothing.
 
     Attributes
     ----------
     center : FloatArray
-        Probe center in physical coordinates, shape ``(n_variables,)``, finite.
+        Probe center, shape (n_variables,), finite.
     scale : FloatArray
-        Probe half-steps, shape ``(n_variables,)``, finite and nonnegative. Zero marks a fixed
+        Probe half-steps, shape (n_variables,), finite and nonnegative. Zero marks a fixed
         coordinate.
     bounds : Bounds
-        Declared probe domain with ``bounds.dimension == n_variables``. ``-inf`` and ``+inf``
-        mark an absent bound; without probe bounds, every entry is infinite.
+        Declared probe domain with ``bounds.dimension == n_variables``. An infinite entry marks an
+        absent bound; without probe bounds, every entry is infinite.
 
-    Notes
-    -----
-    The record holds at most ``4 * n_variables`` floats: ``center``, ``scale``, and the two bound
-    vectors. A geometry built from supplied probe bounds shares that :class:`Bounds` record, so
-    it adds only ``2 * n_variables`` floats.
+    Raises
+    ------
+    TypeError
+        ``bounds`` is not a Bounds record.
+    ValueError
+        ``center`` or ``scale`` is not a finite vector of length ``bounds.dimension``, or ``scale``
+        has a negative entry.
     """
 
     center: FloatArray
@@ -193,24 +200,7 @@ class ProbeGeometry(ImmutableArrayRecord):
     bounds: Bounds
 
     def __post_init__(self) -> None:
-        """Validate the geometry vectors against the domain and store read-only copies.
-
-        No explicit inputs. The initialized fields are documented on :class:`ProbeGeometry`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this ProbeGeometry instance in place. It
-            returns no value.
-
-        Raises
-        ------
-        TypeError
-            ``bounds`` is not a Bounds record.
-        ValueError
-            ``center`` or ``scale`` is not a finite real vector of length ``bounds.dimension``,
-            or ``scale`` has a negative entry.
-        """
+        """Validate the fields; the class docstring states their domains."""
         if not isinstance(self.bounds, Bounds):
             raise TypeError("bounds must be Bounds")
         for name in ("center", "scale"):
@@ -224,29 +214,30 @@ class ProbeGeometry(ImmutableArrayRecord):
 
     @property
     def free_coordinates(self) -> IntArray:
-        """Indices of the coordinates that the probes move.
-
-        The property has no explicit inputs. It reads ``scale`` from this ProbeGeometry instance.
-        A property, not a stored field, cannot disagree with ``scale``.
+        """Indices of the coordinates with positive scale, in ascending order.
 
         Returns
         -------
         IntArray
-            Zero-based ``numpy.int64`` indices of the coordinates with positive scale, in
-            ascending order. The array is empty when every coordinate is fixed.
+            Zero-based ``numpy.int64`` indices. Empty when every coordinate is fixed.
         """
         return np.flatnonzero(self.scale > 0.0).astype(np.int64)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CoefficientEvaluation(ImmutableArrayRecord):
-    """Structured probe points, normalized callback outputs, and metadata.
+    """Probe designs, callback outputs, and adapter metadata of one coefficient recovery.
 
-    The record retains physical probe coordinates, normalized output groups, and optional adapter
-    metadata.
-    points has shape ``(n_samples, n_variables)``. Each outputs entry has shape
-    ``(n_samples, n_outputs_in_group)``. The tuple preserves separate output groups.
-    These records explain which callback samples produced a recovered coefficient model.
+    Attributes
+    ----------
+    points : FloatArray
+        Probe designs, shape (n_samples, n_variables).
+    outputs : tuple[FloatArray, ...]
+        One array per output group, shape (n_samples, n_outputs_in_group).
+    metadata : object | None
+        Adapter metadata of the probe calls: the value of the only batch, or a tuple with one entry
+        per batch. In a batch, a callback sequence gives a tuple with one entry per callback. A
+        call without metadata gives None.
     """
 
     points: FloatArray
@@ -254,16 +245,7 @@ class CoefficientEvaluation(ImmutableArrayRecord):
     metadata: object | None = None
 
     def __post_init__(self) -> None:
-        """Retain real probe coordinates and normalized real callback columns.
-
-        No explicit inputs. The initialized fields are documented on :class:`CoefficientEvaluation`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this CoefficientEvaluation instance in place. It
-            returns no value.
-        """
+        """Convert the points and outputs to real float64 arrays."""
         object.__setattr__(self, "points", as_float_array(self.points, name="points"))
         object.__setattr__(
             self, "outputs", tuple(as_float_array(value, name="outputs") for value in self.outputs)
@@ -273,27 +255,22 @@ class CoefficientEvaluation(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class AffineCoefficients(ImmutableArrayRecord):
-    """Coefficients for ``f(x) = linear @ x + constant``.
-
-    The record stores one linear coefficient row and constant per output column.
-    The affine (linear terms plus a constant) model evaluates design dependence through
-    first-order terms only.
+    """Affine coefficients ``f(x) = linear @ x + constant``, one model per output.
 
     Attributes
     ----------
     linear : FloatArray
-        Output-major coefficient matrix with shape ``(n_outputs, n_variables)``.
-        Row j contains the linear coefficients for output j.
+        Coefficients, shape (n_outputs, n_variables). Row j belongs to output j.
     constant : FloatArray
-        Constant offsets with shape ``(n_outputs,)``, one for each output.
+        Offsets, shape (n_outputs,).
     evaluation : CoefficientEvaluation | None
-        Retained probe rows, callback outputs, and adapter metadata of the recovery that
-        produced the model. ``None`` when ``retain_probes`` is False, for an absent callback, or
-        for a hand-built record. Keyword-only, default None, excluded from comparison.
+        Probe evidence of the recovery that produced the model. None when ``retain_probes`` is
+        False, for an absent callback, and for a hand-built record. Keyword-only, excluded from
+        comparison.
     geometry : ProbeGeometry | None
-        The probe geometry of the recovery that produced the model; ``None`` for an absent
-        callback or a hand-built record. It does not depend on ``retain_probes``. All models of
-        one recovery share one record. Keyword-only, default None, excluded from comparison.
+        Probe geometry of the recovery that produced the model, independent of ``retain_probes``.
+        All models of one recovery share one record. None for an absent callback and for a
+        hand-built record. Keyword-only, excluded from comparison.
     """
 
     linear: FloatArray
@@ -312,16 +289,7 @@ class AffineCoefficients(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Require real coefficient data; keep its shape and its NaN and infinity markers.
-
-        No explicit inputs. The initialized fields are documented on :class:`AffineCoefficients`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this AffineCoefficients instance in place. It
-            returns no value.
-        """
+        """Convert the coefficients to real float64 arrays; shapes, NaN, and infinity are kept."""
         object.__setattr__(self, "linear", as_float_array(self.linear, name="linear"))
         object.__setattr__(self, "constant", as_float_array(self.constant, name="constant"))
         ImmutableArrayRecord.__post_init__(self)
@@ -329,66 +297,53 @@ class AffineCoefficients(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class QuadraticCoefficients(AffineCoefficients):
-    """Output-major quadratic, linear, and constant coefficients.
+    """Quadratic, linear, and constant coefficients, one model per output.
 
-    For output j, the model value is ``x.T @ quadratic[j] @ x + linear[j] @ x + constant[j]``.
-    The record stores one symmetric quadratic matrix for each output, with inherited linear rows
-    and constants.
-    The model does not use the one-half factor of standard quadratic programs.
-    Symmetric off-diagonal terms together give the coefficient of a coordinate cross product.
+    For output j the value is ``x.T @ quadratic[j] @ x + linear[j] @ x + constant[j]``, without the
+    one-half factor of the standard form. The extractors return symmetric matrices, so the
+    coefficient of a cross product ``x_i * x_k`` is ``2 * quadratic[j, i, k]``. A hand-built record
+    is not checked for symmetry. The other attributes are those of :class:`AffineCoefficients`.
 
     Attributes
     ----------
     quadratic : FloatArray
-        Tensor with shape ``(n_outputs, n_variables, n_variables)``.
-        Each ``quadratic[j]`` is a symmetric matrix for one output.
+        Matrices, shape (n_outputs, n_variables, n_variables).
     """
 
     quadratic: FloatArray
 
     def __post_init__(self) -> None:
-        """Require real quadratic data and real affine (linear terms plus a constant) terms.
-
-        No explicit inputs. The initialized fields are documented on :class:`QuadraticCoefficients`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this QuadraticCoefficients instance in place. It
-            returns no value.
-        """
+        """Convert the coefficients to real float64 arrays; shapes, NaN, and infinity are kept."""
         object.__setattr__(self, "quadratic", as_float_array(self.quadratic, name="quadratic"))
         AffineCoefficients.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ProgramCoefficients(ImmutableArrayRecord):
-    """Standard-form linear and quadratic program coefficients.
+    """Standard-form coefficients of a linear or quadratic program.
 
-    The record stores standard linear program (LP) or quadratic program (QP) coefficients and
-    affine (linear terms plus a constant) constraints. The standard objective uses half the
-    quadratic form, so its quadratic matrix is the objective Hessian.
-
-    The objective is ``0.5 * x.T @ quadratic @ x + linear @ x + constant``.
-    The constraints are ``equality @ x == equality_bound`` and
-    ``inequality @ x <= inequality_bound``.
+    The objective is ``0.5 * x.T @ quadratic @ x + linear @ x + constant``, so ``quadratic`` is the
+    objective Hessian. The constraints are ``inequality @ x <= inequality_bound`` and
+    ``equality @ x == equality_bound``. The record converts the arrays to real float64 arrays and
+    keeps their shapes. :class:`~designoptpy.point.program_models.LinearProgram` and
+    :class:`~designoptpy.point.program_models.QuadraticProgram` check the dimensions and the finite
+    values.
 
     Attributes
     ----------
     quadratic : FloatArray | None
-        Symmetric quadratic coefficient matrix.
+        Symmetric Hessian, shape (n, n), or None for a linear program.
     linear : FloatArray
-        Linear coefficient vector.
+        Objective coefficients, shape (n,).
     constant : float
-        Constant offset in the coefficient model.
-    equality : FloatArray
-        Affine equality coefficient rows.
-    equality_bound : FloatArray
-        Right-hand side vector for equality @ x == equality_bound.
-    inequality : FloatArray
-        Affine inequality coefficient rows.
-    inequality_bound : FloatArray
-        Right-hand side vector for inequality @ x <= inequality_bound.
+        Objective offset.
+    equality, equality_bound : FloatArray
+        Equality rows, shape (k, n), and right-hand sides, shape (k,).
+    inequality, inequality_bound : FloatArray
+        Inequality rows, shape (m, n), and right-hand sides, shape (m,).
+    objective_evaluation, inequality_evaluation, equality_evaluation : CoefficientEvaluation | None
+        Probe evidence of each recovery. None when probes are not retained, for an absent
+        constraint group, and from the symbolic route. Keyword-only, excluded from comparison.
     """
 
     quadratic: FloatArray | None
@@ -418,19 +373,7 @@ class ProgramCoefficients(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Normalize real program coefficients and protect independent numerical copies.
-
-        The method keeps absent quadratic data as None and preserves coefficient array shapes.
-        Solver-specific model constructors perform the later dimension and finite-value checks.
-
-        No explicit inputs. The initialized fields are documented on :class:`ProgramCoefficients`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this ProgramCoefficients instance in place. It
-            returns no value.
-        """
+        """Convert the arrays to real float64 arrays and ``constant`` to a real scalar."""
         for name in (
             "quadratic",
             "linear",
@@ -453,76 +396,50 @@ def extract_affine_coefficients(
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
     probe_options: CoefficientProbeOptions | None = None,
 ) -> AffineCoefficients | tuple[AffineCoefficients, ...]:
-    """Recover affine (linear terms plus a constant) coefficients from centered, scaled probes.
+    """Recover affine coefficients ``linear @ x + constant`` from centered, scaled probes.
 
-    The function returns models for each callback output group, expressed in the original design
-    coordinates. It computes linear coefficients from differences between the center and one
-    scaled probe per free coordinate. Exact recovery assumes affine dependence on the free
-    coordinates. For other callbacks, the samples define an interpolating affine model rather than a
-    global identity. An absent callback or empty callback sequence returns empty coefficients.
-
-    A callback takes rows with shape ``(n_samples, n_variables)`` and returns one output row per
-    sample. Each result follows the output-group shape rule of
-    :func:`designoptpy.core.arrays.as_output_group`. A vector with one entry per sample is one
-    output column. The empty vector is a group without columns.
-    A sequence of callbacks contributes columns to one output group.
-    A tuple returned by one callback instead defines separate output groups and coefficient models.
-    Output groups and column counts must remain stable between probe batches.
-    An evaluation adapter controls callback evaluation and optional evidence.
+    The module docstring explains the probes, the output groups, and the resolution limit. The
+    recovery evaluates the center and one ``+1`` probe per free coordinate: ``n_free + 1`` rows. It
+    is exact for a callback that is affine in the free coordinates, apart from rounding. For another
+    callback it returns the affine model that interpolates the probes.
 
     Parameters
     ----------
     function : BatchedFunction | Sequence[BatchedFunction] | None
-        Batched callback returning real values with shape ``(n_samples, n_outputs)``
-        or scalar-per-row shape ``(n_samples,)``. A callback may return a tuple
-        of these arrays for separate output groups. Each callback in a sequence
-        returns one such array; their columns are combined into one model.
+        Batched callback, or a sequence of callbacks whose outputs form one group. None or an empty
+        sequence returns empty coefficients.
     n_dimension : int
-        Positive number of design variables.
+        Number of design variables, at least 1.
     evaluation_adapter : FunctionEvaluationAdapter | None
-        Optional ``(callback, points) -> values`` adapter for each probe batch.
-        The adapter returns the callback output layout, or a
-        :class:`~designoptpy.core.numdiff.FunctionEvaluation` containing that
-        layout and metadata. ``points`` uses one design per row. If omitted, the function calls
-        each callback directly.
+        Optional ``(callback, points) -> values`` wrapper for each probe batch. It returns the
+        callback output, or a :class:`~designoptpy.core.numdiff.FunctionEvaluation` with that output
+        and metadata. None calls each callback directly.
     probe_options : CoefficientProbeOptions | None
-        Domain, center/scale, chunk size, row cap, and evidence retention.
-        Coefficients are returned in original coordinates. Fixed coordinates
-        remain fixed and receive zero coefficients because their independent
-        coefficients cannot be identified within the restricted domain.
-        The recovery needs ``n_free + 1`` probe rows, where ``n_free`` counts the coordinates
-        with positive scale. ``max_evaluations`` caps these rows.
+        Probe domain, center, scale, batch size, row cap, and retention. None uses
+        ``CoefficientProbeOptions()``.
 
     Returns
     -------
     AffineCoefficients | tuple[AffineCoefficients, ...]
-        One model for a single output group, or a tuple for multiple groups.
-        Each model stores linear shape ``(n_outputs, n_variables)`` and constant
-        shape ``(n_outputs,)`` for that group's output columns. Every coefficient is finite.
-        Every model of one call carries the same :class:`ProbeGeometry` in ``geometry``.
-        An absent callback gives ``geometry=None``.
+        One model for one output group, or a tuple with one model per group, in design
+        coordinates. Each model has linear shape (n_outputs, n_dimension) and constant shape
+        (n_outputs,), and every coefficient is finite. Fixed coordinates get zero coefficients. All
+        models of one call share one :class:`ProbeGeometry`. An absent callback gives empty arrays
+        and ``geometry=None``.
 
     Raises
     ------
     ValueError
-        The probe geometry is invalid, rounding materially changes a probe offset, the output
-        schema changes between batches, or a recovered coefficient is not finite.
-        The required probe rows exceed ``max_evaluations``; this check runs after the geometry
-        checks and before any callback runs.
+        The probe geometry is invalid, the probe rows exceed ``max_evaluations``, the output groups
+        or widths change between batches, an output is not finite, or a recovered coefficient is
+        not finite. The geometry and row-cap checks run before any callback.
 
     Warns
     -----
     RuntimeWarning
-        Every recovered coefficient of an output is zero while the floating-point spacing of its
-        center value exceeds the largest probe scale. The output is then a constant, or it depends
-        on the design below the response resolution. The model is still returned.
-
-    Notes
-    -----
-    A probe step changes a callback value only when the change exceeds the spacing of the value,
-    ``spacing(|f|)``. A coefficient smaller than ``spacing(|f|) / scale`` therefore cannot change
-    any probe value, and recovery returns zero for it. Increase the probe scale, or subtract a
-    known offset from the callback, to resolve such a dependence.
+        Every coefficient of an output is zero while the floating-point spacing of its center value
+        exceeds the largest probe scale. The output is constant, or its dependence is below the
+        resolution limit. The model is still returned.
     """
 
     n_dimension = validate_integer(n_dimension, "n_dimension", minimum=1)
@@ -549,71 +466,47 @@ def extract_quadratic_coefficients(
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
     probe_options: CoefficientProbeOptions | None = None,
 ) -> QuadraticCoefficients | tuple[QuadraticCoefficients, ...]:
-    """Recover symmetric quadratic, linear, and constant coefficients.
+    """Recover symmetric quadratic, linear, and constant coefficients from probes.
 
-    The function returns quadratic models for callbacks assumed to be quadratic in the design
-    coordinates. It uses positive and negative coordinate probes for linear and diagonal terms,
-    then paired probes for cross terms. It transforms the recovered centered model back to
-    original coordinates. Exactness
-    depends on the polynomial assumption and floating-point arithmetic.
-
-    A callback takes rows with shape ``(n_samples, n_variables)`` and returns one output row per
-    sample. Each result follows the output-group shape rule of
-    :func:`designoptpy.core.arrays.as_output_group`. A vector with one entry per sample is one
-    output column. The empty vector is a group without columns.
-    A sequence of callbacks contributes columns to one output group.
-    A tuple returned by one callback instead defines separate output groups and coefficient models.
-    Output groups and column counts must remain stable between probe batches.
-    An evaluation adapter controls callback evaluation and optional evidence.
+    The module docstring explains the probes, the output groups, and the resolution limit. The
+    recovery evaluates the center, the probes ``+1`` and ``-1`` per free coordinate, and one probe
+    per pair of free coordinates: ``(n_free + 1) * (n_free + 2) / 2`` rows. It is exact for a
+    callback that is quadratic in the free coordinates, apart from rounding. For another callback it
+    returns the quadratic model that interpolates the probes.
 
     Parameters
     ----------
     function : BatchedFunction | Sequence[BatchedFunction] | None
-        Batched callback returning real values with shape ``(n_samples, n_outputs)``
-        or scalar-per-row shape ``(n_samples,)``. A callback may return a tuple
-        of these arrays for separate output groups. Each callback in a sequence
-        returns one such array; their columns are combined into one model.
+        Batched callback, or a sequence of callbacks whose outputs form one group. None or an empty
+        sequence returns empty coefficients.
     n_dimension : int
-        Positive number of design variables.
+        Number of design variables, at least 1.
     evaluation_adapter : FunctionEvaluationAdapter | None
-        Optional ``(callback, points) -> values`` adapter for each probe batch.
-        The adapter returns the callback output layout, or a
-        :class:`~designoptpy.core.numdiff.FunctionEvaluation` containing that
-        layout and metadata. ``points`` uses one design per row. If omitted, the function calls
-        each callback directly.
+        Optional wrapper for each probe batch, as in :func:`extract_affine_coefficients`.
     probe_options : CoefficientProbeOptions | None
-        Domain, center/scale, chunk size, row cap, and evidence retention.
-        Coefficients are returned in original coordinates. Fixed coordinates
-        remain fixed and receive zero coefficients because their independent
-        coefficients cannot be identified within the restricted domain.
-        The recovery needs ``(n_free + 1) * (n_free + 2) / 2`` probe rows, where ``n_free``
-        counts the coordinates with positive scale. ``max_evaluations`` caps these rows.
+        Probe domain, center, scale, batch size, row cap, and retention. None uses
+        ``CoefficientProbeOptions()``.
 
     Returns
     -------
     QuadraticCoefficients | tuple[QuadraticCoefficients, ...]
-        One model for a single output group, or a tuple for multiple groups.
-        Each model stores quadratic shape ``(n_outputs, n_variables, n_variables)``,
-        linear shape ``(n_outputs, n_variables)``, and constant shape ``(n_outputs,)``.
-        Every coefficient is finite and each quadratic matrix is symmetric.
-        Every model of one call carries the same :class:`ProbeGeometry` in ``geometry``.
-        An absent callback gives ``geometry=None``.
+        One model for one output group, or a tuple with one model per group, in design
+        coordinates and without the one-half factor. Each model has quadratic shape
+        (n_outputs, n_dimension, n_dimension), linear shape (n_outputs, n_dimension), and constant
+        shape (n_outputs,). Every coefficient is finite and each matrix is symmetric. Fixed
+        coordinates get zero coefficients. All models of one call share one :class:`ProbeGeometry`.
+        An absent callback gives empty arrays and ``geometry=None``.
 
     Raises
     ------
     ValueError
-        The probe geometry is invalid, rounding materially changes a probe offset, or the output
-        schema changes between batches. A quadratic coefficient underflows below the normal
-        float64 range during the coordinate transform, or a coefficient is not finite.
-        The required probe rows exceed ``max_evaluations``; this check runs after the geometry
-        checks and before any callback runs.
+        As for :func:`extract_affine_coefficients`. Also, a nonzero quadratic coefficient
+        underflows below the normal float64 range in the transform to design coordinates.
 
     Warns
     -----
     RuntimeWarning
-        Every recovered coefficient of an output is zero while the floating-point spacing of its
-        center value exceeds the largest probe scale. The model is still returned; see the Notes
-        of :func:`extract_affine_coefficients`.
+        As for :func:`extract_affine_coefficients`.
     """
 
     n_dimension = validate_integer(n_dimension, "n_dimension", minimum=1)
@@ -656,31 +549,20 @@ def _require_row_budget(
     options: CoefficientProbeOptions,
     operation: Literal["recovery", "validation"],
 ) -> None:
-    """Reject an operation whose planned design rows exceed ``max_evaluations``.
+    """Raise ValueError when the planned rows of one operation exceed ``max_evaluations``.
 
-    The function returns normally when ``options.max_evaluations`` is None or at least
-    ``required``. Otherwise it raises ``ValueError`` with one of two fixed messages, one per
-    operation. The callers check before they build or evaluate any row, so a rejected operation
-    calls no callback.
-
-    The required rows are fixed by the inputs before any work. A partial probe set cannot define
-    any model, because every interpolation equation needs every probe row. A cap below the
-    required rows is therefore an input conflict, not a budget stop with a partial result.
+    The callers check before they build or evaluate any row, so a rejected operation calls no
+    callback. :attr:`CoefficientProbeOptions.max_evaluations` explains why a cap below the required
+    rows is an input conflict and not a budget stop.
 
     Parameters
     ----------
     required : int
-        Nonnegative number of design rows that the operation evaluates once.
+        Nonnegative number of design rows that the operation evaluates.
     options : CoefficientProbeOptions
-        Probe controls whose ``max_evaluations`` sets the cap.
+        Probe options whose ``max_evaluations`` sets the cap. None sets no cap.
     operation : {"recovery", "validation"}
-        ``"recovery"`` for the probe rows of one coefficient recovery, ``"validation"`` for the
-        four designs of one program validation.
-
-    Returns
-    -------
-    None
-        The function returns no value when the rows fit within the cap.
+        Operation named in the error message.
 
     Raises
     ------
@@ -705,32 +587,27 @@ def _quadratic_coefficients_from_values(
     n_dimension: int,
     evaluation: CoefficientEvaluation | None = None,
 ) -> QuadraticCoefficients:
-    """Recover a symmetric quadratic model from structured probe values.
-
-    The function returns the center value, odd coordinate differences, diagonal second
-    differences, and symmetric mixed coefficients. A paired probe isolates a cross term after
-    subtracting both single-coordinate contributions.
+    """Recover a symmetric quadratic model in scaled coordinates from probe values.
 
     The probes use scaled coordinates ``u`` and the model ``c + b @ u + u.T @ Q @ u``. With the
     probe values f(+e_i) and f(-e_i), ``b_i = (f(+e_i) - f(-e_i)) / 2`` and
-    ``Q_ii = ((f(+e_i) - c) + (f(-e_i) - c)) / 2``. With f(e_i + e_j),
-    ``Q_ij = Q_ji = (f(e_i + e_j) - f(e_i) - f(e_j) + c) / 2``. These differences are exact for
-    a quadratic callback, apart from floating-point roundoff.
+    ``Q_ii = ((f(+e_i) - c) + (f(-e_i) - c)) / 2``. A pair probe f(e_i + e_j) contains both single
+    contributions, so ``Q_ij = Q_ji = (f(e_i + e_j) - f(e_i) - f(e_j) + c) / 2``. These differences
+    are exact for a quadratic callback, apart from rounding.
 
-    The diagonal formula is the centered form of ``(f(+e_i) + f(-e_i)) / 2 - c``. It subtracts the
-    center value before the sum, so ``f(+e_i) + f(-e_i)`` cannot overflow for large values, and a
-    large constant cancels before the two changes are added.
+    The diagonal formula subtracts the center value before the sum. Thus ``f(+e_i) + f(-e_i)``
+    cannot overflow for large values, and a large constant cancels before the two changes add.
 
     Parameters
     ----------
     values : FloatArray
-        Probe outputs, shape (n_probes, n_outputs). Row 0 is the center. Then each coordinate
-        gives the rows ``+e_i`` and ``-e_i``, and each pair ``i < j`` gives one row
-        ``e_i + e_j``, in the row-major order of the upper triangle (``np.triu_indices``).
+        Probe outputs, shape (n_probes, n_outputs). Row 0 is the center. Then each coordinate gives
+        the rows ``+e_i`` and ``-e_i``. Then each pair ``i < j`` gives one row ``e_i + e_j``, in
+        the row-major order of the upper triangle (``np.triu_indices``).
     n_dimension : int
-        Number of probed (free) coordinates.
+        Number of free coordinates.
     evaluation : CoefficientEvaluation | None
-        Retained probe evidence to attach to the model, or None.
+        Probe evidence to attach, or None.
 
     Returns
     -------
@@ -761,64 +638,44 @@ def _probe_geometry(
     *,
     factors: tuple[float, ...] = (1.0,),
 ) -> ProbeGeometry:
-    """Resolve the probe center, the probe steps, and the declared probe domain.
+    """Resolve the probe center, half-steps, and declared domain, and check them.
 
-    The function returns finite center and scale vectors with the declared bounds. Its
-    ``free_coordinates`` are the coordinates that can move. It uses midpoint and half-width
-    values for finite intervals and zero scale for fixed coordinates. It rejects probes outside
-    bounds or probe offsets that rounding changes materially.
-
-    Defaults without an explicit center or scale:
-
-    - A finite interval uses its midpoint and half width.
-    - A single finite bound uses a center one unit inside it and unit scale.
-    - No bound uses center 0 and scale 1.
-
-    An explicit scale always takes precedence. An explicit center with bounds and no explicit
-    scale uses ``min(center - lower, upper - center)``, the largest symmetric scale that stays
-    inside the bounds. That minimum is finite when one bound is finite. Only a coordinate with
-    both bounds infinite gets unit scale. A derived zero scale on a coordinate with positive
-    bound width raises ``ValueError``. The center then lies on a bound, and a zero scale would
-    report a zero coefficient for a coordinate that can move.
-
-    Every probe ``center +/- scale`` must lie inside the bounds, up to the rounding allowance
+    :attr:`CoefficientProbeOptions.center` states the derived defaults. Every probe
+    ``center +/- scale`` must lie inside the bounds, up to the rounding allowance
     ``4 * spacing(|center| + scale)``. Midpoint arithmetic can put a probe a few rounding units
     outside a bound, for example on ``[0.1, 0.7]``. :func:`_probe_outputs` clips the probe rows to
     the bounds, and the offset check below uses the clipped probes.
 
     Recovery divides each probe difference by the nominal offset ``factor * scale``. The stored
-    probe coordinate ``center + factor * scale`` is rounded, so its realized offset can differ.
-    The normalized realized offset is ``((center + factor * scale) - center) / scale``. For each
-    free coordinate and each probe factor, it must be within ``max(1e-6 * |factor|, 32 * eps)``
-    of ``factor``. Here eps is the float64 machine epsilon. A larger difference would
-    give wrong coefficients without a signal, for example a slope of 4/3 instead of 1 at center
-    1e16 and scale 3. This is the representability rule of the derivative stencils. Realized
-    offsets near the nonzero factors also make every probe row distinct.
+    probe coordinate ``center + factor * scale`` is rounded, so its realized offset can differ. For
+    each free coordinate and each probe factor, the normalized realized offset
+    ``((center + factor * scale) - center) / scale`` must be within
+    ``max(1e-6 * |factor|, 32 * eps)`` of ``factor``, where eps is the float64 machine epsilon. A
+    larger difference would give wrong coefficients without a signal: for example, a slope of 4/3
+    instead of 1 at center 1e16 and scale 3. The rule also keeps every probe row distinct.
 
     Parameters
     ----------
     dimension : int
         Number of design coordinates.
     options : CoefficientProbeOptions
-        Probe bounds, optional center and scale, batch size, and retention setting.
+        Probe bounds, optional center and scale.
     factors : tuple[float, ...]
-        Probe offsets in units of the scale. The value is ``(1.0,)`` for affine recovery and
-        validation. It is ``(1.0, -1.0)`` for quadratic recovery, whose paired probes reuse the
-        ``+1`` offsets.
+        Probe offsets in units of the scale: ``(1.0,)`` for affine recovery and validation,
+        ``(1.0, -1.0)`` for quadratic recovery, whose pair probes reuse the ``+1`` offsets.
 
     Returns
     -------
     ProbeGeometry
-        Finite probe center and finite nonnegative half-steps, shape (dimension,), where zero
-        marks a fixed coordinate. Its bounds are ``options.bounds`` (the same record) or, without
+        The resolved geometry. Its bounds are ``options.bounds`` (the same record) or, without
         probe bounds, infinite bounds.
 
     Raises
     ------
     ValueError
-        The geometry has another width, is not finite, or leaves the bounds. The geometry puts
-        the center on a bound of a movable coordinate without an explicit scale, or rounding
-        materially changes a probe offset. All checks run before any callback evaluation.
+        The geometry has another length, is not finite, or leaves the bounds; the center lies on a
+        bound of a movable coordinate without an explicit scale; or rounding changes a probe offset
+        materially. All checks run before any callback.
     """
     bounds = options.bounds
     if bounds is not None and bounds.dimension != dimension:
@@ -887,13 +744,11 @@ def _probe_outputs(
     options: CoefficientProbeOptions,
     adapter: FunctionEvaluationAdapter | None,
 ) -> tuple[tuple[FloatArray, ...], CoefficientEvaluation | None]:
-    """Evaluate sparse probe descriptions in bounded chunks with one sample per row.
+    """Evaluate sparse probe descriptions in batches and collect each output group.
 
-    The function builds physical probe batches from sparse coordinate changes and collects each
-    stable output group. When bounds exist, it clips the probe rows to the probe bounds. This
-    removes only the rounding that :func:`_probe_geometry` allows. The function requires output
-    groups and widths to remain fixed across batches. Chunking limits the number of callback rows
-    submitted at once.
+    The function builds the probe rows from coordinate moves, clips them to the probe bounds (this
+    removes only the rounding that :func:`_probe_geometry` allows), and sends at most
+    ``batch_size`` rows per call.
 
     Parameters
     ----------
@@ -905,7 +760,7 @@ def _probe_outputs(
     center, scale : FloatArray
         Probe center and half-steps, shape (n_variables,).
     options : CoefficientProbeOptions
-        Batch size and probe retention setting.
+        Bounds, batch size, and retention setting.
     adapter : FunctionEvaluationAdapter | None
         Optional evaluation adapter that receives each probe batch.
 
@@ -914,7 +769,7 @@ def _probe_outputs(
     outputs : tuple[FloatArray, ...]
         One finite matrix per output group, shape (n_probes, n_columns), in descriptor order.
     evaluation : CoefficientEvaluation | None
-        Retained probe rows, outputs, and adapter metadata, or None when probes are not retained.
+        Probe rows, outputs, and adapter metadata, or None when probes are not retained.
 
     Raises
     ------
@@ -988,21 +843,14 @@ def _warn_unresolved(
 ) -> None:
     """Warn when the callback resolution can hide every design dependence of an output.
 
-    The function issues one RuntimeWarning that lists each output whose recovered coefficients
-    are all exactly zero while ``spacing(|center value|)`` exceeds the largest free probe scale.
-    It returns without a warning when no coordinate is free or no output meets this condition.
-
-    A probe step changes a callback value only when the change exceeds the spacing of the value.
-    A coefficient smaller than ``spacing(|f|) / scale`` therefore cannot change a probe value. Zero
-    coefficients then mean a constant output or an unresolved dependence; the probes cannot tell
-    which. A warning with the returned model states exactly what is known: raising would reject a
-    valid constant, and silence would hide an unresolved slope. The condition compares the value
-    spacing with the coordinate scale, so it implicitly assumes coefficients of unit size.
+    The function issues one RuntimeWarning that lists each output whose recovered coefficients are
+    all zero while ``spacing(|center value|)`` exceeds the largest free probe scale. The module
+    docstring explains this resolution limit.
 
     Parameters
     ----------
     free : list[int]
-        Indices of the probed coordinates.
+        Indices of the probed coordinates. An empty list gives no warning.
     scale : FloatArray
         Probe half-steps, shape (n_variables,).
     center_values : FloatArray
@@ -1012,11 +860,12 @@ def _warn_unresolved(
     stacklevel : int
         Warning stack level that points at the caller of the public extractor.
 
-    Returns
-    -------
-    None
-        The function optionally issues a RuntimeWarning. It leaves all coefficient arrays
-        unchanged.
+    Notes
+    -----
+    Zero coefficients then mean a constant output or an unresolved dependence, and the probes
+    cannot tell which. A warning with the returned model states what is known: an error would
+    reject a valid constant, and silence would hide an unresolved slope. The test compares the
+    value spacing with the coordinate scale, so it assumes coefficients of unit size.
     """
     if not free:
         return
@@ -1038,41 +887,36 @@ def _affine_from_values(
     geometry: ProbeGeometry,
     evaluation: CoefficientEvaluation | None,
 ) -> AffineCoefficients:
-    """Convert affine (linear plus constant) probe differences to original coordinates.
+    """Convert affine probe differences to a model in design coordinates.
 
-    The function divides probe output differences by physical coordinate scales and subtracts the
-    center offset from the constant. Fixed coordinates receive zero independent coefficients because
-    the restricted domain cannot identify their separate effects.
+    The slope of free coordinate i is ``(f(+e_i) - f(center)) / scale_i``, and the constant is
+    ``f(center) - linear @ center``. Fixed coordinates get zero coefficients.
 
     Parameters
     ----------
     values : FloatArray
-        Probe outputs, shape (1 + n_free, n_outputs): the center, then one ``+e_i`` probe per
-        free coordinate, in the ascending order of ``geometry.free_coordinates``.
+        Probe outputs, shape (1 + n_free, n_outputs): the center, then one ``+e_i`` probe per free
+        coordinate, in the order of ``geometry.free_coordinates``.
     geometry : ProbeGeometry
-        Probe center and half-steps, shape (n_variables,), with the declared domain. The model
-        carries this record.
+        Probe geometry. The model carries this record.
     evaluation : CoefficientEvaluation | None
-        Retained probe evidence to attach, or None.
+        Probe evidence to attach, or None.
 
     Returns
     -------
     AffineCoefficients
         Finite linear rows, shape (n_outputs, n_variables), and finite constants, shape
-        (n_outputs,), in original coordinates, with ``geometry`` attached.
+        (n_outputs,).
 
     Raises
     ------
     ValueError
-        A transformed coefficient is not finite, for example because a tiny scale makes a
-        quotient overflow.
+        A coefficient is not finite, for example because a tiny scale makes a quotient overflow.
 
     Warns
     -----
     RuntimeWarning
-        For an output, every difference is zero while the probe step is below the floating-point
-        spacing of the center value. The callback resolution then cannot tell a constant from a
-        design dependence. The warning points at the caller of the public extractor.
+        See :func:`_warn_unresolved`. The warning points at the caller of the public extractor.
     """
     center, scale = geometry.center, geometry.scale
     free = geometry.free_coordinates.tolist()
@@ -1091,55 +935,43 @@ def _transform_quadratic(
     geometry: ProbeGeometry,
     evaluation: CoefficientEvaluation | None,
 ) -> QuadraticCoefficients:
-    """Transform a centered/scaled polynomial back to original coordinates.
+    """Transform a quadratic model from scaled coordinates back to design coordinates.
 
-    The function rescales the free-coordinate quadratic matrix and adjusts linear and constant
-    terms for the original center. The polynomial remains equivalent after reversing its centered
-    coordinate transformation.
+    Let ``u = (x - center) / scale`` and let the scaled model be ``c + b @ u + u.T @ Q @ u``. The
+    model in x then has the quadratic matrix ``R = Q / outer(scale, scale)``, the linear row
+    ``b / scale - 2 * R @ center``, and the constant ``c - (b / scale) @ center +
+    center.T @ R @ center``. Fixed coordinates get zero rows and columns.
 
-    Let ``u = (x - center) / scale`` and let the scaled model be ``c + b @ u + u.T @ Q @ u``.
-    The original model then has three parts. The quadratic matrix is
-    ``R = Q / outer(scale, scale)``. The linear row is ``b / scale - 2 * R @ center``. The
-    constant is ``c - (b / scale) @ center + center.T @ R @ center``. Fixed coordinates get zero
-    rows and columns.
-
-    The function forms ``R`` in two divisions: rows by ``scale_i``, then columns by ``scale_j``.
-    A nonzero entry
-    whose intermediate quotient falls below the smallest normal float64 value has lost
+    The function forms ``R`` in two divisions: rows by ``scale_i``, then columns by ``scale_j``. A
+    nonzero entry whose intermediate quotient falls below the smallest normal float64 value has lost
     precision or vanished. The two halves of a symmetric pair can then round differently, for
-    example ``Q_12 = 5e-251`` but ``Q_21 = 0`` for scales 1e-100 and 1e100. The function rejects
-    this case and every coefficient that is not finite, instead of returning an asymmetric or
+    example ``Q_12 = 5e-251`` but ``Q_21 = 0`` for the scales 1e-100 and 1e100. The function rejects
+    this case, and every coefficient that is not finite, instead of returning an asymmetric or
     nonfinite model.
 
     Parameters
     ----------
     model : QuadraticCoefficients
-        Model in scaled free coordinates, in the ascending order of
-        ``geometry.free_coordinates``.
+        Model in scaled free coordinates, in the order of ``geometry.free_coordinates``.
     geometry : ProbeGeometry
-        Probe center and half-steps, shape (n_variables,), with the declared domain. The
-        returned model carries this record.
+        Probe geometry. The returned model carries this record.
     evaluation : CoefficientEvaluation | None
-        Retained probe evidence to attach, or None.
+        Probe evidence to attach, or None.
 
     Returns
     -------
     QuadraticCoefficients
-        Equivalent finite model in original coordinates, without the one-half factor, with
-        ``geometry`` attached.
+        Equivalent finite model in design coordinates, without the one-half factor.
 
     Raises
     ------
     ValueError
-        A nonzero quadratic entry underflows below the normal float64 range in the row
-        division, or a transformed coefficient is not finite.
+        A nonzero quadratic entry underflows in the row division, or a coefficient is not finite.
 
     Warns
     -----
     RuntimeWarning
-        For an output, every recovered term is zero while the probe step is below the
-        floating-point spacing of the center value. The warning points at the caller of the
-        public extractor.
+        See :func:`_warn_unresolved`. The warning points at the caller of the public extractor.
     """
     center, scale = geometry.center, geometry.scale
     free = geometry.free_coordinates.tolist()
@@ -1194,81 +1026,66 @@ def extract_program_coefficients(
     tolerance: float = 1e-8,
     probe_options: CoefficientProbeOptions | None = None,
 ) -> ProgramCoefficients:
-    """Recover and validate standard-form linear or quadratic program data.
+    """Recover and optionally validate standard-form linear or quadratic program coefficients.
 
-    The function recovers one scalar objective and affine (linear terms plus a constant)
-    inequality and equality coefficient rows. When validation is enabled, it compares the model
-    with independent callback samples: values and changes between samples, for the objective and
-    for every constraint. Finite sample agreement supports the requested model assumption without
-    proving polynomial degree.
-
-    This portable numeric route checks model consistency at finite samples; it
-    does not certify polynomial degree or replace exact symbolic proof. For example, a degree-5
-    polynomial that vanishes at every probe and validation point passes as the zero model. Use
-    :func:`extract_program_coefficients_symbolic` for an exact degree check of callbacks written
-    with arithmetic operations. This route supports vector functions, function sequences, and
-    caller-supplied evaluation adapters while rejecting expressions that do not match the
-    requested affine/quadratic model at independent validation points.
+    The function recovers one scalar objective and affine inequality and equality rows. With
+    ``validate``, it then compares the model with the callbacks at four validation designs. The
+    module docstring explains why this agreement is evidence and not proof. Use
+    :func:`extract_program_coefficients_symbolic` for an exact degree check. This numeric route
+    supports vector callbacks, callback sequences, and evaluation adapters.
 
     Parameters
     ----------
     objective : BatchedFunction
-        Objective callback evaluated at points with one sample per row.
+        Scalar objective callback.
     inequality_constraints : BatchedFunction | Sequence[BatchedFunction] | None
-        Optional affine residual callback, sequence of callbacks, or vector-valued
-        callback for inequalities of the form ``g(x) <= 0``. Each result row
-        corresponds to one sample.
+        Callback, callback sequence, or None for affine residuals ``g(x) <= 0``.
     equality_constraints : BatchedFunction | Sequence[BatchedFunction] | None
-        Optional affine residual callback, sequence of callbacks, or vector-valued
-        callback for equalities of the form ``h(x) == 0``. Each result row
-        corresponds to one sample.
+        Callback, callback sequence, or None for affine residuals ``h(x) == 0``.
     n_dimension : int
-        Positive number of design variables.
+        Number of design variables, at least 1.
     programming : str
-        ``"linear"`` to extract an affine objective or ``"quadratic"`` to
-        recover a quadratic objective; constraints remain affine in both modes.
+        ``"linear"`` for an affine objective or ``"quadratic"`` for a quadratic objective. The
+        constraints are affine in both modes.
     evaluation_adapter : FunctionEvaluationAdapter | None
-        Shared adapter for every callback unless an objective or constraint adapter is supplied.
+        Adapter for every callback without its own adapter below.
     objective_evaluation_adapter : FunctionEvaluationAdapter | None
-        Adapter used only for objective probes and validation.
+        Adapter for the objective probes and validation.
     constraint_evaluation_adapter : FunctionEvaluationAdapter | None
-        Adapter used only for inequality/equality probes and validation.
+        Adapter for the constraint probes and validation.
     validate : bool
-        When true, the function compares the recovered model with callback values at the center
-        and three additional bounded validation points. These sampled checks cannot prove
-        polynomial degree.
+        True compares the model with the callbacks at the probe center and three other designs
+        inside the probe domain.
     tolerance : float
-        Positive finite relative and absolute tolerance used by the validation
-        comparisons, default 1e-8. Objective and constraint changes are checked separately from
-        offsets. Zero is not accepted: it would demand bit-exact agreement and reject a valid
-        model for the rounding of its recovered coefficients. The value is checked also when
+        Relative and absolute validation tolerance, finite and positive. It applies to the values
+        and, separately, to their changes between the designs, so a large constant cannot hide a
+        wrong design dependence. Zero is rejected: it would demand bit-exact agreement and reject a
+        valid model for the rounding of its coefficients. The value is checked also when
         ``validate`` is False.
     probe_options : CoefficientProbeOptions | None
-        Domain, centered/scaled probes, chunking, row cap, and evidence retention,
-        applied to extraction and independent validation alike.
-        Its ``max_evaluations`` caps each recovery and each validation operation. With
-        ``validate`` true, a cap below the four validation rows raises before any callback runs.
+        Probe controls for the recovery and the validation alike. ``max_evaluations`` caps each
+        recovery and each validation. None uses ``CoefficientProbeOptions()``.
 
     Returns
     -------
     ProgramCoefficients
-        Recovered coefficient model or models matching the callback outputs.
+        The recovered coefficients. Each constraint bound is the negative constant term of its
+        residual.
 
     Raises
     ------
     ValueError
-        The inputs or probe geometry are invalid, a coefficient is not representable, or
-        validation finds a callback that disagrees with the requested model.
-        A recovery needs more probe rows than ``max_evaluations``, or ``validate`` is true and
-        ``max_evaluations`` is below the four validation rows. Each rejection happens before any
-        callback runs: the validation check comes first, and the objective recovery comes next
-        and needs at least as many rows as each affine constraint recovery.
+        An input or the probe geometry is invalid, a coefficient is not representable, the
+        objective is not one scalar, or validation finds a callback that disagrees with the model.
+        Also, a recovery needs more rows than ``max_evaluations``, or ``validate`` is True and
+        ``max_evaluations`` is below 4. These two checks run before any callback: the validation
+        check first, then the objective recovery, which needs at least as many rows as each
+        constraint recovery.
 
     Warns
     -----
     RuntimeWarning
-        Recovery cannot resolve the design dependence of an output at the callback's
-        floating-point resolution; see :func:`extract_affine_coefficients`.
+        As for :func:`extract_affine_coefficients`.
     """
 
     n_dimension = validate_integer(n_dimension, "n_dimension", minimum=1)
@@ -1362,11 +1179,7 @@ def _constraint_coefficients(
     adapter: FunctionEvaluationAdapter | None,
     probe_options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, FloatArray, CoefficientEvaluation | None]:
-    """Extract and vertically stack coefficients from constraint callbacks.
-
-    The function stacks recovered affine (linear terms plus a constant) rows and constants from
-    the constraint callback groups. An absent callback returns empty rows while retaining the
-    declared design width.
+    """Recover and stack the affine rows of one constraint callback group.
 
     Parameters
     ----------
@@ -1377,16 +1190,16 @@ def _constraint_coefficients(
     adapter : FunctionEvaluationAdapter | None
         Optional evaluation adapter for the probe batches.
     probe_options : CoefficientProbeOptions
-        Probe geometry and batch controls.
+        Probe controls.
 
     Returns
     -------
     linear : FloatArray
-        Constraint rows in original coordinates, shape (n_constraints, n_dimension).
+        Constraint rows, shape (n_constraints, n_dimension). Zero rows when absent.
     constant : FloatArray
         Residual constants, shape (n_constraints,). A residual is ``linear @ x + constant``.
     evaluation : CoefficientEvaluation | None
-        Retained probe evidence of the first output group, or None.
+        Probe evidence, or None.
     """
     if function is None or (isinstance(function, Sequence) and len(function) == 0):
         return np.empty((0, n_dimension)), np.empty(0), None
@@ -1413,75 +1226,64 @@ def extract_program_coefficients_symbolic(
 ) -> ProgramCoefficients:
     """Recover standard-form program coefficients exactly by symbolic differentiation.
 
-    Python only: this adapter wraps SymPy. DesignOptRs fills this role with its native numeric
-    ``extract_affine_coefficients`` and ``extract_quadratic_coefficients`` and has no counterpart.
-
     The function calls each callback once with a ``(1, n_dimension)`` object array of real SymPy
-    symbols in place of a numeric design batch. It expands the returned expressions. For
-    ``programming="linear"``, it requires a constant objective gradient. For
-    ``programming="quadratic"``, it requires a constant objective Hessian, the matrix of second
-    derivatives. It requires a constant Jacobian, the matrix of first derivatives, for every
-    constraint. Then it evaluates the derivatives and values at the origin and converts them to
-    float64. It returns the same record as :func:`extract_program_coefficients`, without probe
-    evidence and without callback samples.
+    symbols in place of a numeric design batch, and it expands the returned expressions. A
+    polynomial has degree at most one exactly when its gradient is constant, and degree at most two
+    exactly when its Hessian is constant. The function tests this identity for every design: it
+    requires a constant objective gradient (linear) or Hessian (quadratic), and a constant
+    Jacobian for every constraint. It evaluates the derivatives and values at the origin and
+    converts them to float64. It returns the record of :func:`extract_program_coefficients`, without
+    probe evidence and without callback samples.
 
-    The objective is ``0.5 * x.T @ quadratic @ x + linear @ x + constant``, so ``quadratic`` is
-    the Hessian; ``quadratic`` is None for linear programming. Inequality callbacks describe
-    ``g(x) <= 0`` and equality callbacks describe ``h(x) == 0``. The record stores them as
-    ``inequality @ x <= inequality_bound`` and ``equality @ x == equality_bound``; each bound is
-    the negative constant term.
-
-    A polynomial has degree at most one exactly when its gradient is constant, and degree at most
-    two exactly when its Hessian is constant. Symbolic differentiation tests this identity for
-    every design, not at finitely many samples. The numeric routes cannot prove the degree. The
-    polynomial ``x (x - 1) (x + 0.73) (x - 0.4893) (x + 0.7191)`` vanishes at every numeric
-    recovery and validation point, so numeric extraction accepts the zero affine model. Its
-    symbolic gradient depends on x, so this function rejects it.
-
-    Assumptions and limits: a callback must use operations that accept SymPy symbols. Arithmetic
-    (``+``, ``-``, ``*``, ``/``, ``**``, ``@``), indexing, sums, and SymPy functions work. NumPy
-    functions such as ``np.sin`` and ``np.exp``, value comparisons, branches on values, and float
-    conversion do not. Float coefficients become SymPy floats, and their conversion back to
-    float64 keeps representable values. SymPy is an optional dependency: install
-    ``designoptpy-point[symbolic]``.
+    A callback must use operations that accept SymPy symbols: arithmetic (``+``, ``-``, ``*``,
+    ``/``, ``**``, ``@``), indexing, sums, and SymPy functions. NumPy functions such as
+    ``np.sin``, value comparisons, branches on values, and float conversion do not work. Float
+    coefficients become SymPy floats, and their conversion back to float64 keeps representable
+    values. SymPy is an optional dependency: install ``designoptpy-point[symbolic]``.
 
     Parameters
     ----------
     objective : SymbolicFunction
-        Callback that receives the symbolic design array, shape (1, n_dimension), and returns
-        one scalar expression, as a scalar or a one-element row.
+        Callback that receives the symbolic design array, shape (1, n_dimension), and returns one
+        scalar expression, as a scalar or a one-element row.
     inequality_constraints : SymbolicFunction | Sequence[SymbolicFunction] | None
-        Callback, callback sequence, or None for affine residuals ``g(x) <= 0``. A callback
-        returns one expression or one row of expressions; a tuple of rows gives several groups,
-        which are stacked in order.
+        Callback, callback sequence, or None for affine residuals ``g(x) <= 0``. A callback returns
+        one expression or one row of expressions. A tuple of rows gives several groups, stacked in
+        order.
     equality_constraints : SymbolicFunction | Sequence[SymbolicFunction] | None
-        Callback, callback sequence, or None for affine residuals ``h(x) == 0``, with the same
-        output rules as the inequality callbacks.
+        Callback, callback sequence, or None for affine residuals ``h(x) == 0``, with the output
+        rules of the inequality callbacks.
     n_dimension : int
-        Positive number of design variables.
+        Number of design variables, at least 1.
     programming : str
-        ``"linear"`` for an affine objective or ``"quadratic"`` for a quadratic objective;
+        ``"linear"`` for an affine objective or ``"quadratic"`` for a quadratic objective. The
         constraints are affine in both modes. The name follows the choice-name rule of
         :mod:`designoptpy.core.choices`.
 
     Returns
     -------
     ProgramCoefficients
-        Finite float64 coefficients. ``quadratic`` has shape (n_dimension, n_dimension) or is
-        None. ``linear`` has shape (n_dimension,). ``constant`` is a scalar. Constraint rows have
-        shape (n_constraints, n_dimension), and bounds have shape (n_constraints,). An absent
-        constraint group gives zero rows. Rows keep the callback and expression order.
+        Finite float64 coefficients. ``quadratic`` has shape (n_dimension, n_dimension), or is None
+        for a linear program. Constraint rows keep the callback and expression order. An absent
+        constraint group gives zero rows.
 
     Raises
     ------
     ImportError
-        SymPy is not installed. The message names sympy and the designoptpy-point[symbolic] extra.
+        SymPy is not installed. The message names the designoptpy-point[symbolic] extra.
     TypeError
         A callback uses an operation that does not accept SymPy symbols.
     ValueError
-        ``programming`` or ``n_dimension`` is invalid, or the objective is not one scalar. An
-        output has more than one row. A derivative that must be constant depends on a symbol, or
-        a coefficient is not a finite real number.
+        ``programming`` or ``n_dimension`` is invalid, the objective is not one scalar, an output
+        has more than one row, a derivative that must be constant depends on a symbol, or a
+        coefficient is not a finite real number.
+
+    Notes
+    -----
+    The numeric routes cannot prove the degree. The polynomial
+    ``x (x - 1) (x + 0.73) (x - 0.4893) (x + 0.7191)`` vanishes at every default probe and
+    validation design of a one-variable problem, so numeric extraction accepts the zero affine
+    model. Its symbolic gradient depends on x, so this function rejects it.
     """
     sympy = _import_sympy()
     n_dimension = validate_integer(n_dimension, "n_dimension", minimum=1)
@@ -1532,22 +1334,17 @@ def extract_program_coefficients_symbolic(
 
 
 def _import_sympy() -> ModuleType:
-    """Import SymPy, the optional symbolic dependency, or raise an error that names it.
-
-    The function imports the module only when the symbolic route runs, so the base installation
-    of designoptpy-point does not need SymPy.
-
-    No inputs.
+    """Import SymPy, the optional symbolic dependency, only when the symbolic route runs.
 
     Returns
     -------
     ModuleType
-        The imported ``sympy`` module.
+        The ``sympy`` module.
 
     Raises
     ------
     ImportError
-        SymPy is not installed. The message names sympy and the designoptpy-point[symbolic] extra.
+        SymPy is not installed. The message names the designoptpy-point[symbolic] extra.
     """
     # import_module returns ModuleType; a plain import of the untyped package would be Any.
     try:
@@ -1568,21 +1365,20 @@ def _symbolic_expressions(
 ) -> list[Expr]:
     """Call one callback with the symbolic design row and return its expanded expressions.
 
-    The function accepts a scalar expression, a one-row array, or a tuple of such outputs
-    (separate groups, which are concatenated in order). A one-dimensional vector is one row with
-    one expression per entry, as in the output-group rule for one sample. The function expands
-    each expression, so equal polynomials have one canonical form before differentiation.
+    The callback can return a scalar expression, one row, or a tuple of such outputs (separate
+    groups, concatenated in order). A one-dimensional vector is one row. The function expands each
+    expression, so equal polynomials have one canonical form before differentiation.
 
     Parameters
     ----------
     sympy : ModuleType
-        The imported SymPy module.
+        The SymPy module.
     function : SymbolicFunction
         Callback evaluated at the symbolic design.
     design : NDArray[np.object_]
         Symbolic design array, shape (1, n_variables).
     name : str
-        Output name used in error messages.
+        Output name for error messages.
 
     Returns
     -------
@@ -1619,17 +1415,15 @@ def _symbolic_affine_rows(
     symbols: list[Expr],
     name: str,
 ) -> tuple[FloatArray, FloatArray]:
-    """Return exact affine rows and constants of symbolic constraint callbacks.
+    """Return the exact affine rows and constants of symbolic constraint callbacks.
 
-    The function combines the expressions of every callback in order. It requires each expression
-    to have a constant Jacobian; an affine expression, a weighted sum of variables plus a
-    constant, has exactly this property. Its Jacobian gives the row, and its value at the origin
-    gives the constant term.
+    Each expression must have a constant Jacobian, which is the defining property of an affine
+    expression. The Jacobian gives the row, and the value at the origin gives the constant.
 
     Parameters
     ----------
     sympy : ModuleType
-        The imported SymPy module.
+        The SymPy module.
     function : SymbolicFunction | Sequence[SymbolicFunction] | None
         Constraint callback, callback sequence, or None.
     design : NDArray[np.object_]
@@ -1637,12 +1431,12 @@ def _symbolic_affine_rows(
     symbols : list[Expr]
         Design symbols in coordinate order.
     name : str
-        Constraint kind used in error messages.
+        Constraint kind for error messages.
 
     Returns
     -------
     rows : FloatArray
-        Constraint rows, shape (n_constraints, n_variables); zero rows when absent.
+        Constraint rows, shape (n_constraints, n_variables). Zero rows when absent.
     constants : FloatArray
         Constant terms, shape (n_constraints,). A residual is ``rows @ x + constants``.
 
@@ -1672,14 +1466,14 @@ def _symbolic_affine_rows(
 
 
 def _symbolic_number(value: Expr, name: str) -> float:
-    """Convert a constant SymPy expression to a finite float64 value.
+    """Convert a constant SymPy expression to a finite float.
 
     Parameters
     ----------
     value : Expr
         Expression without free symbols.
     name : str
-        Coefficient name used in error messages.
+        Coefficient name for error messages.
 
     Returns
     -------
@@ -1710,19 +1504,13 @@ def _validate_program_model(
     tolerance: float,
     probe_options: CoefficientProbeOptions,
 ) -> None:
-    """Check extracted coefficients against callback values at validation points.
+    """Check recovered program coefficients against the callbacks at the validation designs.
 
-    The function compares the coefficient objective and residual predictions with callback values
-    at bounded validation points. For the objective and for every constraint column, check changes
-    from the first point separately from offsets, so a large constant cannot hide a wrong design
-    dependence.
-
-    The four validation points come from :func:`_validation_designs`: the probe center and three
-    fixed off-center patterns, scaled by the probe half-steps. Recovery also evaluates the center,
-    so the center repeats a probe. The off-center points use fractional half-steps, unlike the
-    recovery probes, so they usually test the model on designs that did not define it. Fixed
-    (zero-scale) coordinates can make an off-center point repeat a probe. Agreement at these
-    points is evidence for the polynomial assumption; it is not a proof.
+    The function evaluates the objective and the constraints at the four designs of
+    :func:`_validation_designs` and compares each output column with the model through
+    :func:`_model_values_match`. The center repeats a recovery probe. The off-center designs use
+    fractional half-steps, so they usually test the model on designs that did not define it; fixed
+    coordinates can make one repeat a probe.
 
     Parameters
     ----------
@@ -1737,13 +1525,7 @@ def _validate_program_model(
     tolerance : float
         Positive finite relative and absolute comparison tolerance.
     probe_options : CoefficientProbeOptions
-        Probe geometry and batch controls.
-
-    Returns
-    -------
-    None
-        The function returns normally when all sampled comparisons agree. It raises on
-        inconsistent callback outputs or model predictions.
+        Probe geometry and batch size.
 
     Raises
     ------
@@ -1798,17 +1580,16 @@ def _validate_program_model(
 def _validation_designs(n_dimension: int, probe_options: CoefficientProbeOptions) -> FloatArray:
     """Return the four model-validation designs inside the probe domain.
 
-    The function returns the probe center followed by three fixed off-center patterns, each scaled
-    by the probe half-steps of :func:`_probe_geometry` and clipped to the probe bounds when bounds
-    exist. With ``base = linspace(-0.73, 0.91, n)``, the patterns are ``base``, ``-0.41 * base +
-    0.19``, and ``0.67 * base - 0.23``. Both numeric validation routes use this one rule:
-    :func:`extract_program_coefficients` and the callback program wrappers.
+    Row 0 is the probe center. With ``base = linspace(-0.73, 0.91, n)``, the other rows are the
+    patterns ``base``, ``-0.41 * base + 0.19``, and ``0.67 * base - 0.23``, scaled by the probe
+    half-steps of :func:`_probe_geometry` and added to the center. With bounds, the rows are clipped
+    to them.
 
-    The center is the reference design, so the three other rows give three independent changes
-    for the change comparison of :func:`_model_values_match`. Each pattern entry has magnitude
-    below one, and the probe domain ``center +/- scale`` lies inside the bounds. The designs
-    therefore stay where the callback is defined; clipping only removes rounding. The fractional
-    patterns differ from the unit recovery probes, so they test the model on new designs.
+    The center is the reference design, so the three other rows give three independent changes for
+    the change comparison of :func:`_model_values_match`. Each pattern entry has magnitude below
+    one, and the probe domain ``center +/- scale`` lies inside the bounds, so the designs stay where
+    the callback is defined; clipping only removes rounding. The fractional patterns differ from the
+    unit recovery probes, so they test the model on new designs.
 
     Parameters
     ----------
@@ -1820,7 +1601,7 @@ def _validation_designs(n_dimension: int, probe_options: CoefficientProbeOptions
     Returns
     -------
     FloatArray
-        Validation designs, shape (4, n_dimension). Row 0 is the probe center.
+        Validation designs, shape (4, n_dimension).
 
     Raises
     ------
@@ -1845,32 +1626,28 @@ def _model_values_match(
     hessian: FloatArray | None,
     tolerance: float,
 ) -> bool:
-    """Compare one output's levels and changes without hiding variation behind a constant.
+    """Compare one output with its model, both in level and in change between designs.
 
-    The function requires agreement with ``constant + x @ linear + 0.5 * x @ hessian @ x`` for one
-    objective or constraint column. It compares changes from the first validation point
-    separately from complete values. A large constant then cannot enlarge the requested
-    variation tolerance. The function allows floating-point rounding of the two callback values
-    used in each difference. Finite sampled agreement cannot prove a global polynomial identity.
+    The model is ``constant + x @ linear + 0.5 * x @ hessian @ x``. The level check is
+    ``|actual - predicted| <= tolerance * max(1, |actual|, |predicted|)``: relative, with an
+    absolute floor near zero. The change check compares ``actual - actual[0]`` with the predicted
+    change, within ``tolerance * max(1, max|changes|) + 2 * eps * max(|actual|, |actual[0]|)``. Its
+    first term is relative to the observed variation; its second term allows the rounding of the two
+    values that form each change.
 
-    The level check is ``|actual - predicted| <= tolerance * max(1, |actual|, |predicted|)``,
-    which scales with the larger value and keeps an absolute floor near zero. The change check
-    compares ``actual - actual[0]`` with the predicted change, within ``tolerance * max(1,
-    max|changes|) + 2 * eps * max(|actual|, |actual[0]|)``. The first term is relative to the
-    observed variation; the second term allows the rounding of the two values that form each
-    change.
-    For example, with ``tolerance=1e-8`` the level tolerance of ``1e10 + x**2`` is about 100.
-    This can hide the interpolation error of an affine model (at most 0.25 on [-1, 1]). The
-    change tolerance is about 5e-6, mostly the rounding allowance, and cannot hide it.
+    The change check exists because a large constant widens the level tolerance. For example, with
+    ``tolerance=1e-8`` the level tolerance of ``1e10 + x**2`` is about 100, which can hide the
+    interpolation error of an affine model (at most 0.25 on [-1, 1]). The change tolerance is about
+    5e-6, mostly the rounding allowance, and cannot hide it.
 
     Parameters
     ----------
     points : FloatArray
-        Validation designs with shape (n_samples, n_variables).
+        Validation designs, shape (n_samples, n_variables).
     actual : FloatArray
-        Observed values of one output with shape (n_samples,).
+        Observed values of one output, shape (n_samples,).
     linear : FloatArray
-        Linear coefficient vector with shape (n_variables,).
+        Linear coefficients, shape (n_variables,).
     constant : float
         Model constant.
     hessian : FloatArray | None
@@ -1881,7 +1658,7 @@ def _model_values_match(
     Returns
     -------
     bool
-        True when both levels and design-dependent changes agree.
+        True when both the levels and the changes agree. False when a prediction is not finite.
     """
     predicted = points @ linear + constant
     expected_differences = (points - points[0]) @ linear
@@ -1909,33 +1686,29 @@ def _evaluate_outputs(
     adapter: FunctionEvaluationAdapter | None,
     options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, ...]:
-    """Evaluate validation callbacks in bounded batches with stable output groups.
-
-    The function returns complete output groups in the supplied design-row order.
-    It submits at most ``batch_size`` rows to each callback or adapter.
-    It rejects changing group counts or column widths before combining batches.
-    These checks preserve the sample and output meanings across chunk boundaries.
+    """Evaluate validation callbacks in batches of at most ``batch_size`` rows.
 
     Parameters
     ----------
     function : BatchedFunction | Sequence[BatchedFunction]
-        Callback or nonempty callback sequence to evaluate.
+        Callback, or nonempty callback sequence.
     points : FloatArray
-        Nonempty validation matrix with one design per row.
+        Nonempty design rows.
     adapter : FunctionEvaluationAdapter | None
-        Optional callback evaluator with adapter-specific evidence.
+        Optional evaluation adapter.
     options : CoefficientProbeOptions
-        Callback batch size.
+        Batch size.
 
     Returns
     -------
     tuple[FloatArray, ...]
-        Output matrices with the original row order and stable group widths.
+        One finite matrix per output group, in the row order of ``points``.
 
     Raises
     ------
     ValueError
-        Callback row counts, output groups, or column widths are inconsistent.
+        An output has another row count or is not finite, or the output groups or widths change
+        between batches.
     """
     parts: list[list[FloatArray]] | None = None
     for start in range(0, points.shape[0], options.batch_size):
@@ -1961,16 +1734,15 @@ def _evaluate_outputs_with_metadata(
     points: FloatArray,
     adapter: FunctionEvaluationAdapter | None,
 ) -> tuple[tuple[FloatArray, ...], object]:
-    """Evaluate callbacks and return their outputs with the adapter metadata.
+    """Evaluate callbacks once and return their output groups with the adapter metadata.
 
-    The function evaluates callbacks directly or through the supplied adapter. It combines
-    callback sequences as output columns and preserves tuple outputs as separate groups. It
-    builds no probe record; a caller that retains probes builds one record for all batches.
+    The outputs of a callback sequence become the columns of one group. A tuple returned by one
+    callback gives separate groups.
 
     Parameters
     ----------
     function : BatchedFunction | Sequence[BatchedFunction]
-        Callback, or nonempty callback sequence whose outputs form the columns of one group.
+        Callback, or nonempty callback sequence.
     points : FloatArray
         Design rows, shape (n_samples, n_variables).
     adapter : FunctionEvaluationAdapter | None
@@ -1981,8 +1753,8 @@ def _evaluate_outputs_with_metadata(
     outputs : tuple[FloatArray, ...]
         One finite matrix per output group, shape (n_samples, n_columns).
     metadata : object
-        Adapter metadata: one value (None without metadata) for one callback, or a tuple with
-        one entry per callback of a sequence.
+        Adapter metadata: one value (None without metadata) for one callback, or a tuple with one
+        entry per callback of a sequence.
 
     Raises
     ------
@@ -2016,12 +1788,11 @@ def _evaluate_outputs_with_metadata(
 
 
 def _normalize_output(value: object, number_points: int) -> FloatArray:
-    """Normalize one callback output to an aligned finite matrix with one sample per row.
+    """Normalize one callback output group to a finite matrix with one row per design.
 
-    The function applies the output-group shape rule of
-    :func:`designoptpy.core.arrays.as_output_group`.
-    A vector with one entry per point becomes one column. For one point, a vector becomes one
-    row and a scalar one value. The empty vector is a group without columns.
+    The function applies :func:`designoptpy.core.arrays.as_output_group`. A vector with one
+    entry per design becomes one column. For one design, a vector becomes one row and a scalar
+    one value. The empty vector is a group without columns.
 
     Parameters
     ----------

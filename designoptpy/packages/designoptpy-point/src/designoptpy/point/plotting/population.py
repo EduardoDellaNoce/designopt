@@ -3,9 +3,30 @@
 
 """Draw population histories and the recorded decisions of population algorithms.
 
-Static plots show final generations. Animation frames show successive retained generations.
-Coordinate projections expose population movement. Stage plots also show the operators that produced
-each generation.
+The plots draw the saved decisions of a run; they never rerun the algorithm. Each frame
+compares the starting population of one retained generation with the population that the
+generation produced. A sparse history needs enough evidence to identify each starting
+population.
+
+Projections. A panel shows two design coordinates of every member: a coordinate projection.
+Designs that differ only in the other coordinates fall on one point. The generic view shows
+each unordered coordinate pair once, in the lower triangle of a scatterplot matrix, because
+the upper triangle would repeat each panel with swapped axes. Each matrix column shares one
+variable across and each row one variable up, so the left column and the bottom row carry the
+axis labels of all panels.
+
+Zoom. A converged population fills a tiny part of the design space, so on the full bounds
+every panel shows one dot. A static figure therefore zooms each variable whose designs fill a
+small part of its axis range. It zooms by variable, not by panel, so panels that share a
+variable keep one scale. Quantiles set the window, so a few far outliers do not block the
+zoom; such markers are clipped, marked by grey triangles on the nearest edge, and counted in
+the title. A variable whose designs have collapsed to a point keeps the full view, so operators
+that still reach far stay visible. Panels with equal scaling keep true arrow directions, so
+they zoom only when every shown variable zooms. An animation keeps the bounds, so its frames
+stay comparable.
+
+:mod:`designoptpy.point.plotting.stages` explains the algorithm-stage views. Objective
+backgrounds are the landscapes of :mod:`designoptpy.point.plotting.base`.
 """
 
 from __future__ import annotations
@@ -96,33 +117,27 @@ def plot_population(
     *,
     style_options: ProgressStyleOptions | None = None,
 ) -> PlotResult:
-    """Plot initial and final populations beside best-objective history.
+    """Plot the initial and final populations beside the best-objective history.
+
+    For one variable, the initial and final populations lie on two horizontal rows. Otherwise the
+    first panel projects the first two design coordinates; above two variables, the legend names
+    them. Initial members are open grey circles and final members blue filled circles. An open
+    dark diamond marks the returned best design. The second panel draws the best objective as
+    steps over the recorded iteration numbers, because it changes only when a generation finds a
+    better design. Its axis is logarithmic when its positive values span more than two decades.
 
     Parameters
     ----------
     result : PopulationOptimizationResult
-        Population result providing initial/final populations and best-objective history.
+        Population result.
     style_options : ProgressStyleOptions | None
-        The function applies ``current_population`` styles to the initial population and
-        ``final_population`` to the final population. It applies ``objective_line`` styles to
-        best-objective history. Caller labels override the defaults. Omitted styles retain
-        Matplotlib's styles.
+        ``current_population`` styles the initial members, ``final_population`` the final
+        members, and ``objective_line`` the history. Caller options replace the defaults.
 
     Returns
     -------
     PlotResult
-        Figure containing population-projection and best-objective axes.
-
-    Notes
-    -----
-    For one variable, the function places initial and final populations on separate horizontal
-    rows. Otherwise it projects the first two design coordinates; above two variables, the legend
-    note names the two shown variables and the variable count. Initial members are
-    open grey circles, final members blue filled circles, and an open dark diamond around the
-    returned best design, so the final members under it stay visible.
-    The second panel draws the best objective value as steps over the recorded iteration
-    numbers, because it changes only when a generation finds a better design. A positive history
-    that spans more than two decades uses a logarithmic axis.
+        The figure and its two axes: population projection, then best objective.
     """
 
     dimension = result.problem.bounds.dimension
@@ -226,20 +241,20 @@ def animate_population(
     Parameters
     ----------
     result : PopulationOptimizationResult
-        Population result whose ``PopulationIteration`` records supply animation frames.
+        Population result of at least two design variables, with retained generation records.
     interval : int
-        Delay between frames in milliseconds.
+        Positive delay between frames, in milliseconds.
 
     Returns
     -------
     FuncAnimation
-        Matplotlib animation for saving and replaying the recorded populations.
+        Matplotlib animation without a frame slider, for saving and replaying.
 
-    Notes
-    -----
-    The function projects the first two coordinates of each retained population.
-    It converts the millisecond interval to frames per second and disables the slider.
-    It returns the underlying Matplotlib animation object.
+    Raises
+    ------
+    ValueError
+        The problem has fewer than two variables, ``interval`` is not a positive integer, or the
+        result has no retained generation records.
     """
 
     if result.problem.bounds.dimension < 2:
@@ -268,25 +283,7 @@ def animate_population(
     _finish_owned_figure(figure)
 
     def update(frame: int) -> tuple[PathCollection]:
-        """Draw the recorded data for one animation frame.
-
-        Parameters
-        ----------
-        frame : int
-            Zero-based (first index is 0) animation frame index.
-
-        Returns
-        -------
-        tuple[PathCollection]
-            The updated population scatter collection.
-
-        Notes
-        -----
-        The callback projects one retained generation onto the first two coordinates and updates
-        the shared scatter. The record's iteration number can differ from its position in a
-        sparse retained history. This callback stays nested because it owns this figure's
-        scatter and selected frames.
-        """
+        """Show the population of frame ``frame``, titled with its recorded iteration number."""
         population = frames[frame].population
         scatter.set_offsets(population[:, :2])
         axis.set_title(
@@ -324,16 +321,15 @@ def _one_column_slider(
     Returns
     -------
     AnimationOptions
-        The options to pass on. With the default slider rectangle, the slider starts at 0.16
-        instead of 0.1 of the figure width (its right end stays at 0.9), so the label
-        ``"frame"`` stays inside the 3.4-inch figure. A caller rectangle is kept.
+        The options to pass on. A slider with the default rectangle starts at 0.16 of the
+        figure width and ends at 0.9, so the label ``"frame"`` stays inside the figure. A caller
+        rectangle is kept.
 
     Notes
     -----
-    The slider takes a band of ``bottom + height + 0.04`` of the figure height below the
-    panels. The figure grows by that band, ``height / (1 - band)``, so the panels keep the
-    height of the static figure instead of giving it to the slider, and the frames keep the
-    room that their names and counts were placed for.
+    The slider takes a band of ``bottom + height + 0.04`` of the figure height below the panels.
+    The figure grows to ``height / (1 - band)``, so the panels keep the height of the static
+    figure and the room that their names and counts were placed for.
     """
     options = AnimationOptions() if animation_options is None else animation_options
     slider = options.slider
@@ -373,166 +369,112 @@ def plot_population_progress(
     style_options: ProgressStyleOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot or animate population movement, or the recorded stages of its algorithm.
+    """Plot or animate population movement, or the recorded stages of the population algorithm.
+
+    Each frame shows one retained generation. The generic view (``stage="none"``) draws the
+    current population as open grey circles and the next population as blue filled circles;
+    large populations take smaller markers. Two variables give one panel, the first variable
+    across. More variables give the lower triangle of a scatterplot matrix (see the module
+    docstring). A static figure zooms variables whose designs fill a small part of their axis
+    range, and its title says so. Without retained generation records, or for one variable, the
+    function returns the figure of :func:`plot_population`.
 
     Parameters
     ----------
     result : PopulationOptimizationResult
-        Result with initial population and ``PopulationIteration`` generation records.
+        Population result.
     stage : PopulationStage
-        Panels to draw for each generation:
+        Panels of each generation:
 
-        - ``"none"`` shows the current and next population: one panel for two variables,
-          otherwise every unordered coordinate pair once, in the lower triangle of a
-          scatterplot matrix of the first six variables, or of ``selected_variables``.
-        - ``"differential_evolution"`` shows mutation selection, donor vectors,
-          recombination, and survivor selection for each unordered pair.
-          It requires ``DifferentialEvolutionIteration`` records.
-        - ``"genetic_algorithm"`` shows parent selection, crossover, mutation, and
-          survivor selection for each unordered pair. It requires ``GeneticIteration`` records.
-        - ``"particle_swarm"`` shows the current and next swarm, personal and global best
-          positions, and velocity arrows in one panel per unordered pair.
-          It requires ``ParticleSwarmIteration`` records.
-        - ``"auto"`` selects the algorithm stage from the record type, or ``"none"``.
+        - ``"none"``: the generic view.
+        - ``"differential_evolution"``: donor selection, donor vectors, recombination, and
+          survivor selection for each pair. It requires ``DifferentialEvolutionIteration``
+          records.
+        - ``"genetic_algorithm"``: parent selection, crossover, mutation, and survivor selection
+          for each pair. It requires ``GeneticIteration`` records.
+        - ``"particle_swarm"``: the current and next swarm, the personal and global best
+          positions, and the velocity arrows, in one panel per pair. It requires
+          ``ParticleSwarmIteration`` records.
+        - ``"auto"``: the algorithm stage of the record type, or ``"none"``.
     animate : bool
-        Whether to return an animated rather than static rendering.
+        True returns an animation; False draws the last retained generation.
     animation_options : AnimationOptions | None
-        Frame rate, slider, export, and pause controls when animated.
+        Frame rate, slider, export, and pause controls of an animation.
     show_contour : bool
-        Whether to draw the objective contour background. Contours need two variables.
+        True draws the objective landscape behind the panels of a two-variable problem.
     contour_resolution : int
-        Number of grid samples per plotted design dimension, at least two. Each evaluated
-        grid costs ``contour_resolution**2`` objective rows. A ``landscape_grid`` replaces it.
+        Grid points per plotted coordinate, at least 2. A ``landscape_grid`` replaces it.
     max_landscape_evaluations : int | None
-        Largest number of landscape grid points, nonnegative, checked before any objective
-        call: ``contour_resolution**2`` for each distinct coordinate pair with a contour (a
-        stage figure with ``selected_pairs=[(0, 1), (1, 0)]`` evaluates two grids), or the
-        points of ``landscape_grid``. Default 1,000,000; None removes the cap.
+        Largest number of landscape grid points, nonnegative, checked before any callback:
+        ``contour_resolution**2`` for each distinct ordered coordinate pair with a contour
+        (``(0, 1)`` and ``(1, 0)`` are two grids), or the points of ``landscape_grid``. None
+        removes the cap.
     landscape_batch_size : int | None
-        Largest number of grid rows per objective call, positive. Rows are evaluated in
-        consecutive blocks; the values do not depend on the block size. None (the default)
-        evaluates each grid in one call.
+        Largest number of grid rows per callback call, positive. The values do not depend on it.
+        None evaluates each grid in one call.
     landscape_grid : LandscapeGrid | None
-        Prepared landscape of coordinates ``(0, 1)`` with values from
-        :func:`objective_landscape`, drawn instead of evaluating the objective (two variables
-        only). A panel with variable 1 across uses its transpose. None (the default)
+        Prepared landscape of coordinates ``(0, 1)`` with values, from
+        :func:`objective_landscape`, drawn instead of evaluating the objective. A panel with
+        variable 1 across uses its transpose. Only a two-variable problem uses it. None
         evaluates the grids.
     include_legend : bool
-        Whether to add a legend to every panel.
+        True adds the legends.
     variable_names : tuple[str, ...] | None
-        Optional labels for design variables.
+        One label per design variable; None gives ``$x_{1}$``, ``$x_{2}$``, and so on.
     use_design_space_as_axis_limits : bool
-        Whether to use problem bounds instead of observed data to set axis limits.
+        True uses the bounds as axis limits; False uses the observed populations.
     show_grid : bool | str
-        Whether to display axes grid lines.
-    number_of_rows : int | None
-        Positive subplot-row count for the particle-swarm stage; derived from the pair count when
-        omitted. Other stages reject it.
-    number_of_columns : int | None
-        Positive subplot-column count for the particle-swarm stage; derived from the pair count
-        when omitted. Other stages reject it. With ``column="single"``, a grid of more than two
-        columns (also one that ``number_of_rows`` implies) raises ``ValueError``.
+        True shows the major grid, False hides it, and ``"minor"`` also shows minor grid lines.
+    number_of_rows, number_of_columns : int | None
+        Positive panel grid of the particle-swarm stage; None derives it from the pair count.
+        Other stages reject them. With ``column="single"``, a grid of more than two columns
+        raises ``ValueError``.
     selected_pairs : Sequence[tuple[int, int]] | None
         Zero-based coordinate pairs ``(across, up)`` that an algorithm-stage figure shows, in
-        this order, instead of the first pairs. The sequence must be nonempty, and each pair
-        must hold two different coordinates in ``[0, dimension)``. Each coordinate must be an
-        ``int`` or a NumPy integer; a float such as ``0.7`` or a Boolean such as ``True``
-        raises ``ValueError``, so no other pair is drawn silently. Repeated pairs are kept.
-        One pair gives the differential-evolution and genetic-algorithm stages a two-by-two
-        grid of large panels (stage order: left to right, then top to bottom), a layout for
-        reports and teaching. The generic view (``stage="none"``) rejects it.
+        this order, instead of the first pairs. The sequence is nonempty. Each pair holds two
+        different coordinates in ``[0, dimension)``, each an ``int`` or a NumPy integer; a float
+        such as ``0.7`` or a Boolean raises ``ValueError``, so no other pair is drawn silently.
+        Repeated pairs are kept. One pair gives the differential-evolution and genetic-algorithm
+        stages a two-by-two grid of large panels (stages left to right, then top to bottom). The
+        generic view rejects it.
     selected_variables : Sequence[int] | None
-        Zero-based variable indices that the generic view (``stage="none"``) shows, in this
-        order, instead of the first six: at least two distinct integers below the problem
-        dimension, with no upper limit on their count. ``k`` variables give
-        ``k(k - 1) / 2`` panels; two give one panel with the first across. The figure title
-        notes ``", k of n variables"`` when the selection leaves variables out. The generic
-        view takes ``column="full"`` only. None (the default) shows the first six variables.
+        Zero-based variable indices that the generic view shows, in this order, instead of the
+        first :data:`MAX_MATRIX_VARIABLES`: at least two distinct indices below the problem
+        dimension, with no upper limit on their count. ``k`` variables give ``k(k - 1) / 2``
+        panels. The title notes ``", k of n variables"`` when variables are left out. Algorithm
+        stages reject it.
     column : {"full", "single"}
-        Print width of an algorithm-stage figure. ``"full"`` (the default) sizes the figure
-        for its panel grid, with 12-point text. ``"single"`` draws it 3.4 inches wide, the
-        width of one column of a two-column paper, with 9-point text, so the text keeps its
-        size in print. At one column, the panels form a grid of at most two columns: each
-        pair of a staged figure takes a two-by-two grid of its four stages, below the stage
-        legends, and particle-swarm panels take two columns. Without ``selected_pairs``, the
-        figure shows four panels at most: the first pair of a staged figure, or the first four
-        pairs of a particle-swarm figure; the title names how many pairs it shows. The
-        generic view (``stage="none"``) and the fallback without generation records reject
-        ``"single"``.
+        Print width of an algorithm-stage figure (see
+        :data:`~designoptpy.core.plotting.style.COLUMN_LAYOUTS`). ``"single"`` arranges the
+        panels in at most two columns: each pair of a staged figure takes a two-by-two grid of
+        its four stages. Without ``selected_pairs``, a one-column figure shows at most four
+        panels, and its title names how many pairs it shows. The generic view and the fallback
+        without generation records accept ``"full"`` only.
     style_options : ProgressStyleOptions | None
-        Overrides for contours, current/next-population scatters, and every
-        algorithm-stage artist.
+        Overrides of the contour, the population markers, and every algorithm-stage artist.
     plot_options : PlotOptions | None
-        Static grid, title, figure-size, save, and close controls.
-        A folder ``save_path`` receives ``population_progress.png`` or ``<stage>_progress.png``.
+        Styling and export of a static figure. A folder ``save_path`` receives
+        ``population_progress.png`` or ``<stage>_progress.png``.
 
     Returns
     -------
     PlotResult | AnimationController
-        Static panels of the last retained generation, or a generation controller.
-
-    Notes
-    -----
-    Each frame compares the saved starting population with the population produced by that
-    generation. Sparse histories require enough evidence to identify the starting population.
-    The plot draws saved decisions; it does not rerun the algorithm.
-
-    The generic view of more than two variables shows every unordered coordinate pair once.
-    A static figure zooms each variable whose shown designs span at most 15 percent of its
-    axis range, and its title says so; an animation keeps the bounds, so frames stay
-    comparable.
-    Two variables give one panel, the first variable across. More variables give the lower
-    triangle of a scatterplot matrix: the panel in row ``i`` and column ``j`` (``j <= i``,
-    counted from zero) plots variable ``j + 1`` across and variable ``i + 2`` up, so each column
-    shares one variable across and each row one variable up. Only the left column and the
-    bottom row show axis labels. The upper triangle would repeat each panel with swapped axes,
-    so it stays empty. Above the cap of six variables, the matrix shows the first six
-    variables unless ``selected_variables`` chooses others, and the figure title says so. A
-    selection ``(s_0, ..., s_{k-1})`` of zero-based indices puts coordinate ``s_j`` across and
-    ``s_i`` up in the panel of row ``i - 1`` and column ``j`` (``j < i``). Open grey circles are
-    the current population and blue filled circles the next population; large populations take
-    smaller markers.
-
-    Differential evolution: saved donor indices and vectors show mutation. Binomial crossover
-    takes each trial coordinate from the donor or from the target. The recombination panel
-    draws each target, its donor, and its saved trial vector, joined by a line from target to
-    trial. The saved coordinate mask and forced coordinates hold the per-coordinate decisions.
-    Survivor decisions distinguish retained targets from accepted or rejected trials.
-
-    Genetic algorithm: saved parent indices show selection. Offspring show crossover and mutation.
-    Survivor evidence identifies which original and mutated candidates remain in the next
-    population.
-
-    Particle swarm: personal and global best positions provide the recorded attraction targets.
-    Velocity arrows show the displacement information retained for that generation.
-
-    When no generation records exist, or the problem has one variable, the function returns a
-    static initial and final population plot from ``plot_population``. That fallback uses
-    ``current_population`` styles for initial markers and ``final_population`` styles for final
-    markers. Backgrounds prefer the saved
-    ``result.merit_function`` and otherwise evaluate the problem objective. A merit value combines
-    objectives into one scalar and applies the saved constraint penalty policy. See
-    :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
-    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
-    Background evaluations can call user callbacks again; they do not alter completed solver counts.
-    Unavailable landscape values (``+inf``) are masked and hatched in grey, with the legend entry
-    "objective unavailable".
+        The static figure and its panel axes, or a controller with one frame per retained
+        generation.
 
     Raises
     ------
     TypeError
-        ``selected_variables`` holds a value that is not an integer (a Boolean is not one), or a
-        landscape keyword has the wrong type.
+        ``selected_variables`` holds a value that is not an integer (a Boolean is not one), an
+        explicit stage does not match the record type, or a landscape keyword has the wrong type.
     ValueError
-        ``column`` is neither ``"full"`` nor ``"single"``, or ``"single"`` is requested for
-        the generic view or the fallback without generation records. ``selected_variables``
-        has fewer than two entries, repeats an index, or holds an index outside the problem
-        dimension; it is given with an algorithm stage, or for the fallback without
-        generation records (one variable or no records), which would ignore it. The contours
-        need more grid points than ``max_landscape_evaluations``; ``landscape_grid``
-        describes other coordinates than ``(0, 1)`` or has no values; a landscape value is
-        NaN or ``-inf``, or no value is finite. Other invalid options raise as documented with
-        each option.
+        ``animate`` is True for one variable; ``stage`` or ``column`` is not a listed name;
+        ``"single"`` is requested for the generic view or the fallback; ``selected_variables``
+        has fewer than two entries, repeats an index, holds an index outside the dimension, or
+        comes with an algorithm stage or for the fallback, which would ignore it; the contours
+        need more grid points than ``max_landscape_evaluations``; ``landscape_grid`` describes
+        other coordinates than ``(0, 1)`` or has no values; or a landscape value is NaN or
+        ``-inf``, or no value is finite. Other invalid options raise as stated with each option.
     """
 
     column = parse_choice(column, ("full", "single"), name="column")
@@ -620,6 +562,9 @@ def _edge_glyphs(
 ) -> None:
     """Mark designs outside a zoomed window with grey triangles on the nearest edge.
 
+    Each point moves onto the window edge and shows as a small triangle that points outward: left
+    or right when x is outside, otherwise down or up.
+
     Parameters
     ----------
     axis : Axes
@@ -628,13 +573,6 @@ def _edge_glyphs(
         Marker positions outside the window, shape (n_points, 2).
     x_window, y_window : tuple[float, float]
         Shown limits of the panel.
-
-    Returns
-    -------
-    None
-        Each point is moved onto the window edge and drawn as a small grey triangle that
-        points outward: left or right when x is outside, otherwise down or up. The glyph tells
-        the direction of a design that the zoom leaves out; the figure title counts them.
     """
     if points.size == 0:
         return
@@ -673,15 +611,13 @@ def _edge_glyphs(
 def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
     """Zoom each variable whose shown designs fill a small part of its axis range.
 
-    The function collects the shown marker positions of every panel by variable, through the
-    axis labels. A variable whose central designs, between the 1 and 99 percent quantiles, span
-    at most 15 percent of its axis range, and more than a hundred-thousandth of it, gets new
-    limits around them (1.2 times that span, widened to keep every highlighted design),
-    in every panel that shows it. Panels with equal
-    scaling (particle swarm) are zoomed only when every variable qualifies, with one common
-    window size, so they keep equal scaling and true velocity directions. The
-    figure title then names the zoomed variables and the number of shown markers outside the
-    new limits.
+    The function collects the shown marker positions of every panel by variable, through the axis
+    labels. A variable zooms when its central designs, between the 1 and 99 percent quantiles,
+    span at most 15 percent of its axis range and more than 1e-5 of it. The highlighted designs
+    always count as central. The new limits are 1.2 times that span, in every panel that shows
+    the variable. A figure with equal-scaling panels (particle swarm) zooms only when every shown
+    variable zooms, with one common window size. The title then names the zoomed variables and
+    counts the markers outside the new limits. The module docstring explains the reasons.
 
     Parameters
     ----------
@@ -689,22 +625,6 @@ def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
         Static population figure, already drawn for its last frame.
     axes : Sequence[Axes]
         Its panels, labeled with one variable name per axis.
-
-    Returns
-    -------
-    None
-        The function changes the axis limits and the figure title in place.
-
-    Notes
-    -----
-    A converged population sits in a tiny part of the design space, so on the full bounds
-    every panel shows one dot. Zooming each variable, not each panel, keeps one scale per
-    variable, so panels that share a variable stay comparable. The quantiles keep a few far
-    outliers from blocking the zoom; such markers are clipped at the new limits, marked by grey
-    triangles on the nearest edge (pointing outward), and counted in the title. A stage with
-    more spread, such as many mutated candidates, keeps the full view, so the evidence of that
-    operator stays visible. The title says so, because the zoomed limits are no longer the
-    bounds.
     """
     values: dict[str, list[np.ndarray]] = {}
     highlighted: dict[str, list[np.ndarray]] = {}
@@ -844,7 +764,7 @@ def _progress_figure(
     frames : Sequence[PopulationIteration]
         Retained generation records, in history order.
     resolved_stage : PopulationStage
-        ``"none"`` or an algorithm stage, as resolved by ``_resolve_population_stage``.
+        ``"none"`` or an algorithm stage, as resolved by :func:`_resolve_population_stage`.
     names : tuple[str, ...]
         One axis label per design variable.
     styles : ProgressStyleOptions
@@ -852,7 +772,7 @@ def _progress_figure(
     show_contour : bool
         True draws objective contours behind two-variable panels.
     landscape : _LandscapeSettings
-        Checked contour resolution, cap, batch size, and prepared grid of the contours.
+        Checked contour resolution, cap, batch size, and prepared grid.
     include_legend : bool
         True adds legends.
     use_design_space_as_axis_limits : bool
@@ -864,11 +784,11 @@ def _progress_figure(
     selected_pairs : Sequence[tuple[int, int]] | None
         Coordinate pairs of an algorithm-stage figure, or None for the first pairs.
     selected_variables : tuple[int, ...] | None
-        Checked variables of the generic matrix (:func:`_selected_variables`), or None for the
-        first :data:`MAX_MATRIX_VARIABLES` variables.
+        Checked variables of the generic matrix, or None for the first
+        :data:`MAX_MATRIX_VARIABLES` variables.
     column : {"full", "single"}
-        Print width of an algorithm-stage figure; the generic view supports ``"full"`` only.
-        Call the function inside ``_figure_context(True, column)``.
+        Print width of an algorithm-stage figure. Call the function inside
+        ``_figure_context(True, column)``.
 
     Returns
     -------
@@ -980,15 +900,15 @@ def _selected_variables(
 def _population_matrix(
     dimension: int, selected_variables: Sequence[int] | None
 ) -> tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...], str]:
-    """Return the panels of the generic current/next population matrix.
+    """Return the panels of the generic current and next population matrix.
 
     Parameters
     ----------
     dimension : int
-        Problem dimension, at least two.
+        Problem dimension, at least 2.
     selected_variables : Sequence[int] | None
-        Checked variables to show, in order (:func:`_selected_variables`), or None for the
-        first :data:`MAX_MATRIX_VARIABLES` variables (the matrix cap).
+        Checked variables to show, in order, or None for the first
+        :data:`MAX_MATRIX_VARIABLES` variables.
 
     Returns
     -------
@@ -1003,12 +923,6 @@ def _population_matrix(
         Title note: ``""`` when every variable is shown (in any order),
         ``", first {k} of {n} variables"`` for the capped default, and
         ``", {k} of {n} variables"`` for a selection of ``k < n`` variables.
-
-    Notes
-    -----
-    Each unordered pair shows once: the swapped panel would repeat the same designs. Each
-    matrix column then shares one variable across and each row one variable up, so the outer
-    row and column can carry the labels of all panels.
     """
     if selected_variables is None:
         variables = tuple(range(min(dimension, MAX_MATRIX_VARIABLES)))
@@ -1036,13 +950,10 @@ def _current_next_panels(
     show_grid: bool | str,
     selected_variables: tuple[int, ...] | None = None,
 ) -> tuple[Figure, tuple[Axes, ...], FrameUpdate]:
-    """Create current and next population panels for every unordered coordinate pair.
+    """Create the current and next population panels of the generic view.
 
-    Two shown variables give one panel, the first across. Otherwise the panels form the lower
-    triangle of a scatterplot matrix of the shown variables (:func:`_population_matrix`): the
-    first :data:`MAX_MATRIX_VARIABLES` variables, or ``selected_variables`` in their order.
-    Every panel keeps its axis labels, but only the left column and the bottom row show them.
-    The returned callback shows one generation's starting and resulting populations.
+    The panels follow :func:`_population_matrix`. Every panel keeps its axis labels for the zoom,
+    but only the left column and the bottom row show them.
 
     Parameters
     ----------
@@ -1055,10 +966,10 @@ def _current_next_panels(
     styles : ProgressStyleOptions
         Population marker and contour styles.
     show_contour : bool
-        True draws objective contours. Contours apply only to two-variable problems (the
-        problem dimension decides, not the shown count).
+        True draws the objective contour. It applies only to a two-variable problem: the problem
+        dimension decides, not the shown count.
     landscape : _LandscapeSettings
-        Checked contour resolution, cap, batch size, and prepared grid of the contour.
+        Checked contour resolution, cap, batch size, and prepared grid.
     include_legend : bool
         True adds a legend.
     use_design_space_as_axis_limits : bool
@@ -1164,24 +1075,7 @@ def _current_next_panels(
         )
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Draw the recorded data for one animation frame.
-
-        Parameters
-        ----------
-        frame : int
-            Zero-based (first index is 0) animation frame index.
-
-        Returns
-        -------
-        tuple[Artist, ...]
-            Current- and next-population scatter artists for every projection.
-
-        Notes
-        -----
-        The callback compares the saved starting population with the generation's selected
-        population and applies that same transition to every coordinate projection. This
-        callback stays nested because it shares projection artists and coordinate pairs.
-        """
+        """Show the starting and resulting populations of frame ``frame`` in every panel."""
         current = _population_start(result, frames, frame)
         following = frames[frame].population
         updated: list[Artist] = []

@@ -1,11 +1,10 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Provide numerical solvers with their options and iteration record types.
+"""Numerical solvers with their options and iteration record types.
 
-Import public solver functions from ``designoptpy.point``.
-Each solver module explains its behavior and mathematical update rule.
-``constrained`` and ``population`` hold the public records of a solver family and the support
-that the family shares. The private ``_gradient`` module shares support between gradient methods.
-Plotting functions use retained solver records through ``designoptpy.point.plotting``.
+Import the public solver functions from ``designoptpy.point``. Each solver module explains its
+method. The ``constrained`` and ``population`` modules hold the public records and the shared
+support of a solver family; the private ``_gradient`` module supports the gradient methods.
+``designoptpy.point.plotting`` plots the retained solver records.
 """

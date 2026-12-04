@@ -1,22 +1,55 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Call SciPy solvers and return common DesignOptPy result records.
+"""SciPy adapters: ``scipy.optimize.minimize`` and differential evolution as point solvers.
 
-Python only: these adapters wrap SciPy. DesignOptRs fills these roles with its native
-``"sqp"`` and ``"differential-evolution"`` solvers and has no counterpart.
+Python only: these adapters wrap SciPy. DesignOptRs has no counterpart; its native
+``"sqp"`` and ``"differential-evolution"`` solvers fill these roles.
 
-The module translates bounds, constraints, termination codes, and derivative counts at the
-solver interface. Converting inputs and results between these interfaces makes each wrapper an
-adapter. Each adapter takes one typed options record, like every other point solver. Thus
-``solve`` can select the SciPy minimization method and seed SciPy differential evolution.
+An adapter converts inputs and results between two interfaces. Each adapter here converts
+the bounds and the constraint residual groups of an optimization problem to SciPy, runs
+SciPy, and converts the SciPy termination to an :class:`~designoptpy.point.OptimizationStatus`.
+Each adapter takes one typed options record, like every other point solver, so ``solve``
+can select it by name.
 
-The module keeps solver diagnostics separate, so unavailable callback evidence remains
-explicit.
-History records use the observation (x, fun) that SciPy passes to its iteration callback.
-Retained history then costs no extra objective calls.
+Evaluation accounting. Both adapters run inside the accounting boundary (see
+:mod:`designoptpy.point.results`). A denied callback batch raises inside SciPy, so SciPy returns no
+result. The adapter then builds the result from the last design that SciPy reported with its
+objective value, at no extra callback cost.
 
-Here, feasible means that the configured optimization constraints are satisfied.
+Status translation. SciPy reports a method-specific numeric status code. The adapters
+translate the code, not the message text (see :func:`_scipy_status`).
+
+Stationarity check. A SciPy success is not always an optimality test. SLSQP stops on a
+small objective change, L-BFGS-B also on a small relative objective reduction (``ftol``),
+TNC also on small objective or step changes, trust-constr also on a small step (``xtol``),
+and Powell on small relative decreases. Such a stop shows only that progress became small.
+After such a success, :func:`scipy_minimize` therefore checks first-order stationarity at a
+feasible returned design, with the check of the native constrained methods. A linear
+program finds the steepest descent rate over the directions that keep the active
+linearized constraints and the active bounds. The check passes when this rate is at most
+``tolerance * max(1, ||pg_0||_inf)``, where ``pg_0`` is the projected gradient at the start
+design. Nelder-Mead, COBYLA, and COBYQA stop on the size
+of their simplex or trust region, the analog of a mesh-size test, so their success is not
+checked. An infeasible returned design is not checked either; the final feasibility check
+reports it.
+
+Differential evolution (DE) is a population method. Each generation mixes the differences
+of population members into trial designs, and a trial replaces its member when it is
+better. SciPy ends the generations by its population-spread test or by its ``maxiter``
+limit. The spread test passes when the standard deviation of the population objectives is
+at most ``atol + tol * |mean|``. A member that violates a constraint has an infinite
+objective, so the test fails while such a member exists. The test checks only that the
+population objectives agree. It proves neither a global minimum nor first-order
+stationarity. Optional polishing (``scipy_options["polish"]``) runs a local SciPy method
+after the generations. It can move the returned design.
+
+Both adapters record history from the observation (x, fun) that SciPy passes to its
+iteration callback, so retained history costs no extra objective call. SciPy requests the
+inequality and the equality group of a design in separate calls, and it requests some
+designs again. The adapters keep the residuals of recent designs and answer a repeated
+request from them (see :class:`_ConstraintResidualMemo`). This exact reuse assumes a
+deterministic model.
 """
 
 from __future__ import annotations
@@ -110,63 +143,62 @@ _STATIONARITY_CHECKED_METHODS = frozenset(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ScipyMinimizeOptions(ImmutableArrayRecord):
-    """Controls of :func:`scipy_minimize`.
+    """Options of :func:`scipy_minimize`.
 
-    Python only: this adapter wraps SciPy. DesignOptRs fills this role with its native
-    sequential quadratic programming solver ``"sqp"`` and has no counterpart.
-
-    The options select the SciPy local method, its method-specific controls, optional analytic
-    derivatives, and the retained history. ``solve(problem, "scipy-minimize", options=...)``
-    takes this record.
+    ``solve(problem, "scipy-minimize", options=...)`` takes this record.
 
     Attributes
     ----------
-    method : str
-        Name of the ``scipy.optimize.minimize`` method: ``"Nelder-Mead"``, ``"Powell"``,
-        ``"CG"``, ``"BFGS"``, ``"Newton-CG"``, ``"L-BFGS-B"``, ``"TNC"``, ``"COBYLA"``,
-        ``"COBYQA"``, ``"SLSQP"``, ``"trust-constr"``, ``"dogleg"``, ``"trust-ncg"``,
-        ``"trust-exact"``, or ``"trust-krylov"``. The record stores this canonical spelling of a
-        name matched under the choice-name rule of :mod:`designoptpy.core.choices`. The default
-        ``"SLSQP"`` selects Sequential Least Squares Programming. A problem with finite bounds needs
-        ``Nelder-Mead``, ``Powell``, ``L-BFGS-B``, ``TNC``, ``SLSQP``, ``trust-constr``,
-        ``COBYLA``, or ``COBYQA``. A constrained problem needs ``SLSQP``, ``trust-constr``,
-        ``COBYLA`` (inequalities only), or ``COBYQA``.
-    scipy_options : Mapping[str, object]
-        Method-specific controls, passed as the ``options`` argument of
-        ``scipy.optimize.minimize``, for example ``{"maxiter": 50, "ftol": 1e-10}``. The default
-        empty mapping keeps the SciPy defaults. Set the method through ``method``; a ``"method"``
-        key is rejected.
-    gradient : DerivativeFunction | None
-        Analytic objective gradient at one design vector, returning shape ``(n_variables,)``.
-        None lets SciPy choose its derivative estimate, for example finite differences.
-    hessian : DerivativeFunction | None
-        Analytic objective Hessian at one design vector, returning shape
-        ``(n_variables, n_variables)``. Only methods that use a Hessian call it.
-    history_limit : int | None
-        Nonnegative cap on the retained callback iterations. None keeps every record; zero keeps
-        none and makes no history work. Counters and ``n_iterations`` include all completed work.
-    retain_backend_result : bool
-        Whether to keep the SciPy ``OptimizeResult`` in ``backend_result``. Default True.
-    stationarity : StationarityOptions
-        First-order check after a SciPy success of a method whose success can be a small
-        objective or step change (see :func:`scipy_minimize`). The default verifies with the
-        tolerances of :class:`~designoptpy.point.methods.constrained.StationarityOptions`.
-        ``StationarityOptions(verify=False)`` reports every SciPy success as CONVERGED without
-        the check: faster, but a stall can then pass as convergence.
-    reuse_constraint_residuals : bool
-        True (default) answers a constraint request at a recently evaluated design from the
-        stored residuals of that design; see :func:`_scipy_constraints`. A ``combined``
-        callback then runs once per design instead of once per residual group. The reuse
-        assumes a deterministic model. Set False for a model whose residuals can change between
-        calls at the same design: every request then runs its callbacks again.
-    derivative_policy : DerivativePolicy
-        Finite-difference steps of the stationarity check, their mode
-        (``use_relative_step_size``), ``typical_x``, and the probe rows of one call
-        (``evaluation_batch_size``), the :class:`~designoptpy.point.DerivativePolicy` defaults
-        by default. With ``evaluation_batch_size=None`` each gradient and constraint Jacobian of
-        the check sends all its probe designs to the objective or the constraint sources in one
-        call, instead of one call per probe. The check keeps the nominal three-point stencil, so
-        the policy stencil fields do not apply. The policy does not change the SciPy run itself.
+    method : str, default="SLSQP"
+        ``scipy.optimize.minimize`` method; ``"SLSQP"`` is Sequential Least Squares
+        Programming. One of ``"Nelder-Mead"``, ``"Powell"``, ``"CG"``, ``"BFGS"``,
+        ``"Newton-CG"``, ``"L-BFGS-B"``, ``"TNC"``, ``"COBYLA"``, ``"COBYQA"``, ``"SLSQP"``,
+        ``"trust-constr"``, ``"dogleg"``, ``"trust-ncg"``, ``"trust-exact"``, or
+        ``"trust-krylov"``, matched under the choice-name rule of :mod:`designoptpy.core.choices`
+        and stored in this spelling. A finite bound needs Nelder-Mead, Powell, L-BFGS-B, TNC,
+        SLSQP, trust-constr, COBYLA, or COBYQA. Constraints need SLSQP, trust-constr, COBYLA
+        (inequalities only), or COBYQA.
+    scipy_options : Mapping[str, object], default={}
+        Method controls, passed as the ``options`` argument of SciPy, for example
+        ``{"maxiter": 50, "ftol": 1e-10}``. An empty mapping keeps the SciPy defaults.
+        A ``"method"`` key is rejected; set ``method`` instead.
+    gradient : DerivativeFunction | None, default=None
+        Analytic objective gradient at one design vector, shape (n_variables,). None lets SciPy
+        estimate it, for example by finite differences.
+    hessian : DerivativeFunction | None, default=None
+        Analytic objective Hessian at one design vector, shape (n_variables, n_variables). Only
+        methods that use a Hessian call it.
+    history_limit : int | None, default=None
+        Largest number of retained iteration records, at least 0. None keeps every record; 0
+        keeps none and does no history work. ``n_iterations`` and the counts include every
+        iteration.
+    retain_backend_result : bool, default=True
+        True keeps the SciPy ``OptimizeResult`` in ``backend_result``.
+    stationarity : StationarityOptions, default=StationarityOptions()
+        Stationarity check after a SciPy success (see the module docstring). The check costs
+        the constraint residuals at the returned design (no row when they are reused), one
+        objective gradient and one constraint Jacobian there (two probe rows per free
+        coordinate each; an analytic ``gradient`` replaces the objective probes), and a linear
+        program. Only a rate above the unscaled ``tolerance`` also needs the gradient at the
+        start design for the scale. For a short run, the check can cost as many rows as the
+        solve. ``StationarityOptions(verify=False)`` reports every SciPy success as CONVERGED
+        without the check. Tradeoff: faster, but a stall can then pass as convergence.
+    reuse_constraint_residuals : bool, default=True
+        True answers a constraint request at a recently evaluated design from its
+        stored residuals. A ``combined`` callback then runs once per design instead of once per
+        residual group. Set False for a model whose residuals can change between calls at the
+        same design: every request then runs its callbacks again.
+    derivative_policy : DerivativePolicy, default=DerivativePolicy()
+        Finite-difference steps, step mode, ``typical_x``, and ``evaluation_batch_size`` of the
+        stationarity check. With ``evaluation_batch_size=None``, each gradient and Jacobian of
+        the check sends all its probe designs in one call. The check keeps the nominal
+        three-point stencil, so the stencil fields do not apply. The policy does not change the
+        SciPy run.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type or value, or ``scipy_options`` sets ``"method"``.
     """
 
     method: str = "SLSQP"
@@ -180,20 +212,7 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
 
     def __post_init__(self) -> None:
-        """Validate the method name, SciPy controls, derivatives, and retention settings.
-
-        The method rejects invalid controls before any model evaluation, then freezes the record
-        fields.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`ScipyMinimizeOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this ScipyMinimizeOptions instance in place. It
-            returns no value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         if not isinstance(self.method, str):
             raise TypeError("method must be a SciPy minimize method name.")
         object.__setattr__(
@@ -222,45 +241,49 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
-    """Controls of :func:`scipy_differential_evolution`.
+    """Options of :func:`scipy_differential_evolution`.
 
-    Python only: this adapter wraps SciPy. DesignOptRs fills this role with its native
-    differential evolution solver ``"differential-evolution"`` and has no counterpart.
-
-    The options set the random generator, the SciPy keyword controls, and the retained generation
-    history. ``solve(problem, "scipy-differential-evolution", options=...)`` takes this record.
-
-    A NumPy Generator stores and advances the state of reproducible random draws. A seed is an
-    integer that sets the initial state of a new generator.
+    ``solve(problem, "scipy-differential-evolution", options=...)`` takes this record.
 
     Attributes
     ----------
-    rng : numpy.random.Generator | int | None
-        Random generator of the population draws: a NumPy Generator, a nonnegative integer
-        seed, or None for fresh operating-system entropy. The adapter converts it with
-        ``numpy.random.default_rng`` and passes the Generator to SciPy as its ``seed``. Equal
-        seeds, or equal fresh generators, reproduce the same run. ``solve`` also uses this
-        generator for integer feasible-start recovery when ``FeasibleStartOptions`` has none.
-    scipy_options : Mapping[str, object]
+    rng : numpy.random.Generator | int | None, default=None
+        Random source of the population draws: a NumPy Generator, a nonnegative integer seed,
+        or None for fresh operating-system entropy. The adapter converts it with
+        ``numpy.random.default_rng`` and passes the Generator to SciPy as ``seed``. Equal seeds,
+        or equal fresh generators, reproduce the same run. ``solve`` also uses this generator
+        for integer feasible-start recovery when ``FeasibleStartOptions`` has none.
+    scipy_options : Mapping[str, object], default={}
         Keyword arguments of ``scipy.optimize.differential_evolution``, for example
-        ``{"maxiter": 50, "popsize": 15, "polish": False}``. ``maxiter`` limits the generations;
-        an explicit ``polish`` can add local evaluations after that limit. The adapter sets
-        ``x0``, ``seed``, ``callback``, ``constraints``, and ``integrality`` itself, so these keys
-        are rejected. ``workers != 1`` is rejected, because the callbacks run on the calling
-        thread and the work counters count their rows there. ``vectorized=True`` (default
-        False) sends each generation to the objective and to each constraint group as one batch
-        of design rows instead of one call per member; see :func:`scipy_differential_evolution`.
-        SciPy then updates the population once per generation (``updating="deferred"``), so the
-        search path and the result differ from the default serial run.
-    history_limit : int | None
-        Nonnegative cap on the retained generation records. None keeps every record; zero keeps
-        none. Counters and ``n_iterations`` include all completed generations.
-    retain_backend_result : bool
-        Whether to keep the SciPy ``OptimizeResult`` in ``backend_result``. Default True.
-    reuse_constraint_residuals : bool
-        True (default) answers a constraint request at a recently evaluated design from the
-        stored residuals of that design, as in :class:`ScipyMinimizeOptions`. The reuse assumes
-        a deterministic model. False runs the callbacks again for every request.
+        ``{"maxiter": 50, "popsize": 15, "polish": False}``. ``maxiter`` limits the
+        generations; polishing (``polish``, SciPy default True) can add local evaluations after
+        that limit. The adapter sets ``func``, ``bounds``, ``x0``, ``seed``, ``callback``,
+        ``constraints``, and ``integrality`` itself, so these keys are rejected. ``args`` and
+        ``rng`` are rejected too; the ``rng`` field of this record sets the generator.
+        ``workers`` must be 1, because the callbacks run and are counted on the calling thread.
+
+        ``vectorized=True`` (SciPy default False) sends the trial designs of one generation to
+        the objective and to each constraint group as one batch of design rows, instead of one
+        call per member. A batch without a member calls no callback. The row counts keep their
+        meaning, but the callback overhead occurs once per generation. SciPy then updates the
+        population once per generation (``updating="deferred"``, which the adapter passes
+        unless ``updating`` is set), so all trials of a generation use the previous population.
+        Tradeoff: the search path, the result, and the number of generations differ from the
+        default serial run with the same seed. The evaluation budget admits or denies a whole
+        generation batch. The polishing step still sends single designs.
+    history_limit : int | None, default=None
+        Largest number of retained generation records, at least 0. None keeps every record; 0
+        keeps none. ``n_iterations`` and the counts include every generation.
+    retain_backend_result : bool, default=True
+        True keeps the SciPy ``OptimizeResult`` in ``backend_result``.
+    reuse_constraint_residuals : bool, default=True
+        As in :class:`ScipyMinimizeOptions`.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type or value, ``scipy_options`` sets a key that the adapter
+        sets, or ``workers`` is not 1.
     """
 
     rng: Generator | int | None = None
@@ -270,20 +293,7 @@ class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
     reuse_constraint_residuals: bool = True
 
     def __post_init__(self) -> None:
-        """Validate the random generator, callback controls, and retention settings.
-
-        The method rejects parallel workers here, before any model evaluation, because the
-        adapter counts callback rows on the calling thread.
-
-        The method has no explicit inputs. It reads the initialized fields documented on
-        :class:`ScipyDifferentialEvolutionOptions`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this ScipyDifferentialEvolutionOptions instance
-            in place. It returns no value.
-        """
+        """Validate the fields; the class docstring states their domains."""
         _validate_rng(self.rng)
         _validate_scipy_options(self.scipy_options, _ADAPTER_DE_KEYWORDS)
         workers = self.scipy_options.get("workers", 1)
@@ -306,87 +316,47 @@ class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
 def scipy_minimize(
     problem: OptimizationProblem, *, options: ScipyMinimizeOptions | None = None
 ) -> OptimizationResult:
-    """Run ``scipy.optimize.minimize`` through the common result rules.
+    """Minimize the objective with ``scipy.optimize.minimize``.
 
-    Python only: this adapter wraps SciPy. DesignOptRs fills this role with its native
-    sequential quadratic programming solver ``"sqp"`` and has no counterpart.
-    ``"sqp"`` is the closest native analog of SciPy SLSQP, the default method of this adapter.
-
-    The function requires one continuous starting design and a method that supports the supplied
-    bounds and constraints. It converts the DesignOptPy residual groups to SciPy constraints, runs
-    SciPy, and translates its result to the common result fields.
-
-    The adapter evaluates the objective once at the starting design for
+    The module docstring explains the status translation, the stationarity check, and the
+    budget stop. The ``"sqp"`` solver of DesignOptRs is the closest native analog of SLSQP, the
+    default method. The adapter evaluates the objective once at the start design for
     ``initial_objective_value``. SciPy makes every other objective call and counts it in
-    ``nfev``. The iteration callback receives SciPy's observation (x, fun), so the history
-    records cost no extra objective calls. TNC passes only x, as SLSQP and COBYLA do in older
-    SciPy versions. The adapter then evaluates the objective at x for each retained record.
-
-    An analytic derivative comes from a supplied formula instead of finite differences.
-    SciPy ``njev`` and ``nhev`` report the gradient and Hessian evaluation counts.
+    ``nfev``. TNC, and SLSQP and COBYLA in older SciPy versions, pass only x to the iteration
+    callback, so each of their iterations costs one objective call unless ``history_limit=0``.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem with one continuous initial design, its objective, bounds, and constraints.
+        One continuous initial design. Its bounds and constraints must suit the method (see
+        ``ScipyMinimizeOptions.method``).
     options : ScipyMinimizeOptions | None
-        Method, SciPy controls, derivatives, and retention. None uses the defaults: SLSQP with
-        the SciPy default controls.
+        None uses ``ScipyMinimizeOptions()``: SLSQP with the SciPy default controls.
 
     Returns
     -------
     OptimizationResult
-        Final design and objective, translated SciPy termination status, evaluation counts, and
-        callback iteration history. ``success`` is True only for CONVERGED; a SciPy success
-        whose stationarity check fails reports STALLED with ``success`` False. When
-        ``problem.evaluation_budget`` denies a callback batch, the status is MAX_EVALUATIONS and
-        the result keeps the last iterate that SciPy reported with its value, or the start design.
-        Only a rich iterate (``x`` and ``fun``) or a retained history record has a value; with
-        ``history_limit=0``, TNC iterates therefore do not count. A denial before SciPy starts
-        gives the start design with a NaN objective, and ``feasible`` is then None.
+        The returned design, its objective value, the status, the counts, and the iteration
+        history. :class:`~designoptpy.point.OptimizationStatus` defines each status.
+        ``success`` is True only for CONVERGED. A SciPy failure takes the status of its code
+        (:func:`_scipy_status`): a work limit gives MAX_ITERATIONS or MAX_EVALUATIONS. A SciPy
+        success whose stationarity check fails gives STALLED, and a budget that denies the
+        check gives MAX_EVALUATIONS. A budget stop returns the last iterate that SciPy reported
+        with a value, or the start design. Only an iterate with ``fun`` or a retained record
+        has a value, so with ``history_limit=0`` TNC iterates do not count. A denial before
+        SciPy starts gives the start design with a NaN objective and ``feasible=None``. The
+        derivative counts are the analytic calls when a derivative is supplied, otherwise
+        SciPy's ``njev`` and ``nhev`` (None when SciPy reports none); the finite-difference
+        gradients of the stationarity check add to ``njev``.
 
     Raises
     ------
     TypeError
         ``options`` is not a ScipyMinimizeOptions record.
     ValueError
-        The problem has integer variables or several initial designs, or the method does not
-        support the bounds or constraints.
-
-    Notes
-    -----
-    SciPy reports a method-specific numeric status code. The adapter translates the code without
-    matching message text. A code that SciPy uses for a work limit becomes ``MAX_ITERATIONS`` or
-    ``MAX_EVALUATIONS``, so ``budget_exhausted`` is true. An unknown code becomes ``STOPPED``.
-    See :func:`_scipy_status` for the codes.
-
-    SciPy success is not always an optimality test. SLSQP stops on a small objective change,
-    L-BFGS-B also on a small relative objective reduction (``ftol``), TNC also on small objective
-    or step changes, trust-constr also on a small step (``xtol``), and Powell on small relative
-    decreases. Such a stop shows only that progress became small. After a SciPy success of SLSQP,
-    L-BFGS-B, TNC, trust-constr, BFGS, CG, Newton-CG, Powell, dogleg, or a trust-region Newton
-    method, the adapter therefore checks first-order stationarity at a feasible returned design
-    with ``options.stationarity``. It uses the check of the native constrained methods: a linear
-    program finds the steepest descent rate over the directions that keep the active linearized
-    constraints and the active bounds. The claim passes when that rate is at most
-    ``tolerance * max(1, ||pg_0||_inf)``, with ``pg_0`` the projected gradient at the start.
-    Otherwise the status is STALLED. A budget that denies the check gives MAX_EVALUATIONS.
-
-    The check needs the constraint residuals at the returned design, the objective gradient and
-    the constraint Jacobian there, and the linear program. The scale is at least 1, so a rate
-    within the unscaled threshold ``tolerance`` passes for every start gradient. Only a rate
-    above it needs the objective gradient at the start for the scale ``max(1, ||pg_0||_inf)``.
-    The residuals cost no
-    row when SciPy requested both groups of that design recently and
-    ``reuse_constraint_residuals`` is on; otherwise they cost one constraint row. The bound-aware
-    finite
-    differences evaluate two probe rows per coordinate for each derivative (central differences,
-    one-sided near a bound). The analytic ``gradient`` replaces the objective probes. For a short
-    run, the check can cost as many rows as the solve itself; ``StationarityOptions(verify=False)``
-    removes this cost and the guarantee. Nelder-Mead, COBYLA, and COBYQA stop on the size
-    of their simplex or trust region, the analog of a mesh-size test, so their success stays
-    CONVERGED without the check. An infeasible returned design is not checked; the final
-    feasibility check reports it as INFEASIBLE.
+        The problem has integer variables or several initial designs, the method does not
+        support the bounds or constraints, or an objective or derivative output is not finite or
+        has another shape.
     """
 
     controls = ScipyMinimizeOptions() if options is None else options
@@ -434,11 +404,7 @@ def scipy_minimize(
     def derivative(
         callback: DerivativeFunction | None, name: Literal["gradient", "hessian"]
     ) -> DerivativeFunction | None:
-        """Count actual analytic calls while preserving derivative validation.
-
-        If the analytic callback is absent, the function returns None so the solver can select its
-        derivative policy. Otherwise it counts each actual callback invocation and validates the
-        returned derivative. This separates analytic work evidence from solver estimates.
+        """Wrap an analytic derivative so that each call is counted and validated.
 
         Parameters
         ----------
@@ -450,34 +416,29 @@ def scipy_minimize(
         Returns
         -------
         DerivativeFunction | None
-            Counting and validating wrapper of ``callback``, or None.
+            Counting and validating wrapper of ``callback``, or None, so that SciPy selects its
+            own derivative estimate.
         """
         if callback is None:
             return None
 
         def evaluate(point: FloatArray) -> FloatArray:
-            """Validate one derivative with dimensions fixed by the problem.
-
-            The function increments the analytic derivative counter before calling the supplied
-            function. It requires a gradient vector or Hessian matrix with the problem dimension.
-            Matching these shapes makes the derivative compatible with SciPy coordinate
-            operations.
+            """Count one analytic derivative call and require the shape of the problem dimension.
 
             Parameters
             ----------
             point : FloatArray
-                Design vector, shape (n_variables,), at which SciPy requests the derivative.
+                Design vector, shape (n_variables,).
 
             Returns
             -------
             FloatArray
-                Finite real gradient, shape (n_variables,), or Hessian, shape
-                (n_variables, n_variables).
+                Finite gradient, shape (n_variables,), or Hessian, shape (n_variables, n_variables).
 
             Raises
             ------
             ValueError
-                The derivative is not finite or has another shape.
+                The derivative is not finite and real, or has another shape.
             """
             derivative_calls[name] += 1
             values = _real_derivative(callback, point, name=name)
@@ -495,25 +456,16 @@ def scipy_minimize(
     accepted: tuple[FloatArray, float] | None = None
 
     def record_iteration(intermediate_result: OptimizeResult | FloatArray) -> None:
-        """Record one completed SciPy iteration.
+        """Count one SciPy iteration, keep its iterate for a budget stop, and retain its record.
 
-        SciPy passes the current iterate in one of two forms. It selects the rich form because
-        this parameter is named ``intermediate_result``: an ``OptimizeResult`` with the design
-        ``x`` and its objective value ``fun``. The array form is the design alone. The function
-        keeps the iterate and its value as the design of a later budget stop. With
-        ``history_limit=0``, it retains no record and keeps only a rich iterate, so retention
-        costs no objective call.
+        SciPy passes an ``OptimizeResult`` with ``x`` and ``fun``, because this parameter is named
+        ``intermediate_result``. Some methods pass the design alone. With ``history_limit=0``, the
+        function keeps only an iterate with ``fun``, so that retention costs no objective call.
 
         Parameters
         ----------
         intermediate_result : OptimizeResult | FloatArray
-            Current iterate, as a rich result with ``x`` and ``fun`` or as a design vector.
-
-        Returns
-        -------
-        None
-            The function counts the completed iteration, keeps the accepted iterate, and retains
-            its record when configured. It does not request SciPy termination.
+            Current iterate, as a result with ``x`` and ``fun`` or as a design vector.
         """
         nonlocal iterations, accepted
         iterations += 1
@@ -605,106 +557,62 @@ def scipy_minimize(
 def scipy_differential_evolution(
     problem: OptimizationProblem, *, options: ScipyDifferentialEvolutionOptions | None = None
 ) -> OptimizationResult:
-    """Run SciPy differential evolution through the common result rules.
+    """Minimize the objective with SciPy differential evolution.
 
-    Python only: this adapter wraps SciPy. DesignOptRs fills this role with its native
-    differential evolution solver ``"differential-evolution"`` and has no counterpart.
+    The module docstring explains differential evolution, its stop tests, and the budget stop.
+    The adapter projects the initial design into the bounds and the integer domain, evaluates
+    the objective there once for ``initial_objective_value``, and passes the design to SciPy as
+    ``x0``. SciPy does not evaluate the objective of a member that violates the constraints; its
+    value is positive infinity. A history record whose best member is infeasible keeps that
+    value.
 
-    Differential evolution (DE) is a population method. Each generation mixes the differences
-    of population members into trial designs and keeps a trial when it improves its member.
-    The adapter runs one callback call per member by default, or one batch per generation in
-    vectorized mode, and retains optional generation records.
-
-    The adapter projects the initial design into the bounds and integer domain, evaluates the
-    objective there once for ``initial_objective_value``, and passes it to SciPy as ``x0``.
-    The generation callback receives SciPy's observation (x, fun) of the best member, so the
-    history records cost no extra objective calls. SciPy does not evaluate the objective of a
-    member that violates the constraints; its ``fun`` is positive infinity. A record of a
-    generation whose best member is infeasible keeps that infinite value.
-
-    By default, SciPy calls the objective once per population member, with one design row, and
-    each constraint group once per member. With ``scipy_options["vectorized"] = True``, SciPy
-    passes all members of one step as the columns of one array. The adapter transposes that
-    array into design rows and sends them to the objective and to each constraint group as one
-    batch, so the callback and accounting overhead occur once per generation. A batch that
-    holds no member (all trials of a generation violate the constraints) calls no callback.
-    The counters keep their meaning: one row per member, and one batch per call. SciPy then
-    updates the population once per generation (``updating="deferred"``) instead of after each
-    trial; the adapter passes this value unless ``scipy_options`` sets ``updating``. All trials
-    of a generation then use the population of the previous generation. This is a
-    solution-quality tradeoff: the search path, the result, and the number of generations
-    differ from the default serial run with the same seed. Under an evaluation budget, the
-    budget admits or denies a whole generation batch. The polishing step after the generations
-    still sends single designs. ``workers != 1`` is rejected, because the callbacks run on the
-    calling thread. This function converts problem inputs and result fields between SciPy and
-    DesignOptPy; it is an adapter.
-
-    The result records the bit-generator state of the converted generator before SciPy draws
-    from it, in ``initial_rng_state``. The default ``"latinhypercube"`` initial population and
-    the generations draw from that state, so the recorded state replays the run. The
-    ``"sobol"`` and ``"halton"`` initial populations (``scipy_options["init"]``) spawn a child
-    generator from the seed sequence instead. Replay those runs with a full copy of the
-    generator made before the solve, ``designoptpy.core.sampling.copy_generator(rng)``, or with
-    the same integer seed.
+    ``initial_rng_state`` of the result holds the bit-generator state before SciPy draws from
+    it. The default ``"latinhypercube"`` initial population and the generations draw from that
+    state, so the state replays the run. The ``"sobol"`` and ``"halton"`` initial populations
+    (``scipy_options["init"]``) spawn a child generator from the seed sequence instead. Replay
+    those runs with ``designoptpy.core.sampling.copy_generator(rng)`` made before the solve, or
+    with the same integer seed.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem with one initial design, finite bounds, optional integer variables, and optional
-        constraints.
+        One initial design, finite bounds, and optional integer variables and constraints.
     options : ScipyDifferentialEvolutionOptions | None
-        Random generator, SciPy keyword controls, and retention. None uses the defaults.
+        None uses ``ScipyDifferentialEvolutionOptions()``.
 
     Returns
     -------
     OptimizationResult
-        Best population design and objective, translated SciPy termination status, evaluation
-        counts, and generation history. The status names the reason why the run stopped:
-
-        - ``CONVERGED``, the only success: the population-spread test ended the generations,
-          and the final check of the accounting boundary found the returned design feasible.
-          A returned design that fails that check gives ``INFEASIBLE``.
-        - ``MAX_ITERATIONS``: the ``maxiter`` generation limit ran out first.
-        - ``MAX_EVALUATIONS``: ``problem.evaluation_budget`` denied a callback batch. The result
-          keeps the best member of the last completed generation, or the start design when no
-          generation completed. A denial before SciPy starts gives the start design with a NaN
-          objective, and ``feasible`` is then None.
+        The best population design, its objective value, the status, the counts, and the
+        generation history. :class:`~designoptpy.point.OptimizationStatus` defines each status.
+        CONVERGED, the only success, means that the population-spread test ended the
+        generations, also when polishing moved the design afterwards. A returned design that
+        fails the final feasibility check gives INFEASIBLE instead. MAX_ITERATIONS means that
+        the ``maxiter`` limit ended the generations. A budget stop (MAX_EVALUATIONS) returns the
+        best member of the last completed generation, or the start design. A denial before
+        SciPy starts gives the start design with a NaN objective and ``feasible=None``.
 
     Raises
     ------
     TypeError
         ``options`` is not a ScipyDifferentialEvolutionOptions record.
     ValueError
-        The problem has several initial designs.
+        The problem has several initial designs, or the objective does not return one finite
+        value per design.
 
     Notes
     -----
-    SciPy ends the generations in one of three ways. The population-spread test passes when the
-    standard deviation of the population objectives is at most ``atol + tol * |mean|``; a member
-    that violates a constraint has an infinite objective, so the test then fails. The ``maxiter``
-    limit can run out. The generation callback can request a stop, but the callback of this
-    adapter never does. SciPy reports success after the spread test only when its own final
-    check finds every constraint violation equal to zero.
-
-    The spread test is the convergence test of SciPy differential evolution, so the adapter
-    reports it as ``CONVERGED``. The test checks only that the population objectives agree. It
-    proves neither a global minimum nor first-order stationarity. The status also stays
-    ``CONVERGED`` when SciPy's exact check rejects the returned design: the final check of the
-    accounting boundary then decides feasibility with the tolerances of the problem. Optional
-    polishing (``scipy_options["polish"]``, SciPy default True) runs a local SciPy method after
-    the generations. It can move the returned design, but the status still names the spread
-    test.
-
     SciPy reports no status code for differential evolution, and its public function has no
-    ``maxfun`` limit. The adapter therefore separates the two stop reasons by the generation
-    count: a failure after ``maxiter`` completed generations is the limit, and any other
-    outcome follows the spread test. When the spread test passes in the last permitted
-    generation and SciPy's own final check fails, the run reports ``MAX_ITERATIONS``; both
-    reasons then hold.
+    ``maxfun`` limit. The generation callback of the adapter never requests a stop. The adapter
+    therefore separates the two stop reasons by the generation count: a failure after
+    ``maxiter`` completed generations is the limit, and any other outcome follows the spread
+    test. When the spread test passes in the last permitted generation and SciPy's own final
+    constraint check fails, the run reports MAX_ITERATIONS; both reasons then hold.
 
-    A denied batch raises inside SciPy, so SciPy returns no result. The adapter catches the
-    denial and keeps the best member that the last completed generation reported, with its
-    value, at no extra callback cost.
+    SciPy reports success after the spread test only when its exact final check finds every
+    constraint violation equal to zero. The adapter keeps CONVERGED also when that check fails,
+    because the final feasibility check decides feasibility with the tolerances of the
+    problem.
     """
 
     controls = ScipyDifferentialEvolutionOptions() if options is None else options
@@ -730,23 +638,17 @@ def scipy_differential_evolution(
     accepted: tuple[FloatArray, float] | None = None
 
     def record_generation(intermediate_result: OptimizeResult | FloatArray) -> None:
-        """Record the best member after one completed generation.
+        """Count one generation, keep its best member for a budget stop, and retain its record.
 
-        SciPy passes an ``OptimizeResult`` with the best design ``x`` and its objective value
-        ``fun``, because this parameter is named ``intermediate_result``. The function keeps
-        that member as the design of a later budget stop. With ``history_limit=0``, it retains
-        no history record. Returning None lets SciPy continue the run.
+        SciPy passes an ``OptimizeResult`` with the best design ``x`` and its value ``fun``,
+        because this parameter is named ``intermediate_result``. With ``history_limit=0``, the
+        function keeps only an iterate with ``fun``, so that retention costs no objective call.
 
         Parameters
         ----------
         intermediate_result : OptimizeResult | FloatArray
-            Best member after the generation, as a rich result or as a design vector.
-
-        Returns
-        -------
-        None
-            The function counts the completed generation, keeps its best member, and retains its
-            record when configured. It does not request SciPy termination.
+            Best member after the generation, as a result with ``x`` and ``fun`` or as a design
+            vector.
         """
         nonlocal generations, accepted
         generations += 1
@@ -829,7 +731,7 @@ def scipy_differential_evolution(
 
 
 def _validate_scipy_options(values: object, reserved: frozenset[str]) -> None:
-    """Require a mapping of SciPy control names without keys that the adapter sets.
+    """Require a mapping of SciPy control names without the keys that the adapter sets.
 
     Parameters
     ----------
@@ -837,12 +739,6 @@ def _validate_scipy_options(values: object, reserved: frozenset[str]) -> None:
         Candidate SciPy controls.
     reserved : frozenset[str]
         Control names that the adapter sets itself.
-
-    Returns
-    -------
-    None
-        The function returns normally for valid controls and raises for a malformed mapping or a
-        reserved key.
 
     Raises
     ------
@@ -861,25 +757,21 @@ def _validate_scipy_options(values: object, reserved: frozenset[str]) -> None:
 class _ConstraintResidualMemo:
     """Keep the constraint residuals of the designs that a SciPy run evaluated last.
 
-    SciPy requests the inequality group and the equality group of a design in two separate
-    calls, and it requests some designs again. SLSQP and trust-constr request one group at an
-    iterate and at its finite-difference probes, then the other group at the same designs.
-    COBYQA requests its interpolation points again in later iterations. The memo stores the
-    residuals of the last ``2 * n_variables + 2`` designs, keyed by the exact bits of the design
-    vector, and answers a repeated request from them. This window covers the repeats above:
-    a repeat follows at most ``2 * n_variables + 1`` other designs. A vectorized
-    differential-evolution request holds a whole population; the memo then keeps every design
-    of that request, so the request for the other group of the population is answered too.
+    The memo stores the residuals of the last ``2 * n_variables + 2`` designs, keyed by the
+    exact bits of the design vector, and answers a repeated request from them. This window
+    covers the repeats of SciPy. SLSQP and trust-constr request one group at an iterate and at
+    its finite-difference probes, then the other group at the same designs. COBYQA requests its
+    interpolation points again in later iterations. A repeat therefore follows at most
+    ``2 * n_variables + 1`` other designs. A vectorized differential-evolution request holds a
+    whole population; the memo then keeps every design of that request, so the request for the
+    other group of the population is answered too.
 
     A ``combined`` callback returns both groups, so one call stores both groups of its design.
-    A separate ``inequality`` or ``equality`` callback stores only its own group, so a request
-    still runs only the callback of its group. The memo calls the counted callbacks of the
-    problem, so the work counters and the evaluation budget see only the calls that ran.
-
-    This is exact reuse of an observation at the same design, so it assumes a deterministic
-    model. With ``reuse=False`` the memo stores nothing, and every request runs its callbacks
-    again. Then a combined callback runs once for each group request, as without the memo.
-    The memo is mutable working state of one adapter run.
+    A separate ``inequality`` or ``equality`` callback stores only its own group, and a request
+    runs only the callback of its group. The memo calls the counted callbacks of the problem,
+    so the counters and the evaluation budget see only the calls that ran. With ``reuse=False``
+    the memo stores nothing, and every request runs its callbacks again. The memo is mutable
+    state of one adapter run.
     """
 
     def __init__(self, problem: OptimizationProblem, initial: FloatArray, *, reuse: bool) -> None:
@@ -888,24 +780,18 @@ class _ConstraintResidualMemo:
         Parameters
         ----------
         problem : OptimizationProblem
-            Problem with counted callbacks. Its ``linear_constraints`` and ``constraints``
-            define the residual groups.
+            Problem with counted callbacks. Its ``linear_constraints`` and ``constraints`` define
+            the residual groups.
         initial : FloatArray
-            Start design vector, shape (n_variables,), of the width probe. With reuse on, the
-            memo keeps its residuals, so a SciPy request at the start costs no row.
+            Start design, shape (n_variables,). With reuse, the memo keeps its residuals, so a
+            SciPy request at the start costs no row.
         reuse : bool
-            True stores and reuses residuals. False stores nothing.
-
-        Returns
-        -------
-        None
-            The constructor evaluates the start residuals once (one counted row per nonlinear
-            callback) and initializes the memo.
+            True stores and reuses residuals; False stores nothing.
 
         Raises
         ------
         EvaluationBudgetExceededError
-            The evaluation budget denies the width probe.
+            The evaluation budget denies the start evaluation.
         """
         self.problem = problem
         self.capacity = 2 * problem.bounds.dimension + 2 if reuse else 0
@@ -940,9 +826,9 @@ class _ConstraintResidualMemo:
         Returns
         -------
         FloatArray
-            Finite residuals of the group, shape (n_samples, n_group_columns): the linear rows
-            first, then the nonlinear residuals. The array is new, so a caller cannot change a
-            stored value.
+            Residuals of the group, shape (n_samples, n_group_columns): the linear rows first,
+            then the nonlinear residuals. The array is new, so a caller cannot change a stored
+            value.
         """
         samples = as_points(points, dimension=self.problem.bounds.dimension)
         if self.capacity == 0 or samples.shape[0] == 0:
@@ -964,11 +850,10 @@ class _ConstraintResidualMemo:
         return result
 
     def values(self, point: FloatArray) -> ConstraintValues:
-        """Return the residuals of every constraint source at one design with their tolerances.
+        """Return the residuals of every constraint source at one design, with their tolerances.
 
-        A group that the memo holds for this design costs no callback. So does a group that
-        only linear rows define. When a group needs a callback that the memo cannot answer, the
-        method evaluates all constraint sources at the design, as ``evaluate_constraints`` does.
+        A group that the memo holds for this design, or that only linear rows define, costs no
+        callback. Otherwise the method evaluates all constraint sources at the design.
 
         Parameters
         ----------
@@ -978,7 +863,7 @@ class _ConstraintResidualMemo:
         Returns
         -------
         ConstraintValues
-            One-row residuals with the per-column tolerances of the problem sources.
+            One-row residuals with the column tolerances of the problem sources.
         """
         samples = as_points(point, dimension=self.problem.bounds.dimension)
         if self.capacity == 0:
@@ -1004,21 +889,7 @@ class _ConstraintResidualMemo:
         )
 
     def _remember(self, keys: list[bytes], found: dict[str, FloatArray]) -> None:
-        """Store evaluated residual groups, one row per design key.
-
-        Parameters
-        ----------
-        keys : list[bytes]
-            Exact bits of each evaluated design vector, in row order.
-        found : dict[str, FloatArray]
-            Evaluated groups, ``"inequality"`` and/or ``"equality"``, each shape
-            (len(keys), n_group_columns).
-
-        Returns
-        -------
-        None
-            The memo keeps a copy of each row under its design key.
-        """
+        """Store a copy of each evaluated residual row under its design key."""
         if self.capacity == 0:
             return
         for position, key in enumerate(keys):
@@ -1029,19 +900,8 @@ class _ConstraintResidualMemo:
     def _keep_recent(self, keys: list[bytes]) -> None:
         """Mark the designs of a request as the newest and drop the oldest designs.
 
-        The memo keeps at most ``capacity`` designs, or all designs of the current request when
-        the request is larger. A vectorized population request is then still stored when SciPy
-        requests its other residual group.
-
-        Parameters
-        ----------
-        keys : list[bytes]
-            Exact bits of the design vectors of the current request.
-
-        Returns
-        -------
-        None
-            The memo reorders and trims its entries in place.
+        The memo keeps at most ``capacity`` designs, or all designs of a larger request, so the
+        other group of a vectorized population request is still answered.
         """
         for key in keys:
             if key in self.entries:
@@ -1056,13 +916,9 @@ def _scipy_constraints(
 ) -> dict[Literal["inequality", "equality"], NonlinearConstraint]:
     """Convert the residual groups of a problem into SciPy nonlinear constraints.
 
-    The function builds one SciPy constraint for each nonempty group: inequality residuals in
-    ``(-inf, 0]`` and equality residuals equal to zero. The widths come from the start
-    evaluation of the memo. Each group holds the linear rows of the problem first, then the
-    nonlinear residuals. SciPy requests each group separately. Each request reads the memo
-    first, so a repeated design costs no callback row; see :class:`_ConstraintResidualMemo`. A
-    request that the memo cannot answer runs only the callbacks of its own group, or the
-    ``combined`` callback once for both groups.
+    The inequality group must lie in ``(-inf, 0]`` and the equality group at zero. Each group
+    holds the linear rows first, then the nonlinear residuals. Each SciPy request reads the
+    memo first (see :class:`_ConstraintResidualMemo`).
 
     Parameters
     ----------
@@ -1115,22 +971,21 @@ def _backend_observation(
 ) -> tuple[FloatArray, float]:
     """Return the design and objective value of one SciPy callback iterate.
 
-    A rich ``OptimizeResult`` carries the design ``x`` and its objective value ``fun`` that SciPy
-    already observed; the function returns them without an objective call. The value can be
-    positive infinity for a differential-evolution member that violates the constraints. An array
-    iterate carries the design alone; the function evaluates the objective at it once.
+    A result with ``x`` and ``fun`` gives both without an objective call. The value can be
+    positive infinity for a differential-evolution member that violates the constraints. A
+    design vector alone costs one objective call.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem whose objective evaluates an array iterate.
+        Problem whose objective evaluates a design vector.
     intermediate_result : OptimizeResult | FloatArray
         SciPy callback iterate.
 
     Returns
     -------
     tuple[FloatArray, float]
-        Copied design vector, shape ``(n_variables,)``, and its objective value.
+        Copied design vector, shape (n_variables,), and its objective value.
     """
     point = getattr(intermediate_result, "x", None)
     value = getattr(intermediate_result, "fun", None)
@@ -1153,12 +1008,10 @@ def _budget_stop_result(
 ) -> OptimizationResult:
     """Return the result of a SciPy run that the evaluation budget stopped.
 
-    A denied callback batch raises inside SciPy, so SciPy returns no result. The function keeps
-    the last design that SciPy accepted with a known value, as the native methods keep their last
-    accepted design. Without such a design, it keeps the start design. The status is
-    MAX_EVALUATIONS and ``success`` is False. The accounting boundary then runs the final check;
-    when the budget denies that check too, ``feasible`` is None. A NaN start value marks a denial
-    before the start was evaluated, so the boundary runs no check and ``feasible`` is None.
+    The result keeps the last design that SciPy accepted with a known value, as the native
+    methods do, or else the start design. The status is MAX_EVALUATIONS. A NaN start value
+    marks a denial before the start was evaluated; the final feasibility check then does not
+    run, and ``feasible`` is None.
 
     Parameters
     ----------
@@ -1167,8 +1020,7 @@ def _budget_stop_result(
     error : EvaluationBudgetExceededError
         Denied callback batch.
     accepted : tuple[FloatArray, float] | None
-        Last accepted design, shape (n_variables,), with its objective value, or None when SciPy
-        reported no iterate with a value.
+        Last accepted design, shape (n_variables,), with its objective value, or None.
     initial : FloatArray
         Start design, shape (n_variables,).
     initial_objective_value : float
@@ -1178,8 +1030,8 @@ def _budget_stop_result(
     history : list[IterationRecord]
         Retained iteration records.
     counts : EvaluationCounts
-        Derivative counts that are known without a SciPy result. The accounting boundary
-        replaces the objective and constraint counts.
+        Derivative counts known without a SciPy result. The evaluation accounting replaces the
+        objective and constraint counts.
     initial_rng_state : Mapping[str, object] | None
         Bit-generator state before the first random draw, or None for a deterministic method.
 
@@ -1206,13 +1058,10 @@ def _budget_stop_result(
 
 
 def _real_derivative(callback: DerivativeFunction, point: FloatArray, *, name: str) -> FloatArray:
-    """Validate an analytic derivative before a solver can cast its raw output.
+    """Return an analytic derivative as finite real values before SciPy casts it.
 
-    The function rejects complex, nonnumeric, and NaN or infinite derivative outputs before the
-    solver implementation converts them. Early validation prevents a solver cast from discarding
-    invalid imaginary components. Converting raw values to the required numeric type is coercion;
-    validation
-    must precede it.
+    A SciPy cast would drop the imaginary part of a complex output without an error, so the
+    validation comes first.
 
     Parameters
     ----------
@@ -1221,12 +1070,17 @@ def _real_derivative(callback: DerivativeFunction, point: FloatArray, *, name: s
     point : FloatArray
         Design vector at which SciPy requests the derivative.
     name : str
-        Derivative name used in error messages.
+        Derivative name for the error messages.
 
     Returns
     -------
     FloatArray
         Finite real derivative values in the shape that the callback returned.
+
+    Raises
+    ------
+    ValueError
+        The output is complex or not finite.
     """
     values = as_float_array(callback(point), name=name)
     if not np.all(np.isfinite(values)):
@@ -1235,45 +1089,45 @@ def _real_derivative(callback: DerivativeFunction, point: FloatArray, *, name: s
 
 
 def _backend_count(result: object, name: str) -> int | None:
-    """Keep solver-reported derivative work distinct from unavailable evidence.
+    """Return a SciPy derivative count, or None when SciPy reports none.
 
-    The function returns an available solver derivative count as an integer, or None when it is
-    unavailable. An unavailable count must not be reported as zero work.
+    An unavailable count is not zero work, so it stays None.
 
     Parameters
     ----------
     result : object
-        SciPy result record.
+        SciPy result.
     name : str
         Count attribute, ``"njev"`` or ``"nhev"``.
 
     Returns
     -------
     int | None
-        Nonnegative count, or None when SciPy reports none.
+        Nonnegative count, or None.
     """
     value = getattr(result, name, None)
     return None if value is None else int(value)
 
 
 def _single_objective(problem: OptimizationProblem, point: FloatArray) -> float:
-    """Return the sole scalar objective value and reject vector objectives.
-
-    The function evaluates one design through the objective callback and requires one finite
-    objective value. This adapter represents scalar optimization and cannot minimize a vector
-    objective directly.
+    """Return the one finite objective value of one design; the adapters need a scalar objective.
 
     Parameters
     ----------
     problem : OptimizationProblem
         Problem whose objective is evaluated.
     point : FloatArray
-        One design vector, shape ``(n_variables,)``.
+        One design vector, shape (n_variables,).
 
     Returns
     -------
     float
-        Finite objective value of the design.
+        Finite objective value.
+
+    Raises
+    ------
+    ValueError
+        The objective does not return exactly one value, or the value is not finite.
     """
     value = as_float_array(
         problem.objective(as_float_array(point, name="point").reshape(1, -1)), name="objective"
@@ -1286,12 +1140,12 @@ def _single_objective(problem: OptimizationProblem, point: FloatArray) -> float:
 
 
 def _population_objective(problem: OptimizationProblem, point: FloatArray) -> float | FloatArray:
-    """Return the scalar objective of one design or of designs stored as columns.
+    """Return the objective of one design, or of designs stored as columns.
 
-    SciPy differential evolution passes one design vector in serial mode and in its polishing
-    step. In vectorized mode it passes the designs of one step as the columns of one array. The
-    function sends those columns to the objective as one batch of design rows. An empty batch
-    (no column) returns an empty vector without a callback.
+    SciPy differential evolution passes one design vector in serial mode and in polishing. In
+    vectorized mode it passes the designs of one step as the columns of one array; the
+    function sends them to the objective as one batch of design rows. An empty batch returns
+    an empty vector without a callback.
 
     Parameters
     ----------
@@ -1304,14 +1158,13 @@ def _population_objective(problem: OptimizationProblem, point: FloatArray) -> fl
     Returns
     -------
     float | FloatArray
-        Finite objective value of one design vector, or the finite values of the columns, shape
-        (n_designs,).
+        Finite objective value of one design vector, or the finite values of the columns,
+        shape (n_designs,).
 
     Raises
     ------
     ValueError
-        The objective returns another number of values than one per design, or a value that
-        is not finite.
+        The objective does not return one finite value per design.
     """
     designs = as_float_array(point, name="point")
     if designs.ndim != 2:
@@ -1330,7 +1183,7 @@ def _population_objective(problem: OptimizationProblem, point: FloatArray) -> fl
 
 
 def _work_limit(scipy_options: Mapping[str, object], name: str, default: float) -> float:
-    """Return a SciPy work limit from the supplied controls or the SciPy default.
+    """Return a SciPy work limit from the supplied controls, or its SciPy default.
 
     Parameters
     ----------
@@ -1356,24 +1209,23 @@ def _scipy_status(
     scipy_options: Mapping[str, object],
     dimension: int,
 ) -> OptimizationStatus:
-    """Translate a SciPy minimize termination without matching message text.
+    """Translate a ``scipy.optimize.minimize`` termination by its status code.
 
-    If SciPy reports success, the function returns CONVERGED. Otherwise it translates the numeric
-    status code of the method. Work limits become MAX_ITERATIONS or MAX_EVALUATIONS:
+    A SciPy success gives CONVERGED. Otherwise the numeric status code of the method decides:
 
-    - Nelder-Mead and Powell: code 1 is the function-evaluation limit ``maxfev`` and code 2 is
-      the iteration limit ``maxiter``. Powell code 3 is a NaN result.
+    - Nelder-Mead and Powell: code 1 is the function-evaluation limit ``maxfev`` and code 2 the
+      iteration limit ``maxiter``. Powell code 3 is a NaN result (NUMERICAL_ERROR).
     - TNC: code 3 is the function-evaluation limit ``maxfun``.
     - L-BFGS-B: code 1 covers both ``maxiter`` and ``maxfun``. SciPy tests the iteration limit
-      first, so ``nit >= maxiter`` gives MAX_ITERATIONS and otherwise MAX_EVALUATIONS. Code 2 is
+      first, so ``nit >= maxiter`` gives MAX_ITERATIONS, otherwise MAX_EVALUATIONS. Code 2 is
       an abnormal termination, such as a line-search failure (NUMERICAL_ERROR).
     - COBYLA: ``maxiter`` limits the function evaluations (default 1000). The limit code is 2
       before SciPy 1.16 and 3 from SciPy 1.16, and each code has another meaning in the other
       version. So code 2 or 3 gives MAX_EVALUATIONS only when ``nfev`` reached the limit.
-    - COBYQA: code 5 is the ``maxfev`` limit (default ``500 * n``) and code 6 is the
-      ``maxiter`` limit (default ``1000 * n``). Its initialization also returns code 6, with
-      ``nit = 0``, when ``maxfev`` stops the first interpolation set. So code 6 with
-      ``nit = 0`` gives MAX_EVALUATIONS when ``nfev`` reached ``maxfev``.
+    - COBYQA: code 5 is the ``maxfev`` limit (default ``500 * n``) and code 6 the ``maxiter``
+      limit. Its initialization also returns code 6, with ``nit = 0``, when ``maxfev`` stops the
+      first interpolation set. So code 6 with ``nit = 0`` gives MAX_EVALUATIONS when ``nfev``
+      reached ``maxfev``.
     - SLSQP: code 9 is the iteration limit. Code 4 means incompatible linearized inequalities
       (INFEASIBLE). Codes 5, 6, and 7 are singular or rank-deficient subproblems
       (NUMERICAL_ERROR). Code 8 is a positive directional derivative in the line search
@@ -1383,7 +1235,7 @@ def _scipy_status(
     - BFGS: code 1 is the iteration limit. Codes 2 (precision loss) and 3 (NaN result) are
       NUMERICAL_ERROR.
 
-    An unknown code returns STOPPED; ``backend_result`` keeps SciPy's own status and message.
+    Any other code gives STOPPED; ``backend_result`` keeps SciPy's own status and message.
 
     Parameters
     ----------
@@ -1394,7 +1246,7 @@ def _scipy_status(
     scipy_options : Mapping[str, object]
         SciPy controls of the run, which hold the configured work limits.
     dimension : int
-        Number of design variables ``n``, which sets the COBYQA default limits.
+        Number of design variables ``n``, which sets the COBYQA default limit.
 
     Returns
     -------
@@ -1467,28 +1319,28 @@ def _verify_scipy_stationarity(
 ) -> tuple[OptimizationStatus, str, int]:
     """Check first-order stationarity after a SciPy success and qualify the CONVERGED claim.
 
-    The function returns CONVERGED only when no significant first-order feasible descent remains
-    at the returned design. It leaves the claim unchanged when verification is off, when no
-    coordinate is free, or when the returned design is outside the bounds or violates a
-    constraint; the final feasibility check of the accounting boundary then judges that design.
+    The claim stays unchanged when verification is off, when no coordinate is free, or when the
+    returned design is outside the bounds or violates a constraint; the final feasibility check
+    then judges that design. The check runs in two steps, so that a passing check needs no
+    gradient at the start design:
 
-    The check runs in two steps. Step 1 tests the returned design with the scale 1: one
-    objective gradient, one constraint Jacobian, and the linear program. The acceptance scale
-    ``max(1, ||pg_0||_inf)`` is at least 1, and the descent rate does not depend on it, so a
-    rate within the unscaled threshold passes for every start gradient. Step 2 runs only when
-    the linear program is optimal and the rate is above the unscaled threshold: it estimates
-    the gradient at the start design and compares the rate with the scaled threshold. The
-    verdict, the rate, and the reported threshold are the same as with the start gradient
-    first. A passing check makes no start-gradient evaluation, so an error of that gradient
-    does not occur. A budget that denies a batch of either step gives MAX_EVALUATIONS.
+    1. Test the returned design with the scale 1. The acceptance scale
+       ``max(1, ||pg_0||_inf)`` is at least 1, and the descent rate does not depend on it, so a
+       rate within the unscaled threshold passes for every start gradient.
+    2. Only when the linear program is optimal and the rate is above the unscaled threshold,
+       estimate the gradient at the start design and compare the rate with the scaled
+       threshold.
+
+    The verdict, the rate, and the threshold equal those of a check that computes the start
+    gradient first.
 
     Parameters
     ----------
     problem : OptimizationProblem
         Problem with counted callbacks.
     residuals : _ConstraintResidualMemo
-        Residual memo of the run. It supplies the residuals at ``point``, the base values of the
-        constraint Jacobian stencil, without a callback row when it holds that design.
+        Residual memo of the run. It supplies the residuals at ``point``, without a callback
+        row when it holds that design.
     point : FloatArray
         Design returned by SciPy, shape (n_variables,).
     objective_value : float
@@ -1500,7 +1352,7 @@ def _verify_scipy_stationarity(
     stationarity : StationarityOptions
         Verification switch, tolerances, and linear-program settings.
     gradient_function : GradientFunction | None
-        Counted analytic gradient, or None for bound-aware finite differences.
+        Counted analytic gradient, or None for finite differences inside the bounds.
     message : str
         SciPy message of the claim.
     policy : DerivativePolicy
@@ -1510,14 +1362,13 @@ def _verify_scipy_stationarity(
     -------
     status : OptimizationStatus
         CONVERGED when the check passes or does not apply, STALLED when descent remains or the
-        verification linear program ends without an optimum, and MAX_EVALUATIONS when the
-        evaluation budget denies a batch of the check.
+        linear program ends without an optimum, and MAX_EVALUATIONS when the evaluation budget
+        denies a batch of the check.
     message : str
         SciPy message, extended with the reason for a changed status.
     gradients : int
-        Number of completed finite-difference gradients of the check: 0, 1 (the returned
-        design), or 2 (also the start design). Analytic gradient calls are counted by their own
-        counter.
+        Completed finite-difference gradients of the check: 0, 1 (the returned design), or 2
+        (also the start design). Analytic gradient calls have their own counter.
     """
     if not stationarity.verify or not np.any(problem.bounds.lower < problem.bounds.upper):
         return OptimizationStatus.CONVERGED, message, 0
@@ -1526,38 +1377,16 @@ def _verify_scipy_stationarity(
     gradients = 0
 
     def scalar(design: FloatArray) -> float:
-        """Return the objective of one design vector.
-
-        Parameters
-        ----------
-        design : FloatArray
-            Design vector, shape (n_variables,).
-
-        Returns
-        -------
-        float
-            Finite scalar objective.
-        """
+        """Return the objective of one design vector."""
         return _single_objective(problem, design)
 
     def rows(designs: FloatArray) -> FloatArray:
-        """Return the objective of each design row in one objective call.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Design rows, shape (n_rows, n_variables).
-
-        Returns
-        -------
-        FloatArray
-            One objective value per row, shape (n_rows,). The derivative stencil checks that
-            each value is finite.
+        """Return the objective of each design row, shape (n_rows,), from one objective call.
 
         Raises
         ------
         ValueError
-            The objective returns more than one column.
+            The objective returns more than one value per row.
         """
         values = as_float_array(problem.objective(designs), name="objective")
         if values.size != designs.shape[0]:
@@ -1637,22 +1466,6 @@ def _verify_scipy_stationarity(
 
 
 def _limit_history(history: list[IterationRecord], limit: int | None) -> None:
-    """Retain the latest capped iterations without resetting their actual IDs.
-
-    The function discards the oldest records when history exceeds its cap.
-    It keeps iteration identifiers unchanged, so sparse history still refers to actual work.
-
-    Parameters
-    ----------
-    history : list[IterationRecord]
-        Retained records, changed in place.
-    limit : int | None
-        Nonnegative record cap, or None for no cap.
-
-    Returns
-    -------
-    None
-        The function discards the oldest records in place when the cap is exceeded.
-    """
+    """Drop the oldest records beyond ``limit`` in place; the iteration numbers stay unchanged."""
     if limit is not None and len(history) > limit:
         del history[: len(history) - limit]
