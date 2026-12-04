@@ -1,8 +1,11 @@
 #ifndef DESIGNOPT_CPP_DESIGNOPT_HPP
 #define DESIGNOPT_CPP_DESIGNOPT_HPP
 
-// C++17 ownership and conversion over the frozen DesignOptRs C ABI.
-// Numerical algorithms and their result signals belong to the native library.
+// C++17 ownership and conversion layer over the DesignOptRs C ABI (designopt.h, major version 1).
+// The native library owns every algorithm, input domain, default, and result signal.
+// This header owns value conversion, handle lifetimes, error mapping, warning delivery, and host callbacks.
+// A failed call raises an Error subclass. Non-convergence and infeasibility are result fields, not exceptions.
+// The C++ README lists the rules for values, threads, and callbacks.
 #include <designopt.h>
 #include <designopt/plain_value.hpp>
 #include <atomic>
@@ -25,26 +28,27 @@
 
 namespace designopt {
 
-/// Describe a failed binding call. Algorithm non-convergence remains in results.
+/// Describe a failed binding call. Algorithm non-convergence stays in the result record.
 class Error : public std::runtime_error {
 public:
-    /// Store a non-OK ABI status, UTF-8 explanation, and copied pure evidence or None.
+    /// Store a non-OK ABI status, a UTF-8 message, and copied error evidence (None when unavailable).
     Error(dopt_status status, std::string message, PlainValue details = PlainValue{})
         : std::runtime_error(std::move(message)), status_(status), details_(std::move(details)) {}
-    /// Return the ABI failure status. This is not an algorithm termination code.
+    /// Return the ABI failure status. It is not an algorithm termination status.
     dopt_status status() const noexcept { return status_; }
-    /// Borrow pure evidence until this exception dies. It owns no native Value, error, object, or callback handle.
+    /// Borrow the error evidence until this exception dies: a "designopt.error-details/1" record or None.
+    /// It holds no native handle, so it stays valid on any thread.
     const PlainValue& details() const noexcept { return details_; }
 private:
     dopt_status status_;
     PlainValue details_;
 };
 
-// Each subclass preserves the native failure category for selective catches.
+// One subclass per native failure status, so a caller can catch one category.
 #define DESIGNOPT_CPP_ERROR(Name, Status) \
 class Name : public Error { \
 public: \
-    /** Store this native category, message, and optional copied pure evidence. */ \
+    /** Store this category's status, a message, and optional copied error evidence. */ \
     explicit Name(std::string message, PlainValue details = PlainValue{}) \
         : Error(Status, std::move(message), std::move(details)) {} \
 }
@@ -338,16 +342,17 @@ inline PlainValue copy_error_details(const dopt_error* input) noexcept {
 template<class> inline constexpr bool unsupported_type = false;
 } // namespace detail
 
-/// Borrow this thread's last copied native error evidence. None means unavailable evidence.
-/// The next outer call/new_object/method/describe/diagnostics/require_abi clears it; copy the tree to keep it longer.
-/// Captured host failures stay unwrapped, subject to runtime exception copying. Read their native evidence here.
+/// Borrow the error evidence of the last native failure on this thread, or None when it is unavailable.
+/// A rethrown callback exception carries no evidence of its own, so read its native evidence here.
+/// The next top-level call, new_object, method, describe, diagnostics, or require_abi clears it.
+/// Copy the PlainValue to keep it longer.
 inline const PlainValue& last_error_details() noexcept { return detail::error_details_storage(); }
 
 /// Borrow read-only contiguous elements for one synchronous call. No storage is retained.
 template<class T>
 class ArrayView {
 public:
-    /// Borrow length elements. A null pointer requires length zero.
+    /// Borrow length elements. A null pointer with a nonzero length raises InvalidInput.
     ArrayView(const T* data, std::size_t length) : data_(data), length_(length) {
         if (!data && length != 0) {
             throw InvalidInput("nonempty array view requires data");
@@ -361,7 +366,7 @@ public:
     const T* data() const noexcept { return data_; }
     /// Return the number of accessible elements.
     std::size_t size() const noexcept { return length_; }
-    /// Read one element. Reject an index outside [0,size()).
+    /// Read one element. An index outside [0, size()) raises InvalidInput.
     const T& operator[](std::size_t index) const {
         if (index >= length_) {
             throw InvalidInput("array view index is out of range");
@@ -380,8 +385,9 @@ class Callback;
 class Args;
 struct CallResult;
 
-/// Own any native value, including every field of an algorithm result.
-/// Copies clone the value tree. Native objects and callbacks retain shared identity.
+/// Own any native value, including a complete algorithm result record.
+/// A copy clones the value tree. Native objects and callbacks inside it keep a shared identity.
+/// A Value belongs to the thread that created it.
 class Value {
 public:
     /// Construct explicit native None. None differs from NaN and an empty array.
@@ -392,19 +398,19 @@ public:
     Value(bool input) : Value(create([&](auto out, auto error) {
         return dopt_value_new_bool(input ? 1 : 0, out, error);
     })) {}
-    /// Construct a signed integer within the ABI's 64-bit domain.
+    /// Construct a signed 64-bit integer. A wider integer type fails to compile.
     template<class T, std::enable_if_t<std::is_integral_v<T> && std::is_signed_v<T>, int> = 0>
     Value(T input) : Value(create([&](auto out, auto) {
         static_assert(sizeof(T) <= sizeof(std::int64_t), "integer exceeds the ABI domain");
         return dopt_value_new_int(static_cast<std::int64_t>(input), out);
     })) {}
-    /// Construct an unsigned integer. Boolean inputs use the separate Boolean constructor.
+    /// Construct an unsigned 64-bit integer. A bool uses the Boolean constructor instead.
     template<class T, std::enable_if_t<std::is_integral_v<T> && std::is_unsigned_v<T> && !std::is_same_v<T, bool>, int> = 0>
     Value(T input) : Value(create([&](auto out, auto) {
         static_assert(sizeof(T) <= sizeof(std::uint64_t), "integer exceeds the ABI domain");
         return dopt_value_new_uint(static_cast<std::uint64_t>(input), out);
     })) {}
-    /// Construct an IEEE 754 real. Preserve NaN and infinities; reject finite overflow.
+    /// Construct an IEEE 754 double. NaN and infinities stay. A finite value outside the double range raises TypeError.
     template<class T, std::enable_if_t<std::is_floating_point_v<T>, int> = 0>
     Value(T input) : Value(create([&](auto out, auto) {
         if (std::isfinite(input) && (input > (std::numeric_limits<double>::max)() || input < -(std::numeric_limits<double>::max)())) {
@@ -418,7 +424,7 @@ public:
     })) {}
     /// Copy all bytes of an owned UTF-8 string.
     Value(const std::string& input) : Value(std::string_view(input)) {}
-    /// Copy NUL-terminated UTF-8 text. A null pointer is invalid.
+    /// Copy NUL-terminated UTF-8 text. A null pointer raises InvalidInput.
     Value(const char* input) : Value(input ? std::string_view(input) : throw InvalidInput("text pointer is null")) {}
     Value(std::nullptr_t) = delete;
     /// Map a missing optional value to None. Present values use their usual constructor.
@@ -436,7 +442,7 @@ public:
     Value(const Object& input);
     /// Retain a host callback as a Value. Native callback identity stays shared.
     Value(const Callback& input);
-    /// Clone the native value. A moved-from source is invalid.
+    /// Clone the native value. A moved-from source raises AbiMisuse.
     Value(const Value& input) : Value(clone(input.native_handle())) {}
     /// Transfer ownership without a native call. The source becomes empty.
     Value(Value&& input) noexcept : pointer_(std::exchange(input.pointer_, nullptr)) {}
@@ -448,7 +454,7 @@ public:
         }
         return *this;
     }
-    /// Release the old value and transfer ownership. Wrong-thread release follows native leak diagnostics.
+    /// Release the old value and transfer ownership. A release on the wrong thread leaks the native value.
     Value& operator=(Value&& input) noexcept {
         if (this != &input) {
             (void)dopt_value_free(pointer_);
@@ -456,20 +462,21 @@ public:
         }
         return *this;
     }
-    /// Release one owned value. A destructor never throws, including on the wrong thread.
+    /// Release one owned value. This never throws. On the wrong thread, the native value leaks and diagnostics() counts it.
     ~Value() noexcept { (void)dopt_value_free(pointer_); }
     /// Swap ownership without allocating or calling native code.
     void swap(Value& other) noexcept { std::swap(pointer_, other.pointer_); }
     /// Return whether this wrapper owns a handle. A moved-from wrapper returns false.
     bool has_handle() const noexcept { return pointer_ != nullptr; }
     /// Borrow the native handle. Do not free it or pass it to consuming ABI functions.
+    /// A moved-from wrapper raises AbiMisuse.
     dopt_value* native_handle() const {
         if (!pointer_) {
             throw AbiMisuse("value was moved from");
         }
         return pointer_;
     }
-    /// Adopt a fresh owned ABI value. Borrowed children are not valid inputs.
+    /// Adopt a fresh owned ABI value. A borrowed child is not a valid input. Null raises AbiMisuse.
     static Value adopt(dopt_value* owned) {
         if (!owned) {
             throw AbiMisuse("native call returned a null owned value");
@@ -488,36 +495,39 @@ public:
     static Value list() {
         return create([](auto out, auto) { return dopt_value_new_list(out); });
     }
-    /// Return an empty ordered record. Duplicate keys are rejected.
+    /// Return an empty ordered record. set() rejects a duplicate key.
     static Value record() {
         return create([](auto out, auto) { return dopt_value_new_record(out); });
     }
-    /// Copy addressed real elements. Strides use signed element units; empty strides mean row-major.
+    /// Copy the addressed real elements into a new array of this shape.
+    /// Strides count elements, not bytes. Empty strides mean row-major order.
+    /// A stride count other than the rank, a negative stride on an axis longer than one, a rank above 32,
+    /// or an addressed offset at or past data.size() raises InvalidInput.
     static Value real_array(RealView data, const std::vector<std::size_t>& shape, const std::vector<std::ptrdiff_t>& strides = {}) {
         check_strides(shape, strides);
         return create([&](auto out, auto error) {
             return dopt_value_new_real_array(data.data(), data.size(), shape.size(), shape.data(), strides.empty() ? nullptr : strides.data(), out, error);
         });
     }
-    /// Copy addressed Boolean bytes. Native code validates each addressed byte and shape.
+    /// Copy addressed Boolean bytes with the layout rules of real_array. Native code rejects a byte other than 0 or 1.
     static Value bool_array(ArrayView<std::uint8_t> data, const std::vector<std::size_t>& shape, const std::vector<std::ptrdiff_t>& strides = {}) {
         check_strides(shape, strides);
         return create([&](auto out, auto error) {
             return dopt_value_new_bool_array(data.data(), data.size(), shape.size(), shape.data(), strides.empty() ? nullptr : strides.data(), out, error);
         });
     }
-    /// Copy addressed unsigned indices. Native code checks shape products and all offsets.
+    /// Copy addressed unsigned 64-bit indices with the layout rules of real_array.
     static Value index_array(ArrayView<std::uint64_t> data, const std::vector<std::size_t>& shape, const std::vector<std::ptrdiff_t>& strides = {}) {
         check_strides(shape, strides);
         return create([&](auto out, auto error) {
             return dopt_value_new_index_array(data.data(), data.size(), shape.size(), shape.data(), strides.empty() ? nullptr : strides.data(), out, error);
         });
     }
-    /// Copy a real vector with explicit rank and row-major shape.
+    /// Copy row-major real data into an array of this shape.
     static Value real_array(const std::vector<double>& data, const std::vector<std::size_t>& shape) { return real_array(RealView(data), shape); }
-    /// Copy a Boolean byte vector with explicit rank and row-major shape.
+    /// Copy row-major Boolean bytes into an array of this shape.
     static Value bool_array(const std::vector<std::uint8_t>& data, const std::vector<std::size_t>& shape) { return bool_array(ArrayView<std::uint8_t>(data), shape); }
-    /// Copy an index vector with explicit rank and row-major shape.
+    /// Copy row-major indices into an array of this shape.
     static Value index_array(const std::vector<std::uint64_t>& data, const std::vector<std::size_t>& shape) { return index_array(ArrayView<std::uint64_t>(data), shape); }
     /// Copy a real vector as a rank-one array, including length zero.
     static Value real_array(const std::vector<double>& data) { return real_array(data, {data.size()}); }
@@ -525,7 +535,7 @@ public:
     static Value bool_array(const std::vector<std::uint8_t>& data) { return bool_array(data, {data.size()}); }
     /// Copy indices as a rank-one array, including length zero.
     static Value index_array(const std::vector<std::uint64_t>& data) { return index_array(data, {data.size()}); }
-    /// Read the exact ABI kind. Wrong-thread use raises WrongThread.
+    /// Read the exact data kind: one DOPT_* kind constant of designopt.h. Use on the wrong thread raises WrongThread.
     std::int32_t kind() const {
         const auto result = dopt_value_kind(native_handle());
         if (result < 0) {
@@ -535,7 +545,7 @@ public:
     }
     /// Return true only for native None. NaN and empty arrays return false.
     bool is_none() const { return kind() == DOPT_NONE; }
-    /// Append one owned value. The ABI consumes it even if insertion fails.
+    /// Append one value to a list. The ABI consumes the item even if the append fails.
     Value& push(Value item) {
         auto destination = native_handle();
         detail::ErrorOut error;
@@ -543,7 +553,7 @@ public:
         detail::check(status, error.pointer);
         return *this;
     }
-    /// Insert one new key. The ABI consumes the value even when it rejects a duplicate key.
+    /// Insert one new key into a record. The ABI consumes the item even when it rejects a duplicate key.
     Value& set(std::string_view key, Value item) {
         auto destination = native_handle();
         detail::ErrorOut error;
@@ -551,19 +561,19 @@ public:
         detail::check(status, error.pointer);
         return *this;
     }
-    /// Read a record entry as an owned clone. Missing keys raise InvalidInput.
+    /// Read a record entry as an owned clone. A missing key raises InvalidInput.
     Value operator[](std::string_view key) const {
         const dopt_value* child = nullptr;
         detail::check(dopt_value_record_get(native_handle(), key.data(), key.size(), &child));
         return clone(child);
     }
-    /// Read a list element as an owned clone. Indices start at zero.
+    /// Read a zero-based list element as an owned clone. An index past the end raises InvalidInput.
     Value operator[](std::size_t index) const {
         const dopt_value* child = nullptr;
         detail::check(dopt_value_list_get(native_handle(), index, &child));
         return clone(child);
     }
-    /// Return list length, record entry count, or array element count.
+    /// Return the list length, record entry count, or array element count. Other kinds raise TypeError.
     std::size_t size() const {
         std::size_t length = 0;
         const auto type = kind();
@@ -578,7 +588,7 @@ public:
         }
         return length;
     }
-    /// Copy record keys in insertion order. Values remain unmodified.
+    /// Copy the record keys in insertion order.
     std::vector<std::string> keys() const {
         std::size_t length = 0;
         detail::check(dopt_value_record_len(native_handle(), &length));
@@ -593,10 +603,9 @@ public:
         }
         return result;
     }
-    /// Return whether a record contains a key. A stored None still counts as present.
-    /// One keyed lookup reads only the matching entry, so no other record entry is copied.
-    /// The native lookup reports a missing key as DOPT_INVALID_INPUT; that status means false.
-    /// A key that is not valid UTF-8 gives the same status, and no record can hold such a key.
+    /// Return whether a record contains a key. A stored None counts as present.
+    /// The lookup copies no other entry. A key that is not valid UTF-8 returns false.
+    /// A value that is not a record raises TypeError.
     bool contains(std::string_view key) const {
         if (kind() != DOPT_RECORD) {
             throw TypeError("contains requires a record");
@@ -609,13 +618,13 @@ public:
         detail::check(status);
         return true;
     }
-    /// Read an exact Boolean. Numeric zero and one are not Booleans.
+    /// Read an exact Boolean. Numeric zero and one are not Booleans and raise TypeError.
     bool as_bool() const {
         std::uint8_t result = 0;
         detail::check(dopt_value_as_bool(native_handle(), &result));
         return result != 0;
     }
-    /// Read an integer in [-2^63,2^63-1]. Real values and Booleans are rejected.
+    /// Read an integer in [-2^63, 2^63-1]. Reals, Booleans, and larger unsigned values raise TypeError.
     std::int64_t as_int() const {
         if (kind() == DOPT_UINT) {
             const auto result = as_uint();
@@ -628,7 +637,7 @@ public:
         detail::check(dopt_value_as_int(native_handle(), &result));
         return result;
     }
-    /// Read an integer in [0,2^64-1]. Negative integers, reals, and Booleans are rejected.
+    /// Read an integer in [0, 2^64-1]. Negative integers, reals, and Booleans raise TypeError.
     std::uint64_t as_uint() const {
         if (kind() == DOPT_INT) {
             std::int64_t result = 0;
@@ -642,8 +651,8 @@ public:
         detail::check(dopt_value_as_uint(native_handle(), &result));
         return result;
     }
-    /// Read a real or convert an integer to double. Boolean values are rejected.
-    /// Integer conversion can round, as in the bridge Real extraction contract.
+    /// Read a real, or convert an integer to double. A Boolean raises TypeError.
+    /// An integer above 2^53 in magnitude can round to the nearest double.
     double as_real() const {
         const auto type = kind();
         if (type == DOPT_INT) {
@@ -674,25 +683,27 @@ public:
         }
         return rank == 0 ? std::vector<std::size_t>{} : std::vector<std::size_t>(extents, extents + rank);
     }
-    /// Copy a real array without changing rank, row-major order, NaN, or infinity.
+    /// Copy a real array with its shape, row-major order, NaN, and infinities. Another kind raises TypeError.
     RealArray as_real_array() const { return array_copy<double>(DOPT_REAL_ARRAY); }
-    /// Copy a Boolean byte array without converting it to an integer array.
+    /// Copy a Boolean byte array. Another kind, including an integer array, raises TypeError.
     BoolArray as_bool_array() const { return array_copy<std::uint8_t>(DOPT_BOOL_ARRAY); }
-    /// Copy an unsigned 64-bit index array, preserving values above INT64_MAX.
+    /// Copy an unsigned 64-bit index array, including values above INT64_MAX. Another kind raises TypeError.
     IndexArray as_index_array() const { return array_copy<std::uint64_t>(DOPT_INDEX_ARRAY); }
-    /// Retain an Object from an object-valued Value.
+    /// Retain a new Object reference from an object-valued Value.
     Object as_object() const;
-    /// Read a supported scalar, array, object, or Value. Check integer target ranges.
+    /// Read a bool, integer, floating-point, std::string, typed array, Object, or Value.
+    /// A value that does not fit T raises TypeError. Another T fails to compile.
     template<class T>
     T as() const;
-    /// Map only native None to a missing optional. Other values use checked as<T>().
+    /// Map only native None to std::nullopt. Other values use as<T>().
     template<class T>
     std::optional<T> optional() const {
         return is_none() ? std::nullopt : std::optional<T>(as<T>());
     }
     /// Read an optional real. A present NaN remains present.
     std::optional<double> optional_real() const { return optional<double>(); }
-    /// Copy this complete data tree into host-only storage. Reject objects and callbacks without retaining them.
+    /// Copy this complete data tree into a PlainValue that any thread can use.
+    /// An object or callback in the tree raises TypeError.
     PlainValue to_plain() const { return detail::copy_plain(native_handle()); }
 private:
     struct Adopt {};
@@ -748,7 +759,7 @@ class Args {
 public:
     /// Start with no positional arguments and no keywords.
     Args() : positional_(Value::list()), keywords_(Value::record()) {}
-    /// Append one positional value. Reject positional values after the first keyword.
+    /// Append one positional value. A positional value after a keyword raises InvalidInput.
     Args& pos(Value input) {
         if (keywords_.size() != 0) {
             throw InvalidInput("positional arguments must precede keyword arguments");
@@ -756,12 +767,12 @@ public:
         positional_.push(std::move(input));
         return *this;
     }
-    /// Insert one keyword. Duplicate keys are rejected, including when their values are None.
+    /// Insert one keyword argument. A repeated name raises InvalidInput, also when a value is None.
     Args& kw(std::string_view name, Value input) {
         keywords_.set(name, std::move(input));
         return *this;
     }
-    /// Copy this builder into the exact positional/keywords ABI record.
+    /// Copy this builder into the {positional, keywords} record that the ABI reads.
     Value value() const {
         auto result = Value::record();
         result.set("positional", positional_);
@@ -796,10 +807,10 @@ inline Args make_args(T&&... inputs) {
 template<class... T> inline constexpr bool argument_pack = !(sizeof...(T) == 1 && (std::is_same_v<std::decay_t<T>, Args> && ...));
 } // namespace detail
 
-/// Own a retained native object. Initial ABI objects belong to their creating thread.
+/// Own one reference to a native object. An object belongs to the thread that created it.
 class Object {
 public:
-    /// Retain an existing object reference. Wrong-thread retain raises WrongThread.
+    /// Retain one more reference to the same object. Use on the wrong thread raises WrongThread.
     Object(const Object& input) : pointer_(input.native_handle()) { detail::check(dopt_object_retain(pointer_)); }
     /// Transfer ownership. The source becomes empty.
     Object(Object&& input) noexcept : pointer_(std::exchange(input.pointer_, nullptr)) {}
@@ -819,18 +830,18 @@ public:
         }
         return *this;
     }
-    /// Release one reference. Wrong-thread release uses native leak diagnostics and never throws.
+    /// Release one reference. This never throws. On the wrong thread, the reference leaks and diagnostics() counts it.
     ~Object() noexcept { (void)dopt_object_release(pointer_); }
     /// Return false for a moved-from object.
     bool has_handle() const noexcept { return pointer_ != nullptr; }
-    /// Borrow the native object pointer. Do not release the borrowed reference.
+    /// Borrow the native object pointer. Do not release it. A moved-from object raises AbiMisuse.
     dopt_object* native_handle() const {
         if (!pointer_) {
             throw AbiMisuse("object was moved from");
         }
         return pointer_;
     }
-    /// Adopt one retained ABI object reference. Null is invalid.
+    /// Adopt one retained ABI object reference. Null raises AbiMisuse.
     static Object adopt(dopt_object* owned) {
         if (!owned) {
             throw AbiMisuse("native call returned a null owned object");
@@ -844,9 +855,9 @@ public:
         detail::check(dopt_object_class(native_handle(), &bytes, &length));
         return detail::text_copy(bytes, length);
     }
-    /// Call a native method or getter. Results preserve all native fields; warnings use the current handler.
+    /// Call a native method or getter and deliver its warnings to this thread's warning handler.
     Value method(std::string_view name, const Args& args = Args{}) const;
-    /// Call a method or getter and retain all warnings without delivering them.
+    /// Call a native method or getter and return its warnings with the result, without delivering them.
     CallResult method_with_warnings(std::string_view name, const Args& args = Args{}) const;
 private:
     dopt_object* pointer_;
@@ -866,7 +877,7 @@ inline Object Value::as_object() const {
     return Object::adopt(output.take());
 }
 
-/// Read a supported type after Object is complete. Integer conversions reject fractions and range loss.
+/// Define as<T>() here because the Object branch needs the complete Object type.
 template<class T>
 T Value::as() const {
     if constexpr (std::is_same_v<T, bool>) {
@@ -908,15 +919,17 @@ T Value::as() const {
     }
 }
 
-/// One completed value call and its complete ordered warning list.
+/// One completed call: its result and the ordered list of its warning records.
 struct CallResult { Value result; Value warnings; };
-/// One completed constructor and its complete ordered warning list.
+/// One completed construction: the object and the ordered list of its warning records.
 struct ObjectResult { Object result; Value warnings; };
 
+/// Receive one warning record with the text fields "category" and "message".
+/// The default handler writes "category: message" to standard error.
 using WarningHandler = std::function<void(const Value&)>;
 
 namespace detail {
-/// Deliver native warning category and message to the standard error stream by default.
+/// Own this thread's warning handler. It starts as the standard-error writer.
 inline WarningHandler& warning_handler() {
     static thread_local WarningHandler handler = [](const Value& warning) {
         std::cerr << warning["category"].as_text() << ": " << warning["message"].as_text() << '\n';
@@ -936,7 +949,8 @@ inline void emit_warnings(const Value& warnings) {
 }
 } // namespace detail
 
-/// Replace this thread's warning handler and return its previous value. Empty explicitly suppresses delivery.
+/// Replace this thread's warning handler and return the previous one. An empty handler suppresses delivery.
+/// A handler exception propagates from the call after native code has returned.
 inline WarningHandler set_warning_handler(WarningHandler handler) {
     detail::warning_handler().swap(handler);
     return handler;
@@ -955,7 +969,8 @@ private:
     WarningHandler previous_;
 };
 
-/// Call a registered operation. Keep its full result and warnings without automatic warning delivery.
+/// Call a registered operation and return its warnings with the result, without delivering them.
+/// The other failure rules are those of call().
 inline CallResult call_with_warnings(std::string_view name, const Args& args = Args{}) {
     detail::Invocation invocation;
     const auto input = args.value();
@@ -967,14 +982,17 @@ inline CallResult call_with_warnings(std::string_view name, const Args& args = A
     return {Value::adopt(output.take()), Value::adopt(warnings.take())};
 }
 
-/// Call a registered operation and deliver warnings. DOPT_OK does not imply convergence or feasibility.
+/// Call the registered operation with this exact native name and deliver its warnings to this thread's handler.
+/// A failed call raises the Error subclass of its status. A callback exception is rethrown; see Callback.
+/// A normal return does not imply convergence or feasibility: read the status fields of the result.
 inline Value call(std::string_view name, const Args& args = Args{}) {
     auto output = call_with_warnings(name, args);
     detail::emit_warnings(output.warnings);
     return std::move(output.result);
 }
 
-/// Construct a registered public class and retain warnings. Factory-only classes raise InvalidInput here.
+/// Construct a registered public class and return its warnings with the object, without delivering them.
+/// A class without a public constructor, which only a factory operation creates, raises InvalidInput.
 inline ObjectResult new_object_with_warnings(std::string_view name, const Args& args = Args{}) {
     detail::Invocation invocation;
     const auto input = args.value();
@@ -986,14 +1004,14 @@ inline ObjectResult new_object_with_warnings(std::string_view name, const Args& 
     return {Object::adopt(output.take()), Value::adopt(warnings.take())};
 }
 
-/// Construct a public class and deliver warnings. Arguments use the native class signature.
+/// Construct a registered public class and deliver its warnings. Arguments follow the native class signature.
 inline Object new_object(std::string_view name, const Args& args = Args{}) {
     auto output = new_object_with_warnings(name, args);
     detail::emit_warnings(output.warnings);
     return std::move(output.result);
 }
 
-/// Call this object's method or getter. Preserve the full result and ordered warnings.
+/// Call this object's method or getter and return the result with its ordered warnings.
 inline CallResult Object::method_with_warnings(std::string_view name, const Args& args) const {
     detail::Invocation invocation;
     const auto input = args.value();
@@ -1005,7 +1023,7 @@ inline CallResult Object::method_with_warnings(std::string_view name, const Args
     return {Value::adopt(output.take()), Value::adopt(warnings.take())};
 }
 
-/// Call this object's method or getter and deliver warnings through the thread's handler.
+/// Call this object's method or getter and deliver its warnings to this thread's handler.
 inline Value Object::method(std::string_view name, const Args& args) const {
     auto output = method_with_warnings(name, args);
     detail::emit_warnings(output.warnings);
@@ -1023,14 +1041,21 @@ struct ScopeState {
 };
 } // namespace detail
 
-/// Access counted native services during one host callback. Copied scopes expire together.
+/// Give one host callback access to native services while it runs.
+/// A probe is a service request that the operation counts as work, such as an objective evaluation.
+/// The scope expires when its callback returns, and all copies expire with it.
+/// Use after expiry raises AbiMisuse. Use on another thread raises WrongThread.
 class Scope {
 public:
-    /// Copy the shared expiration token. Copying does not retain native services after callback return.
+    /// Share the expiry of the source. A copy does not extend the native scope.
     Scope(const Scope&) = default;
-    /// Copy the shared expiration token without changing the native scope lifetime.
+    /// Share the expiry of the source. A copy does not extend the native scope.
     Scope& operator=(const Scope&) = default;
-    /// Dispatch raw service-specific arguments. The native service owns numerical and counting rules.
+    /// Request one native service by name, such as "point.objective", with its service-specific arguments.
+    /// Pass the service arguments directly, not an Args envelope. The service owns its argument rules,
+    /// numerical rules, and work counting. A request that the native budget denies returns None;
+    /// the callback must then return None at once. A host exception raised during the request stays
+    /// latched: the outer call rethrows it, also when this callback catches it.
     Value request(std::string_view service, const Value& args) const {
         auto scope = native_handle();
         detail::ValueOut output;
@@ -1045,8 +1070,10 @@ public:
         }
         return Value::adopt(output.take());
     }
-    /// Invoke an opaque native callback through this active scope. Arguments must be a positional LIST.
-    /// Native services check callback identity and share the outer failure latch and work accounting.
+    /// Invoke a callback Value with a list of positional arguments through this scope.
+    /// The invocation shares the failure handling and work counting of the outer operation.
+    /// The native service accepts only a callback that its operation supplied, checked by identity.
+    /// A callable that is not a callback, or arguments that are not a list, raise TypeError.
     Value invoke_callback(const Value& callable, const Value& positional_list) const {
         (void)native_handle();
         if (callable.kind() != DOPT_CALLBACK || positional_list.kind() != DOPT_LIST) {
@@ -1056,7 +1083,7 @@ public:
         args.set("callback", callable).set("arguments", positional_list);
         return request("bridge.callback", args);
     }
-    /// Supply UTF-8 failure context during this callback. It does not replace the original host exception.
+    /// Set a UTF-8 failure message for this callback. It does not replace the original host exception.
     void set_message(std::string_view message) const {
         detail::check(dopt_scope_set_message(native_handle(), message.data(), message.size()));
     }
@@ -1079,24 +1106,26 @@ private:
     friend class Callback;
 };
 
-/// Own a synchronous C++ callable through native callback reference counting.
-/// Every exception stays in C++; the ABI receives DOPT_CALLBACK_FAILED.
-/// The outer call rethrows the first original exception only when the callback and the call share one module.
-/// A module is one executable or dynamic-link library (DLL): each DLL copy has its own thread_local frame.
-/// Across modules, the call raises CallbackFailed with the what() text instead. That case is not runtime-qualified.
+/// Own a synchronous C++ callable that native operations call through the C ABI.
+/// An exception never crosses the ABI: the ABI receives DOPT_CALLBACK_FAILED and the operation stops.
+/// The outer call then rethrows the first original exception, when the callback and the call share one module.
+/// A module is one executable or dynamic-link library (DLL). Each DLL copy has its own thread_local call frame.
+/// Across modules, the outer call raises CallbackFailed with the what() text instead. The tests do not cover that case.
+/// The native callback reference count keeps the callable alive after this wrapper dies.
 class Callback {
 public:
     using Function = std::function<Value(const Value&, Scope&)>;
     using ValueFunction = std::function<Value(const Value&)>;
     using ScalarFunction = std::function<double(RealView)>;
-    /// Own a callable receiving a positional LIST and its counted native probe Scope.
+    /// Own a callable that receives the positional argument list and the Scope of the invocation.
+    /// An empty function raises InvalidInput.
     explicit Callback(Function function) : value_(make(std::move(function))) {}
-    /// Own a callable receiving only the positional LIST. It may return any Value kind.
+    /// Own a callable that receives only the positional argument list. It may return any Value kind.
+    /// An empty function raises InvalidInput.
     explicit Callback(ValueFunction function) : Callback(adapt(std::move(function))) {}
-    /// Adapt double(RealView) to a one-vector scalar callback. The view lasts for that invocation only.
-    /// The view borrows the native storage of the argument, so the point is not copied into C++.
-    /// That storage stays valid until the invocation returns, because the argument list lives until then.
-    /// The checks and their order match `args[0].as_real_array()` followed by the rank check.
+    /// Adapt double(RealView) to a callback that takes one rank-one real array and returns a real.
+    /// The view borrows the native argument storage without a copy. It is valid only during that invocation.
+    /// An invocation with another argument count, kind, or rank raises TypeError. An empty function raises InvalidInput.
     static Callback scalar(ScalarFunction function) {
         if (!function) {
             throw InvalidInput("scalar callback function is empty");
@@ -1135,7 +1164,7 @@ public:
             return Value(function(RealView(static_cast<const double*>(bytes), count)));
         }));
     }
-    /// Clone the callback Value. Native objects may keep it after this Callback wrapper is destroyed.
+    /// Return a new reference to the callback Value. Pass it as an argument or store it in a record.
     Value value() const { return value_; }
 private:
     struct State {
@@ -1160,7 +1189,7 @@ private:
         dopt_callback callback{};
         static_assert(sizeof(dopt_callback) <= (std::numeric_limits<std::uint32_t>::max)(), "callback struct_size exceeds the ABI field");
         callback.struct_size = static_cast<std::uint32_t>(sizeof(dopt_callback));
-        callback.flags = 0; // The initial ABI keeps every callback owner-thread-affine.
+        callback.flags = 0; // Reserved by the ABI. Every callback stays on its owner thread.
         callback.user_data = state.get();
         callback.invoke = &invoke;
         callback.release = &release_state;
@@ -1237,7 +1266,8 @@ private:
 /// Retain a callback Value for positional arguments, keywords, or records.
 inline Value::Value(const Callback& input) : Value(input.value()) {}
 
-/// Require the supported major ABI before generated facade discovery or user work.
+/// Check that the loaded native library has C ABI major version 1. Another version raises Unsupported.
+/// Call it once at startup, before other work.
 inline void require_abi() {
     detail::Invocation invocation;
     const auto version = dopt_abi_version();
@@ -1246,7 +1276,8 @@ inline void require_abi() {
     }
 }
 
-/// Copy the complete operation and class metadata tree. This performs no numerical computation.
+/// Copy the native registry: every operation and class with its signature, defaults, and documentation.
+/// It calls require_abi() first and performs no numerical computation.
 inline Value describe() {
     detail::Invocation invocation;
     require_abi();
@@ -1257,7 +1288,8 @@ inline Value describe() {
     return Value::adopt(output.take());
 }
 
-/// Copy native diagnostic counters. Reading diagnostics does not reset counters or certify results.
+/// Copy the process-wide native counters: leaked_handles, caught_panics, callback_failures, and live handles per kind.
+/// Reading them does not reset them. They describe binding health, not the quality of any result.
 inline Value diagnostics() {
     detail::Invocation invocation;
     detail::ValueOut output;

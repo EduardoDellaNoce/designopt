@@ -1,8 +1,10 @@
 #ifndef DESIGNOPT_CPP_PLAIN_VALUE_HPP
 #define DESIGNOPT_CPP_PLAIN_VALUE_HPP
 
-// Pure C++ data for error evidence. This file includes no native ABI header.
-// Copies and destruction use only standard-library storage on any host thread.
+// Pure data: a C++ value tree that holds no native handle or callback.
+// It carries error evidence and data copied out of native values (Value::to_plain).
+// It uses only standard-library storage, so any thread can copy, read, and destroy it.
+// This file includes no native ABI header.
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -15,7 +17,8 @@
 
 namespace designopt {
 
-/// Own typed elements with explicit rank and row-major logical element order.
+/// Own typed elements with an explicit shape. data holds the elements in row-major order.
+/// An empty shape is rank zero and holds one element.
 template<class T>
 struct Array {
     std::vector<std::size_t> shape;
@@ -25,14 +28,15 @@ using RealArray = Array<double>;
 using BoolArray = Array<std::uint8_t>;
 using IndexArray = Array<std::uint64_t>;
 
-/// Identify pure data kinds. Their tags match transport data kinds, without objects or callbacks.
+/// Identify a pure data kind. Each tag equals the matching DOPT_* data-kind constant of designopt.h.
+/// Pure data has no object or callback kind.
 enum class PlainKind : std::int32_t {
     none = 0, boolean = 1, integer = 2, unsigned_integer = 3, real = 4,
     text = 5, list = 6, record = 7, real_array = 8, bool_array = 9, index_array = 10
 };
 
-/// Own a complete pure data tree. No alternative can retain native handles or host callbacks.
-/// Scalar and array reads preserve exact kinds. They do not perform numerical conversion.
+/// Own a complete pure data tree.
+/// Reads return the exact stored kind and never convert numbers. A wrong kind raises std::bad_variant_access.
 class PlainValue {
 public:
     using List = std::vector<PlainValue>;
@@ -40,11 +44,11 @@ public:
     using Storage = std::variant<std::monostate, bool, std::int64_t, std::uint64_t, double,
                                  std::string, List, Record, RealArray, BoolArray, IndexArray>;
 
-    /// Construct pure None without allocating or accessing native state.
+    /// Construct None without allocation.
     PlainValue() noexcept = default;
-    /// Own the supplied exact-kind standard-library storage. No native handle is accepted.
+    /// Own the supplied storage.
     explicit PlainValue(Storage storage) noexcept : storage_(std::move(storage)) {}
-    /// Own a supported exact storage type. Use int64_t and uint64_t for integer domains.
+    /// Own one value of an exact Storage alternative. Use int64_t or uint64_t for integers.
     template<class T>
     static PlainValue from(T data) {
         return PlainValue(Storage(std::in_place_type<T>, std::move(data)));
@@ -55,16 +59,16 @@ public:
     bool is_none() const noexcept { return std::holds_alternative<std::monostate>(storage_); }
     /// Borrow all storage for generic inspection. The reference lasts until this tree changes or dies.
     const Storage& storage() const noexcept { return storage_; }
-    /// Borrow one exact storage type. A mismatched kind raises std::bad_variant_access.
+    /// Borrow one exact Storage alternative. A mismatched kind raises std::bad_variant_access.
     template<class T>
     const T& get() const { return std::get<T>(storage_); }
-    /// Read an exact Boolean. Numeric values are not converted.
+    /// Read an exact Boolean.
     bool as_bool() const { return get<bool>(); }
-    /// Read an exact signed 64-bit integer. Unsigned values and reals are not converted.
+    /// Read an exact signed 64-bit integer. An unsigned integer is a different kind.
     std::int64_t as_int() const { return get<std::int64_t>(); }
-    /// Read an exact unsigned 64-bit integer. Signed values and reals are not converted.
+    /// Read an exact unsigned 64-bit integer. A signed integer is a different kind.
     std::uint64_t as_uint() const { return get<std::uint64_t>(); }
-    /// Read an exact binary64 real, retaining nonfinite values and signed zero.
+    /// Read an exact binary64 real, including NaN, infinities, and signed zero.
     double as_real() const { return get<double>(); }
     /// Borrow UTF-8 text, including embedded NUL bytes, until this tree changes or dies.
     const std::string& as_text() const { return get<std::string>(); }
@@ -78,7 +82,7 @@ public:
     const BoolArray& as_bool_array() const { return get<BoolArray>(); }
     /// Borrow unsigned index array shape and row-major data until this tree changes or dies.
     const IndexArray& as_index_array() const { return get<IndexArray>(); }
-    /// Borrow a record field. Missing keys raise std::out_of_range; a wrong kind raises std::bad_variant_access.
+    /// Borrow a record field. A missing key raises std::out_of_range.
     const PlainValue& operator[](std::string_view key) const {
         for (const auto& entry : as_record()) {
             if (entry.first == key) {
@@ -87,9 +91,9 @@ public:
         }
         throw std::out_of_range("pure record key is missing: " + std::string(key));
     }
-    /// Borrow a zero-based list element. Invalid indices raise std::out_of_range.
+    /// Borrow a zero-based list element. An index past the end raises std::out_of_range.
     const PlainValue& operator[](std::size_t index) const { return as_list().at(index); }
-    /// Test record membership without treating a stored None as an absent key.
+    /// Return whether a record contains a key. A stored None counts as present.
     bool contains(std::string_view key) const {
         for (const auto& entry : as_record()) {
             if (entry.first == key) {

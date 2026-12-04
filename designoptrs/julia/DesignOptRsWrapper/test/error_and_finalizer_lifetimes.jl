@@ -1,12 +1,6 @@
 # Protect Boolean error evidence, delayed finalizer release, and nested callback traces.
 
-"""
-    with_wrapper_diagnostics_restored(run)
-
-Run a wrapper regression on its entering thread.
-Restore the calling task's error evidence, callback trace, and scheduling state afterward.
-Each regression closes its native handles before returning.
-"""
+"""Run `run` on a pinned thread, and restore the task's error evidence and callback trace afterward."""
 function with_wrapper_diagnostics_restored(run::F) where {F}
     return DesignOptRsWrapper._on_thread() do
         storage = task_local_storage()
@@ -26,12 +20,7 @@ function with_wrapper_diagnostics_restored(run::F) where {F}
     end
 end
 
-"""
-    unavailable_details_accessor(error, output, failure)::Int32
-
-Simulate an unavailable C error-details accessor without reading the borrowed native error.
-Clear both output slots and return ABI misuse. Never throw through the C boundary.
-"""
+"""Stand in for `dopt_error_details`: clear both outputs and return the ABI misuse status, without throwing."""
 function unavailable_details_accessor(error::Ptr{Cvoid}, output::Ptr{Ptr{Cvoid}},
     failure::Ptr{Ptr{Cvoid}})::Int32
     try
@@ -43,12 +32,7 @@ function unavailable_details_accessor(error::Ptr{Cvoid}, output::Ptr{Ptr{Cvoid}}
     end
 end
 
-"""
-    throw_inner_callback_exception(original)
-
-Throw the supplied exception from an identifiable inner callback frame.
-Prevent inlining so the preserved raw callback trace can name this user frame.
-"""
+"""Throw `original` from a frame that is not inlined, so the callback trace can name it."""
 Base.@noinline function throw_inner_callback_exception(original)
     throw(original)
 end

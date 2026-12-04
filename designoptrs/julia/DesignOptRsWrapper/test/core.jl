@@ -1,4 +1,4 @@
-# Core behavior candidates. Root imports and runs these after integration.
+# Protect core box geometry, deficit conversion, absent groups, and callback exception identity.
 
 @testset "core box geometry and strict controls" begin
     box = new_object("DesignBox", [0.0, 2.0], [2.0, 2.0])

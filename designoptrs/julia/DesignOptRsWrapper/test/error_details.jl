@@ -1,12 +1,6 @@
 # Protect pure error evidence, task-local lifetime, and unchanged callback exception identity.
 
-"""
-    with_preserved_error_task_state(run)
-
-Run one error-details fixture on its entering thread.
-Restore both task-local error diagnostics and task scheduling state after success or failure.
-The fixture closes all native handles before returning.
-"""
+"""Run `run` on a pinned thread, and restore the task's error evidence and callback trace afterward."""
 function with_preserved_error_task_state(run::F) where {F}
     return DesignOptRsWrapper._on_thread() do
         storage = task_local_storage()

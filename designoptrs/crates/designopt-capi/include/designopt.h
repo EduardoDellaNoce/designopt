@@ -4,8 +4,8 @@
 /* DesignOptRs C ABI v1.0, unreleased.
  * This header needs only C99 standard headers.
  *
- * DOPT_OK means that a binding call completed. Algorithm status, success,
- * feasibility, and non-convergence remain in the native result fields.
+ * A dopt_status reports only whether a binding call completed. Algorithm status,
+ * success, feasibility, and non-convergence remain in the native result fields.
  * None, NaN, and infinity remain distinct. No status certifies optimality.
  *
  * All handles are owner-thread-affine in v1, including plain values and errors.
@@ -98,18 +98,18 @@ extern "C" {
 
 typedef int32_t dopt_status;
 enum {
-    DOPT_OK = 0,
-    DOPT_INVALID_INPUT = 1,
-    DOPT_TYPE_ERROR = 2,
-    DOPT_NUMERICAL_ERROR = 3,
-    DOPT_EVALUATION_ERROR = 4,
-    DOPT_IO_ERROR = 5,
-    DOPT_CALLBACK_FAILED = 6,
-    DOPT_UNSUPPORTED = 7,
-    DOPT_BUSY = 8,
-    DOPT_WRONG_THREAD = 9,
-    DOPT_ABI_MISUSE = 10,
-    DOPT_PANIC = 11
+    DOPT_OK = 0,               /* The binding call completed. */
+    DOPT_INVALID_INPUT = 1,    /* An input is outside its domain: size, shape, key, UTF-8, Boolean byte, or argument value. */
+    DOPT_TYPE_ERROR = 2,       /* A value has another kind than required. No coercion occurs. */
+    DOPT_NUMERICAL_ERROR = 3,  /* A numerical method could not produce its result. */
+    DOPT_EVALUATION_ERROR = 4, /* A native model could not evaluate its inputs. */
+    DOPT_IO_ERROR = 5,         /* A file or another input/output resource is not accessible. */
+    DOPT_CALLBACK_FAILED = 6,  /* A host callback failed or returned an invalid result. */
+    DOPT_UNSUPPORTED = 7,      /* The operation, class, member, or feature is not available. */
+    DOPT_BUSY = 8,             /* A reentrant call found the object, scope, or handle store in use. */
+    DOPT_WRONG_THREAD = 9,     /* A handle or callback is used outside its owner thread. */
+    DOPT_ABI_MISUSE = 10,      /* The caller broke the pointer or handle rules of this header. */
+    DOPT_PANIC = 11            /* A Rust panic was caught, or an earlier panic poisoned the state. */
 };
 
 enum {
@@ -139,7 +139,7 @@ DOPT_API dopt_status dopt_describe(dopt_value **out, dopt_error **error);
 /* kind returns the stored non-OK status, or a handle-access failure. */
 DOPT_API dopt_status dopt_error_kind(const dopt_error *e);
 DOPT_API dopt_status dopt_error_message(const dopt_error *e, const char **utf8, size_t *len);
-/* Revision 2 addition: return an owned clone of pure typed error evidence.
+/* Return an owned clone of pure typed error evidence.
  * Return owned NONE when details are unavailable. Present details are a RECORD
  * with TEXT schema "designopt.error-details/1". Unavailable fields stay NONE. Error evidence
  * cannot hold OBJECT or CALLBACK, so error_free never releases host/native state.

@@ -25,20 +25,29 @@ const _ABI_SYMBOLS = (
 # The compiler resolves that field access, so a C call needs no table lookup.
 const _addresses = NamedTuple{_ABI_SYMBOLS}(ntuple(_ -> Ref{Ptr{Cvoid}}(C_NULL), length(_ABI_SYMBOLS)))
 
-"""A C interface failure. Solver termination remains in native result fields."""
+"""
+    DesignOptError <: Exception
+
+Failure of a C interface call. A solver stop, such as an iteration limit, is not an error;
+the native result reports it in its status fields.
+"""
 abstract type DesignOptError <: Exception end
 
 """
     BindingError <: DesignOptError
 
-Represent a native interface failure with message and copied pure Julia details.
-Concrete status subtypes accept (message::AbstractString, details::Union{Nothing,NamedTuple}=nothing).
-Details use schema designopt.error-details/1, or nothing when evidence is unavailable.
-Nested None, real bit patterns, arrays, lists, and records remain intact.
-No error payload retains a native value, object, callback, scope, or pointer.
-This makes error evidence independent of the creating native thread and handle lifetime.
-Original Julia callback exceptions are not converted to BindingError.
-Use last_error_details() to inspect native evidence alongside those original exceptions.
+Native status error with a message and optional error evidence.
+Each concrete subtype names one native status, for example `InvalidInputError` or `NumericalError`.
+
+Fields:
+- `message::String`: the native message.
+- `details::Union{Nothing,NamedTuple}`: the error evidence, or `nothing` when it is not available.
+  Error evidence is a record with schema `designopt.error-details/1`.
+  It holds only plain Julia data: `nothing`, `Bool`, `Int64`, `UInt64`, `Float64`, `String`,
+  arrays of `Bool`, `Float64`, or `UInt64`, and vectors and records of plain data.
+  It holds no handle or pointer, so it stays valid on any thread and after the handles close.
+
+A Julia callback exception is not converted to a `BindingError`. See `last_error_details` for its evidence.
 """
 abstract type BindingError <: DesignOptError end
 
@@ -56,14 +65,14 @@ for (name, description) in (
     (:NativePanicError, "The C interface caught a Rust panic."),
 )
     documentation = description * "\n\n    $name(message::AbstractString, details::Union{Nothing,NamedTuple}=nothing)\n\n" *
-        "Return this native status error with copied message text and independent pure evidence.\n" *
-        "Details must use schema designopt.error-details/1, or nothing when unavailable.\n" *
-        "The constructor performs no numerical work and retains no native handles.\n"
+        "Construct the error with an independent copy of `details`. `BindingError` describes the fields.\n\n" *
+        "# Throws\n" *
+        "- `ABIMisuseError`: `details` has another schema or holds data that is not plain.\n"
     @eval begin
         @doc $documentation struct $name <: BindingError
             message::String
             details::Union{Nothing,NamedTuple}
-            """Copy message text and optional validated pure details into a new native status error."""
+            """Copy the message and validate and copy the optional error evidence."""
             function $name(message::AbstractString, details::Union{Nothing,NamedTuple}=nothing)
                 return new(String(message), _copy_error_details(details))
             end
@@ -77,12 +86,12 @@ const _ERROR_TYPES = (
     WrongThreadError, ABIMisuseError, NativePanicError,
 )
 
-"""Print a C interface error's concrete type and native message to the supplied stream."""
+"""Print the error type and the native message."""
 function Base.showerror(io::IO, error::DesignOptError)
     print(io, nameof(typeof(error)), ": ", error.message)
 end
 
-"""Return the runtime address in one symbol slot; reject calls before initialization."""
+"""Return the runtime address in one symbol slot. Throw `ABIMisuseError` before initialization."""
 @inline function _address(slot::Base.RefValue{Ptr{Cvoid}})::Ptr{Cvoid}
     _library[] == C_NULL && throw(ABIMisuseError("DesignOptRsWrapper is not initialized"))
     return slot[]
@@ -91,10 +100,9 @@ end
 """
     @capi name return_type (argument_types...) arguments...
 
-Call one C symbol through its runtime address. Preserve every argument owner during C execution.
-Argument type tuples remain literal for Julia's foreign function interface.
-Array callers also preserve any parent whose pointer they pass.
-The address comes from the slot `_addresses.name`; an unknown name fails when the call runs.
+Call one C symbol through its slot `_addresses.name`. Keep every argument rooted during the C call.
+The argument type tuple must be literal, because `ccall` requires it.
+A caller that passes a pointer into an array must also root the parent array.
 """
 macro capi(name, return_type, argument_types, arguments...)
     variables = [gensym(:c_argument) for _ in arguments]
@@ -111,13 +119,13 @@ end
     library_path()::String
 
 Return the absolute path of the loaded DesignOptRs C library.
-The library remains loaded until process exit, because finalizers can queue native releases.
+The library stays loaded until the process exits, because queued releases can still need it.
 """
 function library_path()::String
     return _library_file[]
 end
 
-"""Keep one native boundary on its entering Julia thread. Restore the calling task's scheduling state afterward."""
+"""Run `run` with the task pinned to its current thread. Restore the `sticky` flag afterward."""
 function _on_thread(run::F) where {F}
     task = current_task()
     sticky = task.sticky
@@ -134,7 +142,7 @@ function _generating_output()::Bool
     return ccall(:jl_generating_output, Cint, ()) != 0
 end
 
-"""Find the shared library from the environment or the package-relative release folder."""
+"""Return the library path from `DESIGNOPTRS_LIBRARY`, else from `target/release`. Throw `ArgumentError` if it is missing."""
 function _find_library()::String
     if haskey(ENV, "DESIGNOPTRS_LIBRARY")
         path = abspath(ENV["DESIGNOPTRS_LIBRARY"])
@@ -159,7 +167,7 @@ function _clear_addresses!()
     return nothing
 end
 
-"""Load and validate all C symbols at runtime. Do not store addresses during precompilation."""
+"""Load the library and every C symbol, and check the C interface version. A failure leaves no address set."""
 function _initialize_library!()
     _clear_addresses!()
     _library[] = C_NULL
@@ -193,7 +201,7 @@ function _copy_text(pointer::Ptr{UInt8}, byte_count::Csize_t)::String
     return unsafe_string(pointer, Int(byte_count))
 end
 
-"""Copy one plain error-evidence tree, rejecting handles, callbacks, pointers, and unsupported Julia values."""
+"""Copy one plain error-evidence tree. Throw `ABIMisuseError` for any other value, such as a handle or a pointer."""
 function _copy_plain_error_value(value)
     if value === nothing || value isa Union{Bool,Int64,UInt64,Float64,String}
         return value
@@ -209,7 +217,7 @@ function _copy_plain_error_value(value)
     throw(ABIMisuseError("error details must contain only plain Julia data; received $(typeof(value))"))
 end
 
-"""Validate an optional schema-1 error record and return an independent pure Julia copy."""
+"""Check the schema of optional error evidence and return an independent copy."""
 function _copy_error_details(details::Union{Nothing,NamedTuple})::Union{Nothing,NamedTuple}
     details === nothing && return nothing
     hasproperty(details, :schema) && details.schema == "designopt.error-details/1" ||
@@ -217,7 +225,7 @@ function _copy_error_details(details::Union{Nothing,NamedTuple})::Union{Nothing,
     return _copy_plain_error_value(details)
 end
 
-"""Store an independent pure error-evidence snapshot for the calling task."""
+"""Store a copy of the error evidence as the calling task's snapshot."""
 function _publish_error_details!(details::Union{Nothing,NamedTuple})
     task_local_storage(_ERROR_DETAILS_KEY, _copy_error_details(details))
     return nothing
@@ -226,23 +234,22 @@ end
 """
     last_error_details()::Union{Nothing,NamedTuple}
 
-Return an independent pure copy of the calling task's latest native error evidence.
-Return nothing when native evidence is unavailable.
-Each outer call, new_object, or call_method clears the previous snapshot before native work.
-Nested calls can publish evidence within that operation. Successful cleanup does not erase it.
-Every failed native status check replaces the snapshot, including failing accessors outside an outer operation.
-Unavailable evidence clears it to nothing. A Julia validation error without a native status check need not change it.
-Native BindingError instances also retain their own independent details copy.
-An original Julia callback exception keeps its identity and original captured callback backtrace.
-Its associated native details remain here rather than inside a replacement exception.
-Copies contain no native handles and remain valid after native errors and temporary values are freed.
-This evidence does not change native solver status or certify a successful numerical result.
+Return a copy of the calling task's latest error evidence, or `nothing` when none is available.
+`BindingError` defines error evidence.
+
+Each outer `call`, `new_object`, or `call_method` clears the snapshot before its native work.
+Each failed native status check then replaces it, also inside nested calls and outside an operation.
+A failure without evidence sets it to `nothing`. Successful cleanup and Julia-side validation errors keep it.
+
+Use this function when a callback exception stops an operation.
+That exception propagates unchanged, so the native evidence of the failure is available only here.
+A `BindingError` also keeps its own copy in its `details` field.
 """
 function last_error_details()::Union{Nothing,NamedTuple}
     return _copy_error_details(get(task_local_storage(), _ERROR_DETAILS_KEY, nothing))
 end
 
-"""Copy owned C error details to pure Julia data and free the temporary value on this owner thread."""
+"""Copy the evidence of a native error to plain Julia data and free the temporary native value."""
 function _read_error_details(error::Ptr{Cvoid})::Union{Nothing,NamedTuple}
     out = Ref{Ptr{Cvoid}}(C_NULL)
     failure = Ref{Ptr{Cvoid}}(C_NULL)
@@ -259,7 +266,7 @@ function _read_error_details(error::Ptr{Cvoid})::Union{Nothing,NamedTuple}
     end
 end
 
-"""Copy native error text and optional plain evidence, then consume the owned error handle exactly once."""
+"""Copy the message and optional evidence of a native error, then free the error handle exactly once."""
 function _take_error(status::Integer, error::Ptr{Cvoid}; read_details::Bool=true)
     message = "DesignOptRs C interface returned status $status"
     details = nothing
@@ -286,7 +293,7 @@ function _take_error(status::Integer, error::Ptr{Cvoid}; read_details::Bool=true
     return (message=message, details=details)
 end
 
-"""Throw the native status subtype with pure evidence. Consume the error; successful cleanup keeps prior task evidence."""
+"""Throw the `BindingError` subtype of a nonzero status and publish its evidence. Free the error handle."""
 function _check(status::Integer, error::Ptr{Cvoid}=C_NULL; read_details::Bool=true)
     if status == 0
         error != C_NULL && (@capi dopt_error_free Cvoid (Ptr{Cvoid},) error)
@@ -298,7 +305,7 @@ function _check(status::Integer, error::Ptr{Cvoid}=C_NULL; read_details::Bool=tr
     throw(_ERROR_TYPES[Int(status)](data.message, data.details))
 end
 
-"""Free an owned native value. Return no value; propagate release errors."""
+"""Free an owned native value. Propagate a release error."""
 function _free_value(pointer::Ptr{Cvoid})
     pointer == C_NULL && return nothing
     status = @capi dopt_value_free Int32 (Ptr{Cvoid},) pointer
@@ -306,7 +313,7 @@ function _free_value(pointer::Ptr{Cvoid})
     return nothing
 end
 
-"""Release one native object reference. Return no value; propagate release errors."""
+"""Release one native object reference. Propagate a release error."""
 function _free_object(pointer::Ptr{Cvoid})
     pointer == C_NULL && return nothing
     status = @capi dopt_object_release Int32 (Ptr{Cvoid},) pointer
