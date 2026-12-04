@@ -1,7 +1,7 @@
 //! Shared numerical building blocks of DesignOptRs: design boxes, deficits, sampling, distances,
 //! differentiation, integration, and interpolation.
 //!
-//! All matrices are sample-major: each sample occupies one row. Numerical values are `f64`.
+//! Sample matrices are sample-major: each sample occupies one row. Numerical values are `f64`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -457,10 +457,10 @@ pub trait DesignEvaluator {
 
     /// Return a value of the evaluator for a run record, such as its call count or its model parameters.
     ///
-    /// `Ok(None)` means that there is nothing to record. The default, which closures keep, returns `Ok(None)`.
-    /// A solver run calls this method once, after its input checks and before the first batch, also when no
-    /// batch runs. It stores the value unchanged in its `evaluator_snapshot` result field and copies no
-    /// other evaluator state. An error propagates to the caller of the run.
+    /// `Ok(None)` means that there is nothing to record. The default, which closures keep, returns `Ok(None)`. A
+    /// solution space optimization run calls this method once, after its input checks and before the first batch, also
+    /// when no batch runs. It stores the value unchanged in its `evaluator_snapshot` result field and copies no other
+    /// evaluator state. An error propagates to the caller of the run.
     ///
     /// # Errors
     ///

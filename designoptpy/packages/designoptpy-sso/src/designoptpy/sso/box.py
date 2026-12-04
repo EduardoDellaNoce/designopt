@@ -18,12 +18,12 @@ Trimming removes the sampled evidence of violation. One iteration does these ste
 1. In the exploration phase, grow the box and clip it to the design space.
 2. Draw designs uniformly inside the box and evaluate their requirement deficits.
 3. Label each row acceptable and useful under the selected requirement space.
-4. Trim: move faces until the rejected rows are outside, and keep the viable rows (acceptable
+4. In exploration, adapt the growth rate from the observed purity and volume growth.
+5. Trim: move faces until the rejected rows are outside, and keep the viable rows (acceptable
    and useful) inside when possible. A new face lies between the nearest viable coordinate
    ``v`` and the removed coordinate ``r``, at ``v + s * (r - v)`` for the trimming slack ``s``.
-5. In exploration, adapt the growth rate from the observed purity and volume growth.
 
-The consolidation phase repeats steps 2 to 4 without growth, so trimming can make the sampled
+The consolidation phase repeats steps 2, 3, and 5 without growth, so trimming can make the sampled
 box pure. Purity is the fraction of evaluated rows that are acceptable. Trimming keeps the
 candidate box with the largest measure; the default measure is the box volume times the
 fraction of useful rows (:func:`box_measure_volume`).

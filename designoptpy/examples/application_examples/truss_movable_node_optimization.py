@@ -37,12 +37,13 @@ mass limit can be violated, the score equals the smooth mass deficit, and it kee
 into the good region. The limits stay at the initial responses, so a good combined design is
 never more flexible or heavier than the initial truss.
 
-Limits. Each result is a local optimum; a termination status does not certify a global
-optimum. Stresses are diagnostics without limits. Check that the combined score is negative:
-if the displacement solve does not leave the initial truss, the combined solve starts at the
-kink and can stop there with score 0; the run then prints a note. Minimum-mass designs
-approach ill-conditioned geometries with short or nearly parallel bars; the truss model then
-warns ("truss conditioning"). The warning is a truthful model signal and is not filtered.
+Limits. Each result is a search candidate and can stop before it reaches a local optimum; a
+termination status does not certify a global optimum. Stresses are diagnostics without
+limits. Check that the combined score is negative: if the displacement solve does not leave
+the initial truss, the combined solve starts at the kink and can stop there with score 0;
+the run then prints a note. Minimum-mass designs approach ill-conditioned geometries with
+short or nearly parallel bars; the truss model then warns ("truss conditioning"). The
+warning is a truthful model signal and is not filtered.
 
 Output. After each problem, the run prints its optimum with one status line. It draws the
 initial truss, its deformation, and each optimal truss beside the initial truss, with and

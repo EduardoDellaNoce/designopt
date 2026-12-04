@@ -26,8 +26,8 @@ fn deficit_rows(value: &Value) -> BridgeResult<Array2<f64>> {
 /// Select the training designs near a requirement limit and return the native selection record.
 ///
 /// The selection holds every design whose absolute deficit is at most `band`. When fewer designs
-/// lie in the band, it widens to the `minimum_count` designs nearest to a limit. A refit on the
-/// selection is a weighted least-squares fit with weight one inside the band and zero outside it
+/// lie in the band, it widens to the `minimum_count` designs nearest to a limit. For a least-squares
+/// model, a refit on the selection equals weight one on the selected designs and zero on the others
 /// (a local fit), so the model spends its shape on the region that decides the labels.
 ///
 /// Inputs: `deficits`, finite real deficits with one row per design: a matrix with at least one requirement

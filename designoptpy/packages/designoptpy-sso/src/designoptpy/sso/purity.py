@@ -25,9 +25,9 @@ of SSO assume. Columns outside every component are uniform in the full sampling 
 
 Confidence interval
 -------------------
-The accepted count of n in-region designs is binomial with the unknown purity p. The Wilson
-score interval, with z the standard normal quantile of the confidence level, has the center
-``(p + z**2 / (2 n)) / (1 + z**2 / n)`` and the half width
+The accepted count of n in-region designs is binomial with an unknown true purity. Let p be the
+observed accepted fraction. The Wilson score interval, with z the standard normal quantile of
+the confidence level, has the center ``(p + z**2 / (2 n)) / (1 + z**2 / n)`` and the half width
 ``z * sqrt(p (1 - p) / n + z**2 / (4 n**2)) / (1 + z**2 / n)``. Unlike the normal approximation,
 it stays inside ``[0, 1]`` and keeps a nonzero width when every draw passes.
 
@@ -187,9 +187,9 @@ def estimate_solution_space_purity(
     -------
     SolutionSpacePurityEstimate or None
         Independent sample evidence, or ``None`` when ``sample_count`` is zero. A component
-        region whose acceptance fraction in its sampling box is below about
-        ``1 / maximum_batches`` cannot be filled; the purity is then unavailable (``None``),
-        not a wide interval.
+        region that is not filled within its proposal budget makes the purity unavailable
+        (``None``), not a wide interval. An acceptance fraction in its sampling box below about
+        ``1 / maximum_batches`` makes this likely.
 
     Raises
     ------

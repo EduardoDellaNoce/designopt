@@ -11,7 +11,8 @@ A workbook is untrusted input. The shared input limits of :class:`designoptpy.co
 (file, archive, worksheet, cell text, and literal limits) apply before the reader builds worksheet
 data. The sheet and theme limits of ``XRayResourceLimits`` bound the workbook structure. The
 Extensible Markup Language (XML) metadata and the theme go through the defensive ``defusedxml``
-parsers, which forbid document type definitions and so block entity expansion. A literal is cell
+parsers. The metadata parser forbids document type definitions. The theme parser forbids entity
+declarations and external references. Both block entity expansion. A literal is cell
 text that represents a value, such as a number, a matrix, or a name-value cell. Bounded literal
 parsing (:func:`designoptpy.core.io.parse_spreadsheet_value`) reads it without executing Python
 expressions.

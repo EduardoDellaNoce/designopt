@@ -80,9 +80,10 @@ with the outer radius ``r`` instead of ``R = r - t / 2``. This lowers the critic
 factor ``(r - t / 2) / r``, so the ratio is slightly conservative. Real tubes buckle at a
 fraction of the classical stress because of imperfections (knock-down factors, often 0.2 to
 0.6). The ratio does not include such a factor, so for imperfect tubes it is optimistic. The
-formula assumes a thin wall; for a thick wall or a solid bar it is an extrapolation, and the
-Euler ratio governs. ``1 - nu**2`` must be positive, so the Poisson ratio must lie in (-1, 1).
-Isotropic materials have values in (-1, 0.5]. The critical stress has the units of the modulus.
+formula assumes a thin wall; for a thick wall or a solid bar it is an extrapolation, and
+either computed ratio can govern. ``1 - nu**2`` must be positive, so the Poisson ratio must lie
+in (-1, 1). Isotropic materials have values in (-1, 0.5]. The critical stress has the units of
+the modulus.
 
 Stacked solve. The fixed-geometry tube evaluators share the geometry, supports, and loads of
 all designs; only the bar stiffness ``E A / L`` changes. The stacked solve assembles the free

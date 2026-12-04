@@ -34,14 +34,14 @@ iteration does these steps:
 3. Label each row. An exploration batch without a viable row (acceptable and useful) rolls back
    to the previous regions, as does a batch with purity below ``minimum_purity_reset`` under
    adaptive growth. A consolidation batch without a viable row stops the run.
-4. Assemble the trimming rows: the batch, the reused earlier rows in consolidation, shape rows,
+4. In exploration, adapt the growth rate from the purity and the products of the component
+   measures of the grown and the accepted regions.
+5. Assemble the trimming rows: the batch, the reused earlier rows in consolidation, shape rows,
    and padding rows (:class:`ComponentSsoOptions` defines the last two). Shape and padding rows
    need no model evaluation, so they get fixed labels.
-5. Trim the regions so that the rejected rows leave the product (:func:`trim_components`), then
+6. Trim the regions so that the rejected rows leave the product (:func:`trim_components`), then
    apply iteration leanness.
-6. In exploration, adapt the growth rate from the purity and the products of the component
-   measures of the grown and the accepted regions. Compare the accepted regions with the previous
-   ones for convergence.
+7. In exploration, compare the accepted regions with the previous ones for convergence.
 
 Leanness removes region geometry that no kept evaluated row supports. It uses evaluated rows
 only, so padding and shape rows cannot change a leanness cut.

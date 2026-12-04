@@ -564,8 +564,8 @@ def save_figure(
         plus ``"pickle"`` for the editable figure file. The names follow the choice-name rule
         of :mod:`designoptpy.core.choices`; a leading dot, as in a file suffix, is ignored.
     dpi : int, default=RASTER_DPI
-        Resolution of raster images in dots per inch (DPI), positive. Vector formats ignore
-        it.
+        Resolution of raster images in dots per inch (DPI), positive. Vector elements do
+        not depend on it; rasterized elements inside vector files use it.
     transparent : bool, default=False
         Whether to save transparent backgrounds.
     savefig_options : mapping or None, default=None
@@ -1128,8 +1128,8 @@ def save_gif_video_3d_azimuth_rotation(
     camera_position : sequence of float or None, default=None
         Three finite camera coordinates that are not all zero. Its direction sets both
         angles: the azimuth ``atan2(y, x)`` and the elevation ``atan2(z, hypot(x, y))``, in
-        degrees. The 3-D view is orthographic, so only the direction matters. An angle given
-        together with it would have no effect, so it cannot be combined with
+        degrees. The existing projection is kept; only the direction sets the angles. An
+        angle given together with it would have no effect, so it cannot be combined with
         ``initial_azimuth`` or ``elevation``.
     duration : float, default=5.0
         Positive, finite animation length in seconds.

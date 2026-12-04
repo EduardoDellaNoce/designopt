@@ -145,10 +145,10 @@ pub fn finite_differences_coefficients(
 
 /// Differentiate a uniformly sampled signal with polynomial stencils of `stencil_width` points.
 ///
-/// Each stencil is centered on its target and shifted inward at the ends, so it keeps its full width. The
-/// target value is subtracted before weighting, which reduces cancellation. The method assumes uniform spacing
-/// and a signal that is smooth across every stencil. [`signal_derivative`](crate::signal_derivative) adds
-/// coordinate checks and a conditioning estimate.
+/// Each stencil is centered on its target and shifted inward at the ends, so it keeps its full width. For a positive
+/// derivative order, the target value is subtracted before weighting, which reduces cancellation. The method assumes
+/// uniform spacing and a signal that is smooth across every stencil. [`signal_derivative`](crate::signal_derivative)
+/// adds coordinate checks and a conditioning estimate.
 ///
 /// Inputs: `values`, finite; `step`, the positive finite spacing; `stencil_width`, larger than `order` and at
 /// most the signal length.

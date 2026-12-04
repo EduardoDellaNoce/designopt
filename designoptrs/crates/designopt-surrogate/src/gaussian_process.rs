@@ -550,8 +550,9 @@ pub enum FitFailureAction {
     /// Return the error. The model stays unchanged.
     Error,
     /// Refit only the failed output once with the recovery fit of the model (for a Gaussian process,
-    /// [`GaussianProcessOptions::fallback_options`]). The diagnostics record the primary failure. An input error
-    /// or a callback error is still returned.
+    /// [`GaussianProcessOptions::fallback_options`]). The diagnostics record the primary failure. Only a
+    /// [`DesignOptError::Numerical`] failure starts the recovery fit. A Gaussian process returns every error of a
+    /// covariance optimizer callback or a selection-loss callback unchanged.
     Fallback,
 }
 
@@ -578,7 +579,8 @@ pub enum HyperparameterTermination {
 
 /// Kind of a primary fit failure that started a recovery fit.
 ///
-/// Input errors and callback errors never start a recovery fit.
+/// Input errors and errors of a covariance optimizer callback or a selection-loss callback never start a recovery
+/// fit. A [`DesignOptError::Numerical`] error of a covariance or trend callback can start one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GaussianFitFailureKind {

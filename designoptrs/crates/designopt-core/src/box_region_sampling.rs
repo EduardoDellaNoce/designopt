@@ -76,10 +76,11 @@ impl Default for BoxRegionSamplingOptions {
 
 /// Return the size of a later rejection batch sized by the remaining need.
 ///
-/// The ratio `proposals / accepted` is the inverse of the observed acceptance fraction, so the expected
-/// acceptance of a batch of this size equals the need. The rule has no safety factor: a batch fills the need in
-/// about half of the cases, and a third small batch then follows. In exchange, few rows are labeled after the last
-/// needed one. A low acceptance fraction gives the full batch, so no batch is larger than the first one.
+/// The ratio `proposals / accepted` is the inverse of the observed acceptance fraction. Before rounding and clipping,
+/// the size targets the missing count if the observed acceptance fraction stays constant. The rule has no safety
+/// factor: a batch fills the need in about half of the cases, and a third small batch then follows. In exchange, few
+/// rows are labeled after the last needed one. A low acceptance fraction gives the full batch, so no batch is larger
+/// than the first one.
 ///
 /// Inputs: `missing`, the positive count of accepted rows still needed; `proposals`, the rows tested so far;
 /// `accepted`, the accepted rows among them; and `full_batch`, the positive size of the first batch.

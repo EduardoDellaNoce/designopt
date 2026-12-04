@@ -26,13 +26,14 @@ of the callback values, and any callback noise, by 1 / h. So a smaller step is n
 more accurate. The two errors balance at these steps, with eps the float64 machine
 epsilon:
 
-==================  ================  ==============  ==================
-Formula             Truncation error  Rounding error  Balance
-==================  ================  ==============  ==================
-two-point first     O(h)              O(eps / h)      h = eps**(1/2)
-three-point first   O(h**2)           O(eps / h)      h = eps**(1/3)
-three-point second  O(h**2)           O(eps / h**2)   h = eps**(1/4)
-==================  ================  ==============  ==================
+============================  ================  ==============  ==================
+Formula                       Truncation error  Rounding error  Balance
+============================  ================  ==============  ==================
+two-point first               O(h)              O(eps / h)      h = eps**(1/2)
+three-point first             O(h**2)           O(eps / h)      h = eps**(1/3)
+central three-point second    O(h**2)           O(eps / h**2)   h = eps**(1/4)
+one-sided three-point second  O(h)              O(eps / h**2)   h = eps**(1/3)
+============================  ================  ==============  ==================
 
 The step constants :data:`DEFAULT_GRADIENT_STEP`, :data:`TWO_POINT_GRADIENT_STEP`, and
 :data:`DEFAULT_HESSIAN_STEP` follow this table. No step adapts to the noise level of a
@@ -129,7 +130,7 @@ BfgsSkipReason = Literal["no-change", "curvature", "nonfinite"]
 DEFAULT_HESSIAN_STEP = 1e-4
 """Default relative step of second derivatives, ``1e-4``.
 
-It is near the balance ``eps**(1/4)``, about ``1.2e-4``, of the three-point second
+It is near the balance ``eps**(1/4)``, about ``1.2e-4``, of the central three-point second
 difference; the relative error is then about ``1e-8``.
 """
 

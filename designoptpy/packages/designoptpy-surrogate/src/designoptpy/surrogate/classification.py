@@ -42,9 +42,10 @@ the training rows into folds. The fit without the rows of one fold predicts thos
 out-of-fold predictions. Each fold standardizes and weights its own training rows, so no
 validation row influences the preprocessing of the fit that predicts it. The score of a
 pair is the balanced accuracy, the mean of the two class recalls, of all out-of-fold
-predictions together: the pooled score. A pooled score gives each row the same weight. It
-is steadier than a mean of fold scores when the folds are small, as early in active
-learning. Stratified folds hold about the same share of each label.
+predictions together: the pooled score. The pooled score gives each class equal weight.
+Without observation weights, rows within each class have equal weight. The pooled score is
+steadier than a mean of fold scores when the folds are small, as early in active learning.
+Stratified folds hold about the same share of each label.
 
 Active learning. Each round draws a pool of candidate designs, ranks it by absolute decision
 score, and evaluates the candidates nearest zero (uncertainty sampling). The new labels

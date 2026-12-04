@@ -24,8 +24,8 @@ therefore permit a wider A-space box than the projection of the full-design box.
 Witness search starts. The starts come from the closest earlier witnesses in the A-space,
 then the B-space part of the initial design (``x3 = 0``), then the B-space center
 (``x3 = 0``); identical starts are removed. Each witness search uses only the witnesses of
-the same evaluation call. Every witness of this sphere has ``x3 = 0``, so each search has
-one start, and the witness limits of :func:`run` do not change the boxes here.
+the same evaluation call. Every witness that the evaluator of this lesson keeps has ``x3 = 0``,
+so each search has one start, and the witness limits of :func:`run` do not change the boxes here.
 
 Validation. Tutorial 02 explains the reference comparison: the volume ratio and the sampled
 purity. Without physical feasibility requirements the acceptable designs are the good

@@ -204,8 +204,8 @@ class UavSeedSearchResult(ImmutableArrayRecord):
     repairs : tuple of (SeedRepair or None)
         Repair of each attempt; ``None`` when the start qualified without a repair.
     best_candidate : ndarray of shape (d,) or None
-        In-bound evaluated design with the smallest largest deficit; ties keep the earlier
-        design. It can be unqualified. An unqualified design with a ``+inf`` or NaN deficit
+        In-bound evaluated design that minimizes ``max(0, largest deficit)``; ties keep the
+        earlier design. It can be unqualified. An unqualified design with a ``+inf`` or NaN deficit
         never becomes the best candidate. ``None`` when no usable design was evaluated.
     elapsed_seconds : float
         Wall-clock time of the search.

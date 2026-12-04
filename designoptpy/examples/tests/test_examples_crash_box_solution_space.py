@@ -24,7 +24,7 @@ _LIMIT = 32.0 * 9.81
 
 
 def test_good_area_fraction_matches_hand_computed_shares() -> None:
-    """The exact good share of five boxes equals its hand-computed value."""
+    """Good shares match hand calculations; a flat box gives None; wrong dimensions raise."""
     # Cases of the reference vector G232-good-area-fraction.json. The good region is the triangle
     # (405600, 405600), (627840, 627840), (183360, 627840); the largest good box lies inside it.
     geometry = car_crash_good_geometry(_PARAMETERS, _LIMIT)

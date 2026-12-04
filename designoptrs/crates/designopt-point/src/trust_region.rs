@@ -97,8 +97,8 @@ pub struct TrustRegionOptions {
     pub evaluation_batch_size: Option<usize>,
     /// Keep the finite-difference records of the numerical derivatives in the iteration records.
     ///
-    /// Default: `false`. A rejected trial reuses the derivatives of its unchanged design, so its
-    /// record holds none. Tradeoff: a Hessian record holds about `2 n^2` rows per iteration;
+    /// Default: `false`. A trial after a rejection reuses the derivatives of the unchanged design,
+    /// so its record holds none. Tradeoff: a Hessian record holds about `2 n^2` rows per iteration;
     /// counts, iterates, and statuses do not change.
     pub retain_derivative_records: bool,
     /// Numerical Hessian formula without a Hessian callback. Default: `ObjectiveFourProbe`.
@@ -362,7 +362,8 @@ pub struct TrustRegionResult {
 /// gradient and Hessian callbacks, and an optional progress callback that observes every
 /// attempted trial, independently of the retained history. Numerical derivatives keep every probe
 /// inside the box. Output: the retained endpoint, first-order evidence, actual work counts, radii,
-/// and the optional history. Budgets and numerical limits end the run with a status, not an error.
+/// and the optional history. Budgets and limits of the model arithmetic end the run with a status,
+/// not an error.
 ///
 /// Radius rule: a trial is accepted when it strictly decreases the scalar and its agreement ratio
 /// exceeds `acceptance_threshold`. A ratio below `0.25` (or no ratio) quarters the radius. A ratio
@@ -376,7 +377,8 @@ pub struct TrustRegionResult {
 ///
 /// `InvalidInput` for invalid options; an empty start, a start with nonfinite values, or a start
 /// outside `bounds` or of another length; and `GradientDifferences` with neither a gradient nor a
-/// Hessian callback. Callback errors propagate.
+/// Hessian callback. `Numerical` when a finite-difference step cannot place distinct finite probes.
+/// Callback errors propagate.
 #[allow(clippy::too_many_arguments)]
 pub fn trust_region(
     objective: &mut dyn Objective,

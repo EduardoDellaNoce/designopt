@@ -118,7 +118,7 @@ fn names_keep_stored_columns_aligned_after_record_reordering() {
     );
 }
 
-/// With stored observations, only a bound edit makes projections historical, and the stamp follows the installed configuration.
+/// With stored observations, a color edit keeps projections current, a bound edit makes them historical, and the stamp follows the installed configuration.
 #[test]
 fn stored_edits_keep_freshness_and_stamp_texts_exact() {
     let points = array![[0.5, 0.0, 0.0], [0.1, 0.1, 0.1]];

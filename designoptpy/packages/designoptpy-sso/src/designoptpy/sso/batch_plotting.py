@@ -22,7 +22,8 @@ The views compare three recorded quantities of each run:
 
 - The measure before trimming, :math:`V`: the measure of the sampled candidate region, in the
   units of the design space.
-- The sample purity: the fraction of good samples in one iteration. It is an estimate from
+- The sample purity: the fraction of acceptable samples in one iteration
+  (:mod:`designoptpy.sso.models` defines acceptable). It is an estimate from
   samples, not a guarantee for every design of the region.
 - The total evaluations: the cumulative count of evaluated designs, the cost of the run.
 

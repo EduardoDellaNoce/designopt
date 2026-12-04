@@ -65,7 +65,7 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-point --example bo
 `workflow::PointSolver` selects every scalar solver, also by name (`"sqp"`, `"limited-memory-bfgs"`, `"bayesian"`, and so on).
 Its `WorkflowOptions` add best-feasible selection, a refinement phase, feasible-start recovery, and constraint back-off.
 Local methods find a local minimum only. A population or Bayesian search improves the chance of a global one,
-but no solver here certifies a global minimum.
+but no nonlinear solver here certifies a global minimum.
 
 ## Callbacks and evidence
 

@@ -107,7 +107,7 @@ form:
 1. It computes the kinetic energy ``E = m*v0**2/2`` and the permitted force
    ``M = m*a_max``, with the peak-acceleration limit ``a_max``.
 2. With equal forces, the smallest force that absorbs ``E`` is ``E/(d1 + d2)``. The region
-   is empty when ``M <= E/(d1 + d2)``.
+   has no positive area when ``M <= E/(d1 + d2)``.
 3. The region is a polygon with the vertices ``(E/(d1+d2), E/(d1+d2))``, ``(M, M)``, and the
    point where the energy line meets ``F2 = M``. When that point has ``F1 < 0``, the energy
    line meets ``F1 = 0`` first at ``F2 = E/d2``, and the region is a quadrilateral.
@@ -967,8 +967,8 @@ def car_crash_good_geometry(
     ValueError
         If ``system_parameters`` fails the checks of :func:`car_crash_2d`. Also if
         ``maximum_acceleration`` is not a positive finite real scalar. Also if the kinetic
-        energy or the permitted force is not finite. Also if the region of good designs is
-        empty because the permitted force cannot absorb the initial energy
+        energy or the permitted force is not finite. Also if the region of good designs has
+        no positive area because the permitted force is too small for the initial energy
         (``M <= E/(d1 + d2)``).
     """
 

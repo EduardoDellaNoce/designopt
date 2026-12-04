@@ -25,9 +25,10 @@ keep NaN apart from a missing value, so the format writes both as tagged objects
 The key ``state`` is reserved for these tags. Integers are written without a fraction and
 floats with a fraction or an exponent, so a reader keeps the two kinds apart. The writer
 rejects every object without a JSON form instead of writing a placeholder, so the file stays
-truthful: live objects, such as evaluators or figures, stay out of it. The reader accepts
-only what the writer produces, so a file of another format is never read as run results, and
-a missing value never reads as zero.
+truthful: live objects, such as evaluators or figures, stay out of it. The reader checks
+the schema, the required envelope keys, the settings and results objects, and the value tags.
+A file of another format is therefore never read as run results, and a missing value never
+reads as zero.
 """
 
 from __future__ import annotations

@@ -17,13 +17,13 @@ likelihood of the data. The marginal likelihood can have several local optima; t
 ``optimizer_starts`` option adds starting points at extra cost. This lesson fixes one pair
 instead: the squared-exponential kernel and the constant trend (``kernel_candidates=None`` and
 ``basis_candidates=None``). Only the second stage runs, so the lesson makes one fit instead of
-101. The reason is the small sample. Each fold withholds two of the nine designs, which leaves
-gaps of 0.5 in an oscillation with a period of about 0.79. The held-out error then favors the
-quadratic trend, and the final fit treats the oscillation as noise: its validation
-root-mean-square error (RMSE) is about 0.073, close to the polynomial. The fixed pair follows
-the oscillation, with an RMSE of about 0.009. To see the default selection, pass
-``gaussian_model=GaussianProcessSurrogate()``; ``selected_kernel`` and ``selected_basis`` report
-the chosen families.
+101. The reason is the small sample. Four folds withhold two of the nine designs each and
+the fifth withholds one, which leaves gaps of 0.5 in an oscillation with a period of about
+0.79. The held-out error then favors the quadratic trend, and the final fit treats the
+oscillation as noise: its validation root-mean-square error (RMSE) is about 0.073, close to
+the polynomial. The fixed pair follows the oscillation, with an RMSE of about 0.009. To see the
+default selection, pass ``gaussian_model=GaussianProcessSurrogate()``; ``selected_kernel`` and
+``selected_basis`` report the chosen families.
 
 A call of :func:`run`, and also direct execution, prints the validation RMSE of both models,
 the reference RMSE of a constant prediction, and the fitted Gaussian-process settings. The RMSE

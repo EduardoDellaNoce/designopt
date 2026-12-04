@@ -254,7 +254,10 @@ function _encode(input::Bool)::Ptr{Cvoid}
     return out[]
 end
 
-"""Encode an integer exactly as `Int64`, or as `UInt64` above `typemax(Int64)`. Throw `ValueTypeError` out of range."""
+"""
+Encode an unsigned integer or an integer above `typemax(Int64)` exactly as `UInt64`, and another integer as `Int64`.
+Throw `ValueTypeError` out of range.
+"""
 function _encode(input::Integer)::Ptr{Cvoid}
     out = Ref{Ptr{Cvoid}}(C_NULL)
     if input isa Unsigned || input > typemax(Int64)

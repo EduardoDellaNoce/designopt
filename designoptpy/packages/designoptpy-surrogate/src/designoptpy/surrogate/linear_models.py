@@ -25,8 +25,8 @@ A weight matrix passes two tolerance checks after this rescaling:
 - Definiteness: no eigenvalue is below ``-n * eps * max|lambda|``, with ``n`` retained rows
   and the float64 machine epsilon ``eps``. This is the rank tolerance of
   :func:`numpy.linalg.matrix_rank`, of the order of the eigensolver rounding error. A more
-  negative eigenvalue is a genuine negative weight direction. Eigenvalues inside the
-  tolerance are set to zero.
+  negative eigenvalue is a genuine negative weight direction. Accepted negative eigenvalues
+  are set to zero. Positive eigenvalues are kept.
 
 The vector path rejects every negative weight, so both paths reject genuine negative weights.
 """

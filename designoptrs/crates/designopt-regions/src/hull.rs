@@ -140,8 +140,9 @@ impl ConvexHullRegion {
     /// # Errors
     ///
     /// `InvalidInput` for an invalid domain, rows, or labels. `Degenerate` for fewer inside rows or a
-    /// failed rank test: such evidence has zero measure. `WorkLimit` when the live facets exceed
-    /// [`GeometryWorkPolicy::maximum_facets`], checked before each insertion. `HullConsistency` or
+    /// failed numerical affine-rank test. A failed numerical rank test does not prove zero measure.
+    /// `WorkLimit` when the live facets exceed [`GeometryWorkPolicy::maximum_facets`], checked before
+    /// each insertion. `HullConsistency` or
     /// `ArithmeticUnavailable` for near-degenerate facets and inconsistent boundaries. A physical volume
     /// that underflows or overflows is not an error here; only the measure is then unavailable.
     pub fn fit(

@@ -43,7 +43,7 @@ design: the stationarity scale of the line-search methods.
 
 Theory. By Farkas' lemma, ``g @ d >= 0`` on the linearized feasible cone is the Karush-Kuhn-Tucker
 (KKT) stationarity condition with nonnegative inequality multipliers. The 1-norm ball is the dual
-of the infinity norm. Without an active nonlinear constraint, the LP value is therefore
+of the infinity norm. When the cone has only bound restrictions, the LP value is therefore
 ``-r * ||pg||_inf`` for the projected gradient pg, and the check equals the projected-gradient
 test of the gradient methods. Inactive bounds do not limit d, so a short distance to an inactive
 bound cannot hide a large gradient: minimizing ``-x`` on ``[0, 1e-8]`` fails at every design below

@@ -23,7 +23,7 @@ struct PyOdeEvaluation {
 impl PyOdeEvaluation {
     /// Copy a finite derivative vector and an optional finite output vector.
     ///
-    /// Nonfinite values raise `RuntimeError`.
+    /// Nonfinite values raise `ValueError`.
     #[new]
     #[pyo3(signature = (derivative, output=None))]
     fn new(derivative: RealArray1, output: Option<RealArray1>) -> PyResult<Self> {

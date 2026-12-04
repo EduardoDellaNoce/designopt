@@ -102,10 +102,11 @@ fn classify_designs<'py>(
 
 /// Score each prediction row by how close it lies to a response limit (straddle acquisition).
 ///
-/// The score of one output is `exploration_factor * deviation - distance`, where `distance` is the distance
-/// from the mean to the nearest finite limit. The row score is the largest output score, in response units.
-/// A larger score marks a row near a limit or with a large deviation. `exploration_factor` is in `[0, inf]`.
-/// Returns one float per row. Raises `ValueError` when the prediction has no standard deviation or the
+/// For a finite `exploration_factor`, the score of one output is `exploration_factor * deviation - distance`,
+/// where `distance` is the distance from the mean to the nearest finite limit, or zero without a finite limit.
+/// `exploration_factor=inf` scores each output by its deviation alone. The row score is the largest output
+/// score, in response units. A larger score marks a row near a limit or with a large deviation.
+/// `exploration_factor` is in `[0, inf]`. Returns one float per row. Raises `ValueError` when the prediction has no standard deviation or the
 /// limits do not match the outputs, and `RuntimeError` when a score is not finite.
 #[pyfunction]
 #[pyo3(signature=(prediction, limits, exploration_factor=0.0))]

@@ -22,12 +22,12 @@ infinite bound gives a free step coordinate.
 
 Curvature policy. The QP solver needs positive semidefinite curvature. The diagonal shift
 symmetrizes B and adds the multiple of the identity matrix that raises its smallest eigenvalue to
-a positive floor. The step model is then positive definite, with a unique step and unique
-multipliers. The shift adds ``shift * norm(s)**2 / 2`` to the model: it penalizes long steps and
-changes the direction and the multipliers on a nonconvex problem. Zero or weak curvature is also
-lifted to the floor, so a zero Hessian gives a strongly regularized, bound-limited step instead
-of a linear-program vertex step. The shift changes only the step model, not the BFGS matrix of
-the next update.
+a positive floor. When feasible, the positive definite step model has a unique step. Its
+multipliers need not be unique. The shift adds ``shift * norm(s)**2 / 2`` to the model: it
+penalizes long steps and changes the direction and the multipliers on a nonconvex problem. Zero
+or weak curvature is also lifted to the floor, so a zero Hessian gives a strongly regularized,
+bound-limited step instead of a linear-program vertex step. The shift changes only the step
+model, not the BFGS matrix of the next update.
 
 Merit search
 ------------

@@ -89,7 +89,8 @@ pub type RegionResult<T> = std::result::Result<T, RegionError>;
 /// Work limits and the solver tolerance of exact geometry calculations.
 ///
 /// A calculation that reaches a limit returns [`GeometryStatus::WorkLimit`]. A limit never selects a
-/// cheaper hull or a shorter candidate search. `None` disables a limit.
+/// cheaper hull or a shorter candidate search. `None` disables a limit, except
+/// `maximum_linear_program_iterations`, which then uses its size-based default.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GeometryWorkPolicy {
     /// Decimal places of normalized comparison descriptions, in `0..=15`. Default: `12`.

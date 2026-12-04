@@ -434,7 +434,7 @@ pub struct PopulationIteration {
     pub point: Option<Array1<f64>>,
     /// Finite objective at `point`, or `None` when no finite observation exists.
     pub objective_value: Option<f64>,
-    /// Callback invocations so far, including invalid observations.
+    /// Objective callback rows on the evaluation ledger so far, including invalid observations.
     pub evaluations: usize,
     /// Non-finite observations that the policy accepted: under `Reject`, or `+inf` under
     /// `PositiveInfinity` ([`InvalidObjectivePolicy`]).
@@ -481,7 +481,8 @@ pub struct PopulationResult {
     pub feasible: bool,
     /// Completed generations or sampling batches.
     pub n_iterations: usize,
-    /// Callback invocations, including initialization and non-finite observations.
+    /// Objective callback rows on the evaluation ledger, including initialization and non-finite
+    /// observations.
     pub evaluations: usize,
     /// Non-finite observations that the policy accepted: under `Reject`, or `+inf` under
     /// `PositiveInfinity` ([`InvalidObjectivePolicy`]).
@@ -777,8 +778,9 @@ impl ParticleSwarmOptions {
     /// # Errors
     ///
     /// Returns `InvalidInput` for zero particles, a zero history stride or limit, a negative or
-    /// non-finite tolerance, a NaN `objective_threshold`, a negative or non-finite weight, or
-    /// velocity limits that are negative, non-finite, or unordered.
+    /// non-finite tolerance, a NaN `objective_threshold`, a negative or non-finite weight, a
+    /// negative or non-finite velocity magnitude, or explicit velocity bounds with different
+    /// lengths, non-finite entries, or unordered endpoints.
     pub fn validate(&self) -> Result<()> {
         validate_population_controls(&self.population, 1)?;
         nonnegative(self.inertia, "inertia")?;
@@ -1106,9 +1108,9 @@ pub fn normalized_fitness(objectives: ArrayView1<'_, f64>, exponent: f64) -> Res
     )))
 }
 
-/// Return the fitness `min(objectives) / objectives`, in `(0, 1]`.
+/// Return the fitness `min(objectives) / objectives`, in `[0, 1]`.
 ///
-/// Scaling by the minimum avoids the overflow of a plain reciprocal. An empty input gives an
+/// Scaling by the minimum avoids the overflow of a plain reciprocal. Underflow can give zero. An empty input gives an
 /// empty vector.
 ///
 /// # Errors
@@ -6167,7 +6169,8 @@ impl Default for ParetoSearchOptions {
 pub struct ParetoIteration {
     /// One-based count of completed generations.
     pub iteration: usize,
-    /// Callback invocations so far, including initialization and invalid observations.
+    /// Objective callback rows on the evaluation ledger so far, including initialization and
+    /// invalid observations.
     pub evaluations: usize,
     /// Non-finite observations so far, accepted under [`InvalidObjectivePolicy::Reject`].
     pub invalid_evaluations: usize,
@@ -6229,7 +6232,7 @@ pub struct ParetoResult {
     pub feasible: bool,
     /// Completed offspring generations.
     pub n_iterations: usize,
-    /// Callback invocations, including invalid observations.
+    /// Objective callback rows on the evaluation ledger, including invalid observations.
     pub evaluations: usize,
     /// Observations with a non-finite component, accepted under `Reject`.
     pub invalid_evaluations: usize,
@@ -6636,7 +6639,7 @@ pub fn nondominated_mask(objectives: ArrayView2<'_, f64>, tolerance: f64) -> Res
     })))
 }
 
-/// Count vector callback invocations and enforce stable response width and finite-value policy.
+/// Count vector objective rows and enforce stable response width and finite-value policy.
 struct MultiobjectiveCalls<'a> {
     ledger: EvaluationLedger,
     reservation: Option<EvaluationReservation>,

@@ -1136,7 +1136,8 @@ class GaussianProcessSurrogate:
     kernel : str or callable, default="squared_exponential"
         Covariance family when ``kernel_candidates`` is None: ``"squared_exponential"``,
         ``"exponential"``, ``"matern32"``, ``"matern52"``, or ``"rational_quadratic"``.
-        Names must match exactly. A callable ``kernel(left, right, length_scale)`` gets
+        Names follow the choice-name rule of :mod:`designoptpy.core.choices`. A callable
+        ``kernel(left, right, length_scale)`` gets
         design matrices of shapes ``(n_left, d)`` and ``(n_right, d)`` in the fitting
         coordinates (see ``standardize``) and positive scales of shape ``(d,)``. It returns
         a finite, positive semidefinite ``(n_left, n_right)`` covariance in squared
@@ -1147,7 +1148,8 @@ class GaussianProcessSurrogate:
         Mean-basis family when ``basis_candidates`` is None. ``"zero"`` has no terms (prior
         mean 0). ``"constant"`` is an intercept. ``"linear"`` adds each coordinate.
         ``"quadratic"`` also adds each squared coordinate, without cross products. Names
-        must match exactly. A callable ``basis(designs)`` gets designs in the fitting
+        follow the choice-name rule of :mod:`designoptpy.core.choices`. A callable
+        ``basis(designs)`` gets designs in the fitting
         coordinates. It returns a finite ``(n_samples, n_terms)`` matrix, or a
         ``(n_samples,)`` vector for one term, with the same columns at fit and prediction.
     length_scale : float, sequence of float, or None, default=None
@@ -1200,7 +1202,8 @@ class GaussianProcessSurrogate:
         Positive number of optimizations per single-output fit. The first start uses the
         initial values. Each further start draws every optimized log length scale
         uniformly in ``[log(1e-3), log(1e3)]`` and the noise standard deviation
-        log-uniformly in ``[1e-4, max(1e-3, 10 * std(y))]``. The signal standard deviation
+        log-uniformly in ``[1e-4, max(1e-3, 10 * std(y))]``. A drawn noise below
+        ``lower_bound + 1e-3`` starts at ``lower_bound + 1e-3``. The signal standard deviation
         and the shape keep their initial values. Further starts run only when length scales
         or noise are optimized. The fit keeps the converged start with the
         largest log marginal likelihood. Tradeoff: each start adds one optimization; one

@@ -30,7 +30,7 @@ from designoptpy.core.integrate import RungeKuttaMethod, integrate_runge_kutta
 def test_each_method_reaches_its_accuracy_on_a_time_dependent_equation(
     method: RungeKuttaMethod, tolerance: float
 ) -> None:
-    """Each Runge-Kutta stage uses its own time, so each method reaches its order of accuracy."""
+    """Each Runge-Kutta method meets its error tolerance on a time-dependent equation."""
     # y' = t * y from y(0) = (1, -2) has the solution y(0) * exp(t**2 / 2). Each tolerance is
     # 1.5 to 2 times the true error; stages at the interval start give errors near 0.08.
     times = np.linspace(0.0, 1.0, 21)

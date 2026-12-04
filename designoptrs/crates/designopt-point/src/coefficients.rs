@@ -256,7 +256,8 @@ pub struct CoefficientValidationEvidence {
 ///   rounding materially changes.
 /// - [`DesignOptError::InvalidInput`] when the probe rows exceed
 ///   [`CoefficientProbeOptions::max_evaluations`]. The geometry errors come first.
-/// - [`DesignOptError::Evaluation`] for a callback failure or a changed output schema.
+/// - [`DesignOptError::Evaluation`] for invalid callback output or a changed output schema.
+///   Callback errors pass through.
 /// - [`DesignOptError::Numerical`] for nonfinite coefficient arithmetic.
 pub fn extract_affine_coefficients(
     function: Option<&mut dyn CoefficientFunction>,
@@ -458,9 +459,9 @@ pub fn extract_quadratic_coefficients(
 /// - [`DesignOptError::InvalidInput`] when [`CoefficientProbeOptions::max_evaluations`] is below 4;
 /// - [`DesignOptError::InvalidInput`] for model shapes that disagree with the design dimension.
 ///
-/// Returns [`DesignOptError::Evaluation`] for a callback failure or an output schema that differs
-/// from the models, and [`DesignOptError::Numerical`] for nonfinite prediction or change
-/// arithmetic.
+/// Returns [`DesignOptError::Evaluation`] for invalid callback output or an output schema that
+/// differs from the models, and [`DesignOptError::Numerical`] for nonfinite prediction or change
+/// arithmetic. Callback errors pass through.
 pub fn validate_affine_coefficients(
     function: &mut dyn CoefficientFunction,
     models: &[AffineCoefficients],

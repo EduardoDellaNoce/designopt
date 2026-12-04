@@ -2598,7 +2598,7 @@ class BatchMetricSeries(ImmutableArrayRecord):
         the units of the configured measure function. With a normalization, each value is
         divided by it, and the series is dimensionless (1 means "as large as the box").
     purity : FloatArray
-        Shape ``(n_iterations,)``. Sample purity of each iteration: the fraction of good
+        Shape ``(n_iterations,)``. Sample purity of each iteration: the fraction of acceptable
         samples, an estimate in ``[0, 1]``.
     evaluations : FloatArray
         Shape ``(n_iterations,)``. Cumulative evaluation count of each iteration, as float64.

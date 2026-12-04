@@ -435,7 +435,7 @@ fn objective_base_terms_return_the_record_with_target_masks() -> BridgeResult<()
     Ok(())
 }
 
-/// A metric name in another ASCII letter case or with `_` selects the same metric, as in DesignOptPy.
+/// Metric names accept another ASCII letter case and reject an inserted space.
 #[test]
 fn metric_names_match_under_the_choice_name_rule() -> BridgeResult<()> {
     let registry = Registry::standard();

@@ -27,13 +27,15 @@
 //! # Theory
 //!
 //! Requirement limits. The limits are the responses of the initial truss, so the initial truss
-//! lies on the boundary of every study: a good design is never more flexible or heavier than the
-//! initial truss. The lower limits 0 are physical, because displacement and mass are nonnegative.
+//! lies on the boundary of every study. Each study caps its selected responses at their initial
+//! values. The combined study caps displacement and mass. The lower limits 0 are physical,
+//! because displacement and mass are nonnegative.
 //! With the limits `[0, y0]`, the relative deficit of a response `y` is `max(-y / y0, y / y0 - 1)`.
 //! The bar stresses have no limits, so they are diagnostics.
 //!
 //! Combined score. A margin is a negative deficit taken with a positive sign; a margin of 0.1
-//! means a response 10 percent below the initial one. A good design gets the score
+//! means a response 10 percent below the initial one, when the response is at least half the
+//! initial value. A good design gets the score
 //! `-sqrt(margin_d * margin_m)`, the negative geometric mean of its displacement and mass margins.
 //! A bad design gets the Euclidean norm of its positive deficits, and a rejected geometry `+inf`.
 //! This is the default scoring of `optimize_performance_score`.
@@ -61,8 +63,8 @@
 //!
 //! # Limits
 //!
-//! Each optimization result is a local optimum; a termination status does not certify a global
-//! optimum. A finite validation sample proves nothing about every design of a region. With fixed
+//! Each optimization returns a candidate. Its termination status does not certify local or global
+//! optimality. A finite validation sample proves nothing about every design of a region. With fixed
 //! iteration counts, a search termination reason describes only the last consolidation batch.
 //! The deformation in the figures comes from a linear solve and is magnified, and the region
 //! drawings classify a grid, so they are sampled displays that certify nothing.

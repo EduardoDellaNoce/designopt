@@ -67,7 +67,7 @@ def _filename_component(name: str) -> str:
     Returns
     -------
     str
-        Name without surrounding spaces and periods, cut to at most 80 characters.
+        Name stripped of surrounding spaces and periods, then cut to at most 80 characters.
         ``"variable"`` when nothing remains.
     """
     component = _INVALID_FILENAME_CHARACTERS.sub("_", name).strip(" .")

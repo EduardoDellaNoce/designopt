@@ -42,10 +42,11 @@ coordinates. The reuse assumes deterministic, row-independent callbacks and a ro
 scalarization, because the callbacks then receive smaller batches in another composition.
 
 Final feasibility check. These methods keep no constraint witness (see
-:mod:`designoptpy.point.results`). The accounting boundary therefore compares
-every verified observation of the returned design and uses their verdict when they all agree. For
-a deterministic callback, every observation of one design is the same evidence. For a noisy or
-stateful callback, the observations can disagree; the boundary then queries the constraints again.
+:mod:`designoptpy.point.results`). Under a finite evaluation budget, the accounting boundary
+therefore compares every verified observation of the returned design and uses their verdict when
+they all agree. For a deterministic callback, every observation of one design is the same
+evidence. For a noisy or stateful callback, the observations can disagree; the boundary then
+queries the constraints again. Without a finite budget, the boundary always queries them again.
 """
 
 from __future__ import annotations

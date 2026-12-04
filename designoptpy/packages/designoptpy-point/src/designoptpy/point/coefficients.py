@@ -24,11 +24,10 @@ can vanish at every probe and every validation design. For a callback written wi
 operations, :func:`extract_program_coefficients_symbolic` differentiates with SymPy and proves
 the degree exactly.
 
-Resolution limit. A probe step changes a callback value only when the change exceeds the
-floating-point spacing of the value, ``spacing(|f|)``. A coefficient smaller than
-``spacing(|f|) / scale`` cannot change any probe value, so recovery returns zero for it. To
-resolve such a dependence, increase the probe scale or subtract a known offset from the
-callback.
+Resolution limit. A probe value is rounded to the floating-point spacing of the value,
+``spacing(|f|)``. A probe change comparable to or smaller than this spacing can round away, so
+recovery can return zero for a nonzero coefficient. To resolve such a dependence, increase the
+probe scale or subtract a known offset from the callback.
 
 Output groups. A callback receives design rows, shape (n_samples, n_variables), and returns one
 output row per sample, as :func:`designoptpy.core.arrays.as_output_group` defines. A vector with

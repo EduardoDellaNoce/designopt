@@ -31,7 +31,8 @@ In solution-compensation spaces, the design variables split into the A-space and
 A-space holds the early-decision variables, which the caller fixes. The B-space holds the
 late-decision (compensation) variables. For each A-space design, :class:`CompensationEvaluator`
 searches the B-space for a valid design (good and physically feasible) and returns the deficits of
-the best design that it examined. The ranking puts valid designs first, then physically feasible
+the best evaluated start or verified refinement result. Intermediate optimizer evaluations do not
+compete. The ranking puts valid designs first, then physically feasible
 designs without a model rejection, then lower performance scores.
 
 The search for one A-space design has two phases. First, it evaluates start designs in the B-space,
@@ -1197,8 +1198,8 @@ class CompensationEvaluationMetadata(ImmutableArrayRecord):
     Each array and tuple has one entry per input row, in input order, unless stated otherwise. An
     optional field is None when its ``save_*`` option is off. When it is on, an empty batch gives an
     empty array or tuple of the correct shape. The suffix ``optimal`` marks the selected design, the
-    best examined design in the ranking of the module docstring; it does not certify a local or
-    global minimum.
+    best start or refinement result in the ranking of the module docstring; it does not certify a
+    local or global minimum.
 
     Attributes
     ----------
@@ -1879,8 +1880,8 @@ class CompensationEvaluator:
     use_additional_initial : bool, default=True
         Use ``additional_initial_designs`` as starts.
     use_b_space_center : bool, default=True
-        Use the B-space center ``lower / 2 + upper / 2`` as the last start. Halving a normal float64
-        bound is exact, so the center is the correctly rounded midpoint and cannot overflow.
+        Use the B-space center ``lower / 2 + upper / 2`` as the last start. This formula cannot
+        overflow.
     do_not_optimize_if_initial_is_valid : bool, default=True
         Stop the start phase at the first valid start and skip the optimizer, so the start order can
         decide the returned design. False evaluates every start first; the optimizer phase still
@@ -2385,8 +2386,7 @@ class CompensationEvaluator:
         store = _WitnessStore(initial_cached, a_samples.shape[0], self._a_indices, witness_box)
         # Read the B-space bounds once for this call.
         b_lower, b_upper = self.b_space_lower_bound, self.b_space_upper_bound
-        # Halving a normal float64 bound is exact, so the sum rounds once: this is the
-        # correctly rounded midpoint, and it cannot overflow.
+        # Halving each bound first cannot overflow, unlike (lower + upper) / 2.
         b_space_center = b_lower / 2.0 + b_upper / 2.0 if self.use_b_space_center else None
 
         for original_index in path_order:

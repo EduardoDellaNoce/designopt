@@ -123,9 +123,9 @@ class SamplingOptions(ImmutableArrayRecord):
         docstring states the tradeoff.
     retain_populations : bool, default=True
         True keeps the arrays of every evaluated row in the result. False keeps only the selected
-        observation, the first observation, the counts, the status, and the iteration records, so
-        the result memory does not grow with the row count. Counts and decisions do not depend on
-        it.
+        observation, the first observation, the counts, the status, and the iteration records. The
+        retained history can still grow with the number of batches. Counts and decisions do not
+        depend on it.
     history_stride : int, default=1
         Keep the first, the latest, and every ``history_stride``-th iteration record, at least 1.
     history_limit : int | None, default=None

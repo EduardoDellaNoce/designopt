@@ -204,8 +204,8 @@ pub enum ComponentRegionKind {
 /// Initialize one region per component from a full-design seed box inside `domain`.
 ///
 /// Each component region gets the projection of `domain` as its declared domain and the projection of `initial`
-/// as its starting geometry. A hull seed needs positive width and a complete corner enumeration under `policy`.
-/// Fixed coordinates remain valid seeds of the other region types.
+/// as its starting geometry. A hull stores a pending box seed without corner enumeration.
+/// Fixed coordinates are valid seeds of every region type.
 ///
 /// # Errors
 ///

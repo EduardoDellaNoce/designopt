@@ -69,8 +69,8 @@ class PlanarTrimmingOptions:
         Finite and nonnegative, in normalized projection units. A row whose projection beyond
         the target plane is at most this value can limit the anchor displacement. None selects
         the pairwise rounding allowance of the planar membership test. The tolerance selects
-        references only; it does not move anchors or change removal masks, which replay the
-        membership test of the region.
+        the limiting rows, so it can change the anchors and the removal masks. The removal
+        masks replay the membership test of the region on the resulting cuts.
     maximum_candidates : int | None, default=None
         Largest candidate count of one proposal call, at least 0. None sets no cap. The count
         is the number of references plus one for the centroid, before equal normals merge. A

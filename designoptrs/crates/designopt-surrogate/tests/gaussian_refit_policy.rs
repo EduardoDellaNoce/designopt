@@ -24,7 +24,7 @@ fn small_search(policy: GaussianRefitPolicy) -> GaussianProcessOptions {
     }
 }
 
-/// An interval of three reuses the family for two append updates, then warm-starts a new search from the fitted values.
+/// An interval of three reuses the family twice, then searches again; a reported warm start uses the previous fitted values.
 #[test]
 fn append_updates_reuse_the_selected_family_between_family_searches() {
     let (x, y) = observations(12);

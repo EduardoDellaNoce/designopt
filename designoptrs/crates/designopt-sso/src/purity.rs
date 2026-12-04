@@ -5,10 +5,12 @@
 //! estimate the volume fraction of valid designs in it. The result is sampled evidence, not a
 //! feasibility certificate.
 //!
-//! A component product draws each component uniformly inside its own region by rejection sampling
-//! ([`designopt_regions::sample_region`]). Drawing from a box around a planar or corner region instead
-//! would place only a share of the draws inside, and that share falls with the dimension. Rejection
-//! draws are independent and uniform when each component sampling box contains its region.
+//! A component product draws each component inside its own region with
+//! [`designopt_regions::sample_region`]. Native regions use rejection sampling. A custom region can use
+//! its own direct sampler. Drawing from a box around a planar or corner region instead would place only
+//! a share of the draws inside, and that share falls with the dimension. Rejection draws are independent
+//! and uniform when each component sampling box contains its region. The volume-fraction meaning needs
+//! independent uniform draws over each complete region.
 //!
 //! The interval is the Wilson score interval ([`designopt_regions::wilson_interval`]). It stays inside
 //! `[0, 1]` and keeps a positive width when every draw is valid. Its binomial model assumes independent

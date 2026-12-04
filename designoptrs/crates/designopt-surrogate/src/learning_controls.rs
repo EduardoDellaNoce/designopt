@@ -204,8 +204,8 @@ pub trait LearningModelFitter<M> {
     ///
     /// The input is a new model from the factory, or the model of [`LearningWorkflowInitialization::Model`].
     /// [`train_learning_workflow`] calls it before the initial evaluation (for a resumed model, before any other
-    /// work) and before each [`LearningFitPolicy::FreshFit`] fit. So a fitter that cannot use the model fails before
-    /// an expensive evaluation.
+    /// work) and before each [`LearningFitPolicy::FreshFit`] fit. So a fitter that cannot use the initial model fails
+    /// before the initial evaluation. A round evaluates its designs before it creates and checks a fresh model.
     ///
     /// # Errors
     ///
@@ -637,8 +637,9 @@ pub struct LearningWorkflowResult<M, P, A> {
 /// Designs are finite, one row per design, and every new design must lie inside the closed box `bounds`.
 /// Responses can hold a signed infinity for a rejected design, but never NaN. The evaluator must return the same
 /// positive response width at every call. A new run calls `factory` once after the novelty filter and before the
-/// initial evaluation, so a factory error costs no evaluation. [`LearningModelFitter::validate_model`] checks each
-/// new model before its evaluation and fit, and a resumed model before any other work.
+/// initial evaluation, so a factory error costs no evaluation. [`LearningModelFitter::validate_model`] checks the
+/// initial model before the initial evaluation, a resumed model before any other work, and each
+/// [`LearningFitPolicy::FreshFit`] model after the evaluation of its round and before its fit.
 ///
 /// # Errors
 ///

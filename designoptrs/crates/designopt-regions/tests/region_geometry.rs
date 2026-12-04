@@ -258,7 +258,7 @@ fn scaled_planar_projection_keeps_representable_deficits() {
     ));
 }
 
-/// Exhausted rejection limits raise `WorkLimit` without a partial sample, and repeated measures use an isolated seed.
+/// Exhausted rejection limits raise `RegionError::SamplingLimit` without a partial sample, and repeated measures use an isolated seed.
 #[test]
 fn rejection_limits_report_their_work_and_seeded_measure_is_repeatable() {
     let cut = PlanarCut::new(array![0.25, 0.], array![-1., 0.], array![1., 1.]).unwrap();

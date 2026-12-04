@@ -62,10 +62,12 @@ rounding of the facet data and keeps the allowance positive at the reference poi
 facet uses its own scale, so a long facet of an anisotropic hull does not relax the test of a
 short facet. :func:`is_in_convex_hull_with_facet_normal` states the formula.
 
-Supported numeric domain: ordinary engineering magnitudes in double precision. A projection,
-an allowance, or a deficit that is not finite raises ValueError that names the facet and the
-query row, instead of returning a NaN score and a false label. An explicit tolerance uses no
-allowance, so it gives a correct label also where the allowance would overflow.
+Supported numeric domain: ordinary engineering magnitudes in double precision. A projection or
+an inferred allowance that is not finite raises ValueError that names the facet and the query
+row, instead of returning a NaN score and a false label.
+:func:`is_in_convex_hull_with_facet_normal` also rejects a deficit that is not finite. An
+explicit tolerance uses no allowance, so it gives a correct label also where the allowance
+would overflow.
 """
 
 from __future__ import annotations

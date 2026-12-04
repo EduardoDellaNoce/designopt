@@ -3,9 +3,10 @@
 //!
 //! Each view takes a plain data record that borrows the arrays of one run, and draws one SVG
 //! figure of several panels. `frame: None` draws the static view; `frame: Some(k)` draws
-//! animation frame `k`, which reveals the records up to step `k` only. Every frame of one data
-//! record and its static view have one SVG width and height: the panels sit in cells of
+//! animation frame `k`, which reveals the records up to step `k` only. The panels sit in cells of
 //! `PlotOptions::width` by `PlotOptions::height` below a title band that every figure reserves.
+//! Animation frames of one data record share their SVG width, height, and axis limits. A static
+//! population view can zoom its axis limits and grow its title band to hold the zoom caption.
 //! [`crate::animation::write_frame_sequence`] writes the frames of a view, and the run-folder index
 //! plays them with a slider.
 //!
@@ -14,7 +15,7 @@
 //! colors. Legend symbols carry no role class. Every panel ends with the count note of the crate.
 //!
 //! Each view chooses the axis scale of each panel from the whole record, so the static view and
-//! every frame keep one scale and one size. Objective panels take a logarithmic axis for a wide
+//! every frame keep one scale. Objective panels take a logarithmic axis for a wide
 //! positive history or a logarithmic renderer. The violation panel takes a symmetric logarithmic
 //! axis for a wide range of violations. Every other panel keeps linear axes. A caller scale in
 //! `PlotOptions` that is not linear is an input error.

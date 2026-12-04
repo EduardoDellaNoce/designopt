@@ -233,7 +233,8 @@ class ComponentTrimResult(ImmutableArrayRecord):
 class CutDiagnostics(ImmutableArrayRecord):
     """Observed consequences of one proposed or applied cut.
 
-    Counts refer to the evaluated rows. Product counts use the proposed product, and component
+    Counts refer to the input rows of :func:`trim_components`. In component SSO, these include
+    the shape and padding rows. Product counts use the proposed product, and component
     counts use only the cut component. The measures can be lazy (see the module docstring): the
     record then holds a function that builds and measures the region on first read.
     :func:`trim_components` reads the history of the selected pass before it returns, so a returned

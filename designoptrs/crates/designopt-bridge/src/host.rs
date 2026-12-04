@@ -9,9 +9,9 @@
 //!
 //! # Host callback protocol
 //!
-//! - Every callback receives a positional list and a temporary native scope. The arguments are borrowed for that
-//!   invocation; clone a value before keeping it. Scope services take raw arguments without the operation envelope,
-//!   and they expire when the callback returns.
+//! - Every callback receives a positional list and a temporary native scope. Rust host implementations own the
+//!   argument value. C interface callback argument handles are borrowed for one invocation. Scope services take raw
+//!   arguments without the operation envelope, and they expire when the callback returns.
 //! - Objects and callbacks stay on their creating thread. A frozen dynamic region is the exception: native code can
 //!   move it to a worker thread, but a query there fails with an `Evaluation` error and runs no host code. A region
 //!   dropped on another thread releases its host state on the owner thread at the next region construction there.

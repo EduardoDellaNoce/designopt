@@ -12,7 +12,8 @@ use serde::Serialize;
 /// Each group is a sample-major matrix: one row per design, one column per measure.
 /// A group can be absent (`None`). An absent group differs from an available group with zero columns:
 /// absent means that no source supplied the group, and zero columns means that the source has no measures.
-/// The metadata has any type `M` that the caller chooses. This record never inspects or clones it.
+/// The metadata has any type `M` that the caller chooses. Construction and conversion move the metadata
+/// without inspecting or cloning it.
 ///
 /// [`BottomUpMapping`] consumers need a [`MappingResponse`], which has no absent group.
 /// [`into_response`](Self::into_response) is the bridge: it converts each absent group to zero columns.

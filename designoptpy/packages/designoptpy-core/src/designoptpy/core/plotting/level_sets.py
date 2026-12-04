@@ -16,9 +16,9 @@ The result is exact for an affine score, a weighted sum of the coordinates plus 
 the interpolated crossings then lie on the true plane. For other scores, the triangles
 approximate the surface, and the error falls with the grid spacing.
 
-A continuous score that interpolates the grid values takes every value between its minimum and
-maximum (intermediate value theorem). The level set is therefore nonempty exactly when the grid
-range reaches the level. :func:`crosses_level` applies this test.
+The piecewise affine interpolation of the grid values on the tetrahedra takes every value
+between the grid minimum and maximum, and no other value. Its level set is therefore nonempty
+exactly when the grid range reaches the level. :func:`crosses_level` applies this test.
 """
 
 from __future__ import annotations

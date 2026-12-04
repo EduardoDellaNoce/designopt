@@ -135,8 +135,8 @@ impl PreparedDistanceMetric {
 
     /// Return the finite nonnegative distance between two finite points.
     ///
-    /// Norms use a stable fold of `hypot`, and cosine reductions scale the vectors first, so no intermediate
-    /// overflows when the result is representable.
+    /// Norms use a stable fold of `hypot`, and cosine reductions scale the vectors first, so these reductions avoid
+    /// intermediate overflow. The Mahalanobis sums can still overflow when the distance is representable.
     ///
     /// # Errors
     ///

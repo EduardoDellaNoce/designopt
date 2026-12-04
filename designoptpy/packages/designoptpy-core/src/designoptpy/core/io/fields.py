@@ -11,7 +11,8 @@ through both the source and the result.
 
 Fields are resolved in a fixed order: explicit fields, then prefixed fields, then the fields
 of nested mappings. Explicit policies decide what happens when a field is missing or when two
-fields resolve to one destination name, so the outcome does not depend on mapping order.
+fields resolve to one destination name. The collision policies apply in resolution order, so
+with ``'warning'`` or ``'overwrite'`` the kept value can depend on the mapping order.
 
 Examples
 --------

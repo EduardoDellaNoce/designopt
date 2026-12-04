@@ -1175,8 +1175,9 @@ def plot_truss_samples(
     designs : array_like of shape (n_samples, n_movable_coordinates)
         Finite design rows. Zero rows draw nothing.
     node_displacements : array_like or None, default=None
-        Finite ``(n_samples, n_nodes, n_dimensions)`` displacements of each sample. A flattened
-        row ``[ux1, uy1, ux2, ...]`` becomes one sample with ``row.reshape(n_nodes, n_dimensions)``.
+        Finite ``(n_samples, n_nodes, n_dimensions)`` displacements of each sample. For one sample,
+        reshape a flattened row ``[ux1, uy1, ux2, ...]`` with
+        ``row.reshape(1, n_nodes, n_dimensions)``.
         None draws no deformed copies.
     colors : sequence of Matplotlib colors or None, default=None
         One color per sample. None selects the colors of Notes.

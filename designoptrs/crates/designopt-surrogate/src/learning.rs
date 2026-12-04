@@ -699,7 +699,8 @@ where
 /// `strategy` for new designs, evaluates them with `evaluate`, and fits a new model from `factory` on all rows
 /// (or updates the model, when [`CandidateStrategy::uses_append_updates`] is true). An evaluation ledger records
 /// every evaluated design; a design is new when no ledger row has exactly equal coordinates, so nearby designs
-/// stay distinct. Repeated initial designs are evaluated once. The evaluation budget includes the
+/// stay distinct. Repeated initial designs are evaluated once unless
+/// [`LearningRunOptions::allow_repeated_evaluations`] is true. The evaluation budget includes the
 /// initialization. `evaluate` returns one response row per design, without NaN; a row with infinity cannot train
 /// a model, and it stays in the result unless the strategy uses append updates.
 ///

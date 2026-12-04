@@ -12,7 +12,7 @@ use ndarray::{Array1, ArrayView1};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GaussianLogParameter {
-    /// Logarithm of the length scale of one design variable, in design units.
+    /// Logarithm of the length scale of one design variable, in fitting coordinates.
     LengthScale {
         /// Index of the design variable.
         coordinate: usize,

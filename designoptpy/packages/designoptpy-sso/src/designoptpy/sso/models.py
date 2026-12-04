@@ -2411,8 +2411,8 @@ class ComponentSsoOptions(CommonSsoOptions):
         the batch can converge or ``save_geometry_change`` is true.
     geometry_work : GeometryWorkPolicy, default=GeometryWorkPolicy()
         Work limits (comparison cells, planar combinations, and solves) and the rounding
-        precision of geometric comparisons. They apply to convergence, repeatable trimming
-        ties, and the containment check of a custom trimmer result.
+        precision of geometric comparisons. They apply to convergence, the final geometry
+        evidence, and the containment check of a custom trimmer result.
     measure_options : MeasureOptions, default=MeasureOptions()
         Monte Carlo measure policy of every component measurement of the run: the initial,
         grown, trimmed, lean, and final regions, and the measures inside the built-in trimmer.

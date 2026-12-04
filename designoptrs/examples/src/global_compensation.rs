@@ -47,8 +47,8 @@ pub struct GlobalCompensationOptions {
     pub initial_population: Option<Array2<f64>>,
     /// Seed of a new generator for each fixed A-space design, so paired comparisons repeat. Default 0.
     pub seed: u64,
-    /// Stop the search at the first valid design, including a valid `initial` design, which then needs no
-    /// population. False keeps searching for a better margin. Default true.
+    /// Request a stop at the next generation callback after a valid design is found. A valid `initial`
+    /// design skips the population search. False keeps searching for a better margin. Default true.
     pub stop_when_valid: bool,
     /// Retain the population result and its configured histories in
     /// [`GlobalCompensationDiagnostics::global_result`]. The work counts are always kept. Default false.

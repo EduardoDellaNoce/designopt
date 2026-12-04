@@ -1420,7 +1420,7 @@ impl PyXRaySession {
         })
     }
 
-    /// Return the projection style of the session configuration, for `plot_projection`.
+    /// Return the projection style of the session configuration, for `projection_svg_with_style`.
     ///
     /// Returns a `ProjectionStyle` mapping with every field (an unset override is None): the
     /// requirement colors and labels of the performance quantities (one "Bad design" class with the

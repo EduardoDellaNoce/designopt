@@ -61,7 +61,7 @@ class PointOptimizationFigureBehavior(unittest.TestCase):
                 style={"line_type": "step"})  # type: ignore[typeddict-item]
 
     def test_archive_scalarized_and_summary_views_count_invalid_rows(self) -> None:
-        """The archive, scalarized, and summary views skip and count invalid rows."""
+        """The archive counts invalid rows; the scalarized and summary views produce parsable SVG documents."""
         archive = pareto_archive_svg(PATH, np.array([[1.0, 4.0], [2.0, 2.0], [4.0, 1.0]]), LOWER, UPPER,
             final_population_objectives=np.array([[3.0, 3.0], [np.nan, 1.0]]))
         assert_svg(self, archive)

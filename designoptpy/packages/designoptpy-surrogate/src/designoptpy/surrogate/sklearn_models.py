@@ -70,13 +70,13 @@ The fit runs these steps:
 5. Fit the epsilon-insensitive linear model to the features.
 
 The fit minimizes
-``lambda / 2 * ||beta||**2 + sum(w * max(0, |y - z @ beta - b| - epsilon))``. Division by
-``lambda`` gives the ``LinearSVR`` objective with ``C = 1 / (lambda * n)`` and the row
-weights ``n * w``, whose mean is one. Equal weights give the unweighted fit, and a common
-positive weight factor does not change the fit. ``LinearSVR`` penalizes its intercept
-like a weight, but the objective above does not penalize the bias ``b``. The learner
-therefore subtracts the training median of ``y`` before the fit and adds it back to the
-predictions. The penalized intercept then carries only the remaining offset.
+``lambda / 2 * (||beta||**2 + (b - median(y))**2) + sum(w * max(0, |y - z @ beta - b| - epsilon))``.
+Division by ``lambda`` gives the ``LinearSVR`` objective with ``C = 1 / (lambda * n)`` and
+the row weights ``n * w``, whose mean is one. Equal weights give the unweighted fit, and a
+common positive weight factor does not change the fit. ``LinearSVR`` penalizes its
+intercept like a weight. The learner therefore subtracts the training median of ``y``
+before the fit and adds it back to the predictions. The penalty then acts only on the
+offset of ``b`` from the median.
 
 Stepwise linear regression (Efroymson's method). A term is one column of the linear
 model, such as ``x1`` or the product ``x1:x2``. The selection runs these steps:

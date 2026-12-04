@@ -365,10 +365,12 @@ pub struct ReferenceGradientOptions {
     /// First-derivative stencil. Default: `Central`.
     ///
     /// `Forward` uses one probe per coordinate instead of two, plus the value at the origin.
-    /// Tradeoff: its truncation error grows from `O(h^2)` to `O(h)`. At the default step its
-    /// relative error is near `6e-6`, against about `4e-11` for the central stencil. Pair it with
+    /// Tradeoff: its truncation error grows from `O(h^2)` to `O(h)`. For a unit-scale design and
+    /// unit-scale derivatives, its relative error at the default step is near `6e-6`, against
+    /// about `4e-11` for the central stencil. Pair it with
     /// [`DEFAULT_FORWARD_GRADIENT_STEP`](crate::differentiation::DEFAULT_FORWARD_GRADIENT_STEP),
-    /// the square root of the machine epsilon, for a relative error near `1e-8`.
+    /// the square root of the machine epsilon, for a relative error near `1e-8` in that case.
+    /// Larger derivatives, poor scaling, and noise give larger errors.
     pub stencil: FirstDerivativeStencil,
 }
 

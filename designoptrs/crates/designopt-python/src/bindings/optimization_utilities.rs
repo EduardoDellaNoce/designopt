@@ -224,9 +224,9 @@ fn py_jacobian<'py>(
 
 /// Return the infinity norm of the projected gradient at a point inside `bounds` (a PointBounds or DesignBox).
 ///
-/// The projection sets to zero only the components that point out of the box at a face where the point lies
-/// exactly. The other components keep their full value, so a narrow interval or a rounded coordinate cannot
-/// create a false stationarity.
+/// The projection sets to zero only the components whose negative gradient direction points out of the box at
+/// a face where the point lies exactly. The other components keep their full value, so a narrow interval or a
+/// rounded coordinate cannot create a false stationarity.
 #[pyfunction(name = "projected_gradient_norm")]
 fn py_projected_norm(
     point: RealArray1,
@@ -269,7 +269,8 @@ fn py_inverse_update<'py>(
 /// `y`, and the curvature tolerance `t`. Returns `(matrix, record)`. The matrix and `applied` equal those of
 /// `bfgs_inverse_update`; a skipped update returns an unchanged copy. The record holds:
 ///
-/// - `applied` (bool) and `skip_reason`: None, "no-change", "curvature", or "nonfinite", checked in that order.
+/// - `applied` (bool) and `skip_reason`: None, "no-change", "curvature", or "nonfinite". Checks run in this
+///   order: no change, nonfinite curvature, curvature threshold, nonfinite update arithmetic.
 /// - `curvature` (`s^T y`) and `curvature_threshold` (`t * |s| * |y|`).
 /// - `first_term`, `second_term`, and `third_term`: the n-by-n terms of `H + second_term - third_term`. They
 ///   are stored only with `include_terms=True` and when the update arithmetic ran; otherwise they are None,

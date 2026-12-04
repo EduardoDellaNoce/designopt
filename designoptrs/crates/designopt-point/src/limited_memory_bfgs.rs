@@ -282,9 +282,9 @@ impl LimitedMemoryBfgsOptions {
 /// for `m` pairs. The solver keeps a pair only when its curvature passes the relative guard, so the
 /// estimate stays positive definite.
 ///
-/// The projection sets outward motion to zero at active bounds, within eight relative machine
-/// epsilons. Armijo backtracking accepts equality against a fraction of the predicted decrease. A
-/// failed memory search permits one projected-negative-gradient restart. The run succeeds only when
+/// The projection sets outward motion to zero at exactly active bounds. Armijo backtracking
+/// accepts equality against a fraction of the predicted decrease. A failed memory search permits
+/// one projected-negative-gradient restart. The run succeeds only when
 /// the projected-gradient infinity norm meets the tolerance. The feasibility flag of the result
 /// refers only to the supplied box.
 ///

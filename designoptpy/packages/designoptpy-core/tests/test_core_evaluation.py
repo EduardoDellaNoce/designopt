@@ -549,7 +549,7 @@ def test_evaluation_rejects_values_that_do_not_name_deficit_groups(
 def test_evaluation_object_with_other_attribute_names_is_rejected(
     fields: dict[str, list[list[float]] | int],
 ) -> None:
-    """Evaluation objects with misspelled or extra attribute names are rejected."""
+    """Evaluation objects with missing or misspelled required attributes are rejected."""
     with pytest.raises(TypeError, match="metadata"):
         coerce_evaluation(SimpleNamespace(**fields), 1)
 

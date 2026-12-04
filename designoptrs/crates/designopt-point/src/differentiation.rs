@@ -877,7 +877,8 @@ pub fn projected_gradient_norm(
 
 /// Name why an inverse BFGS update kept the input matrix.
 ///
-/// The update checks the reasons in the order of the variants.
+/// The update checks, in order: no change, a nonfinite curvature, the curvature guard, and then
+/// nonfinite update arithmetic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BfgsSkipReason {

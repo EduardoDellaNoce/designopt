@@ -57,7 +57,7 @@ fn unit_box(dimension: usize) -> DesignBox {
     DesignBox::new(Array1::zeros(dimension), Array1::ones(dimension)).expect("valid box")
 }
 
-/// The figures of every reference case equal DesignOptPy `plot_top_down_iteration_progress`.
+/// Figure selections, snapshot availability, and drawn-design counts match DesignOptPy `plot_top_down_iteration_progress`.
 #[test]
 fn progress_selection_matches_the_reference_vector() -> Result<()> {
     let vector = reference_vector("G137-progress-selection.json");

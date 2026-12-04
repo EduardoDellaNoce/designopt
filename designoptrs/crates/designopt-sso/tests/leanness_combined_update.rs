@@ -39,7 +39,7 @@ fn leanness_fixture() -> (Vec<Region>, ComponentLayout, ComponentTrimData) {
     (regions, layout, data)
 }
 
-/// The combined update, the DesignOptRs default, keeps every kept design and gives the regions of one update per exclusion.
+/// The opt-in combined update keeps every kept design and gives the regions of one update per exclusion.
 #[test]
 fn combined_leanness_update_keeps_kept_designs() {
     let (regions, layout, data) = leanness_fixture();

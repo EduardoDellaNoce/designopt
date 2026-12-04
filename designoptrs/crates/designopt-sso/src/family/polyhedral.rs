@@ -423,8 +423,9 @@ pub fn polyhedral_intersection(
 /// scale by its largest coefficient so that no norm overflows. The program minimizes `s` subject to every normalized
 /// inequality residual `<= s`, every box-face distance `<= s`, and every normalized equality row exactly.
 /// Without equality rows, its point is the Chebyshev center: the center of the largest inscribed ball.
-/// With them, the ball lies in the plane of the equality rows. `s < 0` gives `Interior`. The Chebyshev
-/// center lies far from every boundary, so a thin overlap still gives a robust witness.
+/// Equality rows constrain only the center. The inequality and box-face distances keep their formulas.
+/// `s < 0` gives `Interior`. The Chebyshev center lies far from every boundary, so a thin overlap still
+/// gives a robust witness.
 ///
 /// Otherwise the multipliers `y >= 0` of the inequality rows and `z` (any sign) of the equality rows are
 /// checked as a Farkas certificate in original units: `g = y'A + z'E`,

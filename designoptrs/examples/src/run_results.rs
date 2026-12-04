@@ -189,8 +189,8 @@ pub fn run_results_document(
 /// `path` names a results file, such as `<run folder>/Results.json` or a checkpoint of a study. The result is the
 /// document object with the keys `schema`, `run_name`, `implementation`, `elapsed_seconds`, `settings`, and
 /// `results`. The unavailable and nonfinite tags stay tagged objects; a caller decodes the values that it reads.
-/// The reader accepts only what a writer of the format produces, so a file of another format is never read as run
-/// results, and a missing value never reads as zero.
+/// The reader checks the schema, the required envelope keys, the object payloads, and the tags, so a file of
+/// another format is never read as run results, and a missing value never reads as zero.
 ///
 /// # Errors
 ///

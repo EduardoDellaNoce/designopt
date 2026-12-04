@@ -107,12 +107,12 @@ feasibility. Models only guide the acquisition search, in one of three ways:
   probability is ``Phi((t_j - mu_j) / sigma_j)``; a zero deviation gives 1 when
   ``mu_j <= t_j`` and 0 otherwise. The probability of feasibility ``PF(x)`` is the product
   over the columns. The search maximizes ``acquisition(x) * PF(x)`` without constraints, or
-  ``PF(x)`` alone while no observation is feasible. The product is the expected feasible
-  improvement (Schonlau, Welch, and Jones 1998; Gardner et al. 2014 call it constrained
-  expected improvement). It rewards designs that are likely feasible and likely better, and it
-  needs neither a feasible region in the search nor a constraint query. It assumes
-  conditionally independent constraint columns; correlated constraints make it too small or
-  too large. It guides the search; it does not certify feasibility.
+  ``PF(x)`` alone while no observation is feasible. With expected improvement as the
+  acquisition, the product is the expected feasible improvement (Schonlau, Welch, and Jones
+  1998; Gardner et al. 2014 call it constrained expected improvement). It rewards designs that
+  are likely feasible and likely better, and it needs neither a feasible region in the search
+  nor a constraint query. It assumes conditionally independent constraint columns; correlated
+  constraints make it too small or too large. It guides the search; it does not certify feasibility.
 
 Work budgets. The evaluation budget of the problem counts callback rows. Two more budgets
 (``max_model_fits`` and ``max_acquisition_rows``) limit the work of the surrogate. One model fit is

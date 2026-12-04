@@ -14,8 +14,8 @@ The command runs three checks and fails when any of them fails:
 3. pip-audit compares the exact third-party requirements in ``uv.lock`` with published
    vulnerability advisories. It needs network access.
 
-Without arguments, the scan covers the source of every workspace project, ``tooling``, and
-the root scripts, and the dependency audit runs. With file or folder arguments, only those
+Without arguments, the scan covers the ``src`` folders of the workspace projects, ``tooling``,
+and the root scripts, and the dependency audit runs. With file or folder arguments, only those
 paths are scanned. The dependency audit does not run, because the lock belongs to the
 workspace, not to the selected paths.
 

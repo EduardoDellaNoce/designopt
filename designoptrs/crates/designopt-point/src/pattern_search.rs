@@ -238,8 +238,8 @@ pub struct PatternSearchResult {
 /// geometrically when that contraction reaches `mesh_tolerance`. A nonfixed box with no
 /// representable coordinate motion returns `NoRepresentableProgress`.
 ///
-/// For a smooth objective, a complete unsuccessful poll on a small mesh bounds the projected
-/// gradient by a multiple of the mesh size. `Converged` therefore requires that contraction; an
+/// For an objective with a Lipschitz-continuous gradient and zero `objective_tolerance`, a complete
+/// unsuccessful poll on a small mesh bounds the projected gradient by a multiple of the mesh size. `Converged` therefore requires that contraction; an
 /// incomplete unsuccessful poll cannot justify it. Geometric convergence does not certify
 /// stationarity of a nonsmooth objective, and no global-optimum certificate is produced.
 ///

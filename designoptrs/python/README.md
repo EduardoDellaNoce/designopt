@@ -33,7 +33,7 @@ print(result["status"], result["point"], result["counts"]["objective"])
 
 A successful call does not mean a successful optimization.
 Check `status`, `success`, and `feasible` before you use `point`.
-Here only `status == "converged"` reports local stationarity. No solver certifies a global optimum.
+Here only `status == "converged"` reports local stationarity. No nonlinear solver certifies a global optimum.
 
 ## Find a solution space
 

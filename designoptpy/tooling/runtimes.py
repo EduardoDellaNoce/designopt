@@ -9,8 +9,9 @@ range accepts that runtime. The dependency installation still checks the declara
 a runtime does not accept.
 
 An open range, such as ``">=3.12"``, has no upper end. The selection then stops at the
-running interpreter, because no test can qualify an interpreter release that does not exist
-yet. Thus the selection cannot establish support for future releases.
+running interpreter or at the highest minor version that the range names, whichever is
+higher. No test can qualify an interpreter release that does not exist yet. Thus the
+selection cannot establish support for future releases.
 """
 
 from __future__ import annotations
@@ -97,11 +98,11 @@ def selected_python_versions(
 
     Notes
     -----
-    The candidates are ``major.0`` through ``major.N`` of the current major version. ``N`` is
-    the largest minor version that a specification names, or the current minor version if
-    that is larger. Each specification then filters the candidates. Thus a bounded range,
-    such as ``">=3.12,<3.15"``, gives 3.12, 3.13, and 3.14, and an open range stops at the
-    running interpreter (see the module docstring).
+    For each specification, the candidates are ``major.0`` through ``major.N`` of the current
+    major version. ``N`` is the largest minor version that the specification names, or the
+    current minor version if that is larger. The specification then filters its candidates.
+    Thus a bounded range, such as ``">=3.12,<3.15"``, gives 3.12, 3.13, and 3.14, and an
+    open range stops at ``major.N`` (see the module docstring).
 
     Only ``major.minor`` candidates are tested, so a patch-level lower bound, such as
     ``">=3.12.1"``, excludes its own minor version. Every workspace project declares

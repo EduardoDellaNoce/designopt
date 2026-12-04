@@ -30,10 +30,11 @@
 //!
 //! # Certificates
 //!
-//! A linear program attains its optimum at a vertex of the feasible set. A convex quadratic
-//! program is solved where the Karush-Kuhn-Tucker (KKT) conditions hold: feasibility, gradient
-//! balance `gradient + Aᵀλ + Eᵀν - lower + upper = 0`, nonnegative inequality and bound
-//! multipliers, and complementary slackness (each multiplier times its unused allowance is zero).
+//! When the feasible polyhedron of a linear program has a vertex and the optimum is finite, a
+//! vertex attains the optimum. A convex quadratic program is solved where the Karush-Kuhn-Tucker
+//! (KKT) conditions hold: feasibility, gradient balance `gradient + Aᵀλ + Eᵀν - lower + upper = 0`,
+//! nonnegative inequality and bound multipliers, and complementary slackness (each multiplier times
+//! its unused allowance is zero).
 //! A floating-point tableau cannot prove these facts by itself. Each status therefore needs a
 //! certificate that the solver checks again with the caller coefficients:
 //!
@@ -741,8 +742,9 @@ pub struct ProgramResult {
     pub active_inequalities: Array1<bool>,
     /// KKT residuals of `point` and an optional objective lower bound.
     pub evidence: KktEvidence,
-    /// Verified improving recession direction from the exactly feasible `point`. `None` when the
-    /// exact origin or direction evidence is not available.
+    /// Verified improving recession direction from `point`. Simplex accepts a `point` that is
+    /// feasible within rounding; the active-set solver requires an exactly feasible `point`. `None`
+    /// when the origin or direction evidence is not available.
     pub unbounded_ray: Option<Array1<f64>>,
     /// Separating certificate of an `Infeasible` result. It equals the multipliers and the
     /// contradiction of the last listed candidate when that candidate is verified.

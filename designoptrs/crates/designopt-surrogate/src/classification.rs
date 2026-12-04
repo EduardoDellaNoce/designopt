@@ -194,8 +194,9 @@ struct LogisticFit {
 ///
 /// The model predicts the log-odds of the true class as a linear function of the design variables,
 /// `z = beta_0 + beta^T x`, and the probability of the true class as `sigmoid(z) = 1 / (1 + exp(-z))`.
-/// The fit minimizes the weighted mean cross-entropy plus a ridge penalty. The objective is convex, so a
-/// damped Newton method (Newton steps with a backtracking Armijo line search) finds its unique minimum.
+/// The fit minimizes the weighted mean cross-entropy plus a ridge penalty. A damped Newton method (Newton steps
+/// with a backtracking Armijo line search) minimizes this convex objective. With zero ridge, a finite or unique
+/// minimum need not exist.
 /// The decision boundary is a hyperplane: the model cannot separate classes that a hyperplane cannot separate.
 /// The probabilities are model estimates, not accuracy guarantees.
 ///

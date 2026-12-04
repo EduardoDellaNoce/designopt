@@ -231,7 +231,8 @@ def _evaluate_bottom_up(
     """Evaluate a bottom-up mapping and convert its result with the core mapping contract.
 
     The function calls ``mapping.response(designs)`` if the mapping has it, else
-    ``mapping(designs)``. It never inspects the unselected measures.
+    ``mapping(designs)``. It validates both supplied measure groups before the caller selects
+    one.
 
     Parameters
     ----------

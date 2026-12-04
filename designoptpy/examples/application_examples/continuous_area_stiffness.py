@@ -1695,7 +1695,7 @@ def _bar_stiffness(
     -------
     ndarray of shape (n_samples,)
         Reciprocal of the trapezoidal compliance ``integral of 1/(modulus*A(x)) dx``. A
-        subnormal compliance gives an infinite value; the caller checks the total.
+        subnormal compliance can give an infinite value; the caller checks the total.
 
     Raises
     ------
@@ -1714,7 +1714,7 @@ def _bar_stiffness(
         compliance: FloatArray = trapezoid(1.0 / (modulus * fine_areas), positions, axis=1)
     if not np.all(np.isfinite(compliance) & (compliance > 0.0)):
         raise ValueError("bar compliance is outside the positive finite double range")
-    # A subnormal compliance gives an infinite reciprocal; the caller checks the total.
+    # A subnormal compliance can give an infinite reciprocal; the caller checks the total.
     with np.errstate(over="ignore"):
         return 1.0 / compliance
 

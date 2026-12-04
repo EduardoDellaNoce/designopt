@@ -18,13 +18,15 @@ of the free coordinates. It scales each row by its largest absolute coefficient 
 Euclidean norm. The LP minimizes ``s`` subject to every normalized inequality residual at most
 ``s``, every box-face distance ``-u_j`` and ``u_j - 1`` at most ``s``, and every normalized
 equality row exactly (no ``s`` term). Without equality rows, its solution is the center of the
-largest ball inside the polyhedron (the Chebyshev center), and ``-s`` is the ball radius; with
-them, the ball lies in the plane of the equality rows. ``s < 0`` puts the center at a positive
-distance from every inequality boundary, so rounding cannot move it outside. The LP point of
-every optimum is the minimax-residual point: the design whose largest normalized residual is
-smallest. An equality row without a free coefficient is constant over the box. An exactly zero
-offset ``e - E_row @ lower`` holds everywhere, so the row is dropped. Another offset leaves the
-test undecided without an LP, because the row can still hold within ``feasibility_tolerance``.
+largest ball inside the polyhedron (the Chebyshev center), and ``-s`` is the ball radius. With
+equality rows, the center satisfies them, and ``s`` still measures ambient inequality distances.
+The result is in general not the largest ball inside the equality plane. ``s < 0`` puts the
+center at a positive distance from every inequality boundary, so rounding cannot move it outside.
+The LP point of every optimum is the minimax-residual point: the design whose largest normalized
+residual is smallest. An equality row without a free coefficient is constant over the box. An
+exactly zero offset ``e - E_row @ lower`` holds everywhere, so the row is dropped. Another offset
+leaves the test undecided without an LP, because the row can still hold within
+``feasibility_tolerance``.
 
 Emptiness certificate. Farkas' lemma gives a proof of emptiness from nonnegative multipliers
 ``y`` of the inequality rows ``P @ x <= q`` and multipliers ``z`` of any sign of the equality

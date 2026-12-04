@@ -243,7 +243,7 @@ A port of an unsettled behavior copies its defects. Every later fix must then re
    A new option of an exposed function must reach that interface. Interface tests check only that values reach the
    native code and come back. The exposure can follow in a later change.
 9. In the same change as steps 4 and 5, remove the DesignOptPy marker, because the marker states that no counterpart exists.
-10. Run `uv run python run_local_quality_checks.py` from `designoptpy`, `& $qa test` and `& $qa static` for each
+10. Run `uv run python run_local_quality_checks.py` from `designoptpy`, `& $qa test` and `& $qa static` (each with a new `--artifacts` folder) for each
     changed crate, and the lane of each changed interface.
 
 ### Reference vectors
@@ -291,7 +291,7 @@ needs a maintainer decision.
    [Cargo.toml](Cargo.toml) and the crate manifests, and in [pyproject.toml](pyproject.toml) for the `designoptrs`
    Python package. crates.io needs a version on every path dependency.
 2. Rename the `## Unreleased` heading of [CHANGELOG.md](CHANGELOG.md) to `## <version> - <date>`.
-3. Run `& $qa all --continue-all` and every interface lane on the release commit.
+3. Run `& $qa all --continue-all --artifacts <new folder>` and every interface lane on the release commit.
 4. Publish the library crates with `cargo publish -p <crate>`, dependencies first, starting with `designopt-core`.
    `designopt-examples`, `designopt-python`, and `xtask` declare `publish = false`.
 5. Push a tag `v<version>`. The workflow `.github/workflows/release.yml` builds the `designoptrs` wheels for

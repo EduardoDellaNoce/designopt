@@ -739,7 +739,7 @@ fn standard_normal_quantile(p: f64) -> f64 {
 /// curve at 50 %, 68.3 % (±1 standard deviation, the share that [`surrogate_svg`] states), and
 /// 95 %; the legend entry of the diamonds states their observed shares. The dashed grey identity
 /// line is a calibrated model; the grey band around it is the approximate pointwise sampling band
-/// of a calibrated model with this many observations (±2 binomial standard errors,
+/// of a calibrated model with this many independent observations (±2 binomial standard errors,
 /// √(p(1 − p)/n), at each level separately). Both axes span 0 % to 100 % at one screen scale, so
 /// the identity line runs at 45 degrees.
 ///
@@ -754,9 +754,9 @@ fn standard_normal_quantile(p: f64) -> f64 {
 ///
 /// # Notes
 ///
-/// If each observation is drawn from its Gaussian prediction, the event "inside the central p
-/// interval" has probability p for every sample, so the observed share is a binomial proportion
-/// with mean p. The curve generalizes the single "within ±1 standard deviation" share of
+/// For independent observations drawn from their Gaussian predictions, the event "inside the
+/// central p interval" has probability p for every sample, so the observed share is a binomial
+/// proportion with mean p. The curve generalizes the single "within ±1 standard deviation" share of
 /// [`surrogate_svg`] (the point p = 68.3 %) to all interval widths. The view assumes Gaussian
 /// predictions; a non-Gaussian predictive distribution needs its own quantiles.
 pub fn surrogate_calibration_svg(

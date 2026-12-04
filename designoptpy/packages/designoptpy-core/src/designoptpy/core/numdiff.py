@@ -442,7 +442,7 @@ def gradient(
         large coordinates, but it increases the truncation error at large ``abs(x)`` when the
         curvature does not grow with ``x``. For example, the derivative of ``sin`` at
         ``x = 1e3`` has the error ``3.4e-6`` with the relative step and ``3.6e-9`` with the
-        absolute step. For such coordinates, set ``typical_x`` or use False.
+        absolute step. For such coordinates, use False.
     typical_x : float or array_like, default=1.0
         Positive finite scalar or one value per dimension. Where ``abs(x)`` is smaller, the
         relative step is ``h * typical_x``, which can be a large relative change for a small

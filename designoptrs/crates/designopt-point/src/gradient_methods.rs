@@ -650,14 +650,14 @@ pub fn quasi_newton(
 ///
 /// Inputs, outputs, and errors follow [`steepest_descent`]. `hessian` supplies the symmetric
 /// Hessian; without it, `options.hessian_differences` selects the numerical formula. Newton solves
-/// `(H + shift I) d = -g` on the free coordinates. When no finite shift gives a Cholesky factor, or
-/// the direction is not a descent direction, the step falls back to `-pg`.
+/// `(H + shift I) d = -g` on the free coordinates. A direction that is not a descent direction falls
+/// back to `-pg`.
 ///
 /// # Errors
 ///
-/// The errors of [`steepest_descent`], and `InvalidInput` for
+/// The errors of [`steepest_descent`], `InvalidInput` for
 /// [`HessianDifferences::GradientDifferences`] when neither a gradient callback nor `hessian` is
-/// supplied.
+/// supplied, and `Numerical` when no finite shift gives a Cholesky factor.
 pub fn modified_newton(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,

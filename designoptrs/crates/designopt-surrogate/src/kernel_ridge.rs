@@ -114,8 +114,8 @@ impl PredictionModel for KernelRidgeSurrogate {
     ///
     /// Large query batches run in row blocks, so the query-to-center matrix stays small. The guarded radial path
     /// makes its two decisions for the whole batch: the norm expansion applies only when it applies to every query
-    /// row, and its means are used only when every block passes the roundoff bound. So a row gets the same bits
-    /// alone or in a batch.
+    /// row, and its means are used only when every block passes the roundoff bound. All blocks of one prediction
+    /// call share these decisions. Changing the query batch can change rounding.
     ///
     /// # Errors
     ///

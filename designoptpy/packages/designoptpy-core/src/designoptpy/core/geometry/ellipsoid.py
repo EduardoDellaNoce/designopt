@@ -167,8 +167,9 @@ class Ellipsoid(ImmutableArrayRecord):
         inside : numpy.ndarray
             True where ``normalized_radius_squared - 1 <= tolerance``.
         score : numpy.ndarray
-            ``normalized_radius_squared - 1``: negative inside, positive outside. It does not
-            depend on ``tolerance``.
+            ``normalized_radius_squared - 1``: negative strictly inside the geometric boundary
+            and positive outside it. It does not depend on ``tolerance``, so a positive
+            tolerance can accept a positive score.
 
         Raises
         ------

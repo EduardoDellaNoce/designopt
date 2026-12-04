@@ -270,7 +270,7 @@ fn bfgs_inverse_update_record_matches_reference_vectors() -> Result<()> {
         assert_eq!(plain, updated, "{name}");
         assert_eq!(applied, record.applied, "{name}");
     }
-    // The curvature `s . y` of this native case overflows, so the update is `nonfinite` and keeps its terms.
+    // The curvature `s . y` of this native case is finite, but the matrix update overflows, so the update is `nonfinite` and keeps its terms.
     let (unchanged, record) = bfgs_inverse_update_with_record(
         &Array2::eye(2),
         array![1e150, 0.0].view(),

@@ -5,8 +5,10 @@
 //! objective and constraint rows together. Per-residual tolerances qualify feasibility; they do
 //! not move the constraint boundary. The solvers report the original objective and the physical
 //! residuals, never only the values of a transformed subproblem. A method first applies its own
-//! stopping rule. A feasible convergence claim must then pass a shared first-order check
-//! ([`verify_constrained_stationarity`], explained below).
+//! stopping rule. When [`StationarityOptions::verify`] is true, penalty and barrier continuation,
+//! SLP, SQP, and MMA then test a feasible convergence claim with a shared first-order check
+//! ([`verify_constrained_stationarity`], explained below). The augmented Lagrangian method uses its
+//! own stationarity and complementarity tests instead.
 //!
 //! The methods, and why each works:
 //!
@@ -25,7 +27,7 @@
 //!   ratio of actual to predicted merit reduction grows or shrinks the move box.
 //! - Sequential quadratic programming (SQP) solves a convex quadratic model of the Lagrangian with
 //!   hard linearized constraints and a merit line search. A diagonal shift or damped BFGS keeps the
-//!   model positive definite, so every quadratic program has a unique step.
+//!   model positive definite, so every feasible quadratic program has a unique step.
 //! - The Method of Moving Asymptotes (MMA) replaces each function with a separable convex
 //!   approximation in `1 / (U - x)` and `1 / (x - L)`. The asymptotes `L` and `U` move closer
 //!   after oscillation and farther after steady motion. Artificial variables keep every subproblem
@@ -40,10 +42,11 @@
 //! cone is the Karush-Kuhn-Tucker (KKT) stationarity condition with nonnegative inequality
 //! multipliers. The split `d = p - q` with `p, q >= 0` is the LP form of the 1-norm ball. The
 //! 1-norm ball is the dual of the infinity norm, so without an active nonlinear constraint the LP
-//! value is `-radius * ||pg||_inf`, and the test equals the projected-gradient test of the
-//! gradient methods. Inactive bounds do not limit `d`, so a short distance to an inactive bound
-//! cannot hide a large gradient: minimizing `-x` on `[0, 1e-8]` fails at every design below the
-//! upper bound.
+//! value is `-radius * ||pg||_inf`. The test then agrees with the projected-gradient test of the
+//! gradient methods when both use the same bound activity. This check uses `active_set_tolerance`,
+//! so a design near a bound can count as bound-active; the gradient methods use exact activity.
+//! Inactive bounds do not limit `d`, so a short distance to an inactive bound cannot hide a large
+//! gradient: minimizing `-x` on `[0, 1e-8]` fails at every design that is not bound-active.
 //!
 //! # Limits
 //!

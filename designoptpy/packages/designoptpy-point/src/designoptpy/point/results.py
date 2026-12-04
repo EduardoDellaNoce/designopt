@@ -38,9 +38,11 @@ incumbent
     The best feasible design found so far.
 constraint witness
     The constraint values that a solver keeps for its returned design, normally observed in the
-    same batch as the accepted objective value. The final check reads them, so the verdict
-    describes the same observation as the reported objective and costs no new row. A new query
-    would cost budget, and a noisy or stateful callback could answer it differently.
+    same batch as the accepted objective value. Under a finite evaluation budget, the final check
+    reads them, so the verdict describes the same observation as the reported objective and costs
+    no new row. A new query would cost budget, and a noisy or stateful callback could answer it
+    differently. Without a finite budget, the check makes a new query, except for the selected
+    row of a Bayesian or sampling result.
 retained history
     The iteration records that a result keeps. ``history_stride`` and ``history_limit`` thin
     them. ``n_iterations`` and the counts include every completed iteration, so thinning never
@@ -1709,14 +1711,16 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     status : OptimizationStatus
         Status after the final archive check.
     solver_status : OptimizationStatus | None
-        Termination of the generation loop. It equals ``status`` except in two cases:
+        Status of the solver after its own final archive check, which can change the loop
+        termination. It equals ``status`` except in two cases:
 
         - The evaluation budget denied the final archive check. Then ``status`` is
           MAX_EVALUATIONS, ``qualification_available`` is False, and ``solver_status`` keeps the
           nominal termination of the loop.
-        - The mapped Pareto workflow failed the final qualification of an archive row. Then
-          ``status`` is REJECTED_DESIGN or FINAL_FEASIBILITY_FAILED, ``feasible`` is False, and
-          ``solver_status`` keeps the loop termination.
+        - The mapped Pareto workflow failed the final qualification of an archive row, or the
+          hypervolume of its fresh observation missed the target. Then ``status`` is
+          REJECTED_DESIGN, FINAL_FEASIBILITY_FAILED, or FINAL_OBJECTIVE_THRESHOLD_FAILED, and
+          ``solver_status`` keeps the solver status. Only the first two make ``feasible`` False.
 
         Construction fills an omitted value with ``status``.
     success : bool
