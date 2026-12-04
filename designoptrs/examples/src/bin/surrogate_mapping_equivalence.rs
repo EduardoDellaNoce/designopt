@@ -44,9 +44,9 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 /// Domain message of `--sample-count`.
-const SAMPLE_MESSAGE: &str = "sample_count must be an integer of at least 4";
+const SAMPLE_MESSAGE: &str = "--sample-count must be an integer of at least 4";
 /// Domain message of `--noise-scale`.
-const NOISE_MESSAGE: &str = "noise_scale must hold two finite nonnegative numbers";
+const NOISE_MESSAGE: &str = "--noise-scale must hold two finite nonnegative numbers";
 
 /// Command-line inputs of the lesson.
 struct Arguments {
@@ -60,7 +60,7 @@ struct Arguments {
 }
 
 /// Read the noise widths `A,B`: two finite nonnegative numbers. Errors (`InvalidInput`): the message
-/// `"noise_scale must hold two finite nonnegative numbers"` for any other text.
+/// `"--noise-scale must hold two finite nonnegative numbers"` for any other text.
 fn noise_scale(value: &str) -> Result<[f64; 2]> {
     let widths: Vec<f64> = value
         .split(',')

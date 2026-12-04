@@ -531,9 +531,9 @@ pub fn four_significant_digits(value: f64) -> String {
 
 /// Return a lesson count read from the command line, or an input error with `message`.
 ///
-/// `message` is the domain message of the lesson input, such as `"number_variants must be an integer from 1 through
-/// 5"`. A value that is not a nonnegative integer, or that lies outside `accepted`, gives `InvalidInput(message)`,
-/// so the domain message is the only message.
+/// `message` is the domain message of the lesson input, such as `"--number-variants must be an integer from 1
+/// through 5"`. A value that is not a nonnegative integer, or that lies outside `accepted`, gives
+/// `InvalidInput(message)`, so the domain message is the only message.
 pub fn checked_count(
     value: &str,
     accepted: std::ops::RangeInclusive<usize>,

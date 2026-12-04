@@ -5,8 +5,8 @@ use super::scalars::checked_extract;
 use super::surrogate::PyPrediction;
 use super::{RealArray1, RealArray2, callback_failure, native_error};
 use designopt_surrogate::{
-    CrossValidationOptions, ModelCandidate, ModelSelectionOptions, RegressionMetrics,
-    SurrogateModel, ValidationPlan, ValidationSplit, ValidationTrainingWeights,
+    CrossValidationOptions, ModelCandidate, ModelSelectionOptions, ModelSelectionValidation,
+    RegressionMetrics, SurrogateModel, ValidationPlan, ValidationSplit, ValidationTrainingWeights,
 };
 use numpy::IntoPyArray;
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -60,6 +60,39 @@ pub(super) fn validation_options(
                         "unknown cross-validation option: {name}"
                     )));
                 }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Parse the `validation` option of model selection: the cross-validation options without `retain_folds` and
+/// `refit_all_rows`.
+///
+/// An unknown key raises `ValueError`.
+fn selection_validation_options(
+    dictionary: &Bound<'_, PyDict>,
+) -> PyResult<ModelSelectionValidation> {
+    let mut options = ModelSelectionValidation::default();
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        match name.as_str() {
+            "folds" => options.folds = checked_extract(&value)?,
+            "partition" => options.partition = checked_extract(&value)?,
+            "shuffle" => options.shuffle = checked_extract(&value)?,
+            "seed" => options.seed = checked_extract(&value)?,
+            "training_weights" => options.training_weights = training_weights(&value)?,
+            "diagnostic_weights" => {
+                options.diagnostic_weights = if value.is_none() {
+                    None
+                } else {
+                    Some(value.extract::<RealArray1>()?.0)
+                }
+            }
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown model-selection validation option: {name}"
+                )));
             }
         }
     }
@@ -394,7 +427,7 @@ pub(super) fn selection_options(
             let name: String = key.extract()?;
             match name.as_str() {
                 "validation" => {
-                    settings.validation = validation_options(Some(value.cast::<PyDict>()?))?
+                    settings.validation = selection_validation_options(value.cast::<PyDict>()?)?
                 }
                 "output_weights" => {
                     settings.output_weights = if value.is_none() {
@@ -430,7 +463,8 @@ pub(super) fn selection_options(
 ///
 /// `candidates` is a list of `(name, model)` pairs. A numerical failure of a candidate counts in its score;
 /// a Python exception of a callback propagates unchanged. `options` takes `validation` (the
-/// cross-validation options), `output_weights` (default None), and `plan` (a `ValidationPlan`, used as
+/// cross-validation options without `retain_folds` and `refit_all_rows`; `shuffle` defaults to False),
+/// `output_weights` (default None), and `plan` (a `ValidationPlan`, used as
 /// given). `loss(truth, prediction)` receives copies of the full matrices in original units, applies its own
 /// weighting, and returns a finite real value; it is first called once with `(truth, truth)` as a check.
 /// Raises `TypeError` when `loss` is not callable.

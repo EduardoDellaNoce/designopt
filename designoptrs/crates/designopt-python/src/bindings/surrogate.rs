@@ -11,8 +11,25 @@ use designopt_surrogate::{
     RadialBasisOptions, RadialBasisSurrogate, RadialTail, RegressionKernel, RegressionTreeOptions,
     RegressionTreeSurrogate, StepwiseLinearOptions, StepwiseLinearSurrogate, StepwiseScreening,
     StepwiseUpper, SupportVectorRegressionOptions, SupportVectorSurrogate, SurrogateModel,
-    TrainableModel, TrainingData, UncertaintyKind,
+    TrainableModel, TrainingData, TreeGrowthOptions, UncertaintyKind,
 };
+
+/// Set one split or leaf option of a tree; return false for another name.
+fn tree_growth_option(
+    settings: &mut TreeGrowthOptions,
+    name: &str,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    match name {
+        "maximum_depth" => settings.maximum_depth = checked_extract(value)?,
+        "minimum_samples_split" => settings.minimum_samples_split = checked_extract(value)?,
+        "minimum_samples_leaf" => settings.minimum_samples_leaf = checked_extract(value)?,
+        "maximum_features" => settings.maximum_features = checked_extract(value)?,
+        "minimum_impurity_decrease" => settings.minimum_impurity_decrease = checked_extract(value)?,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
 use designopt_surrogate::{GaussianBasisCandidate, GaussianKernelCandidate};
 use designopt_surrogate::{
     RandomFeatureKernelOptions, RandomFeatureKernelSurrogate, RegressionFactoryFamily,
@@ -376,22 +393,13 @@ pub(super) fn construct(
                 for (key, value) in dictionary {
                     let name: String = key.extract()?;
                     match name.as_str() {
-                        "maximum_depth" => settings.maximum_depth = checked_extract(&value)?,
-                        "minimum_samples_split" => {
-                            settings.minimum_samples_split = checked_extract(&value)?
-                        }
-                        "minimum_samples_leaf" => {
-                            settings.minimum_samples_leaf = checked_extract(&value)?
-                        }
-                        "maximum_features" => settings.maximum_features = checked_extract(&value)?,
-                        "minimum_impurity_decrease" => {
-                            settings.minimum_impurity_decrease = checked_extract(&value)?
-                        }
                         "seed" => settings.seed = checked_extract(&value)?,
                         _ => {
-                            return Err(PyValueError::new_err(format!(
-                                "unknown regression_tree option: {name}"
-                            )));
+                            if !tree_growth_option(&mut settings.tree, &name, &value)? {
+                                return Err(PyValueError::new_err(format!(
+                                    "unknown regression_tree option: {name}"
+                                )));
+                            }
                         }
                     }
                 }
@@ -639,13 +647,15 @@ pub(super) fn construct(
                             }
                         }
                         "tree" => {
-                            let dictionary = value.cast::<PyDict>()?;
-                            let NativeSurrogate::Tree(tree) =
-                                construct("regression-tree", Some(dictionary))?
-                            else {
-                                unreachable!()
-                            };
-                            settings.tree = tree.options;
+                            // The forest draws from its own seed, so a tree has growth settings only.
+                            for (key, value) in value.cast::<PyDict>()? {
+                                let name: String = key.extract()?;
+                                if !tree_growth_option(&mut settings.tree, &name, &value)? {
+                                    return Err(PyValueError::new_err(format!(
+                                        "unknown ensemble_tree tree option: {name}"
+                                    )));
+                                }
+                            }
                         }
                         _ => {
                             return Err(PyValueError::new_err(format!(
@@ -859,7 +869,7 @@ fn regression_factory(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Native
 ///     "neural-network", or "svm"), `search` ("auto" or "none"), `trials`, `folds`, `seed`,
 ///     `retain_history`, `search_interval`, `workers`, `estimator_options`, and `candidates`.
 ///   - "ensemble-tree" (`EnsembleTreeOptions`): `trees`, `bootstrap`, `seed`, `workers`, `streams`
-///     ("shared" or "per-tree"), `tree`.
+///     ("shared" or "per-tree"), `tree` (the "regression-tree" options without `seed`).
 ///
 ///   A `workers` option is a positive thread count; the threads run native fitting only.
 /// - `covariance` (callable or None): "gaussian-process" only. `covariance(left, right,

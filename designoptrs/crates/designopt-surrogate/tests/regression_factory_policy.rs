@@ -78,7 +78,10 @@ fn explicit_factory_settings_skip_search_and_candidate_errors_preserve_state() {
     model.options.search =
         RegressionFactorySearch::Candidates(vec![RegressionFactoryFamily::Tree(
             RegressionTreeOptions {
-                minimum_samples_leaf: 0,
+                tree: TreeGrowthOptions {
+                    minimum_samples_leaf: 0,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         )]);

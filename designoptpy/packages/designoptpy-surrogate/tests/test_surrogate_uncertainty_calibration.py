@@ -236,11 +236,9 @@ def test_score_search_records_checked_multioutput_classifications() -> None:
     assert_allclose(result.evaluated_score, result.predicted_score, atol=1e-12)
     np.testing.assert_array_equal(result.evaluated_label, result.predicted_label)
     assert result.iterations[0].evaluated_score.ndim == 1
-    with pytest.raises(ValueError, match="number_candidate_samples"):
-        find_uncertainty_score(mapping, model, 0.0, 1.0, number_candidate_samples=0)
 
 
-@pytest.mark.parametrize("measure_choice", ["solution", "physical-feasibility"])
+@pytest.mark.parametrize("measure_choice", ["performance", "physical-feasibility"])
 @pytest.mark.parametrize("lower, upper", [(-np.inf, 0.0), (-2.0, 0.0), (-np.inf, np.inf)])
 def test_score_search_retains_infinite_selected_truth_and_metadata(
     measure_choice: str, lower: float, upper: float
@@ -252,7 +250,7 @@ def test_score_search_retains_infinite_selected_truth_and_metadata(
         selected = np.where(designs[:, :1] <= 0.0, -np.inf, np.inf)
         other = np.tile([2.0, 3.0], (designs.shape[0], 1))
         metadata = {"evaluated_rows": designs.shape[0]}
-        if measure_choice == "solution":
+        if measure_choice == "performance":
             return MappingResult(selected, other, metadata)
         return MappingResult(other, selected, metadata)
 
@@ -289,8 +287,10 @@ def test_score_search_retains_infinite_selected_truth_and_metadata(
     assert result.tested_rows == 3
     assert np.isposinf(result.evaluated_score[~nonpositive]).all()
     record = result.iterations[0]
-    selected = record.performance if measure_choice == "solution" else record.physical_feasibility
-    other = record.physical_feasibility if measure_choice == "solution" else record.performance
+    if measure_choice == "performance":
+        selected, other = record.performance, record.physical_feasibility
+    else:
+        selected, other = record.physical_feasibility, record.performance
     assert selected is not None and selected.shape == (3, 1)
     assert other is not None and other.shape == (3, 2)
     assert np.isinf(selected).all()
@@ -470,6 +470,19 @@ def test_maximum_evaluations_accepts_only_positive_integers_or_none(
     assert result.tested_rows == 7
     assert result.evaluation_budget is None
     assert result.checked_indices.tolist() == list(range(7))
+
+
+def test_zero_candidate_count_fails_before_sampling() -> None:
+    """A zero candidate count fails before sampling, prediction, or evaluation."""
+    with pytest.raises(ValueError, match="number_candidate_samples"):
+        find_uncertainty_score(
+            forbidden,
+            CoordinatePrediction(),
+            0.0,
+            1.0,
+            number_candidate_samples=0,
+            sampling_function=forbidden,
+        )
 
 
 @pytest.mark.parametrize("batch_size", [0, -1, True, 1.5])

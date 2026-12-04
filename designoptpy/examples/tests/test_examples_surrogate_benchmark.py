@@ -286,7 +286,7 @@ class _LabelModel:
     def predict(self, _designs: np.ndarray) -> ClassificationPrediction:
         """Return the fixed labels with zero decision scores."""
         return ClassificationPrediction(
-            labels=self._labels, boundary_distance=np.zeros(len(self._labels))
+            labels=self._labels, decision_score=np.zeros(len(self._labels))
         )
 
 

@@ -673,7 +673,7 @@ fn automatic_candidate(
     let family = match base {
         RegressionFactoryFamily::Tree(base) => {
             let mut o = base.clone();
-            o.minimum_samples_leaf = integer_log_uniform(rng, 1, leaf_limit);
+            o.tree.minimum_samples_leaf = integer_log_uniform(rng, 1, leaf_limit);
             RegressionFactoryFamily::Tree(o)
         }
         RegressionFactoryFamily::Ensemble(base) => {
@@ -852,7 +852,7 @@ fn contiguous_folds(rows: usize, folds: usize) -> Vec<Vec<usize>> {
 fn parameters(family: &RegressionFactoryFamily) -> RegressionFactoryParameters {
     match family {
         RegressionFactoryFamily::Tree(o) => RegressionFactoryParameters::Tree {
-            minimum_samples_leaf: o.minimum_samples_leaf,
+            minimum_samples_leaf: o.tree.minimum_samples_leaf,
         },
         RegressionFactoryFamily::Ensemble(o) => RegressionFactoryParameters::Ensemble {
             trees: o.trees,

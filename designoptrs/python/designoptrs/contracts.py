@@ -1141,8 +1141,9 @@ class SvmFitDiagnostics(TypedDict):
     gap_history: list[float] | None
     support_vectors: int
     box_constraint: float | None
-    kernel_scale: float | None
+    kernel_scale: float
     search_score: float | None
+    training_score: float | None
     search_trials: int
     estimator_fits: int
     folds: NDArray[np.uintp] | None
@@ -4716,20 +4717,23 @@ class SupportVectorRegressionOptions(TypedDict, total=False):
     allow_nonconvergence: bool
     retain_history: bool
 
-class RegressionTreeOptions(TypedDict, total=False):
-    """Split and leaf options of the regression tree surrogate and of each tree of an ensemble."""
+class TreeGrowthOptions(TypedDict, total=False):
+    """Split and leaf options of one tree of the regression tree or tree ensemble surrogate."""
     maximum_depth: int | None
     minimum_samples_split: int
     minimum_samples_leaf: int
     maximum_features: int | None
     minimum_impurity_decrease: float
+
+class RegressionTreeOptions(TreeGrowthOptions, total=False):
+    """Options of the regression tree surrogate: the split and leaf options and the seed."""
     seed: int
 
 class EnsembleTreeOptions(TypedDict, total=False):
-    """Options of the tree ensemble surrogate."""
+    """Options of the tree ensemble surrogate. The trees draw from ``seed``."""
     trees: int
     bootstrap: bool
-    tree: RegressionTreeOptions
+    tree: TreeGrowthOptions
     seed: int
     streams: Literal['shared', 'per-tree']
     workers: int
@@ -4899,7 +4903,7 @@ class GaussianProvenance(TypedDict):
     configured: GaussianProcessProvenance
     fitted: list[GaussianProcessProvenance] | None
 
-GaussianHyperparameterTermination: TypeAlias = Literal['fixed', 'step-tolerance', 'iteration-limit', 'numerical-failure', 'optimizer-converged', 'optimizer-nonconvergence']
+GaussianHyperparameterTermination: TypeAlias = Literal['fixed', 'numerical-failure', 'optimizer-converged', 'optimizer-nonconvergence']
 
 class GaussianFamilyScore(TypedDict):
     """Record one family's held-out loss and any fit failure."""
@@ -5022,9 +5026,18 @@ class CrossValidationResult(TypedDict):
     model_fits: int
     elapsed_seconds: float
 
+class ModelSelectionValidation(TypedDict, total=False):
+    """Folds and weights of `select_model`: the cross-validation options without `retain_folds` and `refit_all_rows`."""
+    folds: int
+    partition: list[int] | None
+    shuffle: bool
+    seed: int
+    training_weights: ArrayLike | None
+    diagnostic_weights: ArrayLike | None
+
 class ModelSelectionOptions(TypedDict, total=False):
     """Options of `select_model`."""
-    validation: CrossValidationOptions
+    validation: ModelSelectionValidation
     output_weights: ArrayLike | None
     plan: ValidationPlan | None
 

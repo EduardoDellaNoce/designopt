@@ -61,8 +61,8 @@ impl Default for OptimalSamplingOptions {
 
 /// Gain of one-output predictions in optimal sampling, for limit and exploration requests.
 ///
-/// A closure with the signature of [`LimitSamplingAcquisition::score`] implements this trait.
-pub trait LimitSamplingAcquisition {
+/// A closure with the signature of [`OptimalSamplingAcquisition::score`] implements this trait.
+pub trait OptimalSamplingAcquisition {
     /// Return one finite gain per prediction row. The prediction holds the target output only, with the latent
     /// standard deviation when the model has one. `limits` holds the target limits (both infinite for
     /// exploration), and `exploration_factor` is the resolved weight (infinite for exploration).
@@ -78,7 +78,7 @@ pub trait LimitSamplingAcquisition {
     ) -> Result<Array1<f64>>;
 }
 
-impl<F> LimitSamplingAcquisition for F
+impl<F> OptimalSamplingAcquisition for F
 where
     F: FnMut(&Prediction, &ResponseLimits, f64) -> Result<Array1<f64>>,
 {
@@ -100,7 +100,7 @@ pub struct OptimalSamplingCallbacks<'a> {
     /// [`uniform_design_box_sampler`].
     pub sampler: Option<&'a mut dyn BoxSamplingFunction>,
     /// Gain function. `None` uses [`gaussian_straddle_acquisition`].
-    pub acquisition: Option<&'a mut dyn LimitSamplingAcquisition>,
+    pub acquisition: Option<&'a mut dyn OptimalSamplingAcquisition>,
     /// Local optimizer of each start. `None` uses [`native_internal_acquisition_optimizer`].
     pub optimizer: Option<&'a mut dyn SamplingAcquisitionOptimizer>,
 }

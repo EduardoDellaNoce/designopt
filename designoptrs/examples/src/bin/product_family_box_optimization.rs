@@ -53,7 +53,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 /// Domain message of `--number-variants`.
-const VARIANTS_MESSAGE: &str = "number_variants must be an integer from 1 through 6";
+const VARIANTS_MESSAGE: &str = "--number-variants must be an integer from 1 through 6";
 /// Domain message of `--evaluation-budget`.
 const BUDGET_MESSAGE: &str = "evaluation_budget must be a nonnegative integer";
 /// Domain message of `--solver-iterations`.

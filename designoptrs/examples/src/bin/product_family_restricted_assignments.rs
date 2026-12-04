@@ -45,7 +45,7 @@ use rand_chacha::ChaCha8Rng;
 /// Probability with which a trial keeps each nonempty pattern.
 const KEEP_PROBABILITY: f64 = 0.3;
 /// Domain message of `--maximum-variants`.
-const VARIANTS_MESSAGE: &str = "maximum_variants must be an integer from 2 through 6";
+const VARIANTS_MESSAGE: &str = "--maximum-variants must be an integer from 2 through 6";
 /// Domain message of `--trials`.
 const TRIALS_MESSAGE: &str = "trials must be a positive integer";
 

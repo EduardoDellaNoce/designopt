@@ -8,11 +8,11 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::{Rng, SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha8Rng;
 
-/// Split and leaf settings of [`RegressionTreeSurrogate`] and of each tree of [`EnsembleTreeSurrogate`].
+/// Split and leaf settings of one tree of [`RegressionTreeSurrogate`] or [`EnsembleTreeSurrogate`].
 ///
 /// Row counts include only rows with a positive weight.
 #[derive(Debug, Clone)]
-pub struct RegressionTreeOptions {
+pub struct TreeGrowthOptions {
     /// Largest node depth; the root has depth 0, so `Some(0)` gives a constant model. Default: `None`, no limit.
     pub maximum_depth: Option<usize>,
     /// Fewest rows that a node needs before it can split, at least 2. Default: `2`.
@@ -27,12 +27,9 @@ pub struct RegressionTreeOptions {
     /// With zero, a split that leaves the error unchanged is accepted, as in scikit-learn. This lets a tree
     /// separate patterns such as XOR, where no single split lowers the error.
     pub minimum_impurity_decrease: f64,
-    /// Seed of the feature proposals of [`RegressionTreeSurrogate`]. Default: `0`.
-    /// A forest ignores it and draws from [`EnsembleTreeOptions::seed`].
-    pub seed: u64,
 }
 
-impl Default for RegressionTreeOptions {
+impl Default for TreeGrowthOptions {
     fn default() -> Self {
         Self {
             maximum_depth: None,
@@ -40,9 +37,17 @@ impl Default for RegressionTreeOptions {
             minimum_samples_leaf: 1,
             maximum_features: None,
             minimum_impurity_decrease: 0.0,
-            seed: 0,
         }
     }
+}
+
+/// Settings of [`RegressionTreeSurrogate`].
+#[derive(Debug, Clone, Default)]
+pub struct RegressionTreeOptions {
+    /// Split and leaf settings. Default: [`TreeGrowthOptions::default`].
+    pub tree: TreeGrowthOptions,
+    /// Seed of the feature proposals. Default: `0`.
+    pub seed: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -132,7 +137,7 @@ impl TrainableModel for RegressionTreeSurrogate {
     ///
     /// # Errors
     ///
-    /// - `InvalidInput` for a zero design width, an option outside its domain (see [`RegressionTreeOptions`]),
+    /// - `InvalidInput` for a zero design width, an option outside its domain (see [`TreeGrowthOptions`]),
     ///   or invalid rows or weights.
     /// - `Numerical` when the weighted moments of a node overflow.
     fn fit_weighted(
@@ -141,7 +146,7 @@ impl TrainableModel for RegressionTreeSurrogate {
         measures: ArrayView2<'_, f64>,
         weights: Option<ArrayView1<'_, f64>>,
     ) -> Result<()> {
-        validate_options(&self.options, samples.ncols())?;
+        validate_options(&self.options.tree, samples.ncols())?;
         let data = TrainingData::from_arrays(samples, measures, weights)?;
         let weights = normalized_weights(&data);
         let mut rng = ChaCha8Rng::seed_from_u64(self.options.seed);
@@ -151,7 +156,7 @@ impl TrainableModel for RegressionTreeSurrogate {
                 data.samples.view(),
                 data.measures.column(j),
                 weights.view(),
-                &self.options,
+                &self.options.tree,
                 Some(&mut rng),
             )?);
         }
@@ -180,9 +185,8 @@ pub struct EnsembleTreeOptions {
     /// Fit each tree to a bootstrap sample. Default: `true`.
     /// With `false`, every tree sees the same rows, so the trees differ only by their feature proposals.
     pub bootstrap: bool,
-    /// Split and leaf settings of every tree. Default: [`RegressionTreeOptions::default`].
-    /// Its `seed` is ignored; the forest draws from `seed`.
-    pub tree: RegressionTreeOptions,
+    /// Split and leaf settings of every tree. Default: [`TreeGrowthOptions::default`].
+    pub tree: TreeGrowthOptions,
     /// Seed of the bootstrap draws and the feature proposals. Default: `0`.
     pub seed: u64,
     /// Random streams of the trees. Default: [`ForestStreams::Shared`], one stream for the whole forest.
@@ -221,7 +225,7 @@ impl Default for EnsembleTreeOptions {
         Self {
             trees: 100,
             bootstrap: true,
-            tree: RegressionTreeOptions::default(),
+            tree: TreeGrowthOptions::default(),
             seed: 0,
             streams: ForestStreams::Shared,
             workers: WorkerCount::ONE,
@@ -288,7 +292,7 @@ impl TrainableModel for EnsembleTreeSurrogate {
     ///
     /// # Errors
     ///
-    /// - `InvalidInput` for a zero tree count, an invalid tree setting (see [`RegressionTreeOptions`]), invalid
+    /// - `InvalidInput` for a zero tree count, an invalid tree setting (see [`TreeGrowthOptions`]), invalid
     ///   rows or weights, or feature subsampling with [`ForestStreams::Shared`] on more than one worker.
     /// - `Numerical` when the weighted moments of a node overflow.
     fn fit_weighted(
@@ -404,7 +408,7 @@ impl SurrogateModel for EnsembleTreeSurrogate {
 }
 
 /// Validate finite impurity controls and nonempty permitted split/leaf/feature counts.
-fn validate_options(options: &RegressionTreeOptions, dimensions: usize) -> Result<()> {
+fn validate_options(options: &TreeGrowthOptions, dimensions: usize) -> Result<()> {
     if dimensions == 0
         || options.minimum_samples_split < 2
         || options.minimum_samples_leaf == 0
@@ -472,7 +476,7 @@ fn best_feature_split(
     weights: ArrayView1<'_, f64>,
     parent_error: f64,
     total_weight: f64,
-    options: &RegressionTreeOptions,
+    options: &TreeGrowthOptions,
     prefix: &mut Vec<f64>,
     suffix: &mut Vec<f64>,
     best: &mut Option<(f64, usize, f64)>,
@@ -539,7 +543,7 @@ fn build_tree(
     samples: ArrayView2<'_, f64>,
     target: ArrayView1<'_, f64>,
     weights: ArrayView1<'_, f64>,
-    options: &RegressionTreeOptions,
+    options: &TreeGrowthOptions,
     mut rng: Option<&mut ChaCha8Rng>,
 ) -> Result<RegressionTree> {
     // The node rows stay in increasing row order, so the node moments add the rows in that order.

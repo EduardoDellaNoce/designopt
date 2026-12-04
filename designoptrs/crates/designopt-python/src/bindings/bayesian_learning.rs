@@ -11,6 +11,7 @@ use super::learning_workflow::{
 use super::scalars::{StrictReal, checked_extract};
 use super::surrogate_optimal_sampling::{optimizer_controls, trial_from_python, trial_result};
 use super::{PyDesignBox, RealArray1, RealArray2, native_error};
+use designopt_core::choice_names::unknown_choice;
 use designopt_core::{DesignBox, Result};
 use designopt_surrogate::{
     BayesianOptimizationBatch, BayesianOptimizationProblem, BayesianOutputSelection,
@@ -26,6 +27,9 @@ use pyo3::types::{PyDict, PyList};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::{cell::RefCell, rc::Rc};
+
+/// Canonical names of the `nonconvergence` option.
+const NONCONVERGENCE: &[&str] = &["use-candidate", "error"];
 
 /// The optional lifecycle callbacks that several learning workflows share.
 #[derive(Default)]
@@ -278,18 +282,19 @@ fn bayesian_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bayesian
                 }
                 "retain_diagnostics" => options.retain_diagnostics = checked_extract(&value)?,
                 "nonconvergence" => {
-                    options.nonconvergence = match designopt_core::choice!(
-                        value.extract::<String>()?.as_str(),
-                        ["use-candidate", "error"]
-                    ) {
-                        Some("use-candidate") => SamplingNonconvergence::UseCandidate,
-                        Some("error") => SamplingNonconvergence::Error,
-                        _ => {
-                            return Err(PyValueError::new_err(
-                                "nonconvergence must be use_candidate or error",
-                            ));
+                    let given = value.extract::<String>()?;
+                    options.nonconvergence =
+                        match designopt_core::choice!(given.as_str(), NONCONVERGENCE) {
+                            Some("use-candidate") => SamplingNonconvergence::UseCandidate,
+                            Some("error") => SamplingNonconvergence::Error,
+                            _ => {
+                                return Err(PyValueError::new_err(unknown_choice(
+                                    "nonconvergence",
+                                    &given,
+                                    NONCONVERGENCE,
+                                )));
+                            }
                         }
-                    }
                 }
                 _ => {
                     return Err(PyValueError::new_err(format!(

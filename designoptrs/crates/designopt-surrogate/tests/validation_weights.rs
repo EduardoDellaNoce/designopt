@@ -27,6 +27,16 @@ fn groups() -> CrossValidationOptions {
     }
 }
 
+/// Return the model-selection form of two-group options: their partition and weights.
+fn selection(validation: CrossValidationOptions) -> ModelSelectionValidation {
+    ModelSelectionValidation {
+        partition: validation.partition,
+        training_weights: validation.training_weights,
+        diagnostic_weights: validation.diagnostic_weights,
+        ..ModelSelectionValidation::default()
+    }
+}
+
 /// Return two-group options with independent fitting and diagnostic weights.
 fn weighted(
     training: Option<ValidationTrainingWeights>,
@@ -299,9 +309,9 @@ fn matrix_selection_keeps_plan_counts_and_custom_loss_errors() {
     )
     .unwrap();
     let options = ModelSelectionOptions {
-        validation: CrossValidationOptions {
+        validation: ModelSelectionValidation {
             partition: None,
-            ..validation
+            ..selection(validation)
         },
         plan: Some(plan),
         ..ModelSelectionOptions::default()
@@ -344,7 +354,7 @@ fn matrix_selection_keeps_plan_counts_and_custom_loss_errors() {
         }
     };
     let loss_options = ModelSelectionOptions {
-        validation: CrossValidationOptions {
+        validation: ModelSelectionValidation {
             diagnostic_weights: None,
             ..options.validation.clone()
         },
@@ -440,7 +450,7 @@ fn custom_selection_loss_rejects_weights_it_would_ignore() {
         ..ModelSelectionOptions::default()
     };
     let with_diagnostics = ModelSelectionOptions {
-        validation: weighted(None, Some(array![1.0, 1.0, 1.0, 1.0])),
+        validation: selection(weighted(None, Some(array![1.0, 1.0, 1.0, 1.0]))),
         ..ModelSelectionOptions::default()
     };
     for options in [with_outputs, with_diagnostics] {

@@ -38,7 +38,7 @@ Terms:
   outside a narrowed proposal box. When repeats are not allowed, a novelty filter removes
   each candidate that equals a ledger row or an earlier candidate. Equality is exact,
   coordinate by coordinate, because a distance tolerance could suppress real changes.
-- The callback types (for example :class:`LimitAcquisition`) are Protocols. A callable
+- The callback types (for example :class:`OptimalSamplingAcquisition`) are Protocols. A callable
   matches a Protocol by its call signature, without inheritance (structural typing).
 
 Region membership. All exploration samplers use one rule for the predicted response ``y``:
@@ -145,8 +145,8 @@ type ConstraintFunction = Callable[[FloatArray], FloatArray]
 _CONSTRAINED_SCIPY_METHODS = frozenset({"slsqp", "trust-constr", "cobyla", "cobyqa"})
 
 
-class LimitAcquisition(Protocol):
-    """Call interface of a limit acquisition function (see the module docstring)."""
+class OptimalSamplingAcquisition(Protocol):
+    """Call interface of the optimal sampling acquisition, for limit and exploration requests."""
 
     def __call__(
         self,
@@ -1984,7 +1984,7 @@ def sample_limit_optimal_acquisition(
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
     sampling_options: Mapping[str, object] | None = None,
     batch_trial_size: int = 10,
-    acquisition_function: LimitAcquisition = gaussian_straddle_acquisition,
+    acquisition_function: OptimalSamplingAcquisition = gaussian_straddle_acquisition,
     acquisition_options: Mapping[str, object] | None = None,
     optimizer: InternalAcquisitionOptimizer = scipy_internal_acquisition_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
@@ -2019,7 +2019,7 @@ def sample_limit_optimal_acquisition(
         Keyword options for ``sampling_function``.
     batch_trial_size : int, default=10
         Positive number of independently optimized starts.
-    acquisition_function : LimitAcquisition, default=gaussian_straddle_acquisition
+    acquisition_function : OptimalSamplingAcquisition, default=gaussian_straddle_acquisition
         Score of the predictions relative to both limits.
     acquisition_options : mapping or None, default=None
         Keyword options for ``acquisition_function``.
@@ -2132,7 +2132,7 @@ def sample_exploration_optimal_acquisition(
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
     sampling_options: Mapping[str, object] | None = None,
     batch_trial_size: int = 10,
-    acquisition_function: LimitAcquisition = gaussian_straddle_acquisition,
+    acquisition_function: OptimalSamplingAcquisition = gaussian_straddle_acquisition,
     acquisition_options: Mapping[str, object] | None = None,
     optimizer: InternalAcquisitionOptimizer = scipy_internal_acquisition_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
@@ -2168,7 +2168,7 @@ def sample_exploration_optimal_acquisition(
         Keyword options for ``sampling_function``.
     batch_trial_size : int, default=10
         Positive number of independently optimized starts.
-    acquisition_function : LimitAcquisition, default=gaussian_straddle_acquisition
+    acquisition_function : OptimalSamplingAcquisition, default=gaussian_straddle_acquisition
         Called with infinite limits and an infinite exploration factor, so that it returns the
         predictive uncertainty alone.
     acquisition_options : mapping or None, default=None

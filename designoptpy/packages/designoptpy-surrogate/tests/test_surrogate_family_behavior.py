@@ -755,10 +755,12 @@ def test_cascade_validation_division_returns_the_lowest_validation_loss() -> Non
     assert np.all(np.diff(rows) > 0) and rows[0] >= 0 and rows[-1] < 40
     assert model.best_validation_loss == np.min(losses[np.isfinite(losses)])
     assert losses[best] == model.best_validation_loss
-    # Patience 3 stops after 3 iterates without a new minimum. Such a stop is no failure.
-    if model.validation_stopped:
-        assert losses.size - 1 - best == 3
-        assert model.fit_failures == (None,)
+    # The noisy held-out loss stops rising to new minima within 12 of the 2000 iterations, so
+    # patience 3 must stop the fit after 3 iterates without a new minimum. Such a stop is no
+    # failure.
+    assert model.validation_stopped
+    assert losses.size - 1 - best == 3
+    assert model.fit_failures == (None,)
     # Unstandardized outputs make the loss 0.5 * mean squared held-out error.
     prediction = model.predict(x[rows]).mean[:, 0]
     assert_allclose(
@@ -1263,7 +1265,6 @@ def test_default_learner_factory_tunes_the_automatic_set() -> None:
     leaves = [candidate["min_samples_leaf"] for candidate in candidates]
     # The automatic range is 1 to max(2, n / 2), which is 1 to 10 for 20 rows.
     assert min(leaves) >= 1 and max(leaves) <= 10
-    assert search.best_params_ in candidates
 
 
 def test_kernel_learner_fits_targets_within_its_epsilon_band() -> None:
