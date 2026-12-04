@@ -46,7 +46,7 @@ def _parser() -> argparse.ArgumentParser:
     """Build the command-line parser of the runner."""
 
     parser = argparse.ArgumentParser(
-        description="Run the strict DesignOptPy workspace tests locally.",
+        description="Run the DesignOptPy behavior tests locally.",
     )
     parser.add_argument(
         "test_paths",

@@ -11,50 +11,9 @@ arithmetic and cost no row. The boundary reserves a whole batch before the call:
 exceed the total of ``problem.evaluation_budget`` raises
 :class:`~designoptpy.point.results.EvaluationBudgetExceededError` and is not called.
 
-Final check
------------
-After the solver returns a scalar result, the boundary decides ``feasible`` for the returned
-design. It reads one observation of the constraints of that design, its constraint witness, so
-that the verdict and the reported objective describe the same observation. A feasible design
-must also lie inside the bounds and the integer domain. The boundary takes the first available
-source in this order:
-
-1. A Bayesian or sampling result names its returned observation with
-   ``selected_observation_index``; that constraint row decides, with or without a budget. A
-   sampling verdict also requires a finite objective. A Bayesian fresh final observation that
-   the budget denied leaves the verdict unavailable.
-2. Under a finite budget (a numeric ``total``), when a two-phase workflow returns a refinement
-   phase that solved a tightened problem (keyword ``refinement_backoff``), the verdict of that
-   phase. Its own boundary judged the design with one counted query of the original
-   constraints, so a second query would only spend budget.
-3. Under a finite budget, the record of the result: a one-row ``final_constraints``.
-4. Under a finite budget, the verified observations of the design from all batches, when they
-   all agree on one verdict. A verified observation is an objective batch with one output row
-   per design whose constraint rows were also observed, finite or not: a non-finite objective
-   value says nothing about the constraint rows. This rule matches the design by coordinates
-   only, so it cannot tell which observation the solver accepted. Conflicting verdicts come
-   only from a noisy or stateful callback; the rule then certifies nothing. Agreeing verdicts
-   are correct, but the reported objective can come from another observation of the design.
-5. Otherwise, a fresh counted constraint query at the design, when the problem has constraints
-   and the design lies inside the domain. For a noisy or stateful callback the query can
-   disagree with earlier observations. It costs one row per nonlinear callback, and each
-   callback reserves its own row, so the budget can deny the equality callback after the
-   inequality callback spent its row.
-
-Without a finite budget (no budget, or ``total=None``), only rules 1 and 5 apply, so an
-unlimited budget counts the same rows as no budget. Under a finite budget, rule 4 depends on the
-observations that exist, so a non-finite objective batch can add or remove the final query;
-the objective rows do not change. A workflow that solved a tightened problem (keyword
-``constraint_backoff``) skips rules 1, 3, and 4, because those records describe the tightened
-problem.
-
-The verdict sets ``feasible`` and ``success`` together. A converged result at an infeasible
-design gets INFEASIBLE in ``status`` and ``solver_status``, because the verdict describes the
-solver run; budget and stop statuses stay. A NaN objective marks a run without an evaluated
-design, for example after a denied initial batch: no query runs and ``feasible`` is None. When
-the budget denies the final query, the result keeps its design with ``feasible=None``,
-``success=False``, and status MAX_EVALUATIONS, and ``solver_status`` keeps the nominal
-termination.
+The final feasibility check of the returned design follows the rules of the section "Final check"
+of :mod:`designoptpy.point.results`. The keyword ``refinement_backoff`` selects its rule 2, and
+the keyword ``constraint_backoff`` makes it skip rules 1, 3, and 4.
 """
 
 from __future__ import annotations
@@ -95,8 +54,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 
     A function that wraps another function this way is a decorator. The wrapper projects the
     initial design into its bound and integer domain, runs the solver with counted callbacks,
-    and then makes the final check of the module docstring. Nested solvers keep their own
-    counters; the outer call also counts their rows.
+    and then makes the final check of :mod:`designoptpy.point.results`. Nested solvers keep
+    their own counters; the outer call also counts their rows.
 
     Parameters
     ----------
@@ -352,7 +311,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             # denied fresh final observation also leaves it unavailable. In both cases the
             # solver already reports MAX_EVALUATIONS.
             evidence_unavailable = bool(np.isnan(result.objective_value))
-            # The witness rules apply only under a finite budget, a numeric total. A budget
+            # Witness rules 2 to 4 apply only under a finite budget, a numeric total. A budget
             # without a total is unlimited and counts the same rows as no budget.
             problem_budget = problem.evaluation_budget
             finite_budget = problem_budget is not None and problem_budget.total is not None
@@ -393,10 +352,10 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 captured_feasibility = tightened_refinement.feasible
                 evidence_excess = tightened_refinement.constraint_violation
             elif finite_budget and not evidence_unavailable and not original_query:
-                # Rules 3 and 4 of the module docstring: the result's own witness first, then
-                # the verified observations when they agree. Rule 4 matches coordinates only, so
-                # it serves only results that keep no witness. The incumbent observation is one
-                # of these verified observations, so it needs no separate rule.
+                # Rules 3 and 4 of the final check (designoptpy.point.results): the result's own
+                # witness first, then the verified observations when they agree. Rule 4 matches
+                # coordinates only, so it serves only results that keep no witness. The incumbent
+                # observation is one of these verified observations, so it needs no separate rule.
                 recorded = getattr(result, "final_constraints", None)
                 if isinstance(recorded, ConstraintValues) and recorded.sample_count == 1:
                     captured_feasibility = bool(recorded.feasible(tolerance)[0])

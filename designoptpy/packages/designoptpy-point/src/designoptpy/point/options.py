@@ -8,7 +8,7 @@ runs. The retention options (``history_stride``, ``history_limit``, and the ``re
 switches) change what a result keeps; each states any other effect.
 
 The gradient methods stop by the stationarity test and the stop rule that
-:mod:`designoptpy.point.methods._gradient` explains. The population methods compare designs as
+:mod:`designoptpy.point.methods` explains. The population methods compare designs as
 :mod:`designoptpy.point.methods.population` explains. Feasible-start recovery is a workflow
 policy of :func:`~designoptpy.point.solve`; the module docstring of
 :mod:`designoptpy.point.workflow_dispatch` explains it.
@@ -243,7 +243,7 @@ class FeasibleStartOptions(ImmutableArrayRecord):
 class LocalOptions(ImmutableArrayRecord):
     """Options of steepest descent, conjugate gradient, quasi-Newton, and modified Newton.
 
-    The stationarity test and the stop rule of :mod:`designoptpy.point.methods._gradient` end a
+    The stationarity test and the stop rule of :mod:`designoptpy.point.methods` end a
     run. Several options trade derivative accuracy for fewer callback rows; each states its
     tradeoff.
 

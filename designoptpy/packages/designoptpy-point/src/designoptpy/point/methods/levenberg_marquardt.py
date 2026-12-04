@@ -37,7 +37,7 @@ each removed term ``g_i * p_i`` is at least 0. The predicted reduction uses the 
 step, so the prediction stays positive along the shortened ray.
 
 The stationarity test is that of the other gradient methods
-(:mod:`designoptpy.point.methods._gradient`), applied to ``g = J.T @ r``;
+(:mod:`designoptpy.point.methods`), applied to ``g = J.T @ r``;
 :class:`~designoptpy.point.least_squares.LeastSquaresOptions` states it and the step-size stop
 rule. The solver has its own residual evaluator, which counts the work and enforces
 ``LeastSquaresProblem.evaluation_budget``.

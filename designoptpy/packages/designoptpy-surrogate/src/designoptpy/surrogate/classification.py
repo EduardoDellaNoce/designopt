@@ -1574,8 +1574,8 @@ class SvmActiveLearningOptions:
     number_initial_evaluations : int, default=10
         Number of initial designs, at least 1.
     measure_choice : str or int, default="performance"
-        Measure selector (see :mod:`designoptpy.surrogate.learning_boundaries`):
-        ``"performance"`` (or ``1``) or ``"physical-feasibility"`` (or ``2``). Stored in
+        Selects the performance or the physical feasibility measures.
+        :mod:`designoptpy.surrogate.learning_boundaries` lists the accepted values. Stored in
         canonical form.
     initial_region_growth : float, default=0.1
         Growth fraction of the initial region, finite and at least 0.
@@ -1679,8 +1679,8 @@ class ClassificationPredicate(ImmutableArrayRecord):
     Parameters
     ----------
     measure_choice : str or int
-        Measure selector (see :mod:`designoptpy.surrogate.learning_boundaries`):
-        ``"performance"`` (or ``1``) or ``"physical-feasibility"`` (or ``2``). Stored in
+        Selects the performance or the physical feasibility measures.
+        :mod:`designoptpy.surrogate.learning_boundaries` lists the accepted values. Stored in
         canonical form.
     lower_limits, upper_limits : scalar or array_like
         Inclusive limits, one value or one value per output. NaN marks an absent limit
@@ -2058,8 +2058,8 @@ def train_svm_active(
     number_initial_evaluations : int, default=10
         Number of initial designs, at least 1. Not used with ``initial_model``.
     measure_choice : str or int, default="performance"
-        Measure selector of the labels (see :mod:`designoptpy.surrogate.learning_boundaries`):
-        ``"performance"`` (or ``1``) or ``"physical-feasibility"`` (or ``2``). The result
+        Selects the performance or the physical feasibility measures for the labels.
+        :mod:`designoptpy.surrogate.learning_boundaries` lists the accepted values. The result
         keeps both measure groups and the response metadata.
     initial_model : ClassificationModel or None, default=None
         Fitted classifier to resume from, with its training data. It replaces the initial

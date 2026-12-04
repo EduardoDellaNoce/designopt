@@ -8,33 +8,8 @@ component regions (see :mod:`designoptpy.sso`). Each component region constrains
 of design variables, its component coordinates. A row is inside the product when every component
 region contains its component coordinates.
 
-Trimming
---------
-Trimming removes rejected rows from the product while it keeps the viable rows, the rows that the
-caller marks to keep, inside. A pass processes one removal order of rejected rows. At each rejected
-row that is still inside the product, each component region proposes cuts that remove the row
-(``propose_trimming``). Each proposal has a removal mask: True for each row that the cut would
-remove from the component. The pass ranks the proposals of each component (``cut_cost``), then ranks
-the best proposals of the components against each other (``component_choice``), and applies the
-winner. This greedy selection does not search every combination of cuts.
-
-The rankings are lexicographic: they compare criteria in order, and the first unequal criterion
-decides. Larger ranks are preferred. An exact tie keeps the first proposal in the proposal order of
-the region and the first component in layout order. Equal ranks mean equal observed sample
-consequences, so this first-tie rule needs no geometry, and the proposal order is deterministic, so
-the choice is repeatable.
-
-The excluded rows are the rows listed in any removal order. Every pass counts exclusions against
-this one set, so passes with different orders are comparable. A pass chooser ranks the complete
-passes and selects the returned one.
-
-An anchor is a viable row, initially inside the product, that a pass tries to keep. Anchors
-diversify the passes. A cut violates the anchor when it removes the anchor from the membership of
-its component. A pass prefers anchor-keeping cuts and uses a violating cut only when no component
-offers an anchor-keeping one. This is anchor relaxation. The primary job of a pass is to exclude the
-rejected rows; without the relaxation, a strict pass could keep a known rejected row inside and
-still win the pass selection. The coverage of the anchor is then left to other passes.
-:class:`~designoptpy.sso.TrimmingPasses` selects the anchors to try.
+The sections "Component trimming" to "Leanness" of :mod:`designoptpy.sso` explain trimming,
+anchors, unavailable and rank-deficient geometry, the viable-volume estimate, and leanness.
 
 Exact masks and trial regions
 -----------------------------
@@ -55,45 +30,6 @@ records no failure. The results count the shortcut trials.
 
 Region measures are computed only when a ranking or a reader asks for them (lazy evaluation). The
 default rankings read only counts, so they build no region for a measure.
-
-Unavailable and rank-deficient geometry
----------------------------------------
-Geometry is unavailable when floating-point arithmetic cannot represent it. An unavailable proposal
-or trial keeps the affected component unchanged and is recorded as
-:class:`~designoptpy.sso.geometry_policy.GeometryEvidence`. A trial whose measure alone is
-unavailable leaves the ranking of a strategy that reads measures, and is recorded the same way.
-Other proposals still compete, but the search can no longer certify completion. This differs from a
-complete search that finds no useful cut.
-
-A hull trial is rank-deficient when its inside evidence cannot span a full-dimensional hull: it has
-at most ``d`` rows, or a numerical affine rank below ``d``, in ``d`` coordinates
-(:class:`~designoptpy.sso.regions.base.RankDeficientEvidenceError`). The trial region would be
-lower-dimensional, with zero measure. That set is well defined, but a hull region cannot represent
-it, so it can never be the best proposal. The search therefore rejects the trial, counts it, and
-records no unavailable geometry. A search with rejected trials can still be complete. Only trials
-that rank or test one proposal are rejected this way; the evidence refresh and the update of a
-selected cut keep the unavailable path.
-
-Viable-volume estimate
-----------------------
-The criterion ``"VolumeInsideViable"`` ranks the viable volume that the product keeps, estimated
-from the samples. The estimate is the volume of the bounding box of the retained viable rows, times
-the fraction of all rows inside that box that are retained viable rows. For uniform samples, the
-fraction estimates the viable fraction of the box. The estimate ranks viable evidence, not the
-region measure: it penalizes a region that keeps few viable rows, and a large region with a single
-viable row has a zero estimate.
-
-Leanness
---------
-Leanness removes geometry that no kept row supports, while it keeps every protected row: a kept row
-inside the product. A leanness pass offers each rejected row that is still inside the product to
-every component. A cut is safe when it removes at least one unprotected row and no protected row.
-The pass applies all safe cuts of a component together and checks the combined region. Individually
-safe cuts need not stay safe together, because a combined or refitted region can differ from each
-single cut. When the combined region is unavailable, loses a protected row, or keeps the rejected
-row, the pass applies the first safe cut alone. The accepted region can then remove fewer rows than
-the union of the safe masks. Without a safe cut, the component stays unchanged for that row. The
-guarantee covers evaluated protected rows only; it does not certify unsampled designs.
 """
 
 from __future__ import annotations
@@ -178,7 +114,7 @@ class ComponentTrimResult(ImmutableArrayRecord):
         One record per reason of unavailable proposal or trial geometry, each with ``change=None``
         and ``complete=False``.
     viable_volume : float or None, default=None
-        Viable-volume estimate of the product in full-design units (see the module docstring); the
+        Viable-volume estimate of the product in full-design units (see :mod:`designoptpy.sso`); the
         ``"VolumeInsideViable"`` value of the pass chooser. None when the trimmer did not compute
         it.
     timings : TrimmingTimings or None, default=None
@@ -190,7 +126,7 @@ class ComponentTrimResult(ImmutableArrayRecord):
         ``fast_trial_membership=False`` of :class:`~designoptpy.sso.regions.ConvexHullRegion`. A
         complete search with a positive count relied on the shortcuts.
     rank_deficient_trials : int, default=0
-        Rejected rank-deficient trials (see the module docstring). A repeated trial counts again.
+        Rejected rank-deficient trials (see :mod:`designoptpy.sso`). A repeated trial counts again.
     residual_exclusion_indices : IntArray or None, default=None
         Zero-based rows that ``residual_exclusions`` counts, ascending, as ``int64``. None when the
         trimmer did not report them; component SSO fills them for a custom trimmer from the returned
@@ -235,7 +171,7 @@ class CutDiagnostics(ImmutableArrayRecord):
 
     Counts refer to the input rows of :func:`trim_components`. In component SSO, these include
     the shape and padding rows. Product counts use the proposed product, and component
-    counts use only the cut component. The measures can be lazy (see the module docstring): the
+    counts use only the cut component. The measures can be lazy: the
     record then holds a function that builds and measures the region on first read.
     :func:`trim_components` reads the history of the selected pass before it returns, so a returned
     history holds values. For a selected cut with an exact mask, the measures come from a temporary
@@ -484,7 +420,7 @@ _DEFAULT_MEASURE_OPTIONS = MeasureOptions()
 
 
 def _viable_box_volume(samples: FloatArray, retained_viable: BoolArray) -> float:
-    """Return the viable-volume estimate of the retained viable rows (see the module docstring).
+    """Return the viable-volume estimate of the retained viable rows (see :mod:`designoptpy.sso`).
 
     Parameters
     ----------
@@ -900,7 +836,7 @@ def _apply_region_trimming(
     individual_trial : bool, default=False
         The call fits one proposal alone, to rank or test it. With ``work``, a
         ``RankDeficientEvidenceError`` then adds one to ``work.rank_deficient_trials`` and records
-        no unavailable reason (see the module docstring). Every other failure, and the same error
+        no unavailable reason (see :mod:`designoptpy.sso`). Every other failure, and the same error
         outside an individual trial, records its status, because the search could not decide the
         proposal.
 
@@ -1553,7 +1489,7 @@ def _component_trim_pass(
     regions : Sequence[CandidateRegion]
         Current component regions in layout order.
     anchor : int or None
-        Anchor of this pass, or None. Anchor relaxation applies (see the module docstring).
+        Anchor of this pass, or None. Anchor relaxation applies (see :mod:`designoptpy.sso`).
     initial_component_inside : BoolArray, shape (n_samples, n_components)
         Membership of each row in each component before the search.
     cut_cost, component_choice : callable
@@ -2131,8 +2067,8 @@ def trim_components(
     """Greedily trim a Cartesian product of component regions to exclude the rejected rows.
 
     The search runs one pass per removal order and anchor, and returns the best pass by
-    ``optimal_choice``. The module docstring of :mod:`designoptpy.sso._component_trimming` describes
-    the passes, the rankings, the anchors, and the geometry signals.
+    ``optimal_choice``. The section "Component trimming" of :mod:`designoptpy.sso` and the
+    sections after it describe the passes, the rankings, the anchors, and the geometry signals.
 
     Parameters
     ----------
@@ -2431,8 +2367,8 @@ def component_trimming_leanness(
 ) -> tuple[CandidateRegion, ...]:
     """Remove component geometry that no kept row supports, while keeping the protected rows.
 
-    The module docstring of :mod:`designoptpy.sso._component_trimming` describes the safe-cut rule
-    and its guarantee. A region with exact proposal masks is tested on its masks, and a built-in box
+    The section "Leanness" of :mod:`designoptpy.sso` describes the safe-cut rule and its
+    guarantee. A region with exact proposal masks is tested on its masks, and a built-in box
     or hull region reuses the trial of an earlier cut with the same labels; the regions are the same
     as with one trial per cut. A rejected rank-deficient hull trial counts as an unsafe cut and does
     not raise. Component SSO reports their count in

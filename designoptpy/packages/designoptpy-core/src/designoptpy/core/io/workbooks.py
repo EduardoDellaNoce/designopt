@@ -1616,8 +1616,10 @@ def preflight_opendocument_worksheets(
     """Check an ``.ods`` spreadsheet before any parser builds its cells.
 
     The module docstring defines positions, occupied cells, and the extent, and explains why the
-    scan is necessary. The checks run in this order and raise ``ValueError`` at the first
-    violation:
+    scan is necessary. Each check raises ``ValueError`` at the first violation. Checks 1 and 2
+    run first, in this order; check 2 also parses the manifest. Checks 3 to 8 then run together
+    in one streamed pass over ``content.xml``, in document order, so a sheet or limit error can
+    come before malformed XML later in the part:
 
     1. One read. The file is read once into memory, bounded by ``maximum_file_bytes``.
        :func:`load_opendocument_workbook` checks and parses the same bytes, so a file that

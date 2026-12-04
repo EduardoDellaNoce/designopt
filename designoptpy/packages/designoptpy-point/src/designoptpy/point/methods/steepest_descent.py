@@ -11,7 +11,7 @@ progress from a poor start. Its convergence is linear and slow when the curvatur
 between directions, because the direction ignores curvature.
 
 The bound handling, the stationarity test, the stop rule, and the descent fallback are shared
-with the other gradient methods; :mod:`designoptpy.point.methods._gradient` explains them.
+with the other gradient methods; :mod:`designoptpy.point.methods` explains them.
 
 Examples
 --------

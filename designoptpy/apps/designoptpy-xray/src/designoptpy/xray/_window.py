@@ -305,8 +305,9 @@ _REQUIREMENT_MARKERS = ("^", "s", "v", "D", "X", "P")
 # Marker shape of the one common bad class (marker_colors_criterion None).
 _COMMON_BAD_MARKER = "D"
 
-# Buttons share one flat style. Keyboard focus shows as the ring of FocusRing on every control,
-# so the style sheet draws no focus border. "outline: none" removes the faint Fusion focus box, so
+# Buttons share one flat style. Keyboard focus shows as the ring of FocusRing, the mark of
+# TabFocusMark on the tab bar, or the ring that RangeSlider draws around its handle, so the style
+# sheet draws no focus border. "outline: none" removes the faint Fusion focus box, so
 # each control has one focus mark.
 _WINDOW_STYLE = """
 QFrame#recordPanel { background: #fbfbfc; border: 1px solid #d9dce0; border-radius: 5px; }

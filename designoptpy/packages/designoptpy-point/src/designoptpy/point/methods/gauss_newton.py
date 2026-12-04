@@ -17,7 +17,7 @@ rank-deficient Jacobian, whose columns are linearly dependent.
 
 Bounds use an active-set step (the projected-Newton step of Bertsekas). A coordinate whose
 descent an active bound blocks keeps ``p_i = 0``, and the model is solved on the free columns
-``J_F``. The bound projection of :mod:`designoptpy.point.methods._gradient` then removes outward
+``J_F``. The bound projection of :mod:`designoptpy.point.methods` then removes outward
 components. Removing an outward component cannot remove descent, because each removed term
 ``g_i * p_i`` is at least 0. In exact arithmetic, ``g @ p`` equals minus the squared norm of the
 projection of r on the range of ``J_F``, which is negative at a nonstationary design. Rank

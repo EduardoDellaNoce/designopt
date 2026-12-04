@@ -7,8 +7,8 @@ Ten short lessons teach the DesignOptPy workflow in order: a model predicts the 
 requirements judge those outputs, and a search finds one design or a region of good designs.
 Each lesson compares its result with an exact answer where one exists, so you can see whether the method worked.
 
-Each lesson explains its theory in its module docstring and in the docstring of its `run()` function.
-`run()` returns a typed record for inspection. How to run a lesson, and what a run saves, is in the [examples README](../README.md#run-a-script).
+Each lesson explains its theory in its module docstring. The docstring of its `run()` function states the call contract,
+and `run()` returns a typed record for inspection. How to run a lesson, and what a run saves, is in the [examples README](../README.md#run-a-script).
 
 ## Learning sequence
 

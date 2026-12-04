@@ -8,10 +8,9 @@ and explains the growth-rate adaptation. Each exploration batch updates the grow
 A rollback reduces the rate. An accepted batch adapts it from the observed purity and the
 estimated acceptable fraction of the added volume.
 
-Evaluation caps admit whole batches only: a phase evaluates a scheduled batch only when the
-whole batch fits every remaining cap. The caps never change the iteration schedule. A cap can
-stop the work with up to one batch minus one row unused, so the row count alone does not show
-that a cap stopped the run. The optimizer therefore records each refusal as a separate fact.
+Evaluation caps admit whole batches only; ``maximum_function_evaluations`` of
+:class:`~designoptpy.sso.models.CommonSsoOptions` states the rule. A cap can leave rows unused,
+so the optimizer records each refusal as a separate fact.
 
 A run can meet several stopping facts at once. The classification lists every fact in a fixed
 priority, and :func:`_primary_termination` selects the run status from them. The priority

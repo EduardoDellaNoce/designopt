@@ -964,8 +964,8 @@ class BayesianUncertaintyOptions:
     number_initial_evaluations : int, default=10
         Initial batch size without an initial model, at least 1.
     measure_choice : str or int, default="performance"
-        Measure selector of the model (see :mod:`designoptpy.surrogate.learning_boundaries`):
-        ``"performance"`` (or ``1``) or ``"physical-feasibility"`` (or ``2``). Stored in
+        Selects the performance or the physical feasibility measures of the model.
+        :mod:`designoptpy.surrogate.learning_boundaries` lists the accepted values. Stored in
         canonical form.
     initial_region_growth : float, default=0.1
         Finite fraction by which a supplied initial region grows, at least 0.
@@ -1213,8 +1213,8 @@ def train_bayesian_uncertainty(
     number_initial_evaluations : int, default=10
         Initial batch size without ``initial_model``, at least 1.
     measure_choice : str or int, default="performance"
-        Measure selector of the model (see :mod:`designoptpy.surrogate.learning_boundaries`):
-        ``"performance"`` (or ``1``) or ``"physical-feasibility"`` (or ``2``).
+        Selects the performance or the physical feasibility measures of the model.
+        :mod:`designoptpy.surrogate.learning_boundaries` lists the accepted values.
     initial_model : SurrogateModel or None, default=None
         Fitted model to resume with its training data. No initial designs are then sampled or
         evaluated. Its observations can lie outside ``design_space``. None fits a new model.

@@ -55,7 +55,10 @@ class XRayStoredBoxResult(ImmutableArrayRecord):
     options : BoxSsoOptions
         Effective options. Only the trimming order and orderer, the measure, the trimmer, the
         slack, the pass policy, the pass cap, and the performance scoring act on a stored
-        search. :attr:`XRayDomain.optimization_options` gives the stored-search defaults.
+        search. The search calls the measure once on ``initial_box`` with a usefulness fraction
+        of one. It calls the orderer and the trimmer only when ``initial_box`` holds a row that
+        is not valid; otherwise ``candidate_box`` is ``initial_box``.
+        :attr:`XRayDomain.optimization_options` gives the stored-search defaults.
     """
 
     candidate_box: Box
@@ -126,7 +129,8 @@ def trim_stored_box(
         Stored source and current limits. Only rows inside the design space set the initial
         box.
     options : BoxSsoOptions
-        Effective options; see :attr:`XRayStoredBoxResult.options` for the fields that act.
+        Effective options; see :attr:`XRayStoredBoxResult.options` for the fields that act and
+        when the callbacks run.
     rng : numpy.random.Generator
         Generator passed to the trimming orderer. The built-in orderer draws from it only for
         a random order.

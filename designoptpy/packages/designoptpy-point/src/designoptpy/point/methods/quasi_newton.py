@@ -26,7 +26,7 @@ projected-Newton step of Bertsekas. The full product ``-H @ g`` would instead ca
 gradient into the free coordinates through the off-diagonal curvature.
 
 The bound handling, the stationarity test, the stop rule, and the descent fallback are shared
-with the other gradient methods; :mod:`designoptpy.point.methods._gradient` explains them. The
+with the other gradient methods; :mod:`designoptpy.point.methods` explains them. The
 descent fallback keeps H unchanged.
 
 Examples

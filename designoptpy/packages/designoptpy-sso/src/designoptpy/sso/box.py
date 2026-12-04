@@ -1354,9 +1354,8 @@ def _apply_box_leanness(
 def _box_geometry_change(prior: Box, current: Box, domain: Box, options: BoxSsoOptions) -> float:
     """Return the exploration convergence metric between two accepted boxes.
 
-    Without ``options.geometry_change``, the metric is the largest endpoint change in unit
-    coordinates of ``domain`` (see :class:`BoxSsoOptions`). Otherwise it is
-    ``options.geometry_change(prior, current)``.
+    :class:`BoxSsoOptions` (field ``geometry_change``) defines the metric. ``domain`` gives the
+    unit coordinates of the default metric.
 
     Raises
     ------

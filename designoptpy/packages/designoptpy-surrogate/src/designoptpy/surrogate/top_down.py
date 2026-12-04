@@ -2297,8 +2297,8 @@ def train_top_down_mapping(
     number_initial_evaluations : int, default=10
         Positive number of initial designs. The evaluation budget can lower it.
     measure_choice : str or int, default="performance"
-        Measure selector of the model (see :mod:`designoptpy.surrogate.learning_boundaries`):
-        ``"performance"`` (or ``1``) or ``"physical-feasibility"`` (or ``2``). The result
+        Selects the performance or the physical feasibility measures of the model.
+        :mod:`designoptpy.surrogate.learning_boundaries` lists the accepted values. The result
         stores the canonical form.
     individual_limit_cadence : int, inf, or None, default=3
         Cadence of the split-limit rounds, as in :func:`train_top_down`.

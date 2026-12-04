@@ -29,8 +29,8 @@ evaluation budget
 accounting boundary
     The wrapper around every point solver call. It replaces the problem callbacks with counted
     callbacks, which count rows and batches and enforce the evaluation budget. After the solver
-    returns, it makes the final feasibility check of the returned design. The module
-    :mod:`designoptpy.point._accounting` describes the check.
+    returns, it makes the final feasibility check of the returned design; see "Final check"
+    below.
 merit
     The scalar that a solver minimizes, as :mod:`designoptpy.point.evaluation` defines it: the
     scalarized objective plus the configured constraint terms.
@@ -38,11 +38,8 @@ incumbent
     The best feasible design found so far.
 constraint witness
     The constraint values that a solver keeps for its returned design, normally observed in the
-    same batch as the accepted objective value. Under a finite evaluation budget, the final check
-    reads them, so the verdict describes the same observation as the reported objective and costs
-    no new row. A new query would cost budget, and a noisy or stateful callback could answer it
-    differently. Without a finite budget, the check makes a new query, except for the selected
-    row of a Bayesian or sampling result.
+    same batch as the accepted objective value. "Final check" below states when the check reads
+    them.
 retained history
     The iteration records that a result keeps. ``history_stride`` and ``history_limit`` thin
     them. ``n_iterations`` and the counts include every completed iteration, so thinning never
@@ -52,6 +49,51 @@ nondominated, archive
     :mod:`designoptpy.point.methods.pareto_search` defines dominance, with its
     ``front_tolerance`` margin. An archive is the stored set of feasible nondominated designs of
     a multiobjective run.
+
+Final check
+-----------
+After the solver returns a scalar result, the accounting boundary decides ``feasible`` for the
+returned design. It reads one observation of the constraints of that design, its constraint
+witness, so that the verdict and the reported objective describe the same observation. A
+feasible design must also lie inside the bounds and the integer domain. The boundary takes the
+first available source in this order:
+
+1. A Bayesian or sampling result names its returned observation with
+   ``selected_observation_index``; that constraint row decides, with or without a budget. A
+   sampling verdict also requires a finite objective. A Bayesian fresh final observation that
+   the budget denied leaves the verdict unavailable.
+2. Under a finite budget (a numeric ``total``), when a two-phase workflow returns a refinement
+   phase that solved a tightened problem, the verdict of that phase. Its own boundary judged the
+   design with one counted query of the original constraints, so a second query would only
+   spend budget.
+3. Under a finite budget, the record of the result: a one-row ``final_constraints``.
+4. Under a finite budget, the verified observations of the design from all batches, when they
+   all agree on one verdict. A verified observation is an objective batch with one output row
+   per design whose constraint rows were also observed, finite or not: a non-finite objective
+   value says nothing about the constraint rows. This rule matches the design by coordinates
+   only, so it cannot tell which observation the solver accepted. Conflicting verdicts come
+   only from a noisy or stateful callback; the rule then certifies nothing. Agreeing verdicts
+   are correct, but the reported objective can come from another observation of the design.
+5. Otherwise, a fresh counted constraint query at the design, when the problem has constraints
+   and the design lies inside the domain. For a noisy or stateful callback the query can
+   disagree with earlier observations. It costs one row per nonlinear callback, and each
+   callback reserves its own row, so the budget can deny the equality callback after the
+   inequality callback spent its row.
+
+Without a finite budget (no budget, or ``total=None``), only rules 1 and 5 apply, so an
+unlimited budget counts the same rows as no budget. Under a finite budget, rule 4 depends on the
+observations that exist, so a non-finite objective batch can add or remove the final query;
+the objective rows do not change. A workflow that solved a tightened problem (option
+``constraint_backoff``) skips rules 1, 3, and 4, because those records describe the tightened
+problem.
+
+The verdict sets ``feasible`` and ``success`` together. A converged result at an infeasible
+design gets INFEASIBLE in ``status`` and ``solver_status``, because the verdict describes the
+solver run; budget and stop statuses stay. A NaN objective marks a run without an evaluated
+design, for example after a denied initial batch: no query runs and ``feasible`` is None. When
+the budget denies the final query, the result keeps its design with ``feasible=None``,
+``success=False``, and status MAX_EVALUATIONS, and ``solver_status`` keeps the nominal
+termination.
 """
 
 from __future__ import annotations
@@ -142,7 +184,8 @@ class OptimizationStatus(StrEnum):
       test passed at an infeasible design.
     - UNBOUNDED: the objective decreases without bound.
     - NO_FEASIBLE_STEP: the method found no acceptable step before its stationarity test passed.
-      It does not prove that a nonlinear problem is infeasible.
+      Bayesian optimization also reports it when no unevaluated design was left to acquire. It
+      does not prove that a nonlinear problem is infeasible.
     - NO_REPRESENTABLE_PROGRESS: an accepted step could not change the design in float64
       arithmetic.
     - NUMERICAL_ERROR: a numerical operation failed, for example the step subproblem of SQP
@@ -657,7 +700,7 @@ class GradientIteration(IterationRecord):
         The line search along the direction from ``starting_point``.
     descent_fallback : bool
         True when the step used the descent fallback of
-        :mod:`designoptpy.point.methods._gradient`: the projected negative gradient in place of
+        :mod:`designoptpy.point.methods`: the projected negative gradient in place of
         the method direction. Trust region and Levenberg-Marquardt keep False.
     gradient_record : DerivativeResult | None
         Finite-difference record of ``gradient`` with ``retain_derivative_records=True``;

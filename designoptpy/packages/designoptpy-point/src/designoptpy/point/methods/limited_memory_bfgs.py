@@ -20,7 +20,7 @@ needs. So a curvature guard decides which pairs enter the memory.
 Bounds and failures change the memory:
 
 - The bound handling and the descent fallback are those of the other gradient methods
-  (:mod:`designoptpy.point.methods._gradient`). The descent fallback also clears the memory,
+  (:mod:`designoptpy.point.methods`). The descent fallback also clears the memory,
   because the stored pairs gave no usable direction. A two-loop direction that is not finite
   clears it too.
 - When a search with stored pairs fails, the solver clears the memory and retries once with the
@@ -108,7 +108,7 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         once.
     gradient_tolerance : float, default=1e-6
         Relative tolerance of the stationarity test, finite and at least 0 (see
-        :mod:`designoptpy.point.methods._gradient`).
+        :mod:`designoptpy.point.methods`).
     gradient_step : float | FloatArray, default=cbrt(eps)
         Finite-difference step of the gradient, positive and finite, one scalar or one value per
         design variable. The default, about ``6.1e-6``, balances the truncation

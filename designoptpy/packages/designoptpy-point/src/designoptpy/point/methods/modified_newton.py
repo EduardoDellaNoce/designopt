@@ -30,7 +30,7 @@ three-point gradient; :class:`~designoptpy.point.LocalOptions` (``hessian_step``
 solver reuses it.
 
 The bound handling, the stationarity test, the stop rule, and the descent fallback are shared
-with the other gradient methods; :mod:`designoptpy.point.methods._gradient` explains them.
+with the other gradient methods; :mod:`designoptpy.point.methods` explains them.
 
 Examples
 --------

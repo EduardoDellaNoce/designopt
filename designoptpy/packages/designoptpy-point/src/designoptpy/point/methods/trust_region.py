@@ -28,7 +28,7 @@ Bounds:
   it does not solve it exactly.
 
 The stationarity test is that of the other gradient methods
-(:mod:`designoptpy.point.methods._gradient`). The method tests it at the initial design and
+(:mod:`designoptpy.point.methods`). The method tests it at the initial design and
 after each accepted trial; it has no objective-change stop rule. The dense Hessian suits small
 or moderate numbers of variables.
 
@@ -105,7 +105,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
         Largest number of trials, rejected trials included, at least 0.
     gradient_tolerance : float, default=1e-6
         Relative tolerance of the stationarity test, finite and at least 0 (see
-        :mod:`designoptpy.point.methods._gradient`).
+        :mod:`designoptpy.point.methods`).
     gradient_step : float | FloatArray, default=cbrt(eps)
         Finite-difference step of the gradient, positive and finite, one scalar or one value per
         design variable. The default, about ``6.1e-6``, balances the truncation

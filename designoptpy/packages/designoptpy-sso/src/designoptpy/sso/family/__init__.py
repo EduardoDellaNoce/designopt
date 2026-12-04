@@ -13,8 +13,8 @@ Every workflow accepts regions that implement :class:`~designoptpy.sso.regions.b
 adapter can too. The :mod:`.common_design` module docstring explains why an empty intersection
 of the declared bounds and the membership boxes proves that a group is infeasible.
 
-A common-design search ends with one :class:`~designoptpy.sso.family.search_state.SearchOutcome`.
-Only a certified infeasibility prunes larger groups. Group bounds are outer envelopes: a point
+A common-design search ends with one :class:`~designoptpy.sso.family.search_state.SearchOutcome`,
+which states which outcomes prune larger groups. Group bounds are outer envelopes: a point
 inside an envelope can lie outside the shared intersection. None of the grouping or
 optimization methods guarantees a minimum cover or a global optimum.
 

@@ -613,6 +613,11 @@ class XRayController:
     Qt event loop applies background results on a timer; a caller without an event loop calls
     :meth:`poll_jobs`.
 
+    A controller keeps the source mode of its construction: a model source or stored data
+    (``domain.sample_data``). The two modes have different controls. If the domain later changes
+    between them, the public methods that evaluate, optimize, or edit inputs raise ValueError.
+    Create a new controller for the new source mode.
+
     Controllers use identity equality and hashing, so callback registries can hold weak references
     to these mutable owners without hashing their arrays or session fields.
     """
@@ -910,7 +915,8 @@ class XRayController:
         Raises
         ------
         ValueError
-            If the canvas size or resolution is not a positive finite number.
+            If the canvas size or resolution is not a positive finite number, or the source mode
+            changed; see :class:`XRayController`.
         RuntimeError
             If ``evaluate`` is true while a background job runs.
 
@@ -1273,6 +1279,8 @@ class XRayController:
 
         Raises
         ------
+        ValueError
+            If the source mode changed; see :class:`XRayController`.
         RuntimeError
             If a background job runs; see the module docstring.
 
@@ -1313,8 +1321,8 @@ class XRayController:
         TypeError
             If ``variable`` is not a non-Boolean integer.
         ValueError
-            If ``variable`` is outside the configured design dimensions, or the interval violates
-            the box constraints of the domain.
+            If ``variable`` is outside the configured design dimensions, the interval violates the
+            box constraints of the domain, or the source mode changed; see :class:`XRayController`.
         RuntimeError
             If a background job runs; see the module docstring.
         """
@@ -1342,7 +1350,8 @@ class XRayController:
             If ``variable`` is not a non-Boolean integer.
         ValueError
             If ``variable`` is outside the configured design dimensions, the new design space
-            excludes part of the solution box, or the bounds fail domain validation.
+            excludes part of the solution box, the bounds fail domain validation, or the source mode
+            changed; see :class:`XRayController`.
         RuntimeError
             If a background job runs; see the module docstring.
         """
@@ -1382,7 +1391,8 @@ class XRayController:
             If ``quantity`` is not a non-Boolean integer.
         ValueError
             If ``quantity`` does not identify a configured QoI, ``lower`` exceeds ``upper``, a limit
-            is otherwise invalid, or the evaluator has an ``evaluate`` method.
+            is otherwise invalid, the evaluator has an ``evaluate`` method, or the source mode
+            changed; see :class:`XRayController`.
         RuntimeError
             If a background job runs; see the module docstring.
         """
@@ -1415,7 +1425,8 @@ class XRayController:
         TypeError
             If ``quantity`` is not a non-Boolean integer or ``active`` is not Boolean.
         ValueError
-            If ``quantity`` is outside the configured requirements.
+            If ``quantity`` is outside the configured requirements, or the source mode changed; see
+            :class:`XRayController`.
         RuntimeError
             If a background job runs; see the module docstring.
         """
@@ -1447,7 +1458,8 @@ class XRayController:
         TypeError
             If ``parameter`` is not a non-Boolean integer.
         ValueError
-            If ``parameter`` is outside the configured records or ``value`` is not finite.
+            If ``parameter`` is outside the configured records, ``value`` is not finite, or the
+            source mode changed; see :class:`XRayController`.
         RuntimeError
             If a background job runs; see the module docstring.
         """

@@ -29,7 +29,7 @@ normalization, because the coefficient assumes that scale. Normalization rescale
 that the line search receives.
 
 The bound handling, the stationarity test, the stop rule, and the descent fallback are shared
-with the other gradient methods; :mod:`designoptpy.point.methods._gradient` explains them.
+with the other gradient methods; :mod:`designoptpy.point.methods` explains them.
 
 Examples
 --------

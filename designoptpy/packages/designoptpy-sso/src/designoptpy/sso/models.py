@@ -1194,11 +1194,10 @@ class BoxIterationRecord(SsoIterationRecord):
     interval_size_before_trim, interval_size_after_trim : FloatArray, shape (n_variables,)
         Candidate-box side lengths before or after trimming. Always recorded, unlike the boxes.
     geometry_change : float | None
-        Convergence metric that compared the accepted box before and after this batch: the
-        largest normalized endpoint change, or the value of
-        ``BoxSsoOptions.geometry_change``. ``None`` when no comparison ran: in consolidation,
-        for a rolled-back batch, and with ``fixed_exploration_iterations=True`` unless
-        ``save_geometry_change`` is True.
+        Convergence metric that compared the accepted box before and after this batch;
+        ``BoxSsoOptions.geometry_change`` defines the metric and when it runs. ``None`` when no
+        comparison ran: in consolidation, for a rolled-back batch, and when the metric does not
+        run.
     """
 
     box_before_trim: Box | None = None
@@ -1509,9 +1508,9 @@ class SsoTerminationReason(StrEnum):
     a lone ``iteration-limit`` as ``termination_reason``, because it says more than the end of a
     schedule. A diagnostic-only comparison under fixed iterations does not set this reason.
 
-    A phase admits a scheduled batch only when the whole batch fits every remaining cap.
-    Therefore up to one batch minus one row of a cap can stay unused. The row count alone
-    then does not show that the cap stopped the work; the refusal fact does.
+    Whole-batch admission (``maximum_function_evaluations`` of :class:`CommonSsoOptions`) can
+    leave part of a cap unused. The refusal fact, not the row count, shows that a cap stopped
+    the work.
     """
 
     NOT_RUN = "not-run"

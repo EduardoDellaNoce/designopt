@@ -689,7 +689,9 @@ def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
         if (axis.get_xlabel() in zoomed or axis.get_ylabel() in zoomed) and not (
             both and axis in equal
         ):
-            # One zoomed and one full variable have unrelated scales: equal scaling ends.
+            # A zoomed panel without equal scaling uses automatic scaling. An equal-scaled panel
+            # keeps equal scaling, because the guard above zooms it only together with every
+            # shown variable and with one window size.
             axis.set_aspect("auto")
         if axis.get_xlabel() in zoomed or axis.get_ylabel() in zoomed:
             x_window = zoomed.get(axis.get_xlabel(), axis.get_xlim())

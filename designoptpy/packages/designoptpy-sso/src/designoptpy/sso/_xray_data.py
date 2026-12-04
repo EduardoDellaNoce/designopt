@@ -5,16 +5,7 @@
 
 Stored observations replace sampling and model evaluation in a Box X-Ray session. Column names
 bind each numeric column to its design variable or quantity of interest, so the records of the
-domain can be reordered.
-
-Each stored array keeps its elements in an immutable Python ``bytes`` object. NumPy refuses to
-enable writes on such an array or on any view of it (``ValueError``). A read-only flag alone
-gives no such guarantee: the owner of ordinary array memory can enable writes, edit, and disable
-writes again. The immutable buffer lets the record compute one SHA-256 digest of its values at
-construction and declare it for freshness checks, so a check does not hash the stored rows
-again. A copy made by ``pickle`` or ``copy.deepcopy`` holds ordinary read-only arrays, so the
-record hashes the arrays of such a copy again at each check. Changes through Python internals,
-such as raw memory writes, are outside this contract.
+domain can be reordered. :class:`XRaySampleData` states the immutability and digest contract.
 """
 
 from __future__ import annotations
@@ -56,6 +47,16 @@ class XRaySampleData(ImmutableArrayRecord):
     ValueError
         If a matrix is empty or misaligned, a design coordinate is not finite, a measure is
         NaN, or the names are not unique and nonempty, one per column.
+
+    Notes
+    -----
+    A read-only flag alone does not make an array immutable: the owner of ordinary array memory
+    can enable writes, edit, and disable writes again. The immutable buffer lets the record
+    compute one SHA-256 digest of its values at construction and declare it in
+    :meth:`configuration_snapshot`, so a freshness check does not hash the stored rows again. A
+    copy made by ``pickle`` or ``copy.deepcopy`` holds ordinary read-only arrays, so each check
+    hashes the arrays of such a copy again. Changes through Python internals, such as raw memory
+    writes, are outside this contract.
     """
 
     design_samples: FloatArray
@@ -129,8 +130,8 @@ class XRaySampleData(ImmutableArrayRecord):
         -------
         tuple[Mapping[str, object], bool]
             ``(inputs, complete)``. ``inputs`` holds the row count, the column count of each
-            matrix, the column names, and the SHA-256 digest of the stored arrays (see the
-            module docstring). ``complete`` is True for this exact class; a subclass must
+            matrix, the column names, and the SHA-256 digest of the stored arrays (see
+            :class:`XRaySampleData`). ``complete`` is True for this exact class; a subclass must
             declare its added inputs to claim completeness.
         """
         arrays = (self.design_samples, self.performance_measures, self.physical_measures)
