@@ -117,6 +117,13 @@ def test_option_names_that_are_not_strings_raise_type_error(
             "startup_polynomial_degree",
         ),
         (lambda: ConsoleLogging(True), "severity_log_level"),
+        (lambda: ConsoleLogging(np.timedelta64(1, "ns")), "severity_log_level"),
+        (
+            lambda: derivative_with_low_pass_filter(
+                [0.0, 1.0, 2.0], [0.0, 1.0, 2.0], startup_polynomial_degree=np.timedelta64(1)
+            ),
+            "startup_polynomial_degree",
+        ),
     ],
 )
 def test_wrong_option_types_raise_type_error(operation: Callable[[], object], name: str) -> None:

@@ -65,8 +65,8 @@ def validate_integer(value: object, name: str, *, minimum: int | None = None) ->
     Raises
     ------
     TypeError
-        ``value`` is a bool, or it is not a Python or NumPy integer. A float such as ``3.0`` is the
-        wrong type, even when its value is a whole number.
+        ``value`` is a bool or a NumPy ``timedelta64``, or it is not a Python or NumPy integer. A
+        float such as ``3.0`` is the wrong type, even when its value is a whole number.
     ValueError
         ``value`` is an integer below ``minimum``.
 
@@ -89,7 +89,10 @@ def validate_integer(value: object, name: str, *, minimum: int | None = None) ->
         requirement = "a positive integer"
     else:
         requirement = f"an integer of at least {minimum}"
-    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+    # NumPy classifies timedelta64 as an integer type, but a duration is not a count.
+    if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(
+        value, (int, np.integer)
+    ):
         raise TypeError(f"{name} must be {requirement}; received {type(value).__name__}")
     integer = int(value)
     if minimum is not None and integer < minimum:

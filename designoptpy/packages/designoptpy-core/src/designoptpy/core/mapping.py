@@ -1403,6 +1403,33 @@ class ContinuousVariableMapping:
         object.__setattr__(self, "fixed_points", tuple(validated_fixed))
         object.__setattr__(self, "interpolation_options", dict(self.interpolation_options))
 
+    def __reduce__(
+        self,
+    ) -> tuple[
+        type[ContinuousVariableMapping],
+        tuple[
+            FunctionalDesignMapping | Callable[[FunctionalDesignBatch], object],
+            tuple[FloatArray, ...],
+            tuple[tuple[FloatArray, FloatArray], ...] | None,
+            InterpolatorFactory,
+            Mapping[str, object],
+        ],
+    ]:
+        """Rebuild this mapping through its constructor for pickle, ``copy``, and ``deepcopy``.
+
+        Notes
+        -----
+        Pickle restores NumPy arrays as writable arrays and does not call ``__post_init__``. The
+        constructor stores read-only copies again, so a restored node cannot change later.
+        """
+        return type(self), (
+            self.system_function,
+            self.parameter_points,
+            self.fixed_points,
+            self.interpolator_factory,
+            self.interpolation_options,
+        )
+
     @property
     def n_discrete_values(self) -> int:
         """Number of free nodal values of all functional variables: the design width."""

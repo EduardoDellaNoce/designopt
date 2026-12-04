@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import pickle
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -297,6 +298,17 @@ def test_continuous_mapping_keeps_its_validated_nodes() -> None:
     with pytest.raises(ValueError, match="read-only"):
         mapping.parameter_points[0][1] = 0.0
     assert_allclose(mapping.response(np.array([[0.0, 2.0]])).performance, [[1.0]], rtol=1e-12)
+
+
+def test_copied_continuous_mapping_keeps_read_only_nodes() -> None:
+    """A deep copy of a continuous mapping keeps read-only nodes, so its response cannot change."""
+    original = ContinuousVariableMapping(
+        lambda rows: np.array([[row[0](0.5)] for row in rows]), (np.array([0.0, 1.0]),)
+    )
+    restored = copy.deepcopy(original)
+    with pytest.raises(ValueError, match="read-only"):
+        restored.parameter_points[0][1] = 2.0
+    assert_allclose(restored.response(np.array([[0.0, 2.0]])).performance, [[1.0]], rtol=1e-12)
 
 
 def test_default_pchip_curves_equal_separate_constructions_bit_for_bit() -> None:
