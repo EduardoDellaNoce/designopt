@@ -564,11 +564,6 @@ pub enum FitFailureAction {
 pub enum HyperparameterTermination {
     /// No setting was optimized: the configured or data-based settings were used.
     Fixed,
-    /// A step-tolerance stop. The fitter does not report it: such a stop gives [`Self::OptimizerConverged`].
-    StepTolerance,
-    /// An iteration-limit stop. The fitter does not report it: such a stop gives
-    /// [`Self::OptimizerNonconvergence`].
-    IterationLimit,
     /// No start gave an accepted point, and at least one returned point failed its numerical likelihood check.
     NumericalFailure,
     /// At least one start gave an accepted point; the best one is used.
@@ -2020,14 +2015,12 @@ impl GaussianProcessSurrogate {
                         && matches!(error, DesignOptError::Numerical(_))
                         && !work.callback_error =>
                 {
-                    let kind = if work.termination
-                        == HyperparameterTermination::OptimizerNonconvergence
-                        || work.termination == HyperparameterTermination::IterationLimit
-                    {
-                        GaussianFitFailureKind::Convergence
-                    } else {
-                        GaussianFitFailureKind::Numerical
-                    };
+                    let kind =
+                        if work.termination == HyperparameterTermination::OptimizerNonconvergence {
+                            GaussianFitFailureKind::Convergence
+                        } else {
+                            GaussianFitFailureKind::Numerical
+                        };
                     let recovery = recovery_options(&options);
                     let mut recovery_callbacks = callbacks.clone();
                     recovery_callbacks.covariance = None;

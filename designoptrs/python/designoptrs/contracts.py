@@ -4900,7 +4900,7 @@ class GaussianProvenance(TypedDict):
     configured: GaussianProcessProvenance
     fitted: list[GaussianProcessProvenance] | None
 
-GaussianHyperparameterTermination: TypeAlias = Literal['fixed', 'step-tolerance', 'iteration-limit', 'numerical-failure', 'optimizer-converged', 'optimizer-nonconvergence']
+GaussianHyperparameterTermination: TypeAlias = Literal['fixed', 'numerical-failure', 'optimizer-converged', 'optimizer-nonconvergence']
 
 class GaussianFamilyScore(TypedDict):
     """Record one family's held-out loss and any fit failure."""
