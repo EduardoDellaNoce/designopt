@@ -236,9 +236,7 @@ def test_population_progress_swapped_selection_keeps_its_contour() -> None:
     axis = plotted.axes[0]
     assert (axis.get_xlabel(), axis.get_ylabel()) == ("$x_{2}$", "$x_{1}$")
     (contour,) = [
-        item
-        for item in axis.collections
-        if isinstance(item, QuadContourSet) and not item.filled
+        item for item in axis.collections if isinstance(item, QuadContourSet) and not item.filled
     ]
     lines = [path.vertices for path in contour.get_paths() if len(path.vertices) > 1]
     assert lines
