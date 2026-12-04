@@ -642,7 +642,8 @@ class SvmPartitionValidation(ImmutableArrayRecord):
 
     ``folds[i]`` is the zero-based fold of training row ``i``. As in k-fold validation,
     every row validates once. Cost: ``K * hyperparameter_trials`` SVC fits for ``K``
-    folds, plus the refits of the tied best pairs. A supplied partition draws no random numbers and cannot repartition.
+    folds, plus the refits of the tied best pairs. A supplied partition draws no random
+    numbers and cannot repartition.
 
     Attributes
     ----------
@@ -1074,8 +1075,9 @@ def _search_svc_hyperparameters(
     class prior of one half.
 
     All random draws occur before the trials and the scores are stored by trial index, so
-    the result does not depend on the worker count or the thread schedule. The libsvm fit releases the interpreter lock, so threads run fits in
-    parallel. Cost: ``F * trials`` SVC fits for ``F`` folds per partition.
+    the result does not depend on the worker count or the thread schedule. The libsvm fit
+    releases the interpreter lock, so threads run fits in parallel. Cost: ``F * trials``
+    SVC fits for ``F`` folds per partition.
     """
     from scipy.stats import loguniform
 
@@ -1176,7 +1178,7 @@ def _balanced_accuracy(
         false_rows = target.shape[0] - true_rows
         false_recall = np.count_nonzero(~predicted & ~target) / false_rows
         true_recall = np.count_nonzero(predicted & target) / true_rows
-        return 0.5 * (false_recall + true_recall)
+        return float(0.5 * (false_recall + true_recall))
     from sklearn.metrics import balanced_accuracy_score
 
     return float(balanced_accuracy_score(target, predicted, sample_weight=weights))
@@ -1235,9 +1237,7 @@ def _refit_tied_trials(
         accuracy = _balanced_accuracy(target, estimator.predict(standardized), weights)
         refits.append((int(trial), estimator, accuracy))
     best_accuracy = max(accuracy for _, _, accuracy in refits)
-    accurate = [
-        refit for refit in refits if refit[2] >= best_accuracy - _SVM_SCORE_TIE_TOLERANCE
-    ]
+    accurate = [refit for refit in refits if refit[2] >= best_accuracy - _SVM_SCORE_TIE_TOLERANCE]
     # max keeps the first of equal box constraints, so the earliest trial wins a full tie.
     return max(accurate, key=lambda refit: box_constraints[refit[0]])
 
@@ -1305,11 +1305,11 @@ def train_svm_classifier(
         Number of random ``(C, s)`` pairs of the two-class search, at least 1. A search
         makes ``F * hyperparameter_trials`` SVC fits, where ``F`` is the fold count of the
         partition (``F = 1`` for a holdout), plus one refit per tied best pair. The
-        defaults make at least 251 fits from five rows on. None fits once with ``C = 1`` and ``s = sqrt(d)``, or with the values in
-        ``two_class_options``. Tradeoff: the fixed fit is much faster but can classify
-        worse. A two-class fit whose smaller label has fewer than two rows also uses the
-        fixed values, because no partition can then keep both labels in every training
-        part.
+        defaults make at least 251 fits from five rows on. None fits once with ``C = 1``
+        and ``s = sqrt(d)``, or with the values in ``two_class_options``. Tradeoff: the
+        fixed fit is much faster but can classify worse. A two-class fit whose smaller
+        label has fewer than two rows also uses the fixed values, because no partition can
+        then keep both labels in every training part.
     rng : numpy.random.Generator, int, or None, default=None
         Source of the trial pairs and of the partition shuffles. None seeds a new
         generator with :data:`SVM_HYPERPARAMETER_SEED`, so repeated default fits select

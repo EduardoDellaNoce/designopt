@@ -287,8 +287,10 @@ def test_score_search_retains_infinite_selected_truth_and_metadata(
     assert result.tested_rows == 3
     assert np.isposinf(result.evaluated_score[~nonpositive]).all()
     record = result.iterations[0]
-    selected = record.performance if measure_choice == "performance" else record.physical_feasibility
-    other = record.physical_feasibility if measure_choice == "performance" else record.performance
+    if measure_choice == "performance":
+        selected, other = record.performance, record.physical_feasibility
+    else:
+        selected, other = record.physical_feasibility, record.performance
     assert selected is not None and selected.shape == (3, 1)
     assert other is not None and other.shape == (3, 2)
     assert np.isinf(selected).all()

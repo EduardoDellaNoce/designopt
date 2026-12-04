@@ -489,7 +489,9 @@ def test_two_class_svm_reports_misaligned_scores_with_the_alignment_message() ->
     estimator = ScriptedEstimator(np.ones(2), np.ones(1))
     classifier = SklearnSvmClassifier(estimator, np.array([[0.0], [1.0]]), np.array([False, True]))
     for query_method in (classifier.predict, classifier.decision_function):
-        with pytest.raises(ValueError, match="labels and decision scores must be finite and aligned"):
+        with pytest.raises(
+            ValueError, match="labels and decision scores must be finite and aligned"
+        ):
             query_method(np.array([[0.5]]))
 
 
