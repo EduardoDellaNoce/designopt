@@ -899,6 +899,8 @@ pub enum FamilyTermination {
     Cancelled,
     /// A requested verified witness was found before the full search schedule ended.
     WitnessFound,
+    /// Random grouping found no accepted sample in a remaining region within its attempts.
+    SamplingExhausted,
 }
 
 /// Actual work of one family operation, counted also when no history is kept.
@@ -2107,6 +2109,7 @@ fn stop_reason(termination: FamilyTermination) -> FamilyStopReason {
             FamilyStopReason::Completed
         }
         FamilyTermination::Cancelled => FamilyStopReason::Cancelled,
+        FamilyTermination::SamplingExhausted => FamilyStopReason::SamplingExhausted,
         _ => FamilyStopReason::EvaluationBudget,
     }
 }

@@ -125,7 +125,8 @@ impl SubproblemEvidence {
 
 /// Why a discrete family operation (an enumeration, a traversal, or a grouping) ended.
 ///
-/// The serialized names are `"completed"`, `"evaluation-budget"`, and `"cancelled"`.
+/// The serialized names are `"completed"`, `"evaluation-budget"`, `"cancelled"`, and
+/// `"sampling-exhausted"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FamilyStopReason {
     /// Every requested entry was processed. This does not prove global optimality.
@@ -134,6 +135,9 @@ pub enum FamilyStopReason {
     EvaluationBudget,
     /// A caller predicate stopped the operation.
     Cancelled,
+    /// Random grouping found no accepted sample in a remaining region. This proves nothing about the
+    /// unresolved variants.
+    SamplingExhausted,
 }
 
 /// Select the same ranking rule for retained witnesses and random sampled groups.
@@ -878,6 +882,7 @@ impl Serialize for FamilyStopReason {
             Self::Completed => "completed",
             Self::EvaluationBudget => "evaluation-budget",
             Self::Cancelled => "cancelled",
+            Self::SamplingExhausted => "sampling-exhausted",
         })
     }
 }

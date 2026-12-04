@@ -438,13 +438,14 @@ pub fn clique_policy_csv(records: &[CliquePolicyRecord]) -> String {
 
 // Printed result names and text helpers of the lessons.
 
-/// Return the printed name of a family stop reason: `"completed"`, `"evaluation-budget"`, or `"cancelled"`.
-/// The names equal the serialized names.
+/// Return the printed name of a family stop reason: `"completed"`, `"evaluation-budget"`, `"cancelled"`,
+/// or `"sampling-exhausted"`. The names equal the serialized names.
 pub fn stop_reason_name(reason: FamilyStopReason) -> &'static str {
     match reason {
         FamilyStopReason::Completed => "completed",
         FamilyStopReason::EvaluationBudget => "evaluation-budget",
         FamilyStopReason::Cancelled => "cancelled",
+        FamilyStopReason::SamplingExhausted => "sampling-exhausted",
     }
 }
 

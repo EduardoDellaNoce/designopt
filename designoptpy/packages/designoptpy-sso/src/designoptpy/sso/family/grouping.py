@@ -255,8 +255,9 @@ class RandomGroupingOptions:
     number_samples : int, default=10000
         Designs sampled per attempt, at least 1.
     maximum_sampling_attempts : int, default=5
-        Attempts per pass, at least 1. When no attempt gives a sample inside a remaining region,
-        the grouping raises ``RuntimeError``.
+        Attempts per pass, at least 1. When no attempt gives an accepted sample inside a
+        remaining region, the grouping returns the partial cover with the stop reason
+        ``"sampling-exhausted"``.
     cancellation : Callable[[], bool] | None, default=None
         Predicate checked before each attempt; ``True`` returns a partial cover. ``None``
         disables cancellation.
@@ -693,7 +694,9 @@ def random_compatible_groups(
     CliqueGroupingResult
         Cover with witnesses, common bounds, diagnostics, and ``stop_reason``, which is never
         ``"evaluation-budget"``. ``design_point_evaluations`` counts row-region classification
-        cells.
+        cells. When a pass ends without an accepted sample, the result keeps the accepted
+        groups, lists the other variants in ``unresolved_variants``, and reports
+        ``"sampling-exhausted"``.
 
     Raises
     ------
@@ -703,8 +706,6 @@ def random_compatible_groups(
         Region data, the sampler batch, a residual, ``sample_ranking``, or
         ``feasibility_tolerance`` is invalid, or a region accepts its witness outside its own
         membership box.
-    RuntimeError
-        No sample lies in a remaining region after all attempts.
     """
     sample_ranking = parse_choice(
         sample_ranking, ("worst-case", "cumulative"), name="sample_ranking"
@@ -833,9 +834,11 @@ def random_compatible_groups(
             selected_design = samples[selected_row].copy()
             break
         if selected_members is None or selected_design is None:
-            if stop_reason != "completed":
-                break
-            raise RuntimeError("random grouping did not find a sample in any remaining region")
+            # No attempt found an accepted sample in a remaining region. Keep the accepted groups
+            # and report the remaining variants as unresolved: a missed sample proves nothing.
+            if stop_reason == "completed":
+                stop_reason = "sampling-exhausted"
+            break
         # Every member accepts the witness inside its declared bounds, so the witness lies in
         # every member's declared bounds and membership box. A witness outside the common bounds
         # means that a region broke its own membership-box rule.

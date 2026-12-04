@@ -177,6 +177,43 @@ impl CandidateRegion for RejectingRegion {
     }
 }
 
+/// Exhausted random sampling returns the accepted groups and the unresolved variants.
+#[test]
+fn random_grouping_keeps_accepted_groups_when_sampling_is_exhausted()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let wide = BoundingBoxRegion::new(interval_box(0.0, 1.0)?)?;
+    let upper = BoundingBoxRegion::new(interval_box(0.5, 1.0)?)?;
+    // Rows at the envelope's lower corner: 0 in the first pass, 0.5 in the second.
+    let mut attempts = 0_usize;
+    let mut sampler = |envelope: &DesignBox, rows: usize, _rng: &mut dyn rand::RngCore| {
+        attempts += 1;
+        Ok(ndarray::Array2::from_elem((rows, 1), envelope.lower()[0]))
+    };
+    // The physical filter rejects every row above 0.2, so the second pass finds no accepted row.
+    let mut constraint = |design: ArrayView1<'_, f64>| Ok(vec![design[0] - 0.2]);
+    let result = random_compatible_groups(
+        &[&wide, &upper],
+        &RandomGroupingOptions {
+            number_samples: 2,
+            maximum_sampling_attempts: 2,
+            ..RandomGroupingOptions::default()
+        },
+        &mut ChaCha8Rng::seed_from_u64(7),
+        &mut RandomGroupingExecution {
+            constraint: Some(&mut constraint),
+            sampler: Some(&mut sampler),
+        },
+        None,
+    )?;
+    assert_eq!(attempts, 3);
+    assert_eq!(result.termination, FamilyTermination::SamplingExhausted);
+    assert_eq!(result.stop_reason, FamilyStopReason::SamplingExhausted);
+    assert_eq!(result.variant_indices, vec![0]);
+    assert_eq!(result.unresolved_variants, vec![1]);
+    assert_eq!(result.designs[0][0], 0.0);
+    Ok(())
+}
+
 /// Invalid known designs raise an input error also when the region bounds are disjoint.
 #[test]
 fn invalid_known_designs_raise_before_the_disjoint_bounds_return()
