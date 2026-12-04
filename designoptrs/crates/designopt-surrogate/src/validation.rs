@@ -492,7 +492,7 @@ impl ParallelModelCandidate {
 }
 
 /// Settings of [`select_model`] and [`select_model_parallel`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ModelSelectionOptions {
     /// Folds, weights, and workers. Default: [`ModelSelectionValidation::default`].
     pub validation: ModelSelectionValidation,
@@ -502,16 +502,6 @@ pub struct ModelSelectionOptions {
     /// Explicit fold plan over the accepted finite rows; it excludes `validation.partition`.
     /// Default: `None`, the folds of `validation`, each trained on all other rows.
     pub plan: Option<ValidationPlan>,
-}
-
-impl Default for ModelSelectionOptions {
-    fn default() -> Self {
-        Self {
-            validation: ModelSelectionValidation::default(),
-            output_weights: None,
-            plan: None,
-        }
-    }
 }
 
 /// Folds, weights, and workers of [`select_model`].
