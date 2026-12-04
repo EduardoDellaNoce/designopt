@@ -16,8 +16,10 @@ use crate::{
 /// Base step, before the optional scaling by the coordinate magnitude.
 ///
 /// An inferred step is `eps^(1/m)`, with `eps = f64::EPSILON`. For a stencil of `n` points, `m` is `n`, or
-/// `n + 1` when the moment of power `n` of the first-derivative weights cancels. This balances truncation and
-/// rounding errors.
+/// `n + 1` when the moment of power `n` of the derivative weights cancels. A Jacobian uses the first-derivative
+/// weights and a Hessian the second-derivative weights. For the derivative order `d`, the truncation error is
+/// proportional to `h^(m-d)` and the rounding error to `eps/h^d`, so this step balances the two. For the central
+/// stencil `[-1, 0, 1]`, it is `eps^(1/3)` for a Jacobian and `eps^(1/4)` for a Hessian.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StencilStepSize {
@@ -1195,7 +1197,11 @@ fn physical_steps(
             Array1::from_elem(samples.ncols(), 1e-4)
         }
         StencilStepSize::Default | StencilStepSize::Automatic => {
-            let weights = finite_differences_coefficients(relative, 1)?;
+            let derivative = match order {
+                DerivativeOrder::Jacobian => 1,
+                DerivativeOrder::Hessian => 2,
+            };
+            let weights = finite_differences_coefficients(relative, derivative)?;
             let mut degree = relative.len();
             let mut moment = 0.0;
             let mut magnitude = 0.0;

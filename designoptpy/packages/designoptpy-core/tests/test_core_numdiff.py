@@ -206,6 +206,15 @@ def test_hessian_of_a_quadratic_form() -> None:
     assert_allclose(result.gradient_values[:, 0], expected_gradient, atol=1e-8)
 
 
+def test_hessian_inferred_step_balances_second_derivative_rounding() -> None:
+    """An inferred Hessian step uses the second-derivative weights and stays accurate."""
+    result = hessian(lambda x: np.exp(x[:, 0] + 0.5 * x[:, 1]), [[1.0, 0.0]], step_size=None)
+    assert not isinstance(result, tuple)
+    expected = np.e * np.array([[1.0, 0.5], [0.5, 0.25]])
+    # A first-derivative step, epsilon**(1/3), gives relative errors near 1e-5 here.
+    assert_allclose(result.values[0, 0], expected, rtol=1e-7)
+
+
 def test_hessian_returns_analytic_result_for_each_tuple_output() -> None:
     """Each output of a tuple-valued function gets its own analytic Hessian."""
     result = hessian(
