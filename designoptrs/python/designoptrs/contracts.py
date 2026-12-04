@@ -3520,7 +3520,7 @@ class TrimmingProposal(TypedDict):
     """A complete removal mask and the cut that produced it."""
     removal: BooleanArray
     cut: PlanarCutTag | CornerCutTag
-FamilyTermination: TypeAlias = Literal['complete', 'assignment-limit', 'pattern-limit', 'common-design-limit', 'evaluation-limit', 'cancelled', 'witness-found']
+FamilyTermination: TypeAlias = Literal['complete', 'assignment-limit', 'pattern-limit', 'common-design-limit', 'evaluation-limit', 'cancelled', 'witness-found', 'sampling-exhausted']
 SearchOutcome: TypeAlias = Literal['feasible', 'certified-infeasible', 'search-miss']
 FamilyFinalStatus: TypeAlias = Literal['feasible', 'certified-infeasible', 'search-miss', 'empty-family']
 VariantScoreCallback: TypeAlias = Callable[[FloatArray, FloatArray], ArrayLike]
@@ -6357,7 +6357,7 @@ class XRayNumericChannelLayout(TypedDict):
     element_bytes: int
     dtype: str
 
-FamilyStopReason: TypeAlias = Literal['completed', 'evaluation-budget', 'cancelled']
+FamilyStopReason: TypeAlias = Literal['completed', 'evaluation-budget', 'cancelled', 'sampling-exhausted']
 SampleRanking: TypeAlias = Literal['worst-case', 'cumulative']
 FamilyRejectionReason: TypeAlias = Literal['invalid-design', 'bounds', 'nonfinite-linear-residual', 'linear-inequality', 'linear-equality', 'membership', 'invalid-nonlinear-residual', 'nonlinear-inequality', 'nonlinear-equality', 'invalid-cost']
 

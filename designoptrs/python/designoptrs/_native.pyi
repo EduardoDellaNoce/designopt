@@ -903,7 +903,7 @@ class CandidateRegion:
         """Return the planar or corner region with new cuts and new evidence."""
         ...
 
-    def updated(self, samples: ArrayLike, cuts: Sequence[tuple[ArrayLike, ArrayLike, ArrayLike]] | Sequence[tuple[ArrayLike, ArrayLike]], *, trial: bool=False, geometry_work: GeometryWorkPolicy | None=None) -> CandidateRegion:
+    def updated(self, samples: ArrayLike, cuts: Sequence[tuple[ArrayLike, ArrayLike, ArrayLike]] | Sequence[tuple[ArrayLike, ArrayLike]], *, trial: bool=False) -> CandidateRegion:
         """Return the planar or corner region with added cuts and evidence refreshed once."""
         ...
 
@@ -2844,7 +2844,7 @@ def score_threshold_decision(samples: ArrayLike, low_evaluation: DesignEvaluatio
     """Select the rows that need the detailed model: the rows with a low-fidelity score in an uncertainty band."""
     ...
 
-def region_trimming_candidates(samples: ArrayLike, target: int, keep: ArrayLike, *, kind: Literal['planar', 'corner-removal']='planar', options: PlanarTrimmingOptions | CornerTrimmingOptions | None=None, geometry_work: GeometryWorkPolicy | None=None) -> list[TrimmingProposal]:
+def region_trimming_candidates(samples: ArrayLike, target: int, keep: ArrayLike, *, kind: Literal['planar', 'corner-removal']='planar', options: PlanarTrimmingOptions | CornerTrimmingOptions | None=None) -> list[TrimmingProposal]:
     """Propose planar or corner cuts that remove a target row from finite evidence."""
     ...
 

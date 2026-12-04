@@ -620,7 +620,9 @@ class StoredProjectionEvaluation(ImmutableArrayRecord):
     The panel holds no row values of its own. Its properties select the rows of
     ``source_row_indices`` from the shared ``rows`` record, so the panels of one request store
     each observation once. The properties have the names and the meanings of the fields of
-    :class:`ProjectionEvaluation`, so a reader of one projection reads both kinds alike.
+    :class:`ProjectionEvaluation`. The panel has no ``performance_measure``,
+    ``physical_feasibility_measure``, or ``samples_are_projected``: its raw measures are in
+    :attr:`evaluation_metadata`, and its rows are always full-dimensional.
 
     Attributes
     ----------
@@ -706,21 +708,6 @@ class StoredProjectionEvaluation(ImmutableArrayRecord):
     def performance_active(self) -> BoolArray:
         """Read-only performance activation mask of ``rows``, one entry per performance column."""
         return self.rows.performance_active
-
-    @property
-    def performance_measure(self) -> None:
-        """Always None: the raw measures are in :attr:`evaluation_metadata`."""
-        return None
-
-    @property
-    def physical_feasibility_measure(self) -> None:
-        """Always None: the raw measures are in :attr:`evaluation_metadata`."""
-        return None
-
-    @property
-    def samples_are_projected(self) -> bool:
-        """Always False: a stored panel selects full-dimensional rows."""
-        return False
 
     @property
     def physical_feasibility_required(self) -> bool:
@@ -1196,8 +1183,8 @@ class BoxIterationRecord(SsoIterationRecord):
     geometry_change : float | None
         Convergence metric that compared the accepted box before and after this batch;
         ``BoxSsoOptions.geometry_change`` defines the metric and when it runs. ``None`` when no
-        comparison ran: in consolidation, for a rolled-back batch, and when the metric does not
-        run.
+        comparison ran: in consolidation, for a rolled-back batch, and for a batch that cannot
+        converge without ``save_geometry_change``.
     """
 
     box_before_trim: Box | None = None
@@ -1841,7 +1828,7 @@ class CommonSsoOptions:
         raw deficits, and also ``evaluation_metadata``.
     save_geometry_change : bool, default=False
         Compute and record the geometry comparison of every accepted exploration batch, also
-        under fixed iterations and, in component runs, for batches that cannot converge. Box
+        under fixed iterations and for batches that cannot converge. Box
         runs record it in ``BoxIterationRecord.geometry_change`` and component runs in
         ``ComponentIterationRecord.geometry_evidence``. It changes no decision. Tradeoff:
         component comparisons can solve linear programs or build corner partitions, so they
@@ -2260,10 +2247,11 @@ class BoxSsoOptions(CommonSsoOptions):
         Exploration convergence metric, called as ``geometry_change(previous, current)`` with
         the accepted box before and after one batch. It must return a finite nonnegative real
         scalar; box SSO raises ``ValueError`` otherwise. ``None`` uses the largest endpoint
-        change in unit coordinates of the design space. The metric runs for every accepted
-        exploration batch when ``fixed_exploration_iterations`` is False or
-        ``save_geometry_change`` is True. Pass extra settings with a closure or
-        :func:`functools.partial`.
+        change in unit coordinates of the design space. The metric runs for an accepted
+        exploration batch that can converge: ``fixed_exploration_iterations`` is False, the
+        trimming search completed, and the purity is at least ``exploration_purity``. It runs
+        for every accepted exploration batch when ``save_geometry_change`` is True. Pass extra
+        settings with a closure or :func:`functools.partial`.
     save_candidate_box_before_trim, save_candidate_box_after_trim : bool, default=False
         Keep ``BoxIterationRecord.box_before_trim`` or ``box_after_trim``.
 
@@ -2338,7 +2326,8 @@ class ComponentSsoOptions(CommonSsoOptions):
         reaches the cap, or its batch limit, raises ``SamplingLimitError``; component SSO then also
         stops with ``work-limit`` and keeps the completed iterations. ``None`` sets no cap.
     use_padding : bool, default=True
-        Use the padding rows in component trimming. False uses none.
+        Use the padding rows in component trimming. False uses none and draws no supplement
+        up to ``minimum_padding``.
     use_shape_samples_exploration, use_shape_samples_consolidation : bool, default=True
         Add shape rows to the trimming rows of the phase.
     shape_samples_useful_exploration, shape_samples_useful_consolidation : bool, default=False

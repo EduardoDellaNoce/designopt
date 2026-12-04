@@ -1010,14 +1010,19 @@ def optimize_components(
                 raw_padding > sampling_box_before.upper
             ):
                 raise ValueError("candidate_sampler padding_samples must lie inside sampling_box")
-            padding = _adjust_padding(
-                raw_padding,
-                sampling_box_before,
-                minimum_padding,
-                maximum_padding,
-                padding_sampler,
-                generator,
-                sampler_counts,
+            # Trimming uses padding only with use_padding, so no supplement is drawn without it.
+            padding = (
+                _adjust_padding(
+                    raw_padding,
+                    sampling_box_before,
+                    minimum_padding,
+                    maximum_padding,
+                    padding_sampler,
+                    generator,
+                    sampler_counts,
+                )
+                if config.use_padding
+                else raw_padding
             )
             generate_time = perf_counter() - start
             start = perf_counter()

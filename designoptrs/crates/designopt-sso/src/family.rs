@@ -899,6 +899,8 @@ pub enum FamilyTermination {
     Cancelled,
     /// A requested verified witness was found before the full search schedule ended.
     WitnessFound,
+    /// Random grouping found no accepted sample in a remaining region within its attempts.
+    SamplingExhausted,
 }
 
 /// Actual work of one family operation, counted also when no history is kept.
@@ -1841,8 +1843,9 @@ fn evaluate_trial(
 ///
 /// - `InvalidInput` for invalid options, a known design outside the box or of another width, or a
 ///   population size overflow.
-/// - `InvalidInput` for the method [`ContinuousSearchMethod::SequentialQuadraticProgramming`], after the
-///   starts are evaluated, when the box has a free coordinate and `maximum_iterations` is positive.
+/// - `InvalidInput` for the method [`ContinuousSearchMethod::SequentialQuadraticProgramming`], before
+///   any evaluation. This function has no raw residual channels; the high-level family subproblems run
+///   that method.
 /// - `Evaluation` when the evaluator returns a NaN value, a negative violation, or a feasible trial
 ///   without a finite cost and a zero violation. Evaluator errors propagate.
 pub fn search_bounded<R: Rng>(
@@ -1854,6 +1857,9 @@ pub fn search_bounded<R: Rng>(
     mut cancellation: Option<&mut dyn FnMut() -> bool>,
 ) -> Result<ContinuousSearchResult> {
     options.validate()?;
+    if options.method == ContinuousSearchMethod::SequentialQuadraticProgramming {
+        return Err(DesignOptError::InvalidInput("sequential quadratic programming requires the raw residual channels of a high-level family subproblem".into()));
+    }
     for design in known_designs {
         if design.len() != bounds.dimension()
             || design.iter().enumerate().any(|(i, value)| {
@@ -1898,7 +1904,7 @@ pub fn search_bounded<R: Rng>(
     }
     match options.method {
         ContinuousSearchMethod::SequentialQuadraticProgramming => {
-            return Err(DesignOptError::InvalidInput("sequential quadratic programming requires the raw residual channels of a high-level family subproblem".into()));
+            unreachable!("search_bounded rejects this method at entry")
         }
         ContinuousSearchMethod::DifferentialEvolution => {
             let size = options
@@ -2107,6 +2113,7 @@ fn stop_reason(termination: FamilyTermination) -> FamilyStopReason {
             FamilyStopReason::Completed
         }
         FamilyTermination::Cancelled => FamilyStopReason::Cancelled,
+        FamilyTermination::SamplingExhausted => FamilyStopReason::SamplingExhausted,
         _ => FamilyStopReason::EvaluationBudget,
     }
 }

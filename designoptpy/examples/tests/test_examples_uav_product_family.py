@@ -333,7 +333,7 @@ def test_memoized_common_design_returns_the_result_of_a_new_search() -> None:
 def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
     tiny_study: UavFamilyResult, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Shared step 6 answers keep every run and search no region subset twice."""
+    """Shared step 6 answers keep every run, search no subset twice, and evaluate less."""
     spaces = tiny_study.solution_spaces
     family = tiny_study.component_family
     assert spaces is not None and family is not None
@@ -391,6 +391,13 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
             first_count = first.diagnostics.common_design_evaluations
             assert second.diagnostics.common_design_evaluations <= first_count
             requested += first_count
+        np.testing.assert_array_equal(joint.finite_cost_assignments, alone.finite_cost_assignments)
+        # Both runs start with the all-shared and all-unshared assignments, so the second
+        # run reuses at least these answers.
+        assert (
+            joint.runs[1].diagnostics.assignment_evaluations
+            < alone.runs[1].diagnostics.assignment_evaluations
+        )
     # The second run reuses the answers of the first. Solved assignments alone also
     # cut searches, so only the subset record detects a subset searched again.
     assert 0 < len(searched_subsets) < requested
@@ -418,41 +425,6 @@ def test_solution_spaces_do_not_depend_on_the_worker_count(tiny_study: UavFamily
         np.testing.assert_array_equal(
             np.asarray(pooled.component.final_component_measure),
             np.asarray(serial.component.final_component_measure),
-        )
-
-
-def test_shared_metaheuristic_answers_keep_the_runs_and_cut_the_cost_solves(
-    tiny_study: UavFamilyResult,
-) -> None:
-    """Shared step 6 answers keep the selected assignments and costs with fewer evaluations."""
-    assert tiny_study.solution_spaces is not None and tiny_study.component_family is not None
-    regions = [
-        tuple(candidate_regions(space.component)[index] for space in tiny_study.solution_spaces)
-        for index in range(len(QUADROTOR_COMPONENTS))
-    ]
-    studies = [
-        metaheuristic_study(
-            tiny_study.problem,
-            regions,
-            tiny_study.component_family,
-            replace(_TINY_STUDY, number_metaheuristic_runs=2, share_metaheuristic_answers=share),
-            4,
-        )
-        for share in (False, True)
-    ]
-    independent, shared = studies
-    for alone, together in zip(independent, shared, strict=True):
-        for first, reused in zip(alone.runs, together.runs, strict=True):
-            assert reused.candidate.assignment == first.candidate.assignment
-            assert reused.candidate.optimization.cost == first.candidate.optimization.cost
-        np.testing.assert_array_equal(
-            together.finite_cost_assignments, alone.finite_cost_assignments
-        )
-        # Both runs start with the all-shared and all-unshared assignments, so the second
-        # run reuses at least these answers.
-        assert (
-            together.runs[1].diagnostics.assignment_evaluations
-            < alone.runs[1].diagnostics.assignment_evaluations
         )
 
 

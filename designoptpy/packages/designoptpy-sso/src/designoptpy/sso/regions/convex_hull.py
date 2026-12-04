@@ -329,10 +329,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
     fast_trial_membership : bool, default=False
         False gives every trial of component trimming and component leanness the full trial
         update, so membership and availability are exact. True lets both searches first ask
-        :meth:`shortcut_trial_membership` (see the module docstring). Tradeoff: on the
-        ``component_hull_4d`` benchmark (component SSO of two 2-D hulls), the run is about 3.3
-        times as fast with the same regions, but a search can report complete where full
-        trials would report it incomplete, and leanness can select other cuts. It suits
+        :meth:`shortcut_trial_membership` (see the module docstring). Tradeoff: the run is
+        faster, but a search can report complete where full trials would report it incomplete,
+        and leanness can select other cuts. It suits
         well-scaled hulls in few dimensions with many trimming passes. Keep it off when a
         complete-search signal must be exact.
     keep_only_defining_evidence : bool, default=False
@@ -1164,7 +1163,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         Each vertex moves away from the vertex centroid, in unit coordinates of ``bounds``, and
         stops at the first domain face. The new hull is fitted to the original and the moved
-        vertices only, so it contains the prior hull. A pending box moves each face outward by
+        vertices only, so it contains the prior hull. It keeps the class and the configuration
+        of this region. A pending box moves each face outward by
         ``growth_rate`` times the domain width, clipped to the domain
         (:func:`~designoptpy.core.geometry.grow_box`), and stays pending without a corner fit.
         An uninitialized region is the whole domain and is returned unchanged.
@@ -1206,7 +1206,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         steps = face_limited_steps(coordinates, unit, growth_rate)
         expanded = self.bounds.interpolate(np.clip(coordinates + steps[:, None] * unit, 0.0, 1.0))
         expanded = np.unique(np.vstack((self.vertices, expanded)), axis=0)
-        return ConvexHullRegion.fit(
+        return type(self).fit(
             self.bounds,
             expanded,
             np.ones(expanded.shape[0], dtype=bool),
@@ -1218,4 +1218,5 @@ class ConvexHullRegion(ImmutableArrayRecord):
             compute_variant_score=self.compute_variant_score,
             variant_score_policy=self.variant_score_policy,
             fast_trial_membership=self.fast_trial_membership,
+            keep_only_defining_evidence=self.keep_only_defining_evidence,
         )

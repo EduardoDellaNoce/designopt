@@ -67,6 +67,25 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The Box X-Ray workbook accepts the `reuse_unchanged_projections` and `batch_across_pairs` rows
   in Other Options. `source_workbook` stays reader-assigned.
 - The X-Ray legend keeps one entry per requirement when two requirements share a violation text.
+- `ComponentSsoOptions(use_padding=False)` draws no padding supplement up to `minimum_padding`.
+- `CompensationEvaluator` raises ValueError when `a_space_distance_metric` returns a NaN,
+  infinite, or negative distance.
+- An `AnalyticalRegion` without a score function or a box check scores every row `-inf`.
+- `ConvexHullRegion.expanded` keeps the subclass and `keep_only_defining_evidence`.
+- `corner_cut_candidates` rejects a `slack` outside [0, 1] with ValueError.
+- In the cut ranking of component trimming, `"NumberInsideNotExclude"` counts the rows inside the
+  product, as in the pass chooser. The new `"NumberNotExclude"` counts them per component. The
+  default ranking is unchanged.
+- `estimate_solution_space_purity` renames `adaptive_batch_size` to `need_sized_proposals`.
+- `StoredProjectionEvaluation` has no `performance_measure`, `physical_feasibility_measure`, or
+  `samples_are_projected` properties.
+- `restricted_assignment_schemes` returns the empty partition for zero variants.
+- Box SSO computes `geometry_change` only for an exploration batch that can converge, unless
+  `save_geometry_change` is True. The record field is None more often.
+- `find_common_design` checks `known_designs` before it returns for disjoint region bounds.
+- `random_compatible_groups` returns the accepted groups with the new stop reason
+  `"sampling-exhausted"` when the sampler finds no new group, instead of raising RuntimeError.
+- `CommonalityValidationResult.stop_reason` is typed `Literal["completed", "evaluation-budget"]`.
 
 ## 0.1.0 - 2026-11-30
 

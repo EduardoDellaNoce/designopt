@@ -795,8 +795,9 @@ pub struct RandomGroupingOptions {
     /// Positive row count of one sampling batch. More rows find small shared regions more often, at a
     /// proportional classification cost. Default: `10_000`.
     pub number_samples: usize,
-    /// Positive number of sampling batches for each remaining variant set. When no batch has a row inside
-    /// a remaining region, the call fails. Default: `5`.
+    /// Positive number of sampling batches for each remaining variant set. When no batch has an accepted row
+    /// inside a remaining region, the call returns a partial cover with
+    /// [`FamilyTermination::SamplingExhausted`]. Default: `5`.
     pub maximum_sampling_attempts: usize,
     /// Rank of the rows with the same maximum coverage and the same membership pattern.
     /// Default: [`SampleRanking::WorstCase`].
@@ -849,8 +850,12 @@ pub struct RandomGroupingExecution<'a> {
 ///
 /// - `InvalidInput` for an invalid tolerance or invalid options, regions of different dimensions, or a
 ///   sampler output of another shape or outside the envelope.
-/// - `Evaluation` for an invalid region classification, a NaN physical residual, or when
-///   `maximum_sampling_attempts` batches give no row inside a remaining region. Callback errors propagate.
+/// - `Evaluation` for an invalid region classification or a NaN physical residual. Callback errors
+///   propagate.
+///
+/// When `maximum_sampling_attempts` batches give no accepted row inside a remaining region, the call
+/// returns the accepted groups, the other variants as unresolved, and
+/// [`FamilyTermination::SamplingExhausted`].
 pub fn random_compatible_groups<R: Rng>(
     regions: &[&dyn CandidateRegion],
     options: &RandomGroupingOptions,
@@ -1044,10 +1049,11 @@ pub fn random_compatible_groups<R: Rng>(
                 break;
             }
         }
+        // No attempt found an accepted row in a remaining region. Keep the accepted groups and leave
+        // the remaining variants unresolved: a missed sample proves nothing.
         let Some((members, result)) = found else {
-            return Err(DesignOptError::Evaluation(
-                "random grouping did not find a sample in any remaining region".into(),
-            ));
+            termination = FamilyTermination::SamplingExhausted;
+            break 'cover;
         };
         for &member in &members {
             labels[member] = Some(accepted.len());

@@ -57,6 +57,7 @@ from designoptpy.core.arrays import (
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.regions import region_limit_line_search, select_max_distance
+from designoptpy.core.sampling import _adaptive_batch_rows
 from designoptpy.core.validation import validate_integer
 
 from .base import (
@@ -293,24 +294,6 @@ def _sample_from_method(
     if np.any(points < box.lower) or np.any(points > box.upper):
         raise ValueError("sampler samples must lie within the proposal box")
     return points
-
-
-def _adaptive_batch_rows(need: int, full: int, tested: int, accepted: int) -> int:
-    """Return the size of a later batch under ``adaptive_batch_size``.
-
-    The size is ``ceil(need * tested / accepted)``, the proposals expected to fill the
-    ``need`` at the acceptance fraction ``accepted / tested`` of the request so far, clipped
-    to ``[1, full]``. ``full`` is the size of the first batch. Without an accepted proposal,
-    the size is ``full``.
-
-    Notes
-    -----
-    A batch of this size fills the need in about half of the cases, so few rows follow the
-    last needed accepted row. The integer form avoids rounding of the fraction.
-    """
-    if accepted == 0:
-        return full
-    return max(1, min(full, -(-need * tested // accepted)))
 
 
 def sample_all_feasible(

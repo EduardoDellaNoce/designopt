@@ -1603,9 +1603,10 @@ def _minimum_distance_path(
     ValueError
         For nonempty ``samples``: if ``maximum_initial_points`` is not a positive integer,
         ``number_initial_points`` is neither a positive integer nor None, the number of starts
-        exceeds ``maximum_initial_points``, or
+        exceeds ``maximum_initial_points``,
         :func:`designoptpy.core.regions.prepare_distance_metric` rejects the metric options,
-        including singular or ill-conditioned estimated statistics.
+        including singular or ill-conditioned estimated statistics, or the metric returns a
+        distance that is NaN, infinite, or negative.
     """
 
     number_samples = samples.shape[0]
@@ -1624,7 +1625,7 @@ def _minimum_distance_path(
         or not isinstance(number_initial_points, int)
         or number_initial_points <= 0
     ):
-        raise ValueError("a_space_order_starts must be a positive integer or None")
+        raise ValueError("number_initial_points must be a positive integer or None")
     number_initial_points = min(number_initial_points, number_samples)
     if number_initial_points > maximum_initial_points:
         raise ValueError(
@@ -1663,8 +1664,16 @@ def _minimum_distance_path(
                 if distance_matrix is None
                 else distance_matrix[current].copy()
             )
-            current_distances[~remaining] = np.inf
-            candidate = int(np.argmin(current_distances))
+            # Select only from unvisited rows. A NaN, infinite, or negative distance has no
+            # order, so it cannot decide the nearest row.
+            unvisited = np.flatnonzero(remaining)
+            steps = current_distances[unvisited]
+            if not np.all(np.isfinite(steps)) or np.any(steps < 0.0):
+                raise ValueError(
+                    f"distance metric {getattr(metric, '__name__', metric)!r} returned a "
+                    "distance that is not finite and nonnegative"
+                )
+            candidate = int(unvisited[np.argmin(steps)])
             distances.append(float(current_distances[candidate]))
             order.append(candidate)
             remaining[candidate] = False
@@ -1862,7 +1871,8 @@ class CompensationEvaluator:
         full-design bounds exist, else the range of the batch rows and the initial cached rows. A
         box dimension with equal bounds adds no distance. False uses physical coordinates.
     a_space_distance_metric : str or callable, default="euclidean"
-        Metric of :func:`scipy.spatial.distance.cdist`.
+        Metric of :func:`scipy.spatial.distance.cdist`. A NaN, infinite, or negative distance in
+        the visit path raises ``ValueError``.
     a_space_distance_options : Mapping[str, object], default={}
         Keyword arguments of the metric, copied at construction. A supplied V or VI applies to the
         coordinates that the distance uses, so to unit coordinates with normalization. A missing V

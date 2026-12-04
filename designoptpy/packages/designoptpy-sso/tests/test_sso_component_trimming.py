@@ -34,7 +34,6 @@ from designoptpy.sso import (
     PlanarRegion,
     PlanarTrimmingOptions,
     RegionClassification,
-    RegionDefinition,
     RegionQuery,
     TrimmingPasses,
     balanced_component_choice,
@@ -293,6 +292,14 @@ def test_trimming_reports_step_times_that_fit_in_the_call() -> None:
     assert all(step >= 0.0 for step in steps)
     assert result.timings.propose > 0.0
     assert sum(steps) <= elapsed
+
+
+def test_cut_ranking_names_separate_product_and_component_nonexcluded_counts() -> None:
+    """Cut ranking reads NumberInsideNotExclude per product and NumberNotExclude per component."""
+    diagnostic = CutDiagnostics(0, None, 2, 0, 1, 5, (1.0, 1.0), component_nonexcluded_inside=3)
+    criteria = ("NumberInsideNotExclude", "NumberNotExclude")
+    assert preserve_viable_cut_cost(diagnostic, selection_criteria=criteria) == (5.0, 3.0)
+    assert balanced_component_choice(diagnostic, selection_criteria=criteria) == (5.0, 3.0)
 
 
 def test_component_chooser_uses_final_counts_independently_of_cut_history() -> None:
@@ -1179,16 +1186,6 @@ def test_bounded_trim_search_reports_incompleteness() -> None:
     assert not component.search_complete and component.residual_exclusions == 1
 
 
-def _defined(box: Box, cuts: tuple[PlanarCut, ...] = ()) -> PlanarRegion:
-    """Return a planar region whose definition holds the box endpoints as inside rows."""
-    return PlanarRegion(
-        box,
-        cuts=cuts,
-        sampling_bounds=box,
-        definition=RegionDefinition(box.as_array(), np.ones(2, dtype=bool)),
-    )
-
-
 class _UnavailableTrialRegion(PlanarRegion):
     """Controlled region with available proposal masks and unavailable individual trials."""
 
@@ -1643,7 +1640,6 @@ def test_no_safe_cut_applies_no_trimming() -> None:
     refreshed = trimmed[0]
     np.testing.assert_allclose(refreshed.bounds.as_array(), [[0.0], [1.0]], atol=1e-12)
     assert refreshed.definition is not None
-    assert refreshed.definition is not None
     for point in ([0.2], [0.5], [0.8]):
         matching = np.all(
             np.isclose(refreshed.definition.samples, point, rtol=0, atol=1e-12), axis=1
@@ -1739,7 +1735,6 @@ def test_empty_order_retains_observed_geometry_and_ingests_evidence() -> None:
     )
     refreshed = trimmed[0]
     np.testing.assert_allclose(refreshed.bounds.as_array(), [[0.0], [1.0]], atol=1e-12)
-    assert refreshed.definition is not None
     assert refreshed.definition is not None
     for point in ([0.2], [0.8]):
         matching = np.all(

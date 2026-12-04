@@ -113,7 +113,7 @@ class AllBadEvaluator:
         )
 
 
-def test_box_optimizer_reproducible_and_typed() -> None:
+def test_box_optimizer_repeats_seeded_runs_and_aligns_saved_rows() -> None:
     """Seeded runs repeat, and saved designs, deficits, and labels align row by row."""
     domain = Box(np.full(2, -1.0), np.ones(2))
     options = BoxSsoOptions(
@@ -578,6 +578,36 @@ def test_saved_geometry_change_is_recorded_under_fixed_iterations() -> None:
         assert len(result.iterations) == 2
         assert result.candidate_box.lower[0] == pytest.approx(0.2, abs=1e-12)
         assert result.candidate_box.upper[0] == pytest.approx(0.8, abs=1e-12)
+
+
+@pytest.mark.parametrize("save", [False, True])
+def test_geometry_change_skips_a_batch_that_cannot_converge(save: bool) -> None:
+    """A batch below the exploration purity runs the metric only with ``save_geometry_change``."""
+    calls: list[tuple[Box, Box]] = []
+
+    def metric(previous: Box, current: Box) -> float:
+        """Record the call and return no change."""
+        calls.append((previous, current))
+        return 0.0
+
+    result = optimize_box(
+        ThresholdEvaluator(),
+        Box([0.3], [0.7]),
+        Box([0.0], [1.0]),
+        options=BoxSsoOptions(
+            number_samples=2,
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=0,
+            fixed_exploration_iterations=False,
+            sampler=_fixed_sampler([[0.4], [0.6]]),
+            geometry_change=metric,
+            save_geometry_change=save,
+        ),
+        rng=0,
+    )
+    # One of the two rows is good, so the purity 0.5 is below the exploration purity 0.95.
+    assert len(calls) == int(save)
+    assert (result.iterations[0].geometry_change is not None) is save
 
 
 def test_budget_does_not_evaluate_a_partial_final_batch() -> None:

@@ -151,7 +151,8 @@ class AnalyticalRegion(ImmutableArrayRecord):
         RegionClassification
             Inclusive membership and one score per row. With the box check, the score is the
             larger of the analytical score and the box score. Without a score function, it is
-            the box score. Without both, every row is inside and every score is NaN.
+            the box score. Without both, every row is inside with the score ``-inf``: no bound can
+            be violated.
 
         Raises
         ------
@@ -168,8 +169,9 @@ class AnalyticalRegion(ImmutableArrayRecord):
 
         points = _points(samples, self.bounds.dimension)
         if self.score_function is None:
-            # No function means no score of its own. The box score replaces NaN below.
-            score = np.full(points.shape[0], np.nan)
+            # No function means no constraint, so no bound can be violated. The box score
+            # replaces -inf below when the box check is on.
+            score = np.full(points.shape[0], -np.inf)
             inside = np.ones(points.shape[0], dtype=bool)
         else:
             raw = np.asarray(self.score_function(points, *self.score_parameters))

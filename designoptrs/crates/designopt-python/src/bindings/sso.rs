@@ -399,6 +399,7 @@ pub(super) fn options_to_python<'py>(
     trimming.set_item("slack", options.trimming.slack)?;
     trimming.set_item("maximum_passes", options.trimming.maximum_passes)?;
     trimming.set_item("passes", options.trimming.passes.as_str())?;
+    trimming.set_item("workers", options.trimming.workers.get())?;
     item.set_item("trimming", trimming)?;
     item.set_item("apply_leanness", options.apply_leanness.as_str())?;
     item.set_item("retain_history", options.retain_history)?;

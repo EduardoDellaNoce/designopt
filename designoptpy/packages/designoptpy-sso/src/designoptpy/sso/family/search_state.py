@@ -37,8 +37,9 @@ type VariantConstraint = Callable[..., object]
 type FamilyConstraint = Callable[..., object]
 type PatternKey = tuple[int, ...]
 # One completion vocabulary for the family searches: the run finished, the evaluation budget
-# stopped it, or the caller's cancellation predicate stopped it.
-type FamilyStopReason = Literal["completed", "evaluation-budget", "cancelled"]
+# stopped it, the caller's cancellation predicate stopped it, or random grouping found no
+# accepted sample in a remaining region.
+type FamilyStopReason = Literal["completed", "evaluation-budget", "cancelled", "sampling-exhausted"]
 # Outcome of the assignment that a metaheuristic family search selected: the vocabulary of
 # SearchOutcome, plus the family without product variants.
 type FamilyFinalStatus = Literal["feasible", "certified-infeasible", "search-miss", "empty-family"]
@@ -890,10 +891,12 @@ class CliqueGroupingResult(ImmutableArrayRecord):
         Original variant index of each assignment entry. ``None`` maps all entries in input order.
     unresolved_variants : tuple[int, ...]
         Supplied variants without a verified group witness.
-    stop_reason : {"completed", "evaluation-budget", "cancelled"}
-        ``"completed"`` when the search covered every variant. ``"evaluation-budget"`` or
-        ``"cancelled"`` after a stop: the cover is then partial, and ``unresolved_variants``
-        lists the other variants. In :func:`~designoptpy.sso.family.clique_compatible_groups`,
+    stop_reason : {"completed", "evaluation-budget", "cancelled", "sampling-exhausted"}
+        ``"completed"`` when the search covered every variant. ``"evaluation-budget"``,
+        ``"cancelled"``, or ``"sampling-exhausted"`` after a stop: the cover is then partial, and
+        ``unresolved_variants`` lists the other variants. ``"sampling-exhausted"`` means that
+        random grouping found no accepted sample in a remaining region; it proves nothing about
+        those variants. In :func:`~designoptpy.sso.family.clique_compatible_groups`,
         ``"cancelled"`` also covers a cancelled common-design search
         (``CommonDesignOptions.cancellation``, or a finder result with the reason
         ``"cancelled"``).
@@ -969,8 +972,8 @@ class CommonalityValidationResult(ImmutableArrayRecord):
     complete : bool
         Whether every requested pattern check ran. It describes the requested work, not
         feasibility.
-    stop_reason : str
-        ``"completed"`` or ``"evaluation-budget"``.
+    stop_reason : {"completed", "evaluation-budget"}
+        Whether the requested checks finished or the evaluation budget ended them.
     number_evaluations : int
         Explicit pattern checks, one common-design search each.
     number_pruned : int
@@ -989,7 +992,7 @@ class CommonalityValidationResult(ImmutableArrayRecord):
     failed_patterns: NDArray[np.bool_]
     unresolved_patterns: NDArray[np.bool_]
     complete: bool
-    stop_reason: str
+    stop_reason: Literal["completed", "evaluation-budget"]
     number_evaluations: int
     number_pruned: int
     next_pattern: NDArray[np.bool_]

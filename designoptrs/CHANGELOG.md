@@ -50,6 +50,18 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The Python `XRayDomain` constructor names the variables `x1`, `x2`, ... (was `x0`, `x1`, ...),
   as `XRayDomain.from_stored_data` does.
 - `designopt_xray` exports `BundleEvidence`, the return type of `XRaySession::bundle_evidence`.
+- `restricted_assignment_schemes` returns the empty partition for zero variants.
+- Box SSO computes the geometry change only for an exploration batch that can converge, unless
+  `save_geometry_change` is set. The record field is `None` more often.
+- The common-design search checks the known designs before it returns for disjoint region bounds.
+- Random grouping returns the accepted groups with the new `FamilyTermination::SamplingExhausted`
+  and `FamilyStopReason::SamplingExhausted` (`"sampling-exhausted"`) when the sampler finds no new
+  group, instead of an error.
+- `BatchMetricSeries::run_status` is a required `BatchRunStatus` (box or component termination).
+- `search_bounded` rejects sequential quadratic programming before it calls the evaluator.
+- Python `box_sso_defaults` includes `trimming.workers`.
+- Python `CandidateRegion.updated` and `region_trimming_candidates` have no `geometry_work`
+  argument.
 
 ## 0.1.0 - 2026-11-30
 

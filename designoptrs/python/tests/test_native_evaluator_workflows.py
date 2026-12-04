@@ -86,6 +86,7 @@ class NativeEvaluatorBehavior(unittest.TestCase):
         defaults = box_sso_defaults()
         for key in ("requirement_space", "trimming_order", "apply_leanness", "growth_adaptation"):
             self.assertNotIn("_", defaults[key])
+        self.assertEqual(defaults["trimming"]["workers"], 1)
         bounds = DesignBox([0.0], [1.0])
         optimize_box(negative_model, bounds, bounds, options={
             "number_samples": 2, "maximum_iterations": 1,
@@ -93,6 +94,7 @@ class NativeEvaluatorBehavior(unittest.TestCase):
             "trimming_order": defaults["trimming_order"],
             "apply_leanness": defaults["apply_leanness"],
             "growth_adaptation": defaults["growth_adaptation"],
+            "trimming": defaults["trimming"],
         })
         components = component_sso_defaults()
         self.assertEqual(components["trimming"]["passes"], "reduced")

@@ -549,10 +549,17 @@ def test_describe_geometry_returns_the_normalized_comparison_description(
             assert actual is not None
             assert not actual.flags.writeable
             np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-12)
+
+
+def test_geometry_change_between_a_box_and_a_triangle_is_their_largest_vertex_distance() -> None:
+    """The geometry change of a box and a triangle is their largest vertex distance."""
     # The box corner (0.75, 0.75) and each triangle vertex lie at infinity-norm distance 0.25
     # from the other set, so the change is 0.25.
     assert geometry_change(_CENTER_BOX, _TRIANGLE) == pytest.approx(0.25, abs=1e-9)
-    # An analytical region has no description.
+
+
+def test_describe_geometry_rejects_an_analytical_region() -> None:
+    """An analytical region has no geometry description."""
     with pytest.raises(ValueError, match="unsupported candidate geometry description"):
         describe_geometry(AnalyticalRegion(Box([0.0], [1.0])))
 

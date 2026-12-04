@@ -29,7 +29,7 @@ from designoptpy.sso import (
 )
 from designoptpy.sso.regions import GeometryUnavailableError, GeometryWorkPolicy, geometry_is_subset
 from designoptpy.sso.regions._planar_geometry import unit_directions
-from designoptpy.sso.regions.corner import _corner_removed_rows, _exact_corner_measure
+from designoptpy.sso.regions.corner import _corner_removed_rows
 from designoptpy.sso.regions.geometry import geometry_change_evidence
 
 
@@ -714,11 +714,14 @@ def test_corner_growth_scales_by_a_tiny_domain_width() -> None:
 
 
 def test_corner_measure_falls_back_when_cell_arithmetic_underflows() -> None:
-    """The exact corner measure is unavailable when the product of cell widths underflows."""
+    """The corner measure falls back to sampling when the product of cell widths underflows."""
     domain = Box([0.0, 0.0], [1e-200, 1e-200])
     cut = CornerCut([0.5e-200, 0.5e-200], [True, True])
     region = CornerRemovalRegion(domain, cuts=(cut,), sampling_bounds=domain)
-    assert _exact_corner_measure(domain, region.cuts, 100_000) is None
+    estimate = region.estimate_measure(32)
+    assert estimate.sample_count == 32
+    assert estimate.evaluations == 32
+    assert estimate.accepted_count is not None
 
 
 @pytest.mark.parametrize("region_type", [PlanarRegion, CornerRemovalRegion])
