@@ -112,8 +112,8 @@ fn section_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<SectionPlotO
 /// Returns: an `SvgPlot`. `plotted` counts the training points over all panels; `skipped` is 0.
 ///
 /// Raises:
-/// - `ValueError`: invalid options or arrays, before the first call; an unknown option ("unknown
-///   section plot option: <name>"); or an unknown key in a reply mapping.
+/// - `ValueError`: invalid options or arrays, before the first call; an unknown option
+///   (`unknown section plot option: <name>`); or an unknown key in a reply mapping.
 /// - `TypeError`: `predict` is not callable, or it returns another kind or a non-real array.
 /// - `RuntimeError`: a malformed prediction (not two-dimensional, not finite, or not one row per
 ///   query design and one column per measure).
@@ -278,8 +278,8 @@ fn progress_figure<'py>(py: Python<'py>, figure: ProgressFigure) -> PyResult<Bou
 /// Returns: a list of `{iteration, measure_index, model_available, plot}` mappings.
 ///
 /// Raises:
-/// - `ValueError`: invalid options or inputs, before any prediction, or an unknown key ("unknown
-///   progress plot option: <name>").
+/// - `ValueError`: invalid options or inputs, before any prediction, or an unknown key
+///   (`unknown progress plot option: <name>`).
 /// - `TypeError`: a `predict` that is not callable.
 /// - `RuntimeError`: a malformed prediction.
 ///
@@ -441,8 +441,8 @@ fn metrics_view((r_squared, rmse): &(Array1<f64>, Array1<f64>)) -> RegressionMet
 /// markers (a row or residual that is not finite).
 ///
 /// Raises:
-/// - `ValueError`: a shape, count, or layout error, or an unknown key ("unknown cross-validation
-///   plot option: <name>").
+/// - `ValueError`: a shape, count, or layout error, or an unknown key
+///   (`unknown cross-validation plot option: <name>`).
 /// - `TypeError`: a metrics value that is not a mapping.
 #[pyfunction(name = "cross_validation_svg", signature = (true_measures, predictions, fold_index, metrics, fold_metrics, *, options=None))]
 fn py_cross_validation_svg(

@@ -38,7 +38,11 @@
 //!
 //! OpenDocument: the package is a ZIP archive. Its member `mimetype` names the media type,
 //! `META-INF/manifest.xml` lists the members and any encryption, `content.xml` holds the sheets and the automatic
-//! styles, and the optional `styles.xml` holds the common styles. The checks, in order:
+//! styles, and the optional `styles.xml` holds the common styles. Step 1 below checks the archive and its
+//! members first; it parses the manifest, so the XML rules of step 2 apply to the manifest in this step. Then a
+//! streaming scan of each part applies steps 2 to 6 together, piece by piece in document order, so the first
+//! violation in the part is reported, whether it is an XML error or a sheet, position, extent, or text error.
+//! The checks:
 //!
 //! 1. Archive. The ZIP rules of [`ZipLimits`] apply, and every entry expands within `zip.max_entry_bytes` and
 //!    `zip.max_total_bytes`. Bytes that are not a readable ZIP archive give

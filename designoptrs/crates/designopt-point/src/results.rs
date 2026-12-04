@@ -39,7 +39,9 @@ pub enum OptimizationStatus {
     Infeasible,
     /// The method established an improving ray without a finite objective lower bound.
     Unbounded,
-    /// The line-search policy selected no usable feasible step.
+    /// No usable feasible step remained before the stationarity test passed, for example after a
+    /// rejected line search, at the radius or damping limit, or for an infeasible subproblem. In
+    /// Bayesian optimization, the acquisition returned no unevaluated design.
     NoFeasibleStep,
     /// The selected nonstationary step cannot change the stored coordinates.
     NoRepresentableProgress,

@@ -257,7 +257,7 @@ pub(crate) fn frame_geometry(
 /// `k`. `plot.width` and `plot.height` set the size of each panel, `plot.max_points` bounds the
 /// drawn records, and a nonempty `plot.title` replaces the generated title. Each panel names and
 /// limits its own axes, so the axis labels and limits, `color_label`, and `equal_aspect` of `plot`
-/// have no effect.
+/// have no effect. The [crate docs](crate) state the rules that all progress views share.
 ///
 /// # Panels
 ///
@@ -298,7 +298,7 @@ pub(crate) fn frame_geometry(
 /// - `options` fail [`GradientProgressOptions::validate`], or the names list has the wrong length;
 /// - `frame` is not below the step count;
 /// - the drawn records exceed `plot.max_points`;
-/// - `plot` fails [`PlotOptions::validate`].
+/// - `plot` fails [`PlotOptions::validate`], or `plot.x_scale` or `plot.y_scale` is not linear.
 pub fn gradient_progress_svg(
     data: &GradientProgressData<'_>,
     frame: Option<usize>,

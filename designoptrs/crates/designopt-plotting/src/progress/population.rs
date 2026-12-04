@@ -217,7 +217,7 @@ struct PanelPlan {
 /// `k`. `plot.width` and `plot.height` set the size of one panel cell, `plot.max_points` bounds the
 /// drawn members, and a nonempty `plot.title` replaces the generated title. Each panel names and
 /// limits its own axes, so the axis labels and limits, `color_label`, and `equal_aspect` of `plot`
-/// have no effect.
+/// have no effect. The [crate docs](crate) state the rules that all progress views share.
 ///
 /// # Panels
 ///
@@ -241,7 +241,7 @@ struct PanelPlan {
 /// display range, to 1.2 times that span, with the equal-scale rule of the stage views. It marks
 /// each member outside a zoom window with a grey edge triangle and adds the title line "axes zoomed
 /// to the designs in {names} (not the bounds)", with ", {m} markers outside the views in total
-/// (grey triangles at the edges)" and ", some panels not to scale" as they apply. Such a static
+/// (grey triangles at the edges)" when `m > 0`. Such a static
 /// view is taller than the frames by its caption lines.
 ///
 /// # Counts

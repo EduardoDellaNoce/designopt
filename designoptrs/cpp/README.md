@@ -71,7 +71,7 @@ A C++ exception means that the call itself failed, for example with invalid inpu
 | Generated functions and classes, such as `sample_box`, `optimize_box`, `DesignBox`, `Surrogate` | `operations.hpp` | Typed calls. Named arguments use `kw("seed", 3)`. |
 | `call("exact.native.name", args)`, `new_object`, `Object::method` | `designopt.hpp` | Every native operation, also one that the generator could not name. |
 | `LBFGS` | `solvers.hpp` | Repeated limited-memory BFGS solves with one set of options. |
-| `describe()`, `diagnostics()` | `designopt.hpp` | The registry with signatures, defaults, and documentation, and the native handle counters. |
+| `describe()`, `diagnostics()` | `designopt.hpp` | The registry with signatures, defaults, and documentation, and the native counters: leaked and live handles, caught panics, and callback failures. |
 
 Generated comments keep the exact native name and its documentation.
 Read the documentation of an operation before you choose its options: each operation owns its input domains and defaults.

@@ -12,23 +12,10 @@ pub(crate) const NONE_COLOR_MESSAGE: &str =
 
 /// Convert one color text to red, green, and blue channels in `[0, 1]`.
 ///
-/// The function removes the surrounding white space and tries these rules in order.
-/// The first rule that matches gives the color or the error.
-///
-/// 1. Hexadecimal rule: an optional `#`, then a nonzero multiple of three hexadecimal digits in any letter case.
-///    Each channel takes one third of the digits. Its value is `int(digits, 16) / (16^width - 1)`, where `width`
-///    is the digit count of one channel. So `abc`, `bad`, `123456`, and `#123456789` are hexadecimal colors.
-/// 2. Cycle rule: `C` followed by one or more ASCII digits selects color `n mod 10` of the default Matplotlib
-///    property cycle, the ten Tableau colors (`C0` is `#1f77b4`).
-/// 3. `none` in any ASCII letter case is an input error, because it would draw nothing.
-/// 4. Name rule: a name of the Matplotlib color table (1,163 names: CSS4 and base names, `tab:` names, and `xkcd:`
-///    names). The lookup is exact first. A text of more than one character is then looked up in lowercase, so long
-///    names ignore letter case. A one-character text must be one of the lowercase codes `b`, `c`, `g`, `k`, `m`,
-///    `r`, `w`, or `y`.
-/// 5. `#` followed by four or eight hexadecimal digits (`#rgba`, `#rrggbbaa`): the red, green, and blue part.
-///    The opacity digits are ignored.
-/// 6. Gray level: a decimal number text `v` in `[0, 1]` gives `(v, v, v)`.
-/// 7. Any other text is an input error.
+/// The function applies the color text rules of the [`crate::workbook`] module docs, in their order.
+/// The value of a hexadecimal channel is `int(digits, 16) / (16^width - 1)`, where `width` is the digit count of
+/// one channel. The color table holds 1,163 names: CSS4 and base names, `tab:` names, and `xkcd:` names. The
+/// lookup is exact first, then in lowercase for a text of more than one character.
 ///
 /// Output: exact `f64` channels: `byte / 255` for table names and `#` forms with two digits per channel,
 /// `digit / 15` for `#rgba`, and the correctly rounded quotient of the hexadecimal rule.
@@ -41,9 +28,8 @@ pub(crate) const NONE_COLOR_MESSAGE: &str =
 ///
 /// # Notes
 ///
-/// The workbook color format sends the text to a hexadecimal decoder before the Matplotlib `to_rgb` rules.
-/// `C` is a hexadecimal digit, so a `C<n>` text whose length is a multiple of three, such as `C13`, is a
-/// hexadecimal color, and `C3` is a cycle color. The cycle rule always uses the default Matplotlib cycle, not an
+/// The workbook color format sends the text to a hexadecimal decoder before the Matplotlib `to_rgb` rules, so
+/// `C` counts as a hexadecimal digit first. The cycle rule always uses the default Matplotlib cycle, not an
 /// active Matplotlib style. The gray level uses `f64::from_str`, which rejects digit separators such as `0.2_5` and
 /// non-ASCII digits.
 pub(crate) fn color_from_text(text: &str) -> Result<[f64; 3]> {

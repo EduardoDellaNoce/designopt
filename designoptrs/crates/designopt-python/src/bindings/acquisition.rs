@@ -130,7 +130,8 @@ fn gaussian_straddle_acquisition<'py>(
 /// The improvement is `I = s * (mean - best) - exploration`, with `s = -1` for "minimize" and `+1` for
 /// "maximize". The score is `I * Phi(I / sd) + sd * phi(I / sd)`, clipped at zero; a zero deviation gives
 /// `max(I, 0)`. `output` is a zero-based column, `best` is finite, and `exploration` is a finite nonnegative
-/// margin in response units. Raises `ValueError` for invalid inputs or a prediction without deviation.
+/// margin in response units. Raises `ValueError` for invalid inputs or a prediction without deviation, and
+/// `RuntimeError` when a score is not finite.
 #[pyfunction]
 #[pyo3(signature=(prediction, output, best, *, exploration=0.0, direction="minimize"))]
 fn expected_improvement<'py>(
@@ -155,7 +156,8 @@ fn expected_improvement<'py>(
 /// Return the probability that each prediction row improves on `best` by more than `exploration`.
 ///
 /// The score is `Phi(I / sd)` with the improvement `I` of `expected_improvement`. A zero deviation gives 1
-/// for `I > 0` and 0 otherwise. The parameters and errors are those of `expected_improvement`.
+/// for `I > 0` and 0 otherwise. The parameters are those of `expected_improvement`. Raises `ValueError` for
+/// invalid inputs or a prediction without deviation.
 #[pyfunction]
 #[pyo3(signature=(prediction, output, best, *, exploration=0.0, direction="minimize"))]
 fn probability_of_improvement<'py>(
@@ -181,7 +183,7 @@ fn probability_of_improvement<'py>(
 ///
 /// `s = -1` for "minimize" and `+1` for "maximize", so a larger score is better in both directions.
 /// `factor` is a finite deviation multiplier in `[0, inf)`. Raises `ValueError` for invalid inputs or a
-/// prediction without deviation.
+/// prediction without deviation, and `RuntimeError` when a score is not finite.
 #[pyfunction]
 #[pyo3(signature=(prediction, output, *, factor=1.0, direction="minimize"))]
 fn confidence_bound<'py>(

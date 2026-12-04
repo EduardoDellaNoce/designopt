@@ -191,7 +191,7 @@ pub fn expected_improvement(
 ///
 /// # Errors
 ///
-/// The errors of [`expected_improvement`].
+/// [`DesignOptError::InvalidInput`] for the invalid inputs of [`expected_improvement`].
 pub fn probability_of_improvement(
     prediction: &Prediction,
     output: usize,

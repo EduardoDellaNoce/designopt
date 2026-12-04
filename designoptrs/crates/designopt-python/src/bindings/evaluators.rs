@@ -625,6 +625,10 @@ impl PyNativeEvaluator {
     /// dicts hold the options of `measure_to_deficit`. Without a predictor, the group repeats its `*_default`
     /// deficits; without a default, the group has zero requirements. A `*_range` (`PredictionRange`) gives the
     /// trusted designs; a row outside it gets the deficit +inf. The default trusts every design.
+    /// `retain_diagnostics=True` keeps the evidence of the last successful call in `diagnostics`: the keys
+    /// `performance_measure` and `physical_feasibility_measure` (+inf for a skipped prediction),
+    /// `performance_prediction_range_valid` and `physical_prediction_range_valid` (None without a model or
+    /// range), and `elapsed_seconds`. With the default False, `diagnostics` is None.
     #[staticmethod]
     #[pyo3(signature = (performance=None, physical=None, *, performance_default=None, physical_default=None, performance_conversion=None, physical_conversion=None, performance_range=None, physical_range=None, retain_diagnostics=false))]
     #[allow(
@@ -838,7 +842,8 @@ impl PyNativeEvaluator {
         })
     }
 
-    /// Return a copy of the diagnostics of the last call, or None before the first call and for plain leaves.
+    /// Return a copy of the diagnostics of the last call, or None before the first call, for plain leaves, and
+    /// for an evaluator that retains no diagnostics.
     #[getter]
     fn diagnostics(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         self.inner.diagnostics(py)

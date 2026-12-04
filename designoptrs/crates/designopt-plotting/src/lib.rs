@@ -10,6 +10,15 @@
 //! viewer. [`animation`] writes numbered SVG frame sequences and, with the `gif-export` feature,
 //! GIF files. [`FigureFormat`] names the saved figure formats; with the `figure-export` feature,
 //! `FigureExporter` writes PNG copies of SVG figures.
+//!
+//! The five optimization progress views ([`gradient_progress_svg`], [`line_search_progress_svg`],
+//! [`constraint_progress_svg`], [`objective_progress_svg`], and [`population_progress_svg`]) share
+//! these rules. The animation frames of one data record share their SVG width, height, and axis
+//! limits. Each view chooses the axis scale of each panel from the whole
+//! record, so the static view and every frame keep one scale. A caller scale in [`PlotOptions`]
+//! that is not linear is an input error. Each data group of a panel carries a kebab-case `class`
+//! attribute that names its legend role, such as `feasible-design` or `gradient-arrow`, so readers
+//! and tests find the marks without colors. Legend symbols carry no role class.
 
 #![doc = include_str!("../README.md")]
 
@@ -758,7 +767,8 @@ pub struct SvgPlot {
     /// the culled back faces of [`SvgPlot::hidden_back_faces`], which belong to drawn surfaces.
     pub plotted: usize,
     /// Number of items omitted because a required numerical value was not finite, or was zero or
-    /// negative on a logarithmic axis.
+    /// negative on a logarithmic axis. A figure can still draw such an item as reference geometry
+    /// without the missing value, as [`truss_diagnostic_svg`] does.
     pub skipped: usize,
     /// Number of surface triangles that `plotted` counts but the document does not write: back
     /// faces of closed translucent surfaces, which nearer front faces of the same surfaces always

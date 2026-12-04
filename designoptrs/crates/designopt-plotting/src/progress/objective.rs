@@ -353,6 +353,7 @@ pub(crate) fn objective_scales(
 /// `plot.height` set the size of one panel cell, `plot.max_points` bounds the drawn records, and a
 /// nonempty `plot.title` replaces the generated title. Each panel names, limits, and scales its own
 /// axes, so the axis labels and limits, `color_label`, and `equal_aspect` of `plot` have no effect.
+/// The [crate docs](crate) state the rules that all progress views share.
 ///
 /// # Panels
 ///

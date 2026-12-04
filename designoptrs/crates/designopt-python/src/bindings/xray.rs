@@ -416,7 +416,9 @@ impl PyXRayDomain {
     ///   200-pass cap when none are configured.
     /// - `seed` (int): seed of the random row order. Default 0.
     /// - `measure`, `ordering`, `trimmer` (callable or None): custom strategies with the protocols
-    ///   of `optimize_box`. Default None, the built-in strategy.
+    ///   of `optimize_box`. Default None, the built-in strategy. When every trim row is valid,
+    ///   `ordering` and `trimmer` are not called, and `measure` is called once, with
+    ///   `fraction=1.0`, for the valid-row extent.
     ///
     /// Returns a dictionary: `candidate_box` and `initial_box` (`DesignBox`), `number_stored_rows`,
     /// `total_valid_rows`, `number_valid_rows`, `number_other_rows`, `trimming_complete`,
@@ -448,7 +450,7 @@ impl PyXRayDomain {
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 
-    /// The planned work as the dictionary of `work_plan_to_python`. A model plan applies the row
+    /// The planned work as a `designoptrs.XRayWorkPlan` dictionary. A model plan applies the row
     /// cap; stored observations do not.
     #[getter]
     fn work_plan<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -1199,8 +1201,7 @@ pub(super) fn stored_box_to_python<'py>(
 ///   `trim_box` result keys.
 ///
 /// A missing strategy keeps the built-in one, so no strategy gives the result of the plain trim.
-/// When every trim row is valid, `ordering` and `trimmer` are not called, and `measure` is called
-/// once, with `fraction=1.0`, for the valid-row extent. A value that is not callable raises
+/// `XRayDomain.trim_stored_box` states when each strategy runs. A value that is not callable raises
 /// `TypeError` before any trim work. A custom measure without a custom trimmer needs one trimming
 /// worker (`ValueError` otherwise), because it runs on the calling thread. The first exception of a
 /// strategy is raised unchanged; native checks of the replies raise `ValueError`.

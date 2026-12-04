@@ -212,7 +212,8 @@ fn phase_marker(category: &str) -> (Shape, [u8; 3]) {
 /// draws trial `j`, and an animation of a trace uses the slider label "trial". `plot.width` and
 /// `plot.height` set the panel size, `plot.max_points` bounds the drawn records, and a nonempty
 /// `plot.title` sets the figure title. The view names and limits its own axes, so the axis labels
-/// and limits, `color_label`, and `equal_aspect` of `plot` have no effect.
+/// and limits, `color_label`, and `equal_aspect` of `plot` have no effect. The
+/// [crate docs](crate) state the rules that all progress views share.
 ///
 /// # Panel
 ///
@@ -250,7 +251,7 @@ fn phase_marker(category: &str) -> (Shape, [u8; 3]) {
 /// - a phase name is too long or holds characters that XML forbids;
 /// - `frame` is not below the trial count;
 /// - the drawn records exceed `plot.max_points`;
-/// - `plot` fails [`PlotOptions::validate`].
+/// - `plot` fails [`PlotOptions::validate`], or `plot.x_scale` or `plot.y_scale` is not linear.
 pub fn line_search_progress_svg(
     trace: &LineSearchTrace<'_>,
     curve: Option<&[f64]>,

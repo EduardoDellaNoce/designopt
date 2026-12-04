@@ -40,7 +40,9 @@ pub enum ErrorKind {
     Evaluation = 4,
     /// An input or output operation failed.
     Io = 5,
-    /// A host callback failed. The message is the message of the first host failure of the call.
+    /// A host callback failed. The error of the outer operation has the message of the first host
+    /// failure of the call. A later [`CallbackCell::call`](crate::CallbackCell::call) in the same
+    /// call does not reach the host and has the fixed message "host callback already failed".
     CallbackFailed = 6,
     /// The operation, class, member, family, or probe service is not registered, or a native
     /// value has no bridge form.

@@ -11,7 +11,12 @@ use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-pyo3::create_exception!(designoptrs, TrussDesignRejected, PyRuntimeError);
+pyo3::create_exception!(
+    designoptrs,
+    TrussDesignRejected,
+    PyRuntimeError,
+    "Raised when a truss design has no accepted mechanical response: a mechanism, an unresolved bar length, a stiffness that rounding decides, or failed equilibrium."
+);
 
 /// Map a truss error: invalid input to `ValueError`, arithmetic to `RuntimeError`, and design
 /// rejection to `TrussDesignRejected`.

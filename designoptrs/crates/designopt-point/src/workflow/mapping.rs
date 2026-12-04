@@ -192,7 +192,7 @@ impl MappedOptions {
 /// Options of `optimize_quantities_of_interest`.
 #[derive(Clone, Debug, Default)]
 pub struct QuantityOptions {
-    /// Shared mapped-workflow options.
+    /// Shared mapped-workflow options. Default: the [`MappedOptions`] defaults.
     pub mapped: MappedOptions,
     /// Finite nonnegative residual allowance of the noisy final check. `None` uses the tolerance
     /// of the solver verdict: the `constraint_tolerance` that a Bayesian record states, else the
@@ -206,7 +206,7 @@ pub struct QuantityOptions {
 /// Options of `optimize_quantities_of_interest_pareto`.
 #[derive(Clone, Debug, Default)]
 pub struct ParetoQuantityOptions {
-    /// Shared mapped-workflow options.
+    /// Shared mapped-workflow options. Default: the [`MappedOptions`] defaults.
     pub mapped: MappedOptions,
     /// Finite nonnegative residual allowance of the noisy archive check. `None` uses
     /// `DEFAULT_CONSTRAINT_TOLERANCE`. Default: `None`.
@@ -218,7 +218,7 @@ pub struct ParetoQuantityOptions {
 /// Options of `optimize_performance_score`.
 #[derive(Clone, Debug)]
 pub struct PerformanceScoreOptions {
-    /// Shared mapped-workflow options.
+    /// Shared mapped-workflow options. Default: the [`MappedOptions`] defaults.
     pub mapped: MappedOptions,
     /// Positive finite weight of each performance deficit: one value, or one per requirement.
     /// Default: `[1.0]`.

@@ -222,7 +222,8 @@ impl LeastSquaresOptions {
 /// Configure Gauss-Newton directions and Armijo backtracking.
 #[derive(Clone, Debug)]
 pub struct GaussNewtonOptions {
-    /// Common residual, derivative, budget, and diagnostic controls.
+    /// Common residual, derivative, budget, and diagnostic controls. Default: the
+    /// [`LeastSquaresOptions`] defaults.
     pub common: LeastSquaresOptions,
     /// Maximum backtracking contractions after the initial full trial. Default: `30`.
     pub max_backtracks: usize,
@@ -273,7 +274,8 @@ impl GaussNewtonOptions {
 /// Damping penalizes step length. Large damping shortens uncertain linearized steps.
 #[derive(Clone, Debug)]
 pub struct LevenbergMarquardtOptions {
-    /// Common residual, derivative, budget, and diagnostic controls.
+    /// Common residual, derivative, budget, and diagnostic controls. Default: the
+    /// [`LeastSquaresOptions`] defaults.
     pub common: LeastSquaresOptions,
     /// Finite initial coefficient of the squared-step penalty, at least `minimum_damping`.
     /// Default: `1e-3`.

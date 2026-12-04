@@ -515,7 +515,8 @@ pub enum DifferentialCrossover {
 /// Options of [`differential_evolution`].
 #[derive(Debug, Clone)]
 pub struct DifferentialEvolutionOptions {
-    /// Shared population options. At least four members are required.
+    /// Shared population options. At least four members are required. Default: the
+    /// [`PopulationOptions`] defaults.
     pub population: PopulationOptions,
     /// Scale `F` of the difference vector, in `(0, 2]`. Default: `0.8`.
     pub mutation_factor: f64,
@@ -1381,7 +1382,8 @@ pub enum GeneticMutation {
 /// Options of [`genetic_algorithm`].
 #[derive(Debug, Clone)]
 pub struct GeneticAlgorithmOptions {
-    /// Shared population options. At least one member is required.
+    /// Shared population options. At least one member is required. Default: the
+    /// [`PopulationOptions`] defaults.
     pub population: PopulationOptions,
     /// Crossover probability per parent pair, in `[0, 1]`. Default: `1.0`.
     pub crossover_rate: f64,

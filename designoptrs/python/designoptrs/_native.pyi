@@ -1074,7 +1074,7 @@ class NativeEvaluator:
 
     @property
     def diagnostics(self) -> MultiFidelityDiagnostics | CompensationDiagnostics | FastForwardDiagnostics | None:
-        """Return a copy of the diagnostics of the last call, or None before the first call and for plain leaves."""
+        """Return a copy of the diagnostics of the last call, or None before the first call, for plain leaves, and for an evaluator that retains no diagnostics."""
         ...
 
     @staticmethod

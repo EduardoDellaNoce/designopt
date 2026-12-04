@@ -671,12 +671,27 @@ fn sample_pool<'py>(
 ///   `allow_repeated_evaluations`, `requested_count`, `seed`: as for `sample_limit_random`.
 /// - `ray_count` (int or None): the number of rays. None uses `max(1, default_candidate_count(d) //
 ///   85)`, about the predicted rows of one default pool.
-/// - `options` (dict or None): the fields of the native `LineSearchSamplingOptions`
-///   (designopt-surrogate), which documents their meanings and defaults: `vector_norm`,
-///   `maximum_line_search_iterations`, `step_tolerance`, `sample_starts_with_replacement`,
-///   `direction_bounds`, `minimum_tolerance_cutoff`, `maximum_tolerance_cutoff`, `retain_rays`,
-///   `retain_history`, `retain_candidates`, `first_search` ("bracketing", "linear", or "none"), and
-///   `distance_metric` (see `sample_limit_random`).
+/// - `options` (`designoptrs.LineSearchSamplingOptions` or None): omitted keys keep their defaults.
+///   - `vector_norm` (float, `>= 1` or inf; default 2.0): power `p` of the vector norm that
+///     normalizes the ray directions; ray steps are lengths in this norm.
+///   - `maximum_line_search_iterations` (int, positive; default 20): the probe iterations, and also
+///     the bisection refinements, in each direction.
+///   - `first_search` ("bracketing", "linear", or "none"; default "bracketing"): the probe schedule.
+///     "bracketing" doubles the step from `2**-iterations` times the box step, "linear" uses equal
+///     steps, and "none" probes only the box face.
+///   - `step_tolerance` (float, finite and positive, or None; default None): stop a bisection when
+///     the bracket is at most this step width. None uses the full refinement allowance.
+///   - `sample_starts_with_replacement` (bool; default True): draw the ray starts with
+///     replacement. Without replacement, the ray count must not exceed the available starts.
+///   - `direction_bounds` (finite increasing pair; default (-1.0, 1.0)): the interval of the
+///     uniform direction components before normalization.
+///   - `minimum_tolerance_cutoff` and `maximum_tolerance_cutoff` (finite, positive, minimum not
+///     above maximum; defaults 1e-6 and 0.1): the first and the largest boundary-margin cutoff of
+///     limit sampling. While no candidate is eligible, the cutoff grows tenfold.
+///   - `distance_metric` (default Euclidean): see `sample_limit_random`.
+///   - `retain_rays`, `retain_history`, `retain_candidates` (bool; default False): keep the ray
+///     starts, directions, and results; the rays and every predictor query of the ray search; the
+///     novel candidates with their predictions and margins.
 /// - `start_selector` (callable or None): `start_selector(available, count)` returns `count`
 ///   zero-based indices of the training rows that start the rays.
 /// - `direction_sampler` (callable or None): `direction_sampler(count, dimension)` returns a

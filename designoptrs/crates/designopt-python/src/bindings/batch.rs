@@ -18,7 +18,8 @@ use std::{cell::RefCell, collections::BTreeMap, path::PathBuf};
 pyo3::create_exception!(
     designoptrs,
     CaseLimitsWarning,
-    pyo3::exceptions::PyUserWarning
+    pyo3::exceptions::PyUserWarning,
+    "Warning that the batch case limits changed the settings of a case or made two cases run equal settings."
 );
 
 /// Limits that apply to every case of a batch. Each limit is None (no limit) or a nonnegative integer.

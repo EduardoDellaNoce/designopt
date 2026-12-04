@@ -2109,14 +2109,13 @@ pub(crate) fn marker_area(rows: usize) -> f64 {
 /// NumPy linear rule, widened to keep every highlighted design) span at most 15 % of its display
 /// range and at least `1e-5` of it gets the window `center ± 0.6 ×` that span in every panel. When
 /// some panel has one screen scale, the zoom applies only when every shown variable zooms, with one
-/// common half-width (the largest); a panel with one zoomed and one full variable loses equal
-/// scaling. Markers outside a window are recorded in `outside`.
+/// common half-width (the largest), so every panel with one screen scale keeps it. Markers outside
+/// a window are recorded in `outside`.
 ///
 /// Output: the zoomed variables (ascending), the count of markers outside the windows, and the
 /// title line "axes zoomed to the designs in {sorted names} (not the bounds)", followed by ", {m}
-/// markers outside the views in total (grey triangles at the edges)" for `m > 0` and ", some
-/// panels not to scale" when a panel lost equal scaling; `None` when no variable zooms (the
-/// panels are then unchanged).
+/// markers outside the views in total (grey triangles at the edges)" for `m > 0`; `None` when no
+/// variable zooms (the panels are then unchanged).
 ///
 /// Theory: a converged population fills a tiny part of the design space, so on the full bounds
 /// every panel shows one dot. Zooming each variable, not each panel, keeps one scale per variable,

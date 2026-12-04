@@ -37,7 +37,22 @@
 //!   `physical_feasibility_columns` is one name or a one-row or one-column cell of names.
 //!   `optimization_options` is a name-value cell whose names are the box batch-table columns of
 //!   [`designopt_sso::batch`].
-//! - A violation color is color text, such as `#ff0000` or `red`, or an RGB triple in `[0, 1]`, such as `[1 0 0]`.
+//! - A violation color is color text, such as `#ff0000` or `red`, or an RGB triple in `[0, 1]` in one row or one
+//!   column, such as `[1 0 0]` or `[1;0;0]`. A quoted text, such as `'red'`, and a cell, such as `{1,0,0}`, fail.
+//!   Color text, without its surrounding white space, takes the first of these rules that matches:
+//!   1. Hexadecimal: an optional `#`, then a nonzero multiple of three hexadecimal digits in any letter case.
+//!      Each channel takes one third of the digits, so `abc`, `#ff0000`, and `#123456789` are colors.
+//!   2. Cycle: `C` and one or more ASCII digits `n` select color `n mod 10` of the default Matplotlib property
+//!      cycle (`C0` is `#1f77b4`). Rule 1 comes first, so `C13` is the hexadecimal color `#cc1133`, and `C3`
+//!      is a cycle color.
+//!   3. `none` in any letter case fails, because it draws nothing.
+//!   4. Name: a name of the Matplotlib color table, such as `red` or `tab:blue`. A text of more than one
+//!      character also matches in lowercase. A one-character text must be one of the lowercase codes `b`, `c`,
+//!      `g`, `k`, `m`, `r`, `w`, or `y`.
+//!   5. `#rgba` or `#rrggbbaa`: the opacity digits are ignored.
+//!   6. Gray level: a decimal number `v` in `[0, 1]` gives the gray `(v, v, v)`.
+//!   7. Any other text fails.
+//!
 //!   A blank color cell uses the fill of its cell, because the fill is the author's data.
 //!   An ODS cell gives the background color of its cell style chain, without theme or tint.
 
@@ -2234,9 +2249,8 @@ fn parse_bool(cell: &CellValue) -> Result<bool> {
 /// Surrounding white space is removed. The text is parsed with the shared spreadsheet literal grammar first, and a
 /// malformed literal fails. A numeric matrix with three entries in one row or one column, such as `[1 0 0]` or
 /// `[1;0;0]`, is the RGB triple; each entry must lie in `[0, 1]`. Every other parsed value, such as text, a number,
-/// or a cell, sends the trimmed original text to `colors::color_from_text`: hexadecimal codes, `C<n>` cycle colors,
-/// the Matplotlib color names, `#rgba` forms, and gray levels in `[0, 1]`. The text `none` fails, because it would
-/// draw nothing. So the quoted text `'red'` and the cell `{1,0,0}` fail.
+/// or a cell, sends the trimmed original text to `colors::color_from_text`, which applies the color text rules of
+/// the module docs. So the quoted text `'red'` and the cell `{1,0,0}` fail.
 /// Output: channels `round(255 * value)`. Bare and parenthesized triples, such as `0.5 0.5 0.5`, fail.
 fn parse_color(text: &str) -> Result<[u8; 3]> {
     let text = text.trim();

@@ -214,7 +214,8 @@ impl PySvgPlot {
     /// Return the number of omitted items.
     ///
     /// An item is omitted when a required value is nonfinite, or zero or negative on a logarithmic axis.
-    /// The count infers no convergence or feasibility.
+    /// A figure can still draw such an item as reference geometry without the missing value, as
+    /// `truss_diagnostic_svg` does. The count infers no convergence or feasibility.
     #[getter]
     fn skipped(&self) -> usize {
         self.inner.skipped

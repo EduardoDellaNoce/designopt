@@ -484,7 +484,8 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// variables. `plot.width` and `plot.height` set the size of each panel, `plot.max_points` bounds
 /// the drawn records, and a nonempty `plot.title` replaces the generated title. Each panel names,
 /// limits, and scales its own axes, so the axis labels and limits, `color_label`, and
-/// `equal_aspect` of `plot` have no effect.
+/// `equal_aspect` of `plot` have no effect. The [crate docs](crate) state the rules that all
+/// progress views share.
 ///
 /// # Panels
 ///

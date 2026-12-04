@@ -62,7 +62,8 @@
  * args and scope are borrowed only during invoke. NULL result with DOPT_OK is
  * None. A non-NULL callback result must be a fresh owned value on this thread.
  * It is consumed on every callback status. Returning args or a borrowed child
- * is ABI misuse. Set a failure message through dopt_scope_set_message.
+ * breaks ownership: the native operation fails with DOPT_CALLBACK_FAILED.
+ * Set a failure message through dopt_scope_set_message.
  * The first callback failure stays latched for the native operation. Later
  * callback attempts do not invoke host code. No host exception crosses C.
  * Scope requests are synchronous counted native probes. A scope is invalid

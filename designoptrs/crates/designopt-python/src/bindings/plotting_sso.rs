@@ -298,8 +298,8 @@ fn metric_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<SsoMetricOpti
 /// finite records in `plotted` and its nonfinite records in `skipped`.
 ///
 /// Raises:
-/// - `ValueError`: an unknown key ("unknown plotting field: <key>" or "unknown SSO metric option:
-///   <name>"), an unknown kind, phase, or stage name, misaligned series, an invalid target,
+/// - `ValueError`: an unknown key (`unknown plotting field: <key>` or
+///   `unknown SSO metric option: <name>`), an unknown kind, phase, or stage name, misaligned series, an invalid target,
 ///   reference, or label, or more records than `max_points`.
 /// - `TypeError`: a value of the wrong kind.
 #[pyfunction(name="sso_metric_views",signature=(history,*,options=None))]
@@ -372,7 +372,7 @@ fn comparison_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<SsoCompar
 /// Raises:
 /// - `ValueError`: no run, a history of the other kind, an invalid dash pattern or marker name, an
 ///   invalid history (see `sso_metric_views`), more records than `max_points`, or an unknown option
-///   ("unknown SSO comparison option: <name>").
+///   (`unknown SSO comparison option: <name>`).
 #[pyfunction(name="sso_comparison_views",signature=(box_runs,component_runs,*,options=None))]
 fn py_sso_comparison_views<'py>(
     py: Python<'py>,
@@ -650,7 +650,7 @@ fn box_scene_style(style: Option<&Bound<'_, PyDict>>) -> PyResult<BoxSceneStyle>
 ///
 /// Raises:
 /// - `ValueError`: invalid bounds, coordinates, opacity, or width, or an unknown style key
-///   ("unknown box scene option: <name>").
+///   (`unknown box scene option: <name>`).
 #[pyfunction(name="box_scene",signature=(lower,upper,*,dimensions=None,style=None))]
 fn py_box_scene(
     lower: RealArray1,
