@@ -238,7 +238,7 @@ def test_score_search_records_checked_multioutput_classifications() -> None:
     assert result.iterations[0].evaluated_score.ndim == 1
 
 
-@pytest.mark.parametrize("measure_choice", ["solution", "physical-feasibility"])
+@pytest.mark.parametrize("measure_choice", ["performance", "physical-feasibility"])
 @pytest.mark.parametrize("lower, upper", [(-np.inf, 0.0), (-2.0, 0.0), (-np.inf, np.inf)])
 def test_score_search_retains_infinite_selected_truth_and_metadata(
     measure_choice: str, lower: float, upper: float
@@ -250,7 +250,7 @@ def test_score_search_retains_infinite_selected_truth_and_metadata(
         selected = np.where(designs[:, :1] <= 0.0, -np.inf, np.inf)
         other = np.tile([2.0, 3.0], (designs.shape[0], 1))
         metadata = {"evaluated_rows": designs.shape[0]}
-        if measure_choice == "solution":
+        if measure_choice == "performance":
             return MappingResult(selected, other, metadata)
         return MappingResult(other, selected, metadata)
 
@@ -287,8 +287,8 @@ def test_score_search_retains_infinite_selected_truth_and_metadata(
     assert result.tested_rows == 3
     assert np.isposinf(result.evaluated_score[~nonpositive]).all()
     record = result.iterations[0]
-    selected = record.performance if measure_choice == "solution" else record.physical_feasibility
-    other = record.physical_feasibility if measure_choice == "solution" else record.performance
+    selected = record.performance if measure_choice == "performance" else record.physical_feasibility
+    other = record.physical_feasibility if measure_choice == "performance" else record.performance
     assert selected is not None and selected.shape == (3, 1)
     assert other is not None and other.shape == (3, 2)
     assert np.isinf(selected).all()

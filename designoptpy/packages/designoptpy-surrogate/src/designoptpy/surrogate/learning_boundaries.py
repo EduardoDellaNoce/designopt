@@ -15,7 +15,7 @@ so its complete-case filter leaves the row out of the fit (see
 run; only a fit or update batch without any finite row raises.
 
 Measure selector. The ``measure_choice`` argument of a trainer selects the measures that it
-learns. ``"performance"``, ``"solution"``, and ``1`` select the performance measures.
+learns. ``"performance"`` and ``1`` select the performance measures.
 ``"physical-feasibility"`` and ``2`` select the physical feasibility measures. Names ignore
 case, hyphens, and underscores, so ``"PHYSICAL_FEASIBILITY"`` is accepted. This rule is
 wider than the choice-name rule of :mod:`designoptpy.core.choices`. Booleans, other
@@ -163,8 +163,8 @@ class LearningRunOptions(ImmutableArrayRecord):
     route_options: Mapping[str, object] | None = None
 
 
-# Canonical text values of measure_choice. "solution" is a second name for performance.
-_MEASURE_CHOICE_NAMES: Final[tuple[str, ...]] = ("performance", "solution", "physical-feasibility")
+# Canonical text values of measure_choice.
+_MEASURE_CHOICE_NAMES: Final[tuple[str, ...]] = ("performance", "physical-feasibility")
 
 
 def _measure_choice_key(name: str) -> str:

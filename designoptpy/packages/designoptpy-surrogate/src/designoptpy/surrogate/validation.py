@@ -800,7 +800,7 @@ def find_uncertainty_score(
     lower_limits: ArrayLike,
     upper_limits: ArrayLike,
     *,
-    measure_choice: str | int = "solution",
+    measure_choice: str | int = "performance",
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
     sampling_options: Mapping[str, object] | None = None,
     number_candidate_samples: int = 100_000,
@@ -827,9 +827,9 @@ def find_uncertainty_score(
         Fitted model that keeps its training designs and measures.
     lower_limits, upper_limits : array_like
         Inclusive limits of the training, predicted, and evaluated deficits.
-    measure_choice : str or int, default="solution"
-        Measure selector (see :mod:`designoptpy.surrogate.learning_boundaries`): ``"solution"``,
-        ``"performance"``, or ``1`` selects the performance measures;
+    measure_choice : str or int, default="performance"
+        Measure selector (see :mod:`designoptpy.surrogate.learning_boundaries`):
+        ``"performance"`` or ``1`` selects the performance measures;
         ``"physical-feasibility"`` or ``2`` selects the physical feasibility measures.
     sampling_function : BoxSamplingFunction, default=uniform_design_box_sampler
         Candidate generator. It receives the sampling box, the count, the generator, and

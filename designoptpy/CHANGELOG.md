@@ -8,6 +8,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Added `SklearnSvmClassifier.training_score`: the balanced accuracy of a two-class fit on its training rows.
 - Renamed `ClassificationPrediction.boundary_distance` to `decision_score`, without an alias.
 - Changed the sign of the scores of `SklearnSvmClassifier.predict` for a one-class fit of False: the scores are now positive for True, as in `decision_function`.
+- Removed the `"solution"` name of `measure_choice`; use `"performance"`. `find_uncertainty_score` now defaults to `measure_choice="performance"`, so its records store `"performance"`.
 
 ## 0.1.0 - 2026-11-30
 
