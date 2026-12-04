@@ -1141,8 +1141,9 @@ class SvmFitDiagnostics(TypedDict):
     gap_history: list[float] | None
     support_vectors: int
     box_constraint: float | None
-    kernel_scale: float | None
+    kernel_scale: float
     search_score: float | None
+    training_score: float | None
     search_trials: int
     estimator_fits: int
     folds: NDArray[np.uintp] | None

@@ -162,10 +162,10 @@ class ClassificationPrediction(ImmutableArrayRecord):
     labels : array_like of bool or 0/1, shape (n_sample,)
         Predicted labels; True means that the design meets the selected limits. Stored
         as a flattened Boolean array.
-    boundary_distance : array_like of float, shape (n_sample,)
-        Finite signed decision scores, not necessarily distances (see the module
-        docstring). The score nearest zero is the least certain. Stored as a flattened
-        float64 array.
+    decision_score : array_like of float, shape (n_sample,)
+        Finite signed decision scores (see the module docstring). A positive score favors
+        the label True and a negative score the label False. The score nearest zero is the
+        least certain. Stored as a flattened float64 array.
 
     Raises
     ------
@@ -175,16 +175,16 @@ class ClassificationPrediction(ImmutableArrayRecord):
     """
 
     labels: BoolArray
-    boundary_distance: FloatArray
+    decision_score: FloatArray
 
     def __post_init__(self) -> None:
         """Check the labels and scores and store them as flattened read-only copies."""
         labels = _binary_labels(self.labels)
-        distance = _real_numeric_array(self.boundary_distance, "boundary_distance").reshape(-1)
-        if distance.shape != labels.shape or np.any(~np.isfinite(distance)):
-            raise ValueError("classification labels and distances must be finite and aligned")
+        score = _real_numeric_array(self.decision_score, "decision_score").reshape(-1)
+        if score.shape != labels.shape or np.any(~np.isfinite(score)):
+            raise ValueError("classification labels and decision scores must be finite and aligned")
         object.__setattr__(self, "labels", labels)
-        object.__setattr__(self, "boundary_distance", distance)
+        object.__setattr__(self, "decision_score", score)
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -315,8 +315,12 @@ class SklearnSvmClassifier:
         Kernel scale ``s`` in standardized units, ``gamma = 1 / s**2``. None when the
         estimator ``gamma`` is not a positive number.
     search_score : float or None, default=None
-        Best pooled balanced accuracy of the hyperparameter search, in ``[0, 1]``. None
-        when no search ran.
+        Pooled balanced accuracy of the selected pair in the hyperparameter search, in
+        ``[0, 1]``. None when no search ran.
+    training_score : float or None, default=None
+        Balanced accuracy of the estimator on its own training rows, in ``[0, 1]``, with
+        the observation weights of the fit. A score below one shows a refit that does not
+        reproduce every training label. None for a one-class fit or when not computed.
 
     Raises
     ------
@@ -337,6 +341,7 @@ class SklearnSvmClassifier:
     box_constraint: float | None = None
     kernel_scale: float | None = None
     search_score: float | None = None
+    training_score: float | None = None
 
     def __post_init__(self) -> None:
         """Check the training data and the standardization, and store copies."""
@@ -407,7 +412,7 @@ class SklearnSvmClassifier:
         # Report malformed scores with the messages of predict. A two-class fit has one
         # estimator label per query, so there a misaligned score fails the label alignment.
         if np.any(~np.isfinite(score)) or (self.one_class_label is None and score.shape != (rows,)):
-            raise ValueError("classification labels and distances must be finite and aligned")
+            raise ValueError("classification labels and decision scores must be finite and aligned")
         if score.shape != (rows,):
             raise ValueError("classification_batch must match query rows")
         return -score if self.one_class_label is False else score
@@ -425,7 +430,7 @@ class SklearnSvmClassifier:
         -------
         samples : ndarray of shape (n_samples, n_dimensions)
             The designs in the standardized coordinates of the estimator.
-        distance : ndarray
+        score : ndarray
             Flattened scores in the sign convention of the estimator. Their finiteness and
             count are not checked, so each caller reports a malformed score vector with
             its own messages.
@@ -446,8 +451,8 @@ class SklearnSvmClassifier:
         if self.center is not None and self.scale is not None:
             samples = (samples - self.center) / self.scale
         decision_function = cast(Any, self.estimator).decision_function
-        distance = _real_numeric_array(decision_function(samples), "boundary_distance").reshape(-1)
-        return samples, distance
+        score = _real_numeric_array(decision_function(samples), "decision_score").reshape(-1)
+        return samples, score
 
     @property
     def support_vectors_(self) -> FloatArray:
@@ -478,10 +483,9 @@ class SklearnSvmClassifier:
         -------
         ClassificationPrediction
             One label and one finite score per row. A two-class fit takes the labels from
-            the estimator ``predict``. A one-class fit gives ``one_class_label`` for a
-            nonnegative score. The scores keep the sign convention of the estimator, so
-            unlike :meth:`decision_function` they are positive for the label False in a
-            one-class fit of False.
+            the estimator ``predict``. A one-class fit gives ``one_class_label`` inside its
+            boundary, zero level included. The scores are those of
+            :meth:`decision_function`, positive for the label True.
 
         Raises
         ------
@@ -489,16 +493,19 @@ class SklearnSvmClassifier:
             If ``designs`` is not a finite matrix with the training width, or the
             estimator returns nonfinite scores, nonbinary labels, or not one per row.
         """
-        samples, distance = self._standardized_scores(designs)
+        samples, score = self._standardized_scores(designs)
         if samples.shape[0] == 0:
             return ClassificationPrediction(np.empty(0, dtype=bool), np.empty(0))
         # The labels come first; the prediction record then checks the scores against them.
+        # A one-class estimator scores its own label as positive.
         if self.one_class_label is not None:
-            predicted = np.where(distance >= 0, self.one_class_label, not self.one_class_label)
+            predicted = np.where(score >= 0, self.one_class_label, not self.one_class_label)
         else:
             predicted = _binary_labels(cast(Any, self.estimator).predict(samples))
+        if self.one_class_label is False:
+            score = -score
         return validate_classification_batch(
-            ClassificationPrediction(predicted, distance), samples.shape[0]
+            ClassificationPrediction(predicted, score), samples.shape[0]
         )
 
 
@@ -510,6 +517,12 @@ A fixed seed makes repeated default fits of the same data select the same hyperp
 
 _SVM_SEARCH_RANGE = (1e-3, 1e3)
 """Log-uniform search range of the box constraint and of the kernel scale."""
+
+_SVM_SCORE_TIE_TOLERANCE = 1e-12
+"""Largest difference of two balanced accuracies that the search treats as a tie.
+
+Equal accuracies can differ in the last bits, because different row sets round differently.
+"""
 
 
 def _validate_repartition(value: object) -> None:
@@ -523,8 +536,8 @@ class SvmKFoldValidation:
     """Stratified k-fold validation of the SVM hyperparameter search (the default).
 
     The search deals the training rows to ``K = min(fold_count, n_rows)`` stratified folds,
-    so every row gets one out-of-fold prediction. Cost: ``K * hyperparameter_trials + 1``
-    SVC fits per two-class model.
+    so every row gets one out-of-fold prediction. Cost: ``K * hyperparameter_trials``
+    SVC fits per two-class model, plus the refits of the tied best pairs.
 
     Attributes
     ----------
@@ -577,7 +590,8 @@ class SvmHoldoutValidation:
 
     The search keeps a share of the rows of each label apart as validation rows and trains
     each trial once on the other rows. The trial score uses only the validation rows.
-    Cost: ``hyperparameter_trials + 1`` SVC fits per two-class model, the cheapest
+    Cost: ``hyperparameter_trials`` SVC fits per two-class model, plus the refits of the
+    tied best pairs, the cheapest
     validation. Tradeoff: each score rests on fewer rows than a k-fold score.
 
     Attributes
@@ -627,8 +641,8 @@ class SvmPartitionValidation(ImmutableArrayRecord):
     """Caller-supplied fold assignment of the SVM hyperparameter search.
 
     ``folds[i]`` is the zero-based fold of training row ``i``. As in k-fold validation,
-    every row validates once. Cost: ``K * hyperparameter_trials + 1`` SVC fits for ``K``
-    folds. A supplied partition draws no random numbers and cannot repartition.
+    every row validates once. Cost: ``K * hyperparameter_trials`` SVC fits for ``K``
+    folds, plus the refits of the tied best pairs. A supplied partition draws no random numbers and cannot repartition.
 
     Attributes
     ----------
@@ -1015,8 +1029,8 @@ def _search_svc_hyperparameters(
     generator: np.random.Generator,
     workers: int,
     validation: SvmSearchValidation,
-) -> tuple[float, float, float]:
-    """Select the box constraint and kernel scale by cross-validated random search.
+) -> tuple[FloatArray, FloatArray, FloatArray]:
+    """Score random pairs of box constraint and kernel scale by cross-validation.
 
     Parameters
     ----------
@@ -1037,9 +1051,9 @@ def _search_svc_hyperparameters(
 
     Returns
     -------
-    box_constraint, kernel_scale, score : float
-        The pair with the largest pooled balanced accuracy over the validated rows, and
-        that accuracy. Ties keep the first trial.
+    box_constraints, kernel_scales, scores : ndarray of shape (trials,)
+        The pair of each trial and its pooled balanced accuracy over the validated rows,
+        in trial order. :func:`train_svm_classifier` selects the pair.
 
     Raises
     ------
@@ -1059,13 +1073,11 @@ def _search_svc_hyperparameters(
     the pooled misclassification rate when the weights of each class are normalized to a
     class prior of one half.
 
-    All random draws occur before the trials, the scores are stored by trial index, and
-    the first maximum wins, so the result does not depend on the worker count or the
-    thread schedule. The libsvm fit releases the interpreter lock, so threads run fits in
+    All random draws occur before the trials and the scores are stored by trial index, so
+    the result does not depend on the worker count or the thread schedule. The libsvm fit releases the interpreter lock, so threads run fits in
     parallel. Cost: ``F * trials`` SVC fits for ``F`` folds per partition.
     """
     from scipy.stats import loguniform
-    from sklearn.metrics import balanced_accuracy_score
 
     low, high = _SVM_SEARCH_RANGE
     box_constraints = loguniform(low, high).rvs(size=trials, random_state=generator)
@@ -1132,21 +1144,102 @@ def _search_svc_hyperparameters(
     for trial, predicted in enumerate(predictions):
         # Pooled class recalls over the validated rows of the trial's partition.
         validated = validated_rows[trial if len(partitions) > 1 else 0]
-        scored_target, scored_prediction = target[validated], predicted[validated]
-        if weights is None:
-            true_rows = np.count_nonzero(scored_target)
-            false_rows = scored_target.shape[0] - true_rows
-            false_recall = np.count_nonzero(~scored_prediction & ~scored_target) / false_rows
-            true_recall = np.count_nonzero(scored_prediction & scored_target) / true_rows
-            scores[trial] = 0.5 * (false_recall + true_recall)
-        else:
-            scores[trial] = float(
-                balanced_accuracy_score(
-                    scored_target, scored_prediction, sample_weight=weights[validated]
-                )
-            )
-    best = int(np.argmax(scores))
-    return float(box_constraints[best]), float(kernel_scales[best]), float(scores[best])
+        scores[trial] = _balanced_accuracy(
+            target[validated],
+            predicted[validated],
+            None if weights is None else weights[validated],
+        )
+    return box_constraints, kernel_scales, scores
+
+
+def _balanced_accuracy(
+    target: BoolArray, predicted: BoolArray, weights: FloatArray | None
+) -> float:
+    """Return the mean of the two class recalls of predicted labels.
+
+    Parameters
+    ----------
+    target, predicted : ndarray of bool, shape (n_rows,)
+        True and predicted labels. Both labels occur in ``target`` with positive weight.
+    weights : ndarray of shape (n_rows,) or None
+        Nonnegative observation weights; a row counts with its weight. None counts each
+        row once, and each recall is then the exact ratio of correct rows to class rows.
+
+    Returns
+    -------
+    float
+        The balanced accuracy in ``[0, 1]``, the value of scikit-learn
+        ``balanced_accuracy_score``.
+    """
+    if weights is None:
+        true_rows = np.count_nonzero(target)
+        false_rows = target.shape[0] - true_rows
+        false_recall = np.count_nonzero(~predicted & ~target) / false_rows
+        true_recall = np.count_nonzero(predicted & target) / true_rows
+        return 0.5 * (false_recall + true_recall)
+    from sklearn.metrics import balanced_accuracy_score
+
+    return float(balanced_accuracy_score(target, predicted, sample_weight=weights))
+
+
+def _refit_tied_trials(
+    standardized: FloatArray,
+    target: BoolArray,
+    prior: FloatArray,
+    weights: FloatArray | None,
+    metadata: FitMetadataPolicy,
+    options: Mapping[str, object],
+    box_constraints: FloatArray,
+    kernel_scales: FloatArray,
+    scores: FloatArray,
+) -> tuple[int, SVC, float]:
+    """Refit the best search trials on all rows and select one by its training accuracy.
+
+    Parameters
+    ----------
+    standardized, target, prior, weights, metadata, options
+        All training rows prepared as for the final fit: standardized designs, labels,
+        class-prior weights, observation weights or None, fit metadata, and other ``SVC``
+        options.
+    box_constraints, kernel_scales, scores : ndarray of shape (trials,)
+        The trial pairs and their search scores, from :func:`_search_svc_hyperparameters`.
+
+    Returns
+    -------
+    trial : int
+        The selected trial.
+    estimator : sklearn.svm.SVC
+        Its refit on all rows, in standardized coordinates.
+    training_score : float
+        The balanced accuracy of that refit on the training rows.
+
+    Notes
+    -----
+    A trial is tied when its score lies within :data:`_SVM_SCORE_TIE_TOLERANCE` of the
+    best score. Among the tied trials, the largest training balanced accuracy wins (with
+    the same tolerance), then the larger box constraint, then the first trial. Cost: one
+    SVC fit per tied trial; the selected refit is the final model.
+    """
+    tied = np.flatnonzero(scores >= scores.max() - _SVM_SCORE_TIE_TOLERANCE)
+    refits = []
+    for trial in tied:
+        estimator = _fit_standardized_svc(
+            standardized,
+            target,
+            prior,
+            metadata,
+            options,
+            float(box_constraints[trial]),
+            float(kernel_scales[trial]) ** -2.0,
+        )
+        accuracy = _balanced_accuracy(target, estimator.predict(standardized), weights)
+        refits.append((int(trial), estimator, accuracy))
+    best_accuracy = max(accuracy for _, _, accuracy in refits)
+    accurate = [
+        refit for refit in refits if refit[2] >= best_accuracy - _SVM_SCORE_TIE_TOLERANCE
+    ]
+    # max keeps the first of equal box constraints, so the earliest trial wins a full tie.
+    return max(accurate, key=lambda refit: box_constraints[refit[0]])
 
 
 def _kernel_scale_of(gamma: object) -> float | None:
@@ -1210,9 +1303,9 @@ def train_svm_classifier(
         None uses ``FitMetadataPolicy()``.
     hyperparameter_trials : int or None, default=50
         Number of random ``(C, s)`` pairs of the two-class search, at least 1. A search
-        makes ``F * hyperparameter_trials + 1`` SVC fits, where ``F`` is the fold count of
-        the partition (``F = 1`` for a holdout). The defaults make 251 fits from five rows
-        on. None fits once with ``C = 1`` and ``s = sqrt(d)``, or with the values in
+        makes ``F * hyperparameter_trials`` SVC fits, where ``F`` is the fold count of the
+        partition (``F = 1`` for a holdout), plus one refit per tied best pair. The
+        defaults make at least 251 fits from five rows on. None fits once with ``C = 1`` and ``s = sqrt(d)``, or with the values in
         ``two_class_options``. Tradeoff: the fixed fit is much faster but can classify
         worse. A two-class fit whose smaller label has fewer than two rows also uses the
         fixed values, because no partition can then keep both labels in every training
@@ -1240,8 +1333,9 @@ def train_svm_classifier(
     -------
     SklearnSvmClassifier
         The fitted adapter with copies of the training data, the standardization, the
-        selected ``box_constraint`` and ``kernel_scale``, and the ``search_score``. A
-        single-label input gives a one-class fit that records its label.
+        selected ``box_constraint`` and ``kernel_scale``, the ``search_score``, and, for
+        two labels, the ``training_score``. A single-label input gives a one-class fit
+        that records its label.
 
     Raises
     ------
@@ -1276,8 +1370,18 @@ def train_svm_classifier(
        the standardization of that part. Score the pair by the pooled balanced accuracy
        of its out-of-fold predictions. K-fold and supplied partitions validate every row
        once; a holdout validates only its validation rows. With ``sample_weight``, each
-       row counts with its weight. Ties keep the first trial.
-    4. Refit the best pair on all rows.
+       row counts with its weight.
+    4. Refit every pair with the best score (a tie within ``1e-12``) on all rows. Keep
+       the refit with the best training balanced accuracy, then the larger ``C``, then
+       the first trial.
+
+    Tie-break. With few rows, many pairs reach the same pooled score, often 1. Some of
+    them, such as a very small ``C`` with a large ``s``, predict one label for every row
+    after the refit, so the first tied pair can be degenerate. The training accuracy of
+    the refit exposes such a pair, and a larger ``C`` follows the training labels more
+    closely. Tradeoff: each tied pair costs one more SVC fit, at most
+    ``hyperparameter_trials`` fits, and the selected pair can differ from the first best
+    trial.
 
     One-class fit. With unit observation weights and exact optimization, ``nu=0.05``
     bounds the fraction of training errors from above and the fraction of support vectors
@@ -1335,6 +1439,8 @@ def train_svm_classifier(
         )
     minority = int(min(np.count_nonzero(target), np.count_nonzero(~target)))
     search_score: float | None = None
+    prior, center, scale = _svc_standardization(samples, target, weights)
+    standardized = (samples - center) / scale
     if hyperparameter_trials is not None and minority >= 2:
         # Threads need a fixed estimator seed; a fit without a search ignores the workers.
         seed = options.get("random_state")
@@ -1346,7 +1452,7 @@ def train_svm_classifier(
             )
         # Tune C and the kernel scale by cross-validated random search, then refit.
         generator = np.random.default_rng(SVM_HYPERPARAMETER_SEED if rng is None else rng)
-        box_constraint, kernel_scale, search_score = _search_svc_hyperparameters(
+        box_constraints, kernel_scales, scores = _search_svc_hyperparameters(
             samples,
             target,
             weights,
@@ -1357,15 +1463,29 @@ def train_svm_classifier(
             search_workers,
             validation,
         )
-        gamma: object = kernel_scale**-2.0
+        # Refit the tied best pairs and keep one by training accuracy, then larger C.
+        trial, estimator, training_score = _refit_tied_trials(
+            standardized,
+            target,
+            prior,
+            weights,
+            metadata,
+            options,
+            box_constraints,
+            kernel_scales,
+            scores,
+        )
+        box_constraint = float(box_constraints[trial])
+        gamma: object = float(kernel_scales[trial]) ** -2.0
+        search_score = float(scores[trial])
     else:
         # Fixed fit: the caller's values, or C = 1 and kernel scale sqrt(d).
         box_constraint = float(options.pop("C", 1.0))
         gamma = options.pop("gamma", default_gamma)
-    prior, center, scale = _svc_standardization(samples, target, weights)
-    estimator = _fit_standardized_svc(
-        (samples - center) / scale, target, prior, metadata, options, box_constraint, gamma
-    )
+        estimator = _fit_standardized_svc(
+            standardized, target, prior, metadata, options, box_constraint, gamma
+        )
+        training_score = _balanced_accuracy(target, estimator.predict(standardized), weights)
     return SklearnSvmClassifier(
         estimator,
         samples,
@@ -1376,6 +1496,7 @@ def train_svm_classifier(
         box_constraint,
         _kernel_scale_of(gamma),
         search_score,
+        training_score,
     )
 
 
@@ -2001,7 +2122,7 @@ def _nearest_boundary_rows(
     boundary cannot hide a novel row.
     """
     prediction = validate_classification_batch(model.predict(candidates), candidates.shape[0])
-    uncertainty = np.abs(prediction.boundary_distance)
+    uncertainty = np.abs(prediction.decision_score)
     ranked = candidates[np.argsort(uncertainty, kind="stable")]
     return uncertainty, _eligible_evaluation_rows(ranked, known, allow_repeats)[:count]
 

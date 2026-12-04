@@ -92,8 +92,9 @@ def test_optional_svm_training_handles_two_and_one_class_data() -> None:
     assert one_class.is_one_class
     one_prediction = one_class.predict(np.array([[-1.5], [10.0]]))
     assert_array_equal(one_prediction.labels, [False, True])
-    assert one_prediction.boundary_distance[0] > 0.0
-    assert one_prediction.boundary_distance[1] < 0.0
+    # The scores are positive for True, also in a one-class fit of False.
+    assert one_prediction.decision_score[0] < 0.0
+    assert one_prediction.decision_score[1] > 0.0
 
 
 def test_imbalanced_labels_use_class_prior_standardization_and_keep_the_rare_class() -> None:
@@ -142,6 +143,18 @@ def test_constant_coordinate_keeps_unit_scale_under_imbalanced_class_weights() -
     assert classifier.scale[1] == 1.0
     # With such a scale, the step 7 -> 7.1 would move 1e14 standardized units and flip a label.
     assert_array_equal(classifier.predict([[6.0, 7.0], [6.0, 7.1]]).labels, [True, True])
+
+
+def test_svm_search_breaks_ties_by_training_accuracy() -> None:
+    """Among tied best search scores, the refit that reproduces the training labels wins."""
+    # With 11 rows, the first trial with a perfect pooled score has a tiny C and labels
+    # every row False after the refit.
+    designs = np.linspace(0.0, 1.0, 11).reshape(-1, 1)
+    labels = designs[:, 0] <= 0.5
+    classifier = train_svm_classifier(designs, labels)
+    assert classifier.search_score == 1.0
+    assert classifier.training_score == 1.0
+    assert_array_equal(classifier.predict(designs).labels, labels)
 
 
 def test_svm_search_selects_reproducible_hyperparameters_in_the_search_range() -> None:
@@ -476,7 +489,7 @@ def test_two_class_svm_reports_misaligned_scores_with_the_alignment_message() ->
     estimator = ScriptedEstimator(np.ones(2), np.ones(1))
     classifier = SklearnSvmClassifier(estimator, np.array([[0.0], [1.0]]), np.array([False, True]))
     for query_method in (classifier.predict, classifier.decision_function):
-        with pytest.raises(ValueError, match="labels and distances must be finite and aligned"):
+        with pytest.raises(ValueError, match="labels and decision scores must be finite and aligned"):
             query_method(np.array([[0.5]]))
 
 

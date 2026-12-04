@@ -2,6 +2,12 @@
 
 This file covers every DesignOptRs product: the Rust crates, the `designoptrs` Python package, the Julia wrapper, and the C++ interface.
 
+## Unreleased
+
+- Changed selection of the SVM hyperparameter search (`SvmClassifier`): every pair that ties the best search score (within `1e-12`) is refitted on all rows, and the refit with the best training balanced accuracy wins, then the larger `C`. The search no longer stops at the first perfect score. The selected pair, `search_score`, `search_trials`, `estimator_fits`, and predictions can change. Tradeoff: all trials run, and each tied pair costs one more fit.
+- Added `SvmFitDiagnostics::training_score` (also in the Python binding and the bridge records): the balanced accuracy of a two-class fit on its training rows.
+- Changed `SvmFitDiagnostics::kernel_scale` from `Option<f64>` to `f64`, because every fit sets it.
+
 ## 0.1.0 - 2026-11-30
 
 First release.

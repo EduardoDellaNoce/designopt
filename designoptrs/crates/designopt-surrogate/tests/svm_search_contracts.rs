@@ -32,7 +32,7 @@ fn search(
 }
 
 /// Return the selected pair, the search score, and the fit count of a search, the values that select a model.
-fn selection(evidence: &SvmFitDiagnostics) -> (Option<f64>, Option<f64>, Option<f64>, usize) {
+fn selection(evidence: &SvmFitDiagnostics) -> (Option<f64>, f64, Option<f64>, usize) {
     (
         evidence.box_constraint,
         evidence.kernel_scale,
@@ -61,7 +61,7 @@ fn svm_uses_equal_class_mass_and_weighted_sample_scaling() {
     assert!((model.scale().unwrap()[0] - 30.875_f64.sqrt()).abs() < 1e-12);
     let evidence = model.diagnostics.as_ref().unwrap();
     assert_eq!(evidence.box_constraint, Some(1.0));
-    assert_eq!(evidence.kernel_scale, Some(1.0));
+    assert_eq!(evidence.kernel_scale, 1.0);
     assert_eq!(evidence.search_score, None);
     assert_eq!(evidence.estimator_fits, 1);
     let mut weighted = SvmClassifier::default();
@@ -119,9 +119,7 @@ fn svm_constant_coordinates_keep_unit_scale_and_count_in_kernel_width() {
     assert_eq!(model.center().unwrap(), &array![1.5, 5.0]);
     assert!((model.scale().unwrap()[0] - (5.0_f64 / 3.0).sqrt()).abs() < 1e-12);
     assert_eq!(model.scale().unwrap()[1], 1.0);
-    assert!(
-        (model.diagnostics.as_ref().unwrap().kernel_scale.unwrap() - 2.0_f64.sqrt()).abs() < 1e-12
-    );
+    assert!((model.diagnostics.as_ref().unwrap().kernel_scale - 2.0_f64.sqrt()).abs() < 1e-12);
     let mut occupied = SvmClassifier::default();
     occupied
         .fit(array![[2.0]].view(), array![false].view(), None)
@@ -145,7 +143,7 @@ fn svm_folds_keep_both_classes_in_every_training_partition() {
     }
 }
 
-/// A seeded search repeats its pair and counts fold fits apart from solver iterations, also after an early stop.
+/// A seeded search repeats its pair and counts fold fits and tie refits apart from solver iterations.
 #[test]
 fn svm_search_repeats_selected_pairs_and_counts_fold_fits() {
     assert_eq!(
@@ -169,20 +167,35 @@ fn svm_search_repeats_selected_pairs_and_counts_fold_fits() {
         (a.box_constraint, a.kernel_scale, a.search_score),
         (b.box_constraint, b.kernel_scale, b.search_score)
     );
-    // The second trial labels every held-out row correctly. No later trial can beat that score,
-    // so the search stops: two trials of four fold fits each, plus the final refit.
+    // The second and third trials label every held-out row correctly. A later trial can tie a perfect score, so all
+    // three trials run four fold fits each, and the two tied trials are refitted on all rows: 14 fits.
     assert_eq!(a.search_score, Some(1.0));
-    assert_eq!(a.estimator_fits, 9);
-    assert_eq!(a.search_trials, 2);
+    assert_eq!(a.training_score, Some(1.0));
+    assert_eq!(a.estimator_fits, 14);
+    assert_eq!(a.search_trials, 3);
     assert_eq!(a.folds.as_ref().unwrap().len(), 4);
     assert!((1e-3..=1e3).contains(&a.box_constraint.unwrap()));
-    assert!((1e-3..=1e3).contains(&a.kernel_scale.unwrap()));
+    assert!((1e-3..=1e3).contains(&a.kernel_scale));
     assert!((0.0..=1.0).contains(&a.search_score.unwrap()));
     let mut oversized = SvmClassifier::new(SvmClassifierOptions {
         hyperparameter_trials: Some(usize::MAX),
         ..Default::default()
     });
     assert!(oversized.fit(x.view(), labels.view(), None).is_err());
+}
+
+/// Tied perfect search scores do not stop the search, and the refit that reproduces the training labels wins.
+#[test]
+fn svm_search_breaks_ties_by_training_accuracy() {
+    let x = Array2::from_shape_fn((11, 1), |(i, _)| i as f64 / 10.0);
+    let labels = x.column(0).mapv(|value| value <= 0.5);
+    let model =
+        train_svm_classifier(x.view(), labels.view(), SvmClassifierOptions::default()).unwrap();
+    let evidence = model.diagnostics.as_ref().unwrap();
+    assert_eq!(evidence.search_trials, 50);
+    assert!(evidence.search_score.unwrap() > 1.0 - 1e-12);
+    assert!(evidence.training_score.unwrap() > 1.0 - 1e-12);
+    assert_eq!(model.classify(x.view()).unwrap().labels, labels);
 }
 
 /// An explicit static five-fold validation gives the pair, score, fit count, and folds of the default search.
@@ -264,7 +277,7 @@ fn svm_holdout_validation_assigns_the_documented_class_counts() {
     .unwrap();
     let scaled = 12.0 * evidence.search_score.unwrap();
     assert!((scaled - scaled.round()).abs() < 1e-12);
-    assert!(evidence.estimator_fits <= 5 + 1);
+    assert!(evidence.estimator_fits <= 2 * 5);
 }
 
 /// A repartitioned search keeps no single partition, repeats with its seed, and does not depend on the worker count.

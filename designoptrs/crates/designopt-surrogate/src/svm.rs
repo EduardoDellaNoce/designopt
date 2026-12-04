@@ -59,7 +59,7 @@ pub struct SvmClassifierOptions {
     /// folds in [`SvmFitDiagnostics::folds`]. Default: `false`.
     pub retain_history: bool,
     /// Validation partition of the search. Default: five stratified folds, dealt once for all trials.
-    /// It has an effect only when a search runs. A search fits at most `F * trials + 1` times, where `F` is the
+    /// It has an effect only when a search runs. A search fits at most `(F + 1) * trials` times, where `F` is the
     /// fold count of one partition (one for holdout). [`SvmSearchValidation`] has the rules and the tradeoff of
     /// `repartition`.
     pub search_validation: SvmSearchValidation,
@@ -104,14 +104,14 @@ impl Default for SvmClassifierOptions {
 /// rows of that fold, and scores the pooled labels of all validated rows. The choices differ in which rows validate:
 /// - `KFold` deals the rows to `K = min(fold_count, rows)` stratified folds. It shuffles the rows of each label,
 ///   places the label groups one after the other (`false`, then `true`), and deals the whole sequence to the folds
-///   in one continuous modulo-K order. Every row validates once. Cost: at most `K * trials + 1` fits.
+///   in one continuous modulo-K order. Every row validates once. Cost: at most `K * trials` fold fits.
 /// - `Holdout` keeps `m_k = min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)` shuffled rows of each label `k` with
 ///   `n_k` rows apart, in the order `false`, `true`. Only these rows validate, and each trial trains once on the other
 ///   rows. Both parts keep both labels, because a search needs at least two rows of each label.
-///   Cost: at most `trials + 1` fits, the cheapest choice, but each score rests on fewer rows than a k-fold score.
+///   Cost: at most `trials` fold fits, the cheapest choice, but each score rests on fewer rows than a k-fold score.
 ///   For example, `fraction = 0.25` with 8 `false` and 12 `true` rows validates 2 `false` and 3 `true` rows.
 /// - `Partition` uses the zero-based fold of each training row that the caller supplies, and draws no random number.
-///   Every fold validates once. Cost: at most `K * trials + 1` fits for `K` folds. When a search runs, the fit checks
+///   Every fold validates once. Cost: at most `K * trials` fold fits for `K` folds. When a search runs, the fit checks
 ///   it before any fit: one fold per row, folds `0` to `K - 1` without an empty fold, `K >= 2`, and both labels in the
 ///   training part (the rows outside the fold) of every fold.
 ///
@@ -179,15 +179,19 @@ pub struct SvmFitDiagnostics {
     /// Box constraint `C` of the final fit, or `None` for a one-class fit.
     pub box_constraint: Option<f64>,
     /// Kernel scale `gamma^(-1/2)` of the final fit.
-    pub kernel_scale: Option<f64>,
-    /// Best balanced accuracy of the search, in `[0, 1]`, or `None` when no search ran.
+    pub kernel_scale: f64,
+    /// Balanced accuracy of the selected pair in the search, in `[0, 1]`, or `None` when no search ran.
     pub search_score: Option<f64>,
+    /// Balanced accuracy of the final fit on its training rows, weighted by the observation weights, in `[0, 1]`.
+    /// A value below one shows a fit that does not reproduce every training label. `None` for a one-class fit.
+    pub training_score: Option<f64>,
     /// Search trials that ran; zero when no search ran. It can be below the trial budget (see the early stops of
     /// [`SvmClassifier`]).
     pub search_trials: usize,
-    /// Fold fits of the serial search, plus the final fit: at most `F * trials + 1`, where `F` is the fold count of
-    /// one partition of [`SvmClassifierOptions::search_validation`] (one for holdout). Extra fold fits of a parallel
-    /// search are not counted. A learning run counts this whole fit as one model fit.
+    /// Fold fits of the serial search, plus one fit on all rows per tied best pair (one fit without a search): at
+    /// most `(F + 1) * trials`, where `F` is the fold count of one partition of
+    /// [`SvmClassifierOptions::search_validation`] (one for holdout). Extra fold fits of a parallel search are not
+    /// counted. A learning run counts this whole fit as one model fit.
     pub estimator_fits: usize,
     /// Optional fold per supplied row, including zero-weight rows, kept with `retain_history` when a search runs.
     /// A static k-fold or supplied partition gives the zero-based fold of each row. A static holdout gives `0` for a
@@ -235,13 +239,20 @@ struct SvmFit {
 /// log-uniform in `[1e-3, 1e3]`, from its own ChaCha8 stream. It scores each pair by balanced accuracy: the
 /// average of the two pooled out-of-fold label recalls, weighted by the observation weights of the validated rows,
 /// also when `balance_classes` is false. Balanced accuracy does not reward
-/// predicting the majority label. The first best pair is refitted on all rows. The search runs only when the
-/// minority label has at least two rows.
+/// predicting the majority label. The search runs only when the minority label has at least two rows.
 ///
-/// Two early stops save fits without changing the selected pair or the search score. The search stops when the
-/// best score reaches the largest possible score of every later trial. A trial stops before a fold when even
-/// correct labels on all its validated rows not yet labeled cannot beat the best score; this is a true bound,
-/// because the score adds nonnegative weights. A skipped fold fit does not run, so it cannot return an error.
+/// Every pair whose score ties the best score (within `1e-12`) is refitted on all rows. The fit keeps the refit with
+/// the best balanced accuracy on its training rows (the same tolerance), then the larger `C`, then the first trial.
+/// With few rows, many pairs reach the same score, often 1, and some of them, such as a very small `C` with a large
+/// kernel scale, label every row alike after the refit. The training accuracy exposes such a pair, and a larger `C`
+/// follows the training labels more closely. Tradeoff: each tied pair costs one more fit, and the selected pair can
+/// differ from the first best trial.
+///
+/// Two early stops save fits without changing the tied pairs or their scores. The search stops when no later trial
+/// can reach a tie with the best score. With one partition for all trials, this happens only when the trials run
+/// out. A trial stops before a fold when even correct labels on all its validated rows not yet labeled cannot reach
+/// a tie; this is a true bound, because the score adds nonnegative weights. A skipped fold fit does not run, so it
+/// cannot return an error.
 ///
 /// # Examples
 ///
@@ -354,6 +365,8 @@ impl SvmClassifier {
         let mut c = self.options.c;
         let mut gamma = self.options.gamma.unwrap_or(1.0 / samples.ncols() as f64);
         let mut score = None;
+        // The selected refit of a search, with its training accuracy.
+        let mut refit = None;
         let mut retained_folds = None;
         let mut estimator_fits = 1usize;
         let mut search_trials = 0;
@@ -417,6 +430,8 @@ impl SvmClassifier {
             };
             let mut fold_fits = 0_usize;
             let mut best = f64::NEG_INFINITY;
+            // Every completed trial and its score, for the tie-break.
+            let mut completed: Vec<(usize, f64)> = Vec::new();
             let mut first = 0;
             'search: while first < trials {
                 // The trials only read the partitions and the prepared folds, so they are independent. Each trial
@@ -447,21 +462,54 @@ impl SvmClassifier {
                     search_trials += 1;
                     let (fits, trial_score) = outcome.replay(best)?;
                     fold_fits += fits;
-                    if let Some(trial_score) = trial_score
-                        && trial_score > best
-                    {
-                        best = trial_score;
-                        c = penalties[trial];
-                        gamma = scales[trial].powi(-2);
+                    if let Some(trial_score) = trial_score {
+                        best = best.max(trial_score);
+                        completed.push((trial, trial_score));
                     }
-                    if best >= later_largest[trial] {
+                    if later_largest[trial] < best - SVM_SCORE_TIE_TOLERANCE {
                         break 'search;
                     }
                 }
                 break;
             }
-            estimator_fits = fold_fits + 1;
-            score = Some(best);
+            // Refit the tied best pairs on all rows. Each entry: trial, training accuracy, and the refit.
+            let mut refits = Vec::new();
+            for &(trial, trial_score) in &completed {
+                if trial_score >= best - SVM_SCORE_TIE_TOLERANCE {
+                    let fitted = fit_fixed_svm(
+                        samples,
+                        labels,
+                        weights.view(),
+                        &self.options,
+                        penalties[trial],
+                        scales[trial].powi(-2),
+                    )?;
+                    let accuracy = training_score(&fitted.0, samples, labels, weights.view())?;
+                    refits.push((trial, trial_score, accuracy, fitted));
+                }
+            }
+            estimator_fits = fold_fits + refits.len();
+            // Keep the best training accuracy (within the tie tolerance), then the larger C, then the first trial.
+            let most_accurate = refits
+                .iter()
+                .map(|refit| refit.2)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let mut selected: Option<(usize, f64, f64, (SvmFit, SvmFitDiagnostics))> = None;
+            for candidate in refits {
+                let accurate = candidate.2 >= most_accurate - SVM_SCORE_TIE_TOLERANCE;
+                let larger_c = selected
+                    .as_ref()
+                    .is_none_or(|chosen| penalties[candidate.0] > penalties[chosen.0]);
+                if accurate && larger_c {
+                    selected = Some(candidate);
+                }
+            }
+            let (trial, trial_score, accuracy, fitted) =
+                selected.expect("a search completes at least the trial with the best score");
+            score = Some(trial_score);
+            c = penalties[trial];
+            gamma = scales[trial].powi(-2);
+            refit = Some((fitted, accuracy));
             let repartition = matches!(
                 validation,
                 SvmSearchValidation::KFold {
@@ -479,11 +527,22 @@ impl SvmClassifier {
                     .map(|partition| partition.assignment);
             }
         }
-        let (fit, mut diagnostics) =
-            fit_fixed_svm(samples, labels, weights.view(), &self.options, c, gamma)?;
+        let ((fit, mut diagnostics), accuracy) = match refit {
+            Some((fitted, accuracy)) => (fitted, Some(accuracy)),
+            None => {
+                let fitted =
+                    fit_fixed_svm(samples, labels, weights.view(), &self.options, c, gamma)?;
+                let accuracy = match fitted.0.one_class_label {
+                    Some(_) => None,
+                    None => Some(training_score(&fitted.0, samples, labels, weights.view())?),
+                };
+                (fitted, accuracy)
+            }
+        };
         diagnostics.box_constraint = fit.one_class_label.is_none().then_some(c);
-        diagnostics.kernel_scale = Some(gamma.sqrt().recip());
+        diagnostics.kernel_scale = gamma.sqrt().recip();
         diagnostics.search_score = score;
+        diagnostics.training_score = accuracy;
         diagnostics.search_trials = search_trials;
         diagnostics.estimator_fits = estimator_fits;
         diagnostics.folds = retained_folds;
@@ -892,6 +951,28 @@ fn fit_fixed_svm(
     ))
 }
 
+/// Largest difference of two balanced accuracies that the search treats as a tie. Equal accuracies can differ in the
+/// last bits, because the pooled sums of different row sets round differently.
+const SVM_SCORE_TIE_TOLERANCE: f64 = 1e-12;
+
+/// Return the balanced accuracy of a two-class fit on its training rows, weighted by the observation weights.
+///
+/// Inputs: the fit, its training rows, labels, and nonnegative weights. Output: the pooled weight of the correctly
+/// labeled rows, where each label has total weight one half. Errors: those of the classification.
+fn training_score(
+    fit: &SvmFit,
+    samples: ArrayView2<'_, f64>,
+    labels: ArrayView1<'_, bool>,
+    weights: ArrayView1<'_, f64>,
+) -> Result<f64> {
+    let predicted = classify_svm(fit, samples)?.labels;
+    let pooled = class_prior_weights(labels, weights, true)?;
+    let correct: Vec<bool> = (0..labels.len())
+        .map(|row| predicted[row] == labels[row])
+        .collect();
+    Ok(pooled_score(pooled.view(), &correct))
+}
+
 /// Largest total byte count of the gamma-independent kernel inputs that one search keeps for all its folds: 128 MiB.
 /// A larger search evaluates each fold kernel again for every trial, which needs the same values and less memory.
 const SVM_SEARCH_CACHE_BYTES: usize = 128 << 20;
@@ -994,8 +1075,8 @@ impl SearchPartition {
 
 /// Return, for each trial, the largest possible score of all later trials.
 ///
-/// The search stops after trial `t` when its best score reaches this value, because no later trial can then score
-/// strictly higher. With one partition for all trials, every entry is the largest score of that partition, the stop
+/// The search stops after trial `t` when this value lies below a tie with its best score, because no later trial can
+/// then tie the best score. With one partition for all trials, every entry is the largest score of that partition, the stop
 /// rule of a static search. With one partition per trial, the entry after the last trial is negative infinity.
 fn later_largest_scores(partitions: &[SearchPartition], trials: usize) -> Vec<f64> {
     if let [partition] = partitions {
@@ -1208,11 +1289,15 @@ impl SearchTrial {
     /// Input: `best`, the best score of all earlier trials. Output: the fold fits of the serial search for this trial,
     /// and the trial score when the serial search completes the trial, or the error that the serial search returns.
     ///
-    /// The serial search skips the rest of a trial before the first fold whose largest possible score is at most
-    /// `best`. A trial that ran with a lower bound stops at that fold or later, and every fold before its stop has the
+    /// The serial search skips the rest of a trial before the first fold whose largest possible score cannot reach a
+    /// tie with `best`. A trial that ran with a lower bound stops at that fold or later, and every fold before its stop has the
     /// same labels as in the serial search. So the serial result of the trial is a prefix of the reached folds.
     fn replay(self, best: f64) -> Result<(usize, Option<f64>)> {
-        if let Some(fold) = self.reach.iter().position(|&largest| largest <= best) {
+        if let Some(fold) = self
+            .reach
+            .iter()
+            .position(|&largest| largest < best - SVM_SCORE_TIE_TOLERANCE)
+        {
             return Ok((fold, None));
         }
         let score = self.end?;
@@ -1300,7 +1385,7 @@ impl SearchRound {
 /// possible score before each reached fold, and the trial score, a bound stop, or the first error.
 ///
 /// Before each fold, the trial stops when even correct labels on every validated row that it has not labeled yet
-/// cannot beat the bound. This is the per-fold bound of [`SvmClassifier`]. Without prepared folds, the trial
+/// cannot reach a tie with the bound. This is the per-fold bound of [`SvmClassifier`]. Without prepared folds, the trial
 /// prepares each fold when it reaches it, without kernel inputs, because no other trial reuses them. The trial only
 /// reads shared data, so several trials can run at the same time.
 fn run_search_trial(
@@ -1319,7 +1404,7 @@ fn run_search_trial(
     for index in 0..partition.folds {
         let largest = pooled_score(partition.pooled.view(), &possible);
         reach.push(largest);
-        if largest <= bound() {
+        if largest < bound() - SVM_SCORE_TIE_TOLERANCE {
             return SearchTrial {
                 reach,
                 end: Ok(None),
