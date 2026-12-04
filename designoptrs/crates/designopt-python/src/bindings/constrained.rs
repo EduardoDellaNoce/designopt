@@ -225,7 +225,13 @@ pub(super) fn common_options(
             "objective_tolerance" => {
                 options.objective_tolerance = super::scalars::checked_extract(&value)?
             }
-            "stationarity" => options.stationarity = stationarity_options(value.cast::<PyDict>()?)?,
+            "stationarity" => {
+                options.stationarity = if value.is_none() {
+                    None
+                } else {
+                    Some(stationarity_options(value.cast::<PyDict>()?)?)
+                }
+            }
             "objective_relative_tolerance" => {
                 options.objective_relative_tolerance = super::scalars::checked_extract(&value)?
             }
@@ -283,7 +289,6 @@ fn stationarity_options(dictionary: &Bound<'_, PyDict>) -> PyResult<Stationarity
     for (key, value) in dictionary {
         let name: String = key.extract()?;
         match name.as_str() {
-            "verify" => options.verify = super::scalars::checked_extract(&value)?,
             "tolerance" => options.tolerance = super::scalars::checked_extract(&value)?,
             "active_set_tolerance" => {
                 options.active_set_tolerance = super::scalars::checked_extract(&value)?

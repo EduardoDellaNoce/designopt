@@ -708,6 +708,8 @@ def test_final_check_below_the_target_withdraws_the_success() -> None:
     )
     # The start rows cover 1.5 below (1.5, 1.5); without x = 0.5 the endpoints cover 1.25.
     assert result.status is OptimizationStatus.FINAL_OBJECTIVE_THRESHOLD_FAILED
+    # The final archive check does not change the loop stop.
+    assert result.solver_status is OptimizationStatus.OBJECTIVE_THRESHOLD
     assert not result.success and not result.converged
     assert result.feasible
     assert result.pareto_designs.shape == (2, 1)

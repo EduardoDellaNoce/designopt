@@ -35,10 +35,10 @@ fn narrow_bounds_do_not_hide_feasible_descent() -> Result<()> {
     let options = PenaltyOptions {
         common: ConstrainedOptions {
             max_iterations: 2,
-            stationarity: StationarityOptions {
+            stationarity: Some(StationarityOptions {
                 tolerance: Some(1e-6),
                 ..Default::default()
-            },
+            }),
             ..Default::default()
         },
         ..Default::default()
@@ -104,10 +104,7 @@ fn barrier_continuation_waits_for_its_duality_gap() -> Result<()> {
             barrier_function,
             common: ConstrainedOptions {
                 max_iterations: 30,
-                stationarity: StationarityOptions {
-                    verify: false,
-                    ..Default::default()
-                },
+                stationarity: None,
                 ..Default::default()
             },
             ..Default::default()

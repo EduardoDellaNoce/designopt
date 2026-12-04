@@ -545,7 +545,9 @@ fn constrained_results_keep_the_evidence_of_their_verdict() -> Result<()> {
         let mut constraints =
             NonlinearConstraints::new(&mut callback, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
         let mut options = SequentialOptions::default();
-        options.common.stationarity.verify = verify;
+        if !verify {
+            options.common.stationarity = None;
+        }
         let result = sequential_linear_programming(
             &mut objective,
             array![0.0, 0.0].view(),

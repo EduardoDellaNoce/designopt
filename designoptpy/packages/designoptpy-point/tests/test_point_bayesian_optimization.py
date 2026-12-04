@@ -1002,6 +1002,8 @@ def test_fresh_final_observation_confirms_or_withdraws_threshold_success(
     assert result.status is expected_status
     assert result.feasible is expected_feasible
     assert result.success is (expected_status is OptimizationStatus.OBJECTIVE_THRESHOLD)
+    # The fresh observation qualifies the returned design; solver_status keeps the loop stop.
+    assert result.solver_status is OptimizationStatus.OBJECTIVE_THRESHOLD
     if budget is None:
         assert result.final_reevaluated is True
         assert result.selected_observation_index == 1
@@ -1009,7 +1011,6 @@ def test_fresh_final_observation_confirms_or_withdraws_threshold_success(
         assert result.counts.objective == 2
     else:
         assert result.final_reevaluated is False
-        assert result.solver_status is OptimizationStatus.OBJECTIVE_THRESHOLD
         assert result.selected_observation_index == 0
         assert result.counts.objective == 1
 

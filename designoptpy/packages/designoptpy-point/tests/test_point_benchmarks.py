@@ -215,8 +215,8 @@ def test_every_registry_entry_has_consistent_domains_and_limits(name: str) -> No
     upper = entry.design_space_upper_bound
     assert lower.shape == upper.shape
     assert np.all(lower <= upper)
-    assert len(entry.compensation_is_a_space) == lower.shape[0]
-    assert all(isinstance(flag, (bool, np.bool_)) for flag in entry.compensation_is_a_space)
+    assert len(entry.a_space_mask) == lower.shape[0]
+    assert all(isinstance(flag, (bool, np.bool_)) for flag in entry.a_space_mask)
 
     # Where both limits are finite, require lower <= upper.
     lower_limit = entry.desired_output_lower_limit
@@ -249,7 +249,7 @@ def test_log10_voltage_actuator_keeps_the_good_designs() -> None:
     np.testing.assert_array_equal(
         log_volts.design_space_upper_bound, volts.design_space_upper_bound
     )
-    assert log_volts.compensation_is_a_space == volts.compensation_is_a_space
+    assert log_volts.a_space_mask == volts.a_space_mask
     # log10 is strictly increasing, so v <= 100 and log10(v) <= 2 select the same designs.
     # Uniform draws in this domain do not land within a few rounding units of the limit.
     rng = np.random.default_rng(20261112)
@@ -281,7 +281,7 @@ def test_unlimited_benchmark_derives_shape_only_metadata() -> None:
         design_space_upper_bound=np.array([1.0]),
         desired_output_lower_limit=np.array([-np.inf]),
         desired_output_upper_limit=np.array([np.inf]),
-        compensation_is_a_space=(True,),
+        a_space_mask=(True,),
     )
     assert entry.regime == "all-good-shape-only"
     assert entry.output_names == ("Output 1",)

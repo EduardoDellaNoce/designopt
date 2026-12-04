@@ -7,7 +7,8 @@ use super::{
 };
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_point::bayesian::{
-    AcquisitionFunction, AcquisitionOptimizerOutput, AcquisitionProblem, BayesianCallbacks,
+    AcquisitionFunction, AcquisitionOptimizerOutput, AcquisitionProblem, AcquisitionUncertaintyKind,
+    BayesianCallbacks,
     BayesianFitContext, BayesianIteration, BayesianOptimizationResult, BayesianOptions,
     FeasibilityModel, GaussianBasis, GaussianKernel, GaussianProcess, GaussianProcessPrediction,
     SamplingPhase, SurrogateModel, UncertaintyKind, bayesian_optimization_with_callbacks,
@@ -538,7 +539,7 @@ fn iteration_to_python<'py>(
         "acquisition_uncertainty_kind",
         record
             .acquisition_uncertainty_kind
-            .map(UncertaintyKind::as_str),
+            .map(AcquisitionUncertaintyKind::as_str),
     )?;
     item.set_item("training_sample_count", record.training_sample_count)?;
     item.set_item("acquisition_kind", record.acquisition_kind.as_str())?;

@@ -174,14 +174,14 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
         iteration.
     retain_backend_result : bool, default=True
         True keeps the SciPy ``OptimizeResult`` in ``backend_result``.
-    stationarity : StationarityOptions, default=StationarityOptions()
+    stationarity : StationarityOptions | None, default=StationarityOptions()
         Stationarity check after a SciPy success (see the module docstring). The check costs
         the constraint residuals at the returned design (no row when they are reused), one
         objective gradient and one constraint Jacobian there (two probe rows per free
         coordinate each; an analytic ``gradient`` replaces the objective probes), and a linear
         program. Only a rate above the unscaled ``tolerance`` also needs the gradient at the
         start design for the scale. For a short run, the check can cost as many rows as the
-        solve. ``StationarityOptions(verify=False)`` reports every SciPy success as CONVERGED
+        solve. None reports every SciPy success as CONVERGED
         without the check. Tradeoff: faster, but a stall can then pass as convergence.
     reuse_constraint_residuals : bool, default=True
         True answers a constraint request at a recently evaluated design from its
@@ -207,7 +207,7 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
     hessian: DerivativeFunction | None = None
     history_limit: int | None = None
     retain_backend_result: bool = True
-    stationarity: StationarityOptions = field(default_factory=StationarityOptions)
+    stationarity: StationarityOptions | None = field(default_factory=StationarityOptions)
     reuse_constraint_residuals: bool = True
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
 
@@ -230,8 +230,8 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
             )
         if not isinstance(self.retain_backend_result, bool):
             raise TypeError("retain_backend_result must be a boolean.")
-        if not isinstance(self.stationarity, StationarityOptions):
-            raise TypeError("stationarity must be StationarityOptions.")
+        if self.stationarity is not None and not isinstance(self.stationarity, StationarityOptions):
+            raise TypeError("stationarity must be StationarityOptions or None.")
         if not isinstance(self.reuse_constraint_residuals, bool):
             raise TypeError("reuse_constraint_residuals must be a boolean.")
         if not isinstance(self.derivative_policy, DerivativePolicy):
@@ -1312,7 +1312,7 @@ def _verify_scipy_stationarity(
     objective_value: float,
     initial: FloatArray,
     initial_objective_value: float,
-    stationarity: StationarityOptions,
+    stationarity: StationarityOptions | None,
     gradient_function: GradientFunction | None,
     message: str,
     policy: DerivativePolicy,
@@ -1349,8 +1349,8 @@ def _verify_scipy_stationarity(
         Start design, shape (n_variables,).
     initial_objective_value : float
         Objective at ``initial``, the base value of the start gradient stencil.
-    stationarity : StationarityOptions
-        Verification switch, tolerances, and linear-program settings.
+    stationarity : StationarityOptions | None
+        Tolerances and linear-program settings; None turns verification off.
     gradient_function : GradientFunction | None
         Counted analytic gradient, or None for finite differences inside the bounds.
     message : str
@@ -1370,7 +1370,7 @@ def _verify_scipy_stationarity(
         Completed finite-difference gradients of the check: 0, 1 (the returned design), or 2
         (also the start design). Analytic gradient calls have their own counter.
     """
-    if not stationarity.verify or not np.any(problem.bounds.lower < problem.bounds.upper):
+    if stationarity is None or not np.any(problem.bounds.lower < problem.bounds.upper):
         return OptimizationStatus.CONVERGED, message, 0
     if not problem.bounds.contains(point)[0]:
         return OptimizationStatus.CONVERGED, message, 0

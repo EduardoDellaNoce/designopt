@@ -148,8 +148,8 @@ class PenaltyOptions(ImmutableArrayRecord):
     derivative_policy : DerivativePolicy, default=DerivativePolicy()
         Steps, step mode, ``typical_x``, and row cap of the finite differences of the final
         stationarity check, which always uses the nominal three-point stencil.
-    stationarity : StationarityOptions, default=StationarityOptions()
-        Options of the final stationarity check.
+    stationarity : StationarityOptions | None, default=StationarityOptions()
+        Options of the final stationarity check; None skips the check.
     initial_penalty_factor : float, default=1.0
         Starting factor mu, finite and positive: the divisor of the penalties and the multiplier of
         the barrier.
@@ -223,15 +223,15 @@ class PenaltyOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
     rng: Generator | int | None = 0
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
-    stationarity: StationarityOptions = field(default_factory=StationarityOptions)
+    stationarity: StationarityOptions | None = field(default_factory=StationarityOptions)
 
     def __post_init__(self) -> None:
         """Validate the fields; the class docstring states their domains."""
         _normalize_real_fields(self)
         if not isinstance(self.derivative_policy, DerivativePolicy):
             raise TypeError("derivative_policy must be DerivativePolicy")
-        if not isinstance(self.stationarity, StationarityOptions):
-            raise TypeError("stationarity must be StationarityOptions")
+        if self.stationarity is not None and not isinstance(self.stationarity, StationarityOptions):
+            raise TypeError("stationarity must be StationarityOptions or None")
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
             validate_integer(self.history_limit, "history_limit", minimum=0)

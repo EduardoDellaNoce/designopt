@@ -486,7 +486,7 @@ def _line_record(width: int = 1, *, second_method: bool = False) -> SurrogateBen
         design_space_upper_bound=np.ones(width),
         desired_output_lower_limit=np.array([-np.inf, 10.01]),
         desired_output_upper_limit=np.array([0.25, np.inf]),
-        compensation_is_a_space=(True,) * width,
+        a_space_mask=(True,) * width,
         output_names=("position", "voltage"),
         output_units=("m", "V"),
     )
@@ -517,7 +517,7 @@ def _plane_record() -> SurrogateBenchmarkRecord:
         design_space_upper_bound=np.ones(2),
         desired_output_lower_limit=np.array([-np.inf]),
         desired_output_upper_limit=np.array([1.0]),
-        compensation_is_a_space=(True, True),
+        a_space_mask=(True, True),
         output_names=("sum",),
     )
     designs = np.array([[0.1, 0.1], [0.7, 0.6]])

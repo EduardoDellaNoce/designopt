@@ -590,7 +590,7 @@ def pareto_search(
         )
 
     # Recheck the returned archive with fresh constraint rows. A denied check leaves the archive
-    # unqualified: feasibility is unavailable, and solver_status keeps the loop status.
+    # unqualified: feasibility is unavailable. solver_status always keeps the loop status.
     loop_status = status
     qualification_available = True
     # Largest raw excess over the returned archive rows; None for an empty or unchecked archive.
@@ -641,7 +641,7 @@ def pareto_search(
         pareto_designs=archive_designs,
         pareto_objectives=archive_objectives,
         status=status,
-        solver_status=None if qualification_available else loop_status,
+        solver_status=loop_status,
         success=success,
         message=message,
         n_iterations=history[-1].iteration if history else 0,

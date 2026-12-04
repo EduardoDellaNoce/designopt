@@ -6,6 +6,16 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 - `hartman3` uses the published weight 35 in row 4, column 3 (was 36). Its minimum is now -3.86278.
   Registered benchmark results that use Hartman (3D) change.
+- `BayesianOptimizationResult::solver_status` always keeps the loop termination. A fresh final
+  observation no longer copies `FinalFeasibilityFailed`, `FinalObjectiveThresholdFailed`, or
+  `ObjectiveThreshold` into it.
+- `StationarityOptions` has no `verify` field. `ConstrainedOptions::stationarity` is an `Option`;
+  `None` skips the final stationarity check. The Python interface takes `"stationarity": None`.
+- SQP rejects `initial_inequality_multipliers` and `initial_equality_multipliers` with `use_bfgs`
+  or with `ConstrainedHessianModel::Objective`, which never read them.
+- `BayesianIteration::acquisition_uncertainty_kind` has the new type
+  `Option<AcquisitionUncertaintyKind>`, whose only value is `Latent`.
+- `BenchmarkDefinition::compensation_is_a_space` is renamed `a_space_mask`.
 
 ## 0.1.0 - 2026-11-30
 

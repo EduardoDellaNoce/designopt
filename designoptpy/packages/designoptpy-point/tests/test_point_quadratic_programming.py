@@ -342,7 +342,7 @@ def test_scaled_semidefinite_qp_keeps_retention_and_iteration_budget_independent
         np.diag([0.0, 1.0]), np.array([-1e-12, 0.0]), 0.0, Bounds([0.0, -1.0], [1e12, 1.0])
     )
     result = solve_quadratic_program(
-        program, [5e11, 0.5], options=ActiveSetOptions(max_iterations=1, save_tableau=False)
+        program, [5e11, 0.5], options=ActiveSetOptions(max_iterations=1, retain_history=False)
     )
     assert result.n_iterations <= 1
     assert result.status is OptimizationStatus.MAX_ITERATIONS

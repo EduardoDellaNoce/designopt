@@ -44,7 +44,6 @@ from designoptpy.point import (
     SequentialOptimizationResult,
     SlpOptions,
     SqpOptions,
-    StationarityOptions,
     TrustRegionOptions,
     backed_off_bounds,
     describe_solver,
@@ -590,7 +589,7 @@ def test_recovery_without_stationarity_check_keeps_the_recovered_design() -> Non
     unchecked = solve(
         problem,
         "scipy-minimize",
-        feasible_start=FeasibleStartOptions(stationarity=StationarityOptions(verify=False)),
+        feasible_start=FeasibleStartOptions(stationarity=None),
     )
     assert isinstance(checked, OptimizationResult) and isinstance(unchecked, OptimizationResult)
     assert checked.feasibility_result is not None and unchecked.feasibility_result is not None

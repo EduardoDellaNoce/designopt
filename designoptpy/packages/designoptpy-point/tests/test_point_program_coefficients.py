@@ -697,7 +697,7 @@ def test_callback_lp_qp_facades_and_history_controls() -> None:
         np.array([0.0]),
         np.array([-2.0]),
         np.array([2.0]),
-        options=ActiveSetOptions(save_tableau=False),
+        options=ActiveSetOptions(retain_history=False),
     )
     assert quadratic.point[0] == pytest.approx(1.5, abs=5e-8)
     assert quadratic.n_iterations > 0

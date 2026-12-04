@@ -5,7 +5,7 @@
 //! objective and constraint rows together. Per-residual tolerances qualify feasibility; they do
 //! not move the constraint boundary. The solvers report the original objective and the physical
 //! residuals, never only the values of a transformed subproblem. A method first applies its own
-//! stopping rule. When [`StationarityOptions::verify`] is true, penalty and barrier continuation,
+//! stopping rule. When [`ConstrainedOptions::stationarity`] is set, penalty and barrier continuation,
 //! SLP, SQP, and MMA then test a feasible convergence claim with a shared first-order check
 //! ([`verify_constrained_stationarity`], explained below). The augmented Lagrangian method uses its
 //! own stationarity and complementarity tests instead.
@@ -1231,10 +1231,6 @@ impl ConstrainedInnerResult {
 /// Options of the final first-order check ([`verify_constrained_stationarity`]).
 #[derive(Clone, Debug)]
 pub struct StationarityOptions {
-    /// Verify a feasible convergence claim. False keeps an unverified stopping claim. A failed
-    /// check turns `Converged` into `Stalled`; an incomplete check turns it into
-    /// `MaxEvaluations` (a denied probe) or `NumericalError`. Default: `true`.
-    pub verify: bool,
     /// Relative descent threshold. `None` (default) uses `max(sqrt(t), 1e-6)` with the constraint
     /// tolerance `t`, because an objective change of about `t` corresponds to a first-order rate
     /// of about `sqrt(t)`.
@@ -1252,7 +1248,6 @@ impl Default for StationarityOptions {
     /// Return the defaults that the field docs state.
     fn default() -> Self {
         Self {
-            verify: true,
             tolerance: None,
             active_set_tolerance: None,
             radius: 1.0,
@@ -1464,9 +1459,11 @@ pub struct ConstrainedOptions {
     /// objective-change rule, as for `objective_tolerance`. A custom convergence callback replaces the
     /// rule and receives only the absolute tolerance.
     pub objective_relative_tolerance: f64,
-    /// Final first-order check of penalty, barrier, SLP, SQP, and MMA.
-    /// Default: [`StationarityOptions::default`].
-    pub stationarity: StationarityOptions,
+    /// Final first-order check of a feasible convergence claim of penalty, barrier, SLP, SQP, and
+    /// MMA. A failed check turns `Converged` into `Stalled`; an incomplete check turns it into
+    /// `MaxEvaluations` (a denied probe) or `NumericalError`. `None` keeps an unverified stopping
+    /// claim. Default: `Some(StationarityOptions::default())`.
+    pub stationarity: Option<StationarityOptions>,
     /// Maximum outer iterations. Zero only evaluates and independently checks the initial design.
     /// Default: `50`.
     pub max_iterations: usize,
@@ -1571,7 +1568,7 @@ impl Default for ConstrainedOptions {
         Self {
             objective_tolerance: 1e-6,
             objective_relative_tolerance: 0.0,
-            stationarity: StationarityOptions::default(),
+            stationarity: Some(StationarityOptions::default()),
             max_iterations: 50,
             max_evaluations: None,
             gradient_step: crate::differentiation::DEFAULT_GRADIENT_STEP,
@@ -1598,7 +1595,9 @@ impl Default for ConstrainedOptions {
 impl ConstrainedOptions {
     /// Validate finite tolerances, numerical derivative steps, inner controls, and history limits.
     pub fn validate(&self) -> Result<()> {
-        self.stationarity.validate()?;
+        if let Some(stationarity) = &self.stationarity {
+            stationarity.validate()?;
+        }
         nonnegative("objective_tolerance", self.objective_tolerance)?;
         nonnegative(
             "objective_relative_tolerance",
@@ -2033,7 +2032,7 @@ pub struct ConstrainedOptimizationResult {
     /// Evidence of the final feasible-direction stationarity check of penalty, barrier, SLP, SQP, and MMA.
     ///
     /// `None` for the augmented Lagrangian, which uses its own KKT checks, when the check did not run (no
-    /// convergence claim, an infeasible design, or `verify: false`), and when it did not complete (budget denial or
+    /// convergence claim, an infeasible design, or `stationarity: None`), and when it did not complete (budget denial or
     /// unavailable derivatives). With every coordinate fixed, the evidence is the trivial evidence of
     /// [`verify_constrained_stationarity`] with the threshold `tolerance` (scale one), without any evaluation.
     pub stationarity_evidence: Option<StationarityEvidence>,
@@ -3156,7 +3155,7 @@ fn nonnegative(name: &str, value: f64) -> Result<()> {
 ///   [`NonlinearConstraints::bound_only`]; the cone then holds only bound restrictions, and the check is the
 ///   projected-gradient test. The constraint tolerance `t` of the defaults is the smallest residual tolerance, or
 ///   `DEFAULT_CONSTRAINT_TOLERANCE` without rows. An omitted tolerance takes its row count from the residuals.
-/// - `options`: tolerances, radius, and LP controls. `options.verify` is ignored by this function.
+/// - `options`: tolerances, radius, and LP controls.
 /// - `check`: the threshold scale, the known values, the multiplier estimates, and the derivative controls: the
 ///   steps, the step mode `use_relative_step_size`, `typical_x`, and the row cap `evaluation_batch_size`, with the
 ///   meanings of the `ConstrainedOptions` fields of the same names. Without `check.constraint_values`, the function
@@ -3389,6 +3388,7 @@ fn feasible_direction_stationarity(
     initial_gradient: Option<&Array1<f64>>,
     bounds: &PointBounds,
     options: &ConstrainedOptions,
+    stationarity: &StationarityOptions,
     callbacks: &mut ConstrainedCallbacks<'_>,
     multipliers: Option<&Array1<f64>>,
     known: Option<(&Array1<f64>, &ModelDerivatives)>,
@@ -3423,7 +3423,7 @@ fn feasible_direction_stationarity(
         calls,
         value,
         bounds,
-        &options.stationarity,
+        stationarity,
         controls,
         callbacks,
         multipliers,
@@ -3813,7 +3813,7 @@ fn known_derivatives<'a>(
 /// general offsets), so a run that ends on an unchanged design does not sweep the same derivatives again.
 ///
 /// Output is the evidence of a completed check, or None when the check did not run (no `Converged`
-/// claim, an infeasible design, or `verify: false`) or did not complete. A failed check changes
+/// claim, an infeasible design, or `stationarity: None`) or did not complete. A failed check changes
 /// `Converged` to `Stalled`; an incomplete check changes it to `MaxEvaluations` or `NumericalError`.
 #[allow(
     clippy::too_many_arguments,
@@ -3842,9 +3842,9 @@ fn qualify_stop(
         *status = OptimizationStatus::Infeasible;
         return Ok(None);
     }
-    if !options.stationarity.verify {
+    let Some(stationarity) = &options.stationarity else {
         return Ok(None);
-    }
+    };
     let Some(initial) = initial else {
         *status = OptimizationStatus::MaxEvaluations;
         return Ok(None);
@@ -3856,6 +3856,7 @@ fn qualify_stop(
         initial_gradient,
         bounds,
         options,
+        stationarity,
         callbacks,
         multipliers,
         known,
@@ -5094,9 +5095,12 @@ pub struct SequentialOptions {
     pub minimum_subproblem_curvature: f64,
     /// Normalize SQP search directions and scale the maximum step accordingly. Default: `false`.
     pub normalize_direction: bool,
-    /// Nonnegative physical inequality multiplier seed. `None` (default) starts at zero.
+    /// Nonnegative physical inequality multiplier seed. `None` (default) starts at zero. The seeds
+    /// weight the Lagrangian Hessian of the first SQP iteration only, so SQP rejects a seed with
+    /// `use_bfgs` or with [`ConstrainedHessianModel::Objective`].
     pub initial_inequality_multipliers: Option<Array1<f64>>,
-    /// Finite signed physical equality multiplier seed. `None` (default) starts at zero.
+    /// Finite signed physical equality multiplier seed. `None` (default) starts at zero. The same
+    /// restriction applies.
     pub initial_equality_multipliers: Option<Array1<f64>>,
     /// Convex quadratic program (QP) controls. Default: [`ActiveSetOptions::default`].
     pub quadratic_program_options: ActiveSetOptions,
@@ -6820,6 +6824,16 @@ fn sqp_impl(
 ) -> Result<ConstrainedOptimizationResult> {
     options.validate()?;
     callbacks.validate()?;
+    // Only a computed Lagrangian Hessian reads the seeds: the first BFGS iteration makes no update,
+    // and the objective Hessian has no multipliers.
+    let seeded = options.initial_inequality_multipliers.is_some()
+        || options.initial_equality_multipliers.is_some();
+    if seeded && (options.use_bfgs || callbacks.hessian_model == ConstrainedHessianModel::Objective)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "initial multipliers need use_bfgs false and the Lagrangian Hessian model".into(),
+        ));
+    }
     let controls = &options.common;
     // An empty nonlinear channel leaves the same SQP model constrained by its point bounds.
     validate_problem_with_empty(initial_point, bounds, constraints, controls, true)?;

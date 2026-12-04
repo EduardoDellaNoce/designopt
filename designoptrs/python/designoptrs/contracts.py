@@ -761,7 +761,7 @@ class ConstrainedCommonOptions(TypedDict, total=False):
     history_stride: int
     history_limit: int | None
     objective_tolerance: float
-    stationarity: StationarityOptions
+    stationarity: StationarityOptions | None
     objective_relative_tolerance: float
     gradient_relative_points: ArrayLike | None
     jacobian_relative_points: ArrayLike | None
@@ -2805,7 +2805,7 @@ class BayesianIteration(TypedDict):
     previous_surrogate: BayesianSurrogate | BayesianModel | None
     previous_best_value: float
     evaluation_offset: int
-    acquisition_uncertainty_kind: UncertaintyKind | None
+    acquisition_uncertainty_kind: Literal['latent'] | None
     training_sample_count: int | None
     acquisition_kind: BayesianAcquisitionKind
     predicted_feasibility: FloatArray | None
@@ -6197,7 +6197,6 @@ class RegressionFactoryDiagnostics(TypedDict):
 
 class StationarityOptions(TypedDict, total=False):
     """Control final feasible-direction linear-program verification and its acceptance threshold."""
-    verify: bool
     tolerance: float | None
     active_set_tolerance: float | None
     radius: float

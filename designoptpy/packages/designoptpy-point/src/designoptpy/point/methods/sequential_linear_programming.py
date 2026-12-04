@@ -168,8 +168,8 @@ class SlpOptions(ImmutableArrayRecord):
         not. The reuse applies only with ``first_derivative_stencil="three-point"`` and without
         ``gradient_relative_points`` and ``jacobian_relative_points``, the stencils of the check.
         It assumes a deterministic model; set False for a model that can change between calls.
-    stationarity : StationarityOptions, default=StationarityOptions()
-        Options of the final stationarity check.
+    stationarity : StationarityOptions | None, default=StationarityOptions()
+        Options of the final stationarity check; None skips the check.
     retain_derivative_records : bool, default=False
         True stores in each record the finite-difference records of the objective gradient
         (``gradient_record``) and of the stacked constraint Jacobian
@@ -228,7 +228,7 @@ class SlpOptions(ImmutableArrayRecord):
 
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
     reuse_final_derivatives: bool = True
-    stationarity: StationarityOptions = field(default_factory=StationarityOptions)
+    stationarity: StationarityOptions | None = field(default_factory=StationarityOptions)
     retain_derivative_records: bool = False
     history_stride: int = 1
     history_limit: int | None = None
@@ -253,8 +253,8 @@ class SlpOptions(ImmutableArrayRecord):
         for name in ("reuse_final_derivatives", "retain_derivative_records"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
-        if not isinstance(self.stationarity, StationarityOptions):
-            raise TypeError("stationarity must be StationarityOptions")
+        if self.stationarity is not None and not isinstance(self.stationarity, StationarityOptions):
+            raise TypeError("stationarity must be StationarityOptions or None")
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
             validate_integer(self.history_limit, "history_limit", minimum=0)

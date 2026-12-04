@@ -14,7 +14,8 @@ use designopt_examples::bayesian_progress::{
 };
 use designopt_plotting::{AxisScale, PlotOptions};
 use designopt_point::bayesian::{
-    AcquisitionFunction, BayesianIteration, BayesianOptimizationResult, GaussianProcessPrediction,
+    AcquisitionFunction, AcquisitionUncertaintyKind, BayesianIteration, BayesianOptimizationResult,
+    GaussianProcessPrediction,
     SurrogateModel, UncertaintyKind,
 };
 use designopt_point::{EvaluationCounts, Objective, OptimizationStatus, RowBatchObjective};
@@ -126,7 +127,7 @@ fn stage_result(iterations: &[usize], model: Rc<dyn SurrogateModel>) -> Bayesian
                 previous_surrogate: Some(model.clone()),
                 previous_best_value: if k == 0 { 0.0625 } else { 0.0 },
                 evaluation_offset: offset,
-                acquisition_uncertainty_kind: Some(UncertaintyKind::Latent),
+                acquisition_uncertainty_kind: Some(AcquisitionUncertaintyKind::Latent),
                 training_sample_count: Some(offset + 1),
                 acquisition_kind: designopt_point::bayesian::BayesianAcquisitionKind::Acquisition,
                 predicted_feasibility: None,

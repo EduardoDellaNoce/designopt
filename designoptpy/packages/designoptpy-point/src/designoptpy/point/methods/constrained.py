@@ -64,19 +64,11 @@ claim becomes STALLED.
 
 Budget stops
 ------------
-When the evaluation budget denies a callback batch, a constrained method returns MAX_EVALUATIONS
-instead of raising ``EvaluationBudgetExceededError``. The initial evaluation has two batches: the
-objective, then the constraints.
-
-- A denied objective batch leaves no evaluated design. The result holds the initial design with
-  a NaN objective.
-- When only the constraint batch is denied, SLP, SQP, and MMA keep the observed start objective,
-  with ``feasible=None``. The budget charged that objective row, so NaN would discard true evidence.
-  ``ConstrainedOptimizationResult.final_constraints`` states the residuals of both cases. The
-  penalty and augmented-Lagrangian methods return a NaN objective for a denial in either batch.
-- A later denial keeps the last accepted design with its objective, residuals, history, and
-  counts. A denial inside the stationarity check changes a CONVERGED claim to MAX_EVALUATIONS,
-  because an unverified claim is not convergence evidence.
+:class:`~designoptpy.point.ConstrainedOptimizationResult` states the outcome of a denied batch.
+The initial evaluation has two batches: the objective, then the constraints. When only the
+constraint batch is denied, SLP, SQP, and MMA keep the observed start objective, with
+``feasible=None``: the budget charged that objective row, so NaN would discard true evidence. The
+penalty and augmented-Lagrangian methods return a NaN objective for a denial in either batch.
 """
 
 from __future__ import annotations
@@ -142,12 +134,11 @@ class StationarityOptions(ImmutableArrayRecord):
     """Options of the final first-order stationarity check of the constrained local methods.
 
     The module docstring explains the check. The solvers run it when their stop rule passes at a
-    feasible design, and :func:`verify_constrained_stationarity` runs it on one design.
+    feasible design, and :func:`verify_constrained_stationarity` runs it on one design. A solver
+    options record with ``stationarity=None`` skips the check and keeps a CONVERGED claim.
 
     Attributes
     ----------
-    verify : bool, default=True
-        True runs the check. False keeps a CONVERGED claim without it.
     tolerance : float | None, default=None
         Largest accepted descent rate relative to the scale ``max(1, ||pg_0||_inf)``, finite and
         at least 0. None uses ``max(sqrt(constraint_tolerance), 1e-6)``, which is 1e-3 for the
@@ -180,7 +171,6 @@ class StationarityOptions(ImmutableArrayRecord):
         A field has an unsupported type or a value outside its domain.
     """
 
-    verify: bool = True
     tolerance: float | None = None
     active_set_tolerance: float | None = None
     radius: float = 1.0
@@ -190,8 +180,6 @@ class StationarityOptions(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         """Validate and normalize the fields; the class docstring states their domains."""
-        if not isinstance(self.verify, bool):
-            raise TypeError("verify must be boolean")
         for name in ("tolerance", "active_set_tolerance", "radius"):
             value = getattr(self, name)
             if value is None and name != "radius":
@@ -620,8 +608,8 @@ def _constrained_result(
 ) -> ConstrainedOptimizationResult:
     """Build the final constrained result and verify a claimed convergence.
 
-    When the claimed status is CONVERGED, the residuals are feasible, and ``stationarity.verify``
-    is True, the function runs the stationarity check of the module docstring at ``current``. A
+    When the claimed status is CONVERGED, the residuals are feasible, and ``stationarity`` is not
+    None, the function runs the stationarity check of the module docstring at ``current``. A
     failed check gives STALLED, and a budget denial inside the check gives MAX_EVALUATIONS. The
     message then states the descent rate and the threshold, the LP status of an LP that ended
     without an optimum, or the budget denial. With every
@@ -658,7 +646,7 @@ def _constrained_result(
     derivative_policy : DerivativePolicy | None
         Finite-difference controls of the check; None uses the defaults.
     stationarity : StationarityOptions | None
-        Options of the check; None uses the defaults, which verify.
+        Options of the check; None skips it.
     initial_gradient : FloatArray | None
         Objective gradient at the initial design, shape (n_variables,), for the scale
         ``max(1, ||pg_0||_inf)``. None estimates it when the check runs, which costs one gradient.
@@ -677,7 +665,6 @@ def _constrained_result(
         Result with copied designs, the qualified status, ``success`` True only for CONVERGED at
         a feasible design, and the evidence of a completed check in ``stationarity_evidence``.
     """
-    stationarity = stationarity or StationarityOptions()
     derivative_policy = derivative_policy or DerivativePolicy()
     feasible = current_constraints is not None and bool(current_constraints.feasible()[0])
     has_free_coordinate = bool(np.any(problem.bounds.lower < problem.bounds.upper))
@@ -686,7 +673,7 @@ def _constrained_result(
         current_constraints is not None
         and status is OptimizationStatus.CONVERGED
         and feasible
-        and stationarity.verify
+        and stationarity is not None
     )
     if claim_to_verify and not has_free_coordinate and current_constraints is not None:
         # Every coordinate is fixed, so the projected start gradient is zero and the scale
@@ -859,8 +846,7 @@ def verify_constrained_stationarity(
     point : array_like
         One finite design inside the bounds, shape (n_variables,) or (1, n_variables).
     options : StationarityOptions | None
-        Tolerances, radius, and LP controls; None uses the defaults. ``options.verify`` has no
-        effect here.
+        Tolerances, radius, and LP controls; None uses the defaults.
     scale : float
         Scale of the threshold ``tolerance * scale``, finite and positive. The solvers pass
         ``max(1, ||pg_0||_inf)``.

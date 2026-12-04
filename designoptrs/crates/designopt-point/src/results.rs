@@ -40,8 +40,9 @@ pub enum OptimizationStatus {
     /// The method established an improving ray without a finite objective lower bound.
     Unbounded,
     /// No usable feasible step remained before the stationarity test passed, for example after a
-    /// rejected line search, at the radius or damping limit, or for an infeasible subproblem. In
-    /// Bayesian optimization, the acquisition returned no unevaluated design.
+    /// rejected line search, at the radius or damping limit, or for an infeasible subproblem. SLP
+    /// and MMA also report it when the subproblem returned a zero step while the stopping rule
+    /// failed. In Bayesian optimization, the acquisition returned no unevaluated design.
     NoFeasibleStep,
     /// The selected nonstationary step cannot change the stored coordinates.
     NoRepresentableProgress,

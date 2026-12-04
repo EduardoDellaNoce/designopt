@@ -1754,7 +1754,7 @@ class BenchmarkDefinition(ImmutableArrayRecord):
         Lower requirement limit of each output, shape (n_outputs,). ``-inf`` means no lower limit.
     desired_output_upper_limit : FloatArray
         Upper requirement limit of each output, shape (n_outputs,). ``+inf`` means no upper limit.
-    compensation_is_a_space : tuple[bool, ...]
+    a_space_mask : tuple[bool, ...]
         One flag per design variable. True marks an early-decision variable in the A-space. False
         marks a late-decision (compensation) variable in the B-space.
     regime : {"requirement-classification", "all-good-shape-only"} | None
@@ -1785,7 +1785,7 @@ class BenchmarkDefinition(ImmutableArrayRecord):
     design_space_upper_bound: FloatArray
     desired_output_lower_limit: FloatArray
     desired_output_upper_limit: FloatArray
-    compensation_is_a_space: tuple[bool, ...]
+    a_space_mask: tuple[bool, ...]
     regime: Literal["requirement-classification", "all-good-shape-only"] | None = None
     output_names: tuple[str, ...] = ()
     output_units: tuple[str, ...] = ()
@@ -1800,8 +1800,8 @@ class BenchmarkDefinition(ImmutableArrayRecord):
         )
         if lower.shape != upper.shape:
             raise ValueError("design space lower/upper bounds must share a shape")
-        if len(self.compensation_is_a_space) != lower.shape[0]:
-            raise ValueError("compensation_is_a_space must have one entry per design variable")
+        if len(self.a_space_mask) != lower.shape[0]:
+            raise ValueError("a_space_mask must have one entry per design variable")
         object.__setattr__(self, "design_space_lower_bound", lower)
         object.__setattr__(self, "design_space_upper_bound", upper)
         object.__setattr__(
@@ -1864,7 +1864,7 @@ def _def(
     upper: ArrayLike,
     output_lower: ArrayLike,
     output_upper: ArrayLike,
-    compensation_is_a_space: tuple[bool, ...],
+    a_space_mask: tuple[bool, ...],
     *,
     regime: Literal["requirement-classification", "all-good-shape-only"] | None = None,
     output_names: tuple[str, ...] = (),
@@ -1882,7 +1882,7 @@ def _def(
         Design bounds, one entry per variable.
     output_lower, output_upper : ArrayLike
         Requirement limits, one entry per output.
-    compensation_is_a_space : tuple[bool, ...]
+    a_space_mask : tuple[bool, ...]
         One A-space flag per design variable.
     regime : {"requirement-classification", "all-good-shape-only"} | None
         Explicit regime, or None to derive it from the limits.
@@ -1902,7 +1902,7 @@ def _def(
         design_space_upper_bound=as_float_array(upper, name="upper"),
         desired_output_lower_limit=as_float_array(output_lower, name="output_lower"),
         desired_output_upper_limit=as_float_array(output_upper, name="output_upper"),
-        compensation_is_a_space=compensation_is_a_space,
+        a_space_mask=a_space_mask,
         regime=regime,
         output_names=output_names,
         output_units=output_units,

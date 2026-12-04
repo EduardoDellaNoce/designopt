@@ -15,6 +15,19 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - `mma_subproblem` rejects a NaN or infinite asymptote with ValueError.
 - `simplex` returns NUMERICAL_ERROR when an artificial-basis cleanup pivot fails, instead of
   raising FloatingPointError.
+- `solver_status` always keeps the termination of the solver loop. A fresh final Bayesian
+  observation and the final Pareto archive check no longer copy FINAL_FEASIBILITY_FAILED,
+  FINAL_OBJECTIVE_THRESHOLD_FAILED, OBJECTIVE_THRESHOLD, or INFEASIBLE into it.
+- `StationarityOptions` has no `verify` field. Set `stationarity=None` in the solver options
+  (SLP, SQP, MMA, penalty and barrier, `ScipyMinimizeOptions`, `FeasibleStartOptions`) to skip
+  the final stationarity check.
+- `SqpOptions` rejects `initial_inequality_multipliers` and `initial_equality_multipliers` with
+  `use_bfgs=True` or `use_lagrangian_quadratic_formulation=False`, which never read them.
+- `ActiveSetOptions.save_tableau` and `print_tableau` are renamed `retain_history` and
+  `print_progress`.
+- `BayesianIteration.acquisition_uncertainty_kind` is typed `Literal["latent"] | None`, the
+  values that the solver reports.
+- `BenchmarkDefinition.compensation_is_a_space` is renamed `a_space_mask`.
 - `designoptpy.point` exports the callback types `LineSearch`, `GradientFunction`,
   `HessianFunction`, and `ConjugacyCoefficientFunction`.
 

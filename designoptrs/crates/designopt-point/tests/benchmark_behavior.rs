@@ -81,7 +81,7 @@ fn registry_metadata_preserves_limits_roles_and_direct_evaluation() {
         sphere_study.desired_output_upper_limit,
         ndarray::array![100.0]
     );
-    assert_eq!(sphere_study.compensation_is_a_space, vec![true, false]);
+    assert_eq!(sphere_study.a_space_mask, vec![true, false]);
     assert_eq!(
         sphere_study.regime,
         BenchmarkRegime::RequirementClassification
@@ -113,7 +113,7 @@ fn registry_metadata_preserves_limits_roles_and_direct_evaluation() {
     );
     let actuator = get_benchmark("MicroActuator4D").unwrap();
     assert_eq!(
-        actuator.compensation_is_a_space,
+        actuator.a_space_mask,
         vec![true, true, false, false]
     );
     assert_eq!(
@@ -130,9 +130,9 @@ fn registry_metadata_preserves_limits_roles_and_direct_evaluation() {
     }
     assert!(get_benchmark("sphere-2").is_err());
     let mut local_copy = sphere_study.clone();
-    local_copy.compensation_is_a_space.pop();
+    local_copy.a_space_mask.pop();
     assert!(local_copy.validate().is_err());
-    assert_eq!(sphere_study.compensation_is_a_space.len(), 2);
+    assert_eq!(sphere_study.a_space_mask.len(), 2);
     let mut local_copy = sphere_study.clone();
     local_copy.output_units.clear();
     assert!(local_copy.validate().is_err());
@@ -312,7 +312,7 @@ fn log10_voltage_actuator_keeps_the_good_designs() {
     log.validate().unwrap();
     assert_eq!(log.design_space_lower_bound, volt.design_space_lower_bound);
     assert_eq!(log.design_space_upper_bound, volt.design_space_upper_bound);
-    assert_eq!(log.compensation_is_a_space, volt.compensation_is_a_space);
+    assert_eq!(log.a_space_mask, volt.a_space_mask);
     assert_eq!(log.output_units, vec!["micrometer", "log10(V)"]);
     let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(2000);
     let lower = &volt.design_space_lower_bound;

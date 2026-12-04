@@ -134,10 +134,10 @@ class ActiveSetOptions(ImmutableArrayRecord):
         when its negative-multiplier contribution ``-multiplier * |row_j|`` exceeds
         ``lagrange_tolerance`` times the gradient-balance terms of coordinate j. Contributions,
         unlike raw multipliers, keep their meaning when the objective or a row is rescaled.
-    save_tableau : bool, default=True
+    retain_history : bool, default=True
         True keeps one :class:`IterationRecord` (design and objective) per accepted iterate in
         ``history``.
-    print_tableau : bool, default=False
+    print_progress : bool, default=False
         True prints the objective and the working set after each iteration.
     reuse_working_set_svd : bool, default=False
         True computes the working-set multipliers from the singular value decomposition (SVD) that
@@ -167,8 +167,8 @@ class ActiveSetOptions(ImmutableArrayRecord):
     feasibility_max_iterations: int = 100
     tolerance: float = 1e-10
     lagrange_tolerance: float = 1e-10
-    save_tableau: bool = True
-    print_tableau: bool = False
+    retain_history: bool = True
+    print_progress: bool = False
     reuse_working_set_svd: bool = False
     cholesky_tangent_step: bool = False
 
@@ -181,8 +181,8 @@ class ActiveSetOptions(ImmutableArrayRecord):
             raise ValueError("tolerance must be finite and positive.")
         if self.lagrange_tolerance <= 0.0 or not np.isfinite(self.lagrange_tolerance):
             raise ValueError("lagrange_tolerance must be finite and positive.")
-        if not isinstance(self.save_tableau, bool) or not isinstance(self.print_tableau, bool):
-            raise TypeError("save_tableau and print_tableau must be booleans.")
+        if not isinstance(self.retain_history, bool) or not isinstance(self.print_progress, bool):
+            raise TypeError("retain_history and print_progress must be booleans.")
         if not isinstance(self.reuse_working_set_svd, bool) or not isinstance(
             self.cholesky_tangent_step, bool
         ):
@@ -533,13 +533,13 @@ def solve_quadratic_program(
             break
         next_design = coordinate_scale * next_point
         # Only the retained record and the printed line read the iterate objective.
-        if options.save_tableau or options.print_tableau:
+        if options.retain_history or options.print_progress:
             objective = float(
                 next_design @ program.quadratic @ next_design
                 + program.linear @ next_design
                 + program.constant
             )
-        if options.save_tableau:
+        if options.retain_history:
             history.append(
                 IterationRecord(
                     iteration=iteration,
@@ -547,7 +547,7 @@ def solve_quadratic_program(
                     objective_value=objective,
                 )
             )
-        if options.print_tableau:
+        if options.print_progress:
             active_indices = np.flatnonzero(active).tolist()
             print(
                 f"active-set iteration {iteration}: objective={objective:.12g}, "

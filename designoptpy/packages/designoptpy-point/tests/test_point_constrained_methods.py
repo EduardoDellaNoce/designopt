@@ -746,9 +746,7 @@ def test_barrier_convergence_waits_for_the_duality_gap(
         Bounds([0.0], [3.0]),
         NonlinearConstraints(inequality=lambda x: x[:, :1] - 1.0),
     )
-    options = PenaltyOptions(
-        barrier_function=barrier_function, stationarity=StationarityOptions(verify=False)
-    )
+    options = PenaltyOptions(barrier_function=barrier_function, stationarity=None)
     barrier = penalty_barrier(problem, base_optimizer=_keep_start, barrier=True, options=options)
     penalty = penalty_barrier(problem, base_optimizer=_keep_start, options=options)
     assert barrier.status is OptimizationStatus.CONVERGED
@@ -858,7 +856,7 @@ def test_barrier_continuation_rejects_samples_and_retains_feasible_seed() -> Non
         problem,
         base_optimizer=inner,
         barrier=True,
-        options=PenaltyOptions(max_iterations=2, stationarity=StationarityOptions(verify=False)),
+        options=PenaltyOptions(max_iterations=2, stationarity=None),
     )
     np.testing.assert_allclose(result.point, [0.5], atol=1e-12)
     assert result.objective_value == pytest.approx(0.25, abs=1e-12)
@@ -878,7 +876,7 @@ def test_default_barrier_solver_accepts_a_feasible_fixed_design() -> None:
     result = penalty_barrier(
         problem,
         barrier=True,
-        options=PenaltyOptions(max_iterations=1, stationarity=StationarityOptions(verify=False)),
+        options=PenaltyOptions(max_iterations=1, stationarity=None),
     )
     assert result.objective_value == pytest.approx(0.25, abs=1e-12)
     assert bool(result.final_constraints.feasible()[0])
@@ -1993,3 +1991,16 @@ def test_augmented_lagrangian_observation_reuse_answers_an_empty_inner_request()
     assert answers and all(shape == (0,) for shape in answers)
     assert reused.status is fresh.status
     assert_array_equal(reused.point, fresh.point)
+
+
+@pytest.mark.parametrize(
+    "formulation",
+    [{"use_bfgs": True}, {"use_lagrangian_quadratic_formulation": False}],
+)
+def test_sqp_rejects_multiplier_seeds_that_no_hessian_reads(formulation: dict[str, bool]) -> None:
+    """SQP rejects multiplier seeds with BFGS or without the Lagrangian Hessian, which ignore them."""
+    with pytest.raises(ValueError, match="initial_inequality_multipliers needs"):
+        SqpOptions(initial_inequality_multipliers=1.0, **formulation)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="initial_equality_multipliers needs"):
+        SqpOptions(initial_equality_multipliers=1.0, **formulation)  # type: ignore[arg-type]
+    assert SqpOptions(initial_inequality_multipliers=1.0).initial_inequality_multipliers == 1.0
