@@ -56,6 +56,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array
 from designoptpy.point._accounting import account_evaluations
@@ -133,7 +134,7 @@ def _scaled_norm(vector: FloatArray) -> float:
     return scale * float(np.linalg.norm(vector / scale))
 
 
-def fletcher_reeves_coefficient(current_gradient: object, previous_gradient: object) -> float:
+def fletcher_reeves_coefficient(current_gradient: ArrayLike, previous_gradient: ArrayLike) -> float:
     """Return the Fletcher--Reeves coefficient ``(||g_k|| / ||g_(k-1)||)**2``.
 
     The coefficient is a dimensionless ratio, so it does not depend on the objective scale, and
@@ -142,9 +143,9 @@ def fletcher_reeves_coefficient(current_gradient: object, previous_gradient: obj
 
     Parameters
     ----------
-    current_gradient : object
+    current_gradient : ArrayLike
         Gradient vector at the current iterate; the solver passes the projected gradient.
-    previous_gradient : object
+    previous_gradient : ArrayLike
         Gradient vector at the previous iterate, same length.
 
     Returns

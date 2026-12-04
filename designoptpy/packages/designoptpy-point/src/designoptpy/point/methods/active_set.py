@@ -305,11 +305,15 @@ def solve_quadratic_program(
 
     Raises
     ------
+    TypeError
+        ``options`` is not ActiveSetOptions or None.
     ValueError
         The initial design has another dimension or is not finite, or the coordinate scaling
         leaves the float64 range.
     """
 
+    if options is not None and not isinstance(options, ActiveSetOptions):
+        raise TypeError("options must be ActiveSetOptions or None.")
     options = ActiveSetOptions() if options is None else options
     dimension = program.bounds.dimension
     program_inequality, program_inequality_rhs, program_equality, program_equality_rhs = (

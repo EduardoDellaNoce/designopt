@@ -38,7 +38,7 @@ def _golden_options(**changes: int | float) -> GoldenSectionOptions:
     return GoldenSectionOptions(**values)  # type: ignore[arg-type]
 
 
-def test_golden_section_finds_quadratic_minimum_and_retains_all_phases() -> None:
+def test_golden_section_finds_quadratic_minimum_with_trials_inside_the_step_limit() -> None:
     """Golden-section search finds each captured quadratic target and keeps trials in [0, 4]."""
 
     def captured_quadratic(target: float) -> Callable[[FloatArray], float]:
@@ -373,6 +373,25 @@ def test_armijo_rejects_dimension_broadcast_before_objective() -> None:
         backtracking_search(forbidden, [0, 0], [1], 1.0)
     with pytest.raises(ValueError, match="bounds"):
         backtracking_search(forbidden, [0], [1], 1.0, bounds=Bounds([0.0, 0.0], [1.0, 1.0]))
+
+
+def test_both_searches_reject_a_boolean_maximum_step() -> None:
+    """Golden-section and backtracking searches reject a bool maximum step with TypeError."""
+
+    def forbidden(point: FloatArray) -> NoReturn:
+        """Fail when invalid inputs reach the objective."""
+        raise RuntimeError("callback reached")
+
+    with pytest.raises(TypeError, match="maximum_step"):
+        golden_section_search(forbidden, [1.0], [-1.0], True)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="maximum_step"):
+        backtracking_search(
+            forbidden,
+            [1.0],
+            [-1.0],
+            True,
+            directional_derivative=-2.0,  # type: ignore[arg-type]
+        )
 
 
 @pytest.mark.parametrize(

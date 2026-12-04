@@ -66,7 +66,11 @@ from designoptpy.point.line_search import (
     backtracking_search,
     golden_section_search,
 )
-from designoptpy.point.methods._gradient import objective_change_within_tolerance
+from designoptpy.point.methods._gradient import (
+    GradientFunction,
+    LineSearch,
+    objective_change_within_tolerance,
+)
 from designoptpy.point.methods.active_set import (
     ActiveSetOptions,
     QuadraticOptimalityCertificate,
@@ -97,6 +101,7 @@ from designoptpy.point.methods.bayesian_optimization import (
     probability_of_improvement,
 )
 from designoptpy.point.methods.conjugate_gradient import (
+    ConjugacyCoefficientFunction,
     conjugate_gradient,
     fletcher_reeves_coefficient,
 )
@@ -149,7 +154,7 @@ from designoptpy.point.methods.method_of_moving_asymptotes import (
     method_of_moving_asymptotes,
     mma_subproblem,
 )
-from designoptpy.point.methods.modified_newton import modified_newton
+from designoptpy.point.methods.modified_newton import HessianFunction, modified_newton
 from designoptpy.point.methods.nelder_mead import (
     NelderMeadIteration,
     NelderMeadOptions,
@@ -276,6 +281,7 @@ __all__ = [
     "BfgsUpdateRecord",
     "Bounds",
     "CoefficientProbeOptions",
+    "ConjugacyCoefficientFunction",
     "ConstrainedOptimizationResult",
     "ConstraintLinearization",
     "ConstraintLogger",
@@ -299,7 +305,9 @@ __all__ = [
     "GaussianProcessPrediction",
     "GeneticAlgorithmOptions",
     "GoldenSectionOptions",
+    "GradientFunction",
     "GradientOptimizationResult",
+    "HessianFunction",
     "HypervolumeOptions",
     "InfeasibilityCandidate",
     "InfeasibilityCertificate",
@@ -312,6 +320,7 @@ __all__ = [
     "LevenbergMarquardtResult",
     "LimitedMemoryBFGSIteration",
     "LimitedMemoryBFGSOptions",
+    "LineSearch",
     "LineSearchResult",
     "LinearConstraints",
     "LinearProgram",

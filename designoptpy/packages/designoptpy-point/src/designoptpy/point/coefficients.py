@@ -4,8 +4,7 @@
 """Recover affine and quadratic coefficient models from callback values.
 
 Linear and quadratic program solvers need explicit coefficients. This module recovers them from
-batched callbacks, so a model can stay written as a function. An affine function is a linear
-function plus a constant.
+batched callbacks, so a model can stay written as a function.
 
 Probes. The extractors evaluate a callback at probe designs ``x = center + z * scale``. The
 normalized offsets z are 0 (the center) and +1 for each free coordinate. A quadratic model also

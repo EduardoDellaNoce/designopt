@@ -803,6 +803,8 @@ def backtracking_search(
 
     Raises
     ------
+    TypeError
+        ``maximum_step`` or ``directional_derivative`` is a bool.
     ValueError
         The start, direction, maximum step, bounds, or directional derivative are invalid. All
         checks run before any objective call.
@@ -811,6 +813,10 @@ def backtracking_search(
     options = BacktrackingOptions() if options is None else options
     start = as_float_array(starting_point, name="starting_point").reshape(-1)
     search_direction = as_float_array(direction, name="direction").reshape(-1)
+    if isinstance(maximum_step, (bool, np.bool_)):
+        raise TypeError("maximum_step must be a real scalar.")
+    if isinstance(directional_derivative, (bool, np.bool_)):
+        raise TypeError("directional_derivative must be a real scalar.")
     maximum_step = _as_real_scalar(maximum_step, name="maximum_step")
     if (
         start.shape != search_direction.shape

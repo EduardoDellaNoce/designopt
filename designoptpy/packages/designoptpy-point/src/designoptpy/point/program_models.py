@@ -5,7 +5,7 @@
 
 :class:`LinearProgram` minimizes ``linear @ x + constant``. :class:`QuadraticProgram` minimizes
 ``x.T @ quadratic @ x + linear @ x + constant``. Both hold design bounds and affine constraint
-rows ``A @ x <= b`` and ``E @ x == d``. An affine function is a linear function plus a constant.
+rows ``A @ x <= b`` and ``E @ x == d`` (:mod:`designoptpy.point.problem` defines affine).
 The coefficient solvers and the external solver adapters read these models, so they share one
 validation.
 

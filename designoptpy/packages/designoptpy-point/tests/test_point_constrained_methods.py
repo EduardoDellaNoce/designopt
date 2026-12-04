@@ -1699,6 +1699,13 @@ def test_mma_subproblem_rejects_malformed_inputs(
         run()
 
 
+@pytest.mark.parametrize("lower_asymptote", [np.nan, -np.inf])
+def test_mma_subproblem_rejects_a_nonfinite_asymptote(lower_asymptote: float) -> None:
+    """The MMA subproblem rejects a NaN or infinite asymptote before it solves."""
+    with pytest.raises(ValueError, match="asymptotes must contain only finite values"):
+        mma_subproblem([0.0], [1.0], [1.0], [0.0], [lower_asymptote], [2.0], [-0.5], [1.0])
+
+
 def test_mma_reported_subproblem_failure_stops_with_numerical_error() -> None:
     """A reported MMA subproblem failure gives NUMERICAL_ERROR at the last accepted design."""
     problem = OptimizationProblem(

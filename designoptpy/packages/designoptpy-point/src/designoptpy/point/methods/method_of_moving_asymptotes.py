@@ -1571,7 +1571,7 @@ def mma_subproblem(
     constants : array_like
         Row constants r, shape (1 + n_inequalities,).
     lower_asymptote, upper_asymptote : array_like
-        Asymptotes, shape (n,), strictly below and above the subproblem bounds.
+        Finite asymptotes, shape (n,), strictly below and above the subproblem bounds.
     lower_bound, upper_bound : array_like
         Move bounds, shape (n,), with ``lower_bound < upper_bound``. Remove fixed coordinates
         before the call.
@@ -1598,9 +1598,10 @@ def mma_subproblem(
         ``options`` is not an :class:`MmaOptions` or None, or a custom solver reports a success
         flag that is not a bool or None.
     ValueError
-        The shapes do not agree, a coefficient, an equality value, or an equality gradient is
-        not finite, a coefficient p or q is negative, a bound interval is empty, the bounds do
-        not lie strictly inside the asymptotes, or a custom solver returns an invalid design.
+        The shapes do not agree, an asymptote, a coefficient, an equality value, or an equality
+        gradient is not finite, a coefficient p or q is negative, a bound interval is empty, the
+        bounds do not lie strictly inside the asymptotes, or a custom solver returns an invalid
+        design.
 
     Examples
     --------
@@ -1628,6 +1629,8 @@ def mma_subproblem(
     upper = as_float_array(upper_asymptote, name="upper_asymptote").reshape(-1)
     if lower.size != initial.size or upper.size != initial.size:
         raise ValueError("asymptotes must contain one value per design variable.")
+    if not np.all(np.isfinite(lower)) or not np.all(np.isfinite(upper)):
+        raise ValueError("asymptotes must contain only finite values.")
     if np.any(lower >= bounds.lower) or np.any(upper <= bounds.upper):
         raise ValueError("subproblem bounds must lie strictly inside the asymptotes.")
     positive = as_float_array(positive_coefficients, name="positive_coefficients")

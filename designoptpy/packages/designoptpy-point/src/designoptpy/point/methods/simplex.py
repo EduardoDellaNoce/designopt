@@ -442,7 +442,10 @@ def _simplex_upper_bound(value: ArrayLike | None, dimension: int) -> FloatArray:
         return np.full(dimension, np.inf, dtype=np.float64)
     upper = as_float_array(value, name="bound").reshape(-1)
     if upper.size != dimension or np.any(np.isnan(upper)) or np.any(np.isneginf(upper)):
-        raise ValueError("simplex upper bounds must match the objective dimension and not be NaN.")
+        raise ValueError(
+            "simplex upper bounds must match the objective dimension and contain only finite "
+            "values or positive infinity."
+        )
     return upper
 
 
@@ -783,7 +786,12 @@ def _dense_two_phase_simplex(
                         message = "The maximum number of simplex pivots was reached during cleanup."
                         break
                     entering = int(candidates[0])
-                    tableau = _pivot_tableau(tableau, row, entering)
+                    try:
+                        tableau = _pivot_tableau(tableau, row, entering)
+                    except FloatingPointError as error:
+                        status = OptimizationStatus.NUMERICAL_ERROR
+                        message = str(error)
+                        break
                     basis[row] = entering
                     if options.history_limit != 0:
                         pivot = _pivot_snapshot(
