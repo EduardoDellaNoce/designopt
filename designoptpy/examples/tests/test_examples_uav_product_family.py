@@ -27,6 +27,7 @@ from designoptpy.sso.family import (
     AssignmentScheme,
     CommonDesignOptions,
     CommonDesignResult,
+    SearchOutcome,
     find_common_design,
     scipy_bounded_optimizer,
 )
@@ -396,9 +397,19 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
                 (item.assignment, item.cost) for item in first.assignment_results
             ]
             independent_searches = [(item.members, item.result) for item in first.subset_results]
-            # A later run records only the searches that it still needs.
-            for search in ((item.members, item.result) for item in second.subset_results):
-                assert search in independent_searches
+            # A later run records only the searches that it still needs. The shared finder returns
+            # library proofs, which the workflow reports as finder claims and their trusted prunes.
+            for item in second.subset_results:
+                result = item.result
+                if result.reason == "finder-infeasible-subset":
+                    result = replace(
+                        result,
+                        reason="certified-infeasible-subset",
+                        certificate="contains-certified-infeasible-subset",
+                    )
+                if result.finder_infeasible:
+                    result = replace(result, outcome=SearchOutcome.CERTIFIED_INFEASIBLE)
+                assert (item.members, result) in independent_searches
             for block in design.reshape(-1, width):
                 assert hull(block)[0] <= _TINY_STUDY.constraint_tolerance
             first_count = first.diagnostics.common_design_evaluations

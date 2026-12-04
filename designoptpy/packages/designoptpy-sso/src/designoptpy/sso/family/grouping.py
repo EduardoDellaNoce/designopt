@@ -23,19 +23,22 @@ a function is a caller-supplied :class:`CommonDesignFinder`. The ``variant_score
 options takes a scalar weight or one weight per product variant; each subset search uses the
 weights of its members. Within one call, a memo stores conclusive answers: a repeated subset
 query costs no new search, and a superset of a certified-infeasible subset needs no search.
-Nothing is reused across calls, so a changed problem never meets an obsolete answer.
+Nothing is reused across calls, so a changed problem never meets an obsolete answer. An
+infeasibility claim of a finder (``SearchOutcome.FINDER_INFEASIBLE``) counts as a search miss
+for every other subset, unless ``trust_finder_infeasibility`` is set; it then counts as a
+certified infeasibility.
 
 Clique grouping. The compatibility graph has one node per variant. The search tests every pair
 once. A witnessed pair gets a witnessed edge. A search miss gets an unresolved edge, because a
-miss proves no exclusion. A certified-infeasible pair gets no edge. A clique is a set of
-variants that are pairwise connected. The search then repeats two steps until no variant
-remains: it selects a witnessed clique among the remaining variants with a
-:class:`CliqueSelectionMethod`, and it removes the members. The greedy methods start from a
-greedy clique. It begins with the best-ranked seed and adds the best-ranked variant that
-connects to every member, until no variant can extend it. The rank orders variants by witnessed
-edges to the clique, then by witnessed edges and by all edges to the remaining variants, then
-by index. Every method commits a group before it groups the rest, so none proves a minimum
-group count.
+miss proves no exclusion. A certified-infeasible pair gets no edge. A finder claim on a pair
+gets an unresolved edge, or no edge when it is trusted. A clique is a set of variants that are
+pairwise connected. The search then repeats two steps until no variant remains: it selects a
+witnessed clique among the remaining variants with a :class:`CliqueSelectionMethod`, and it
+removes the members. The greedy methods start from a greedy clique. It begins with the
+best-ranked seed and adds the best-ranked variant that connects to every member, until no
+variant can extend it. The rank orders variants by witnessed edges to the clique, then by
+witnessed edges and by all edges to the remaining variants, then by index. Every method commits
+a group before it groups the rest, so none proves a minimum group count.
 
 Random grouping. Each pass samples designs in the envelope of the proposal boxes of the
 remaining regions (see :func:`all_inclusive_bounds`) and classifies them. A sample outside the
@@ -59,14 +62,15 @@ every witness, so a region that accepts designs outside its proposal box can onl
 samples. The physical filter keeps every witness truthful when physical constraints exist,
 because the rest of the family workflow enforces the same residuals.
 
-Level validation. The validation starts with every singleton pattern. It searches each pattern
-of the current level, then grows by one variant each pattern that was not proven infeasible. A
+Level validation. The validation starts with every singleton pattern. It searches each pattern of
+the current level, then grows by one variant each pattern that was not proven infeasible. A
 certified-infeasible pattern prunes all its supersets, because adding regions cannot enlarge an
-intersection. An unresolved pattern proves nothing: the validation reports it separately and
-still grows it. Pruning never removes a feasible pattern, and the work reaches ``2**n - 1``
-checks for ``n`` variants only when nothing is certified infeasible. For example, 17 regions
-with pairwise disjoint bounds need 17 singleton checks and 136 pair checks. Every larger pattern
-contains a failed pair, so the validation stops after the pairs.
+intersection. An unresolved pattern proves nothing: the validation reports it separately and still
+grows it. An untrusted finder claim is an unresolved pattern. A certified pattern never prunes a
+feasible pattern, and the work reaches ``2**n - 1`` checks for ``n`` variants only when nothing is
+certified infeasible. For example, 17 regions with pairwise disjoint bounds need 17 singleton checks
+and 136 pair checks. Every larger pattern contains a failed pair, so the validation stops after the
+pairs.
 """
 
 from __future__ import annotations
@@ -179,12 +183,20 @@ class CliqueSearchOptions:
         ``score_optimizer`` or caller finder loses its retries and can find fewer witnesses
         (a solution-quality tradeoff). A reused miss counts in ``cache_hits`` and is free for
         ``evaluation_budget``. A miss never prunes a group.
+    trust_finder_infeasibility : bool, default=False
+        Whether an unchecked infeasibility claim of a caller finder
+        (``SearchOutcome.FINDER_INFEASIBLE``) also decides other subsets. False: a claimed pair
+        gets an unresolved edge, and a superset of a claimed subset is searched. True: a
+        claimed pair gets no edge, and a superset gets ``FINDER_INFEASIBLE`` without a search.
+        True saves searches, but a wrong claim then removes feasible groups. The claimed subset
+        itself is never searched again in either case.
 
     Raises
     ------
     TypeError
         ``cancellation`` is not callable or None, the budget is not an integer, the method is
-        not a string, or ``reuse_search_misses`` is not a Boolean.
+        not a string, or ``reuse_search_misses`` or ``trust_finder_infeasibility`` is not a
+        Boolean.
     ValueError
         The method name, the thresholds, or the budget are outside their domains.
     """
@@ -195,6 +207,7 @@ class CliqueSearchOptions:
     evaluation_budget: int | None = None
     cancellation: Callable[[], bool] | None = None
     reuse_search_misses: bool = False
+    trust_finder_infeasibility: bool = False
 
     def __post_init__(self) -> None:
         """Validate the fields and convert ``method`` to a member."""
@@ -207,6 +220,8 @@ class CliqueSearchOptions:
             raise TypeError("cancellation must be callable or None")
         if not isinstance(self.reuse_search_misses, bool):
             raise TypeError("reuse_search_misses must be a boolean")
+        if not isinstance(self.trust_finder_infeasibility, bool):
+            raise TypeError("trust_finder_infeasibility must be a boolean")
         object.__setattr__(
             self, "method", parse_choice(self.method, CliqueSelectionMethod, name="method")
         )
@@ -349,7 +364,10 @@ def clique_compatible_groups(
     started = perf_counter()
     settings = options or CliqueSearchOptions()
     search = _SubsetSearch.start(
-        regions, common_design, reuse_search_misses=settings.reuse_search_misses
+        regions,
+        common_design,
+        reuse_search_misses=settings.reuse_search_misses,
+        trust_finder_infeasibility=settings.trust_finder_infeasibility,
     )
     diagnostics = search.memo.diagnostics
     if not regions:
@@ -368,14 +386,14 @@ def clique_compatible_groups(
     designs: list[FloatArray] = []
     bounds: list[tuple[FloatArray, FloatArray]] = []
     stop_reason: FamilyStopReason = "completed"
-    # Pair evidence: 2 for a witnessed pair, 1 for an unresolved pair (a search miss), and 0 for a
-    # certified-infeasible pair.
+    # Pair evidence: 2 for a witnessed pair, 0 for a certified-infeasible pair or a trusted
+    # finder-infeasible pair, and 1 for every other pair (unresolved).
     compatibility = np.zeros((len(regions), len(regions)), dtype=np.uint8)
     try:
         for first in range(len(regions)):
             for second in range(first + 1, len(regions)):
                 result = search.evaluate((first, second))
-                edge = 2 if result.feasible else int(not result.certified_infeasible)
+                edge = 2 if result.feasible else int(not _failed(result, settings))
                 compatibility[first, second] = edge
                 compatibility[second, first] = edge
 
@@ -416,6 +434,13 @@ def clique_compatible_groups(
         pattern_checks=search.pattern_checks,
         common_design_searches=search.common_design_evaluations,
         subset_results=search.memo.subset_results(),
+    )
+
+
+def _failed(result: CommonDesignResult, settings: CliqueSearchOptions) -> bool:
+    """Return whether a pair result excludes the pair: a proof, or a trusted finder claim."""
+    return result.certified_infeasible or (
+        result.finder_infeasible and settings.trust_finder_infeasibility
     )
 
 
@@ -889,6 +914,7 @@ def validate_component_commonality(
     *,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     evaluation_budget: int | None = None,
+    trust_finder_infeasibility: bool = False,
 ) -> CommonalityValidationResult:
     """Test commonality patterns level by level, from singletons upward, with subset pruning.
 
@@ -905,6 +931,12 @@ def validate_component_commonality(
         Largest number of explicit pattern checks, at least 0. Pruned patterns are free. The
         validation stops before the next check and reports that pattern in ``next_pattern``.
         ``None`` means no limit.
+    trust_finder_infeasibility : bool, default=False
+        Whether an unchecked infeasibility claim of a caller finder
+        (``SearchOutcome.FINDER_INFEASIBLE``) counts as a failed pattern. False: the pattern is
+        unresolved, and the validation still grows it. True: the pattern is failed, and its
+        supersets are pruned. True saves checks, but a wrong claim then hides feasible
+        patterns.
 
     Returns
     -------
@@ -917,14 +949,16 @@ def validate_component_commonality(
     Raises
     ------
     TypeError
-        A region or ``common_design`` lacks the required capability, or the budget is not an
-        integer.
+        A region or ``common_design`` lacks the required capability, the budget is not an
+        integer, or ``trust_finder_infeasibility`` is not a Boolean.
     ValueError
         Region data, a claimed witness, or the budget is invalid, or the weight width of the
         variant-score policy matches neither one nor the variant count.
     """
     budget = _validate_evaluation_budget(evaluation_budget, "evaluation_budget")
-    search = _SubsetSearch.start(regions, common_design)
+    search = _SubsetSearch.start(
+        regions, common_design, trust_finder_infeasibility=trust_finder_infeasibility
+    )
     width = len(regions)
     dimension = regions[0].bounds.dimension if regions else 0
     valid_patterns: list[NDArray[np.bool_]] = []
@@ -941,7 +975,7 @@ def validate_component_commonality(
         level_valid: list[NDArray[np.bool_]] = []
         for pattern in current:
             members = tuple(np.flatnonzero(pattern).tolist())
-            if search.memo.is_failed_superset(members):
+            if search.memo.failed_superset_outcome(members) is not None:
                 number_pruned += 1
                 continue
             if budget is not None and number_evaluations >= budget:
@@ -950,7 +984,9 @@ def validate_component_commonality(
             result = search.evaluate(members)
             number_evaluations += 1
             if not result.feasible or result.design is None:
-                if result.certified_infeasible:
+                if result.certified_infeasible or (
+                    result.finder_infeasible and trust_finder_infeasibility
+                ):
                     failed_patterns.append(pattern.copy())
                 else:
                     unresolved_patterns.append(pattern.copy())

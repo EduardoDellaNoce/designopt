@@ -4,6 +4,17 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Family workflows no longer trust an infeasibility claim of a caller `CommonDesignFinder`. A
+  finder `CERTIFIED_INFEASIBLE` result becomes the new outcome `SearchOutcome.FINDER_INFEASIBLE`.
+  It still stops an assignment whose group is exactly the claimed subset, but by default it no
+  longer prunes supersets, removes a clique edge, or counts as a failed commonality pattern.
+- New option `trust_finder_infeasibility` (default False) of `CliqueSearchOptions`,
+  `validate_component_commonality`, and the three `optimize_component_product_family_*`
+  functions restores superset pruning from finder claims. A superset pruned this way has the
+  outcome `FINDER_INFEASIBLE` and the reason `"finder-infeasible-subset"`.
+- `MetaheuristicFamilyResult.final_status` has the new value `"finder-infeasible"`, and an
+  assignment stopped by a finder claim has the evidence reason `"finder-infeasible-group"`.
+
 - `activate_graphics_object` is renamed `request_redraw`, which states what it does.
 - `save_figure` returns each path once when a format repeats, as `save_print_figure` does.
 - `plot_population_progress` raises ValueError for `animate=True` without retained generation
