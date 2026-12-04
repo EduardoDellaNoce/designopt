@@ -39,6 +39,12 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - `CsvOptions` has no `rectangular` field. `read_csv` and `write_csv` take `rectangular` as an argument (a keyword in Python), because the numerical CSV functions always require a rectangular table. `read_numeric_csv` now reports a ragged table with its rectangular-table error, and the Python `options` of the numerical functions reject a `rectangular` key.
 - Tightened validation: `workbook_model_data` and `read_workbook_model_data` return `InvalidInput` for a nonempty `quantity_columns` with a two-sheet workbook. The selection was checked only for duplicates and then ignored before.
 - The fixed-coordinate bar-property evaluators report that every node coordinate must be finite for a definition with NaN movable coordinates, instead of a model message that suggested NaN placeholders were allowed.
+- `solve_linear_program_callbacks` takes no `initial` argument, and the Python function and bridge operation take no `initial_point`. The simplex never used it.
+- Examples: the quadrotor cost fits (`motor_cost` and the others) take one `ArrayView1` of the property that sets the cost. `QuadrotorComponent::cost_column` names that property.
+- Examples: `car_crash_good_geometry` reports a zero-area good region (limit force equal to `E/(d1 + d2)`) with its own message instead of calling the region empty.
+- Python binding: choice errors list the canonical names (`backtracking-search`, `positive-infinity`, `whole-vector`, `ties-to-even`, `worst-case`, `line-search`, and others). `hessian_model` follows the choice-name rule, so `"Lagrangian"` is accepted. The direct-controls error names `method=sampling`.
+- Python stub: removed `CandidateRegion.evidence_classification_rows` and `NativeEvaluator.evaluate`, which the binding does not provide.
+- C++ example `lbfgs_callbacks` returns None at once when the evaluation ledger denies its probe.
 
 ## 0.1.0 - 2026-11-30
 
