@@ -4210,28 +4210,28 @@ class XRayController:
             for artist in axes.collections:
                 label = str(artist.get_label())
                 gid = str(artist.get_gid() or "")
-                key = gid if gid.startswith(_REQUIREMENT_GID) else label
+                class_key = gid if gid.startswith(_REQUIREMENT_GID) else label
                 # A drawn marker is preferred: the share tiles of the matrix hide theirs, and a
                 # legend copies the visibility of its handle.
                 if (
                     np.shape(artist.get_offsets())[0]
                     and not label.startswith("_")
                     and (
-                        key not in entries
-                        or (artist.get_visible() and not entries[key].get_visible())
+                        class_key not in entries
+                        or (artist.get_visible() and not entries[class_key].get_visible())
                     )
                 ):
-                    entries[key] = artist
-                    texts[key] = label
+                    entries[class_key] = artist
+                    texts[class_key] = label
         if not entries:
             self.window.legend_strip.set_entries([])
             return
         valid_labels = ("valid design", "good design")
-        keys = sorted(entries, key=lambda key: texts[key] not in valid_labels)
-        handles = [entries[key] for key in keys]
+        keys = sorted(entries, key=lambda class_key: texts[class_key] not in valid_labels)
+        handles = [entries[class_key] for class_key in keys]
         # Every legend text starts with a capital letter, also the class names of the library
         # plot, such as "physically infeasible".
-        labels = [texts[key][:1].upper() + texts[key][1:] for key in keys]
+        labels = [texts[class_key][:1].upper() + texts[class_key][1:] for class_key in keys]
         compound = None if self._share_view else self._compound_entry(handles, labels)
         if compound is not None:
             handles.append(compound[0])
